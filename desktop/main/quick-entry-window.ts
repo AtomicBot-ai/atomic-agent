@@ -1,19 +1,8 @@
-import { BrowserWindow, clipboard, globalShortcut, ipcMain, Notification, screen } from "electron";
+import { BrowserWindow, clipboard, ipcMain, Notification, screen } from "electron";
 import { join } from "node:path";
 
-import {
-  acceleratorLabel,
-  quickEntryBounds,
-  quickEntrySkipReason,
-  quickEntryStateLine,
-  quickEntryText,
-  quickEntryWindowLevel,
-  QuickEntryShortcut,
-  readQuickEntryPref,
-  settleQuickEntrySet,
-  writeQuickEntryPref,
-  type QuickEntryPref,
-} from "./quick-entry.js";
+import { quickEntryBounds, quickEntryText, quickEntryWindowLevel } from "./quick-entry.js";
+import { wireQuickEntryHotkey } from "./quick-entry-hotkey.js";
 import { MINI_CHAT_SIZE, miniChatPagePath } from "./mini-chat.js";
 import { keystrokesAllowed, pasteIntoFrontApp } from "./keystroke-clipboard-host.js";
 import { activateApp } from "./replace-front-app-host.js";
@@ -23,7 +12,8 @@ import { replaceInSourceApp, replaceLabel, replacementText, type SourceApp } fro
 import { selectionMissNotice, type SelectionGrab } from "./selected-text-grab.js";
 
 /**
- * The Electron half of ATO-523 (quick-entry.ts holds the rest).
+ * The Electron half of ATO-523 (quick-entry.ts holds the rest; the hotkey
+ * and its Settings routes are quick-entry-hotkey.ts).
  *
  * The box is created when the hotkey is pressed and destroyed when it hides,
  * never kept hidden: a hidden window would count as "a window of the app",
@@ -86,7 +76,6 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
      or a failed paste has no window to come back to. */
   let replacing = false;
   let disposed = false;
-  let pref: QuickEntryPref = readQuickEntryPref(w.userData);
 
   const hide = () => {
     const b = box;
@@ -173,34 +162,10 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
     if (!opening) create(null);
   };
 
-  const shortcut = new QuickEntryShortcut(
-    {
-      register: (acc, cb) => globalShortcut.register(acc, cb),
-      unregister: (acc) => globalShortcut.unregister(acc),
-      isRegistered: (acc) => globalShortcut.isRegistered(acc),
-    },
-    open,
-    quickEntrySkipReason({ smoke: w.smoke, probe: w.probe, modelsTest: w.modelsTest, envOff: process.env.ATOMIC_AGENT_NO_GLOBAL_SHORTCUT === "1" }),
-  );
-
-  const describe = () => {
-    const st = shortcut.state();
-    return {
-      ok: true,
-      enabled: pref.enabled,
-      accelerator: pref.accelerator,
-      label: acceleratorLabel(pref.accelerator, w.platform),
-      state: st.state,
-      error: quickEntryStateLine(st),
-    };
-  };
-
-  const first = shortcut.apply(pref);
-  if (first.state === "taken") w.log(`[desktop] quick entry: ${pref.accelerator} is taken by another app`);
-  else if (first.state === "invalid") w.log(`[desktop] quick entry: ${pref.accelerator} cannot be used (${first.error})`);
+  const hotkey = wireQuickEntryHotkey(w, open);
 
   // The box's own page.
-  ipcMain.handle("app:quickEntryOpened", () => ({ draft, label: acceleratorLabel(pref.accelerator, w.platform), replace: source ? replaceLabel(source) : null, selection, notice }));
+  ipcMain.handle("app:quickEntryOpened", () => ({ draft, label: hotkey.label(), replace: source ? replaceLabel(source) : null, selection, notice }));
   /* ATO-2736: the line's button. Settings › General in the main window,
      where "Use selected text" and its Accessibility button are. */
   ipcMain.handle("app:quickEntryOpenSettings", (event) => {
@@ -296,24 +261,10 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
     return text ? { text, background } : null;
   });
 
-  // Settings › General.
-  ipcMain.handle("app:quickEntryGet", () => describe());
-  ipcMain.handle("app:quickEntrySet", (_event, patch: unknown) => {
-    const out = settleQuickEntrySet(pref, patch, shortcut, (p) => writeQuickEntryPref(w.userData, p));
-    pref = out.pref;
-    return out.ok ? describe() : { ...describe(), ok: false, error: out.error };
-  });
-  // While Settings records a new combo, the old one does not open the box.
-  ipcMain.handle("app:quickEntryPause", (_event, paused: unknown) => {
-    if (paused === true) shortcut.pause();
-    else shortcut.apply(pref);
-    return describe();
-  });
-
   return {
     dispose: () => {
       disposed = true;
-      shortcut.dispose();
+      hotkey.dispose();
       hide();
     },
     show,
