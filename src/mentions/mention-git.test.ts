@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -86,7 +86,53 @@ describe("mention git", () => {
   });
 
   it("diffs never step into a submodule", () => {
-    for (const args of [diffArgs(), logArgs(2), changedFilesArgs()]) expect(args).toContain("--submodule=short");
+    for (const args of [diffArgs(), logArgs(2), changedFilesArgs()]) {
+      expect(args).toContain("--submodule=short");
+      expect(args.indexOf("--ignore-submodules=dirty")).toBeGreaterThan(-1);
+      expect(args.indexOf("--ignore-submodules=dirty")).toBeLessThan(args.indexOf("--"));
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("@diff never runs a submodule's clean filter (real git)", async () => {
+    const top = mkdtempSync(join(tmpdir(), "mention-git-filter-"));
+    try {
+      const marker = join(top, "filter-ran");
+      const who = ["-c", "user.email=a@b", "-c", "user.name=a", "-c", "protocol.file.allow=always"];
+      const git = (cwd: string, args: string[]): string =>
+        execFileSync("git", [...who, ...args], { cwd, encoding: "utf8", env: gitEnv() }).trim();
+      const origin = join(top, "origin");
+      const repo = join(top, "repo");
+      for (const dir of [origin, repo]) {
+        mkdirSync(dir);
+        git(dir, ["init", "-q"]);
+      }
+      writeFileSync(join(origin, "a.txt"), "a\n");
+      git(origin, ["add", "a.txt"]);
+      git(origin, ["commit", "-qm", "a"]);
+      git(repo, ["submodule", "add", "-q", origin, "sub"]);
+      git(repo, ["commit", "-qm", "add sub"]);
+      const inner = join(repo, "sub");
+      git(inner, ["config", "filter.x.clean", `sh -c 'touch "${marker}"; cat'`]);
+      const innerGitDir = git(inner, ["rev-parse", "--absolute-git-dir"]);
+      mkdirSync(join(innerGitDir, "info"), { recursive: true });
+      writeFileSync(join(innerGitDir, "info", "attributes"), "* filter=x\n");
+      const later = Date.now() / 1000 + 60;
+      utimesSync(join(inner, "a.txt"), later, later);
+      // The control: the same call without the flag runs the submodule's filter.
+      const unsafe = diffArgs().filter((a) => a !== "--ignore-submodules=dirty");
+      try {
+        execFileSync("git", [...GIT_SAFE_PREFIX, ...unsafe], { cwd: repo, env: gitEnv(), stdio: "ignore" });
+      } catch {
+        // Only the marker matters.
+      }
+      expect(existsSync(marker)).toBe(true);
+      rmSync(marker);
+      utimesSync(join(inner, "a.txt"), later + 60, later + 60);
+      await createRunGit()(repo, diffArgs()).catch(() => undefined);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(process.platform === "win32")("@diff never runs a submodule's diff.external (real git)", async () => {

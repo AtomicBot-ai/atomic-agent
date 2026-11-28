@@ -21,7 +21,9 @@
  *  - `protocol.ext.allow=never`: no `ext::` remote helper command.
  * `--no-ext-diff --no-textconv` stop the configured external diff and
  * textconv programs; `--submodule=short` keeps git from diffing inside a
- * submodule, whose own config those flags do not reach. The environment
+ * submodule, whose own config those flags do not reach, and
+ * `--ignore-submodules=dirty` keeps it from starting a status (and the
+ * submodule's clean filters) inside one. The environment
  * is the command environment of the shell tool (no provider keys)
  * without an inherited GIT_DIR.
  */
@@ -67,7 +69,19 @@ export type RunGit = (cwd: string, args: readonly string[]) => Promise<GitOutput
 // `--submodule=short`: with a repo's `diff.submodule=diff` git runs a child
 // diff inside each changed submodule, which reads that submodule's own
 // `diff.external` (the -c prefix reaches it, --no-ext-diff does not).
-const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--relative"];
+// `--ignore-submodules=dirty` (F1979-R3.1): to tell whether a submodule's
+// work tree is dirty, `git diff HEAD` starts a child `git status` inside
+// it, which applies the submodule's own clean filters to stat-dirty files.
+// With `dirty` git reads only the submodule's checked-out commit (no child)
+// and still shows a moved submodule. The parent's own filters: ATO-2785.
+const DIFF_FLAGS = [
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--submodule=short",
+  "--ignore-submodules=dirty",
+  "--relative",
+];
 
 /** `git diff HEAD`: staged and unstaged changes to tracked files under the folder. */
 export function diffArgs(): string[] {
