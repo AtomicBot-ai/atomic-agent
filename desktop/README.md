@@ -209,7 +209,7 @@ with the action (the preview's first line, e.g. the command; the gate's reason
 on a second line) and Allow once and Deny; the click is handed to the main window, which
 answers it with its own card (`answerLive`, [pet-relay.js](renderer/pet-relay.js)),
 and only when no page holds the card does main answer through
-`agent:approve`'s own function ([pet-ipc.ts](main/pet-ipc.ts)). Never
+`agent:approve`'s own function ([pet-answer-relay.ts](main/pet-answer-relay.ts)). Never
 Always allow, and never Allow for a question, a high risk verdict, a request
 held after outside content (its note shows in the risk line), one with no
 preview or a preview the bubble cannot show whole (more than one line, or clipped),
@@ -2466,7 +2466,7 @@ desktop/
   main/backend-switch.ts the TUI's backend/provider/model decisions, main-side
   main/main.ts           lifecycle, window, IPC, the smoke harness
   main/menu.ts           the native menu bar
-  main/pet-*.ts          the desktop pet: frames to states, the window, its routes (ATO-2391), outside turns and made pets (ATO-2513)
+  main/pet-*.ts          the desktop pet: frames to states, the window, its routes and the answer relay (ATO-2391), outside turns and made pets (ATO-2513)
   main/edit-context-menu.ts  the right-click edit menu and spellcheck switch
   main/speech.ts         the one voice-input child: probe, start/stop, audio, install
   main/updater.ts        app updates (electron-updater), only ever on a click

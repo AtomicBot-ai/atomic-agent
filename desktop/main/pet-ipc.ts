@@ -35,8 +35,9 @@
  * clicked the card. Only when no page is up, or the page holds no card for
  * the request, main answers it through agent:approve's own function
  * (`approve`). Never both: a relay the page did not confirm in time is
- * reported, not sent again. Allow is allow-once only; the agent's gate,
- * its approval level, rules and risk review stay what decides.
+ * reported, not sent again (pet-answer-relay.ts). Allow is allow-once
+ * only; the agent's gate, its approval level, rules and risk review stay
+ * what decides.
  */
 
 import { app, ipcMain, Menu, type BrowserWindow, type WebContents } from "electron";
@@ -48,6 +49,7 @@ import { PetMachine, petView } from "./pet-state.js";
 import { openPetWindow, type PetWindow } from "./pet-window.js";
 import { startPetOutsidePoll, type PetOutsidePoll } from "./pet-outside-poll.js";
 import { wirePetSkins } from "./pet-skins-ipc.js";
+import { wirePetAnswerRelay } from "./pet-answer-relay.js";
 
 export interface PetWiring {
   userData: string;
@@ -76,17 +78,6 @@ export interface PetHub {
   approvalAnswered(approvalId: string): void;
 }
 
-const RELAY_TIMEOUT_MS = 4_000;
-
-type RelayResult = { handled: boolean; ok?: boolean; error?: string };
-
-/** The resolve route's error, a string or `{message}` (renderer.js approvalNotWaiting reads it the same way). */
-function errorText(e: unknown): string {
-  if (typeof e === "string") return e;
-  const m = e && typeof e === "object" ? (e as { message?: unknown }).message : undefined;
-  return typeof m === "string" ? m : "";
-}
-
 export function wirePetIpc(client: AgentClient, w: PetWiring): PetHub {
   const tracker = new PetTracker();
   let prefs = readPetPrefs(w.userData);
@@ -95,8 +86,6 @@ export function wirePetIpc(client: AgentClient, w: PetWiring): PetHub {
   let pet: PetWindow | null = null;
   let outside: PetOutsidePoll | null = null;
   let timer: NodeJS.Timeout | null = null;
-  const relays = new Map<string, (r: RelayResult) => void>();
-  let relaySeq = 0;
   let shownId: string | null = null;   // ATO-2513: the request the last view put in the bubble
 
   const save = (patch: Partial<PetPrefs>) => {
@@ -182,19 +171,7 @@ export function wirePetIpc(client: AgentClient, w: PetWiring): PetHub {
   }
   app.on("before-quit", close);
 
-  const relay = (approvalId: string, decision: PetDecision): Promise<RelayResult> => {
-    const main = w.mainWindow();
-    if (!main || main.isDestroyed() || main.webContents.isLoading()) return Promise.resolve({ handled: false });
-    const reqId = `pet-${Date.now()}-${++relaySeq}`;
-    return new Promise((resolve) => {
-      const t = setTimeout(() => {
-        relays.delete(reqId);
-        resolve({ handled: true, ok: false, error: "No answer from the main window. Open Atomic Agent to check." });
-      }, RELAY_TIMEOUT_MS);
-      relays.set(reqId, (r) => { clearTimeout(t); relays.delete(reqId); resolve(r); });
-      main.webContents.send("pet:relayAnswer", { reqId, approvalId, decision: decision === "allow-once" ? "allow" : "deny" });
-    });
-  };
+  const answer = wirePetAnswerRelay({ mainWindow: w.mainWindow, isMain, approve: w.approve });
 
   ipcMain.handle("pet:attach", (event) => (isPet(event.sender) ? view() : null));
 
@@ -221,24 +198,11 @@ export function wirePetIpc(client: AgentClient, w: PetWiring): PetHub {
     const shown = shownId ? tracker.approval(shownId) : null;
     const picked = petDecision(raw, shown);
     if ("error" in picked || !shown) return { ok: false, error: "error" in picked ? picked.error : "This request is no longer waiting." };
-    const relayed = await relay(shown.approvalId, picked.decision);
-    if (relayed.handled) return { ok: relayed.ok !== false, ...(relayed.error ? { error: relayed.error } : {}) };
-    const res = await w.approve(shown.approvalId, picked.decision);
-    const data = res.data && typeof res.data === "object" ? (res.data as { resolved?: unknown; error?: unknown }) : null;
-    if (res.ok && data?.resolved === true) return { ok: true };
-    if (/not pending/i.test(`${errorText(data?.error)} ${res.error ?? ""}`)) {
-      tracker.approvalAnswered(shown.approvalId);
+    const id = shown.approvalId;
+    return answer(id, picked.decision, () => {
+      tracker.approvalAnswered(id);
       refresh();
-      return { ok: false, error: "This request is no longer waiting." };
-    }
-    return { ok: false, error: "The agent did not take the answer. Open Atomic Agent to answer it." };
-  });
-
-  ipcMain.on("pet:relayResult", (event, raw: unknown) => {
-    if (!isMain(event.sender)) return;
-    const r = raw && typeof raw === "object" ? (raw as { reqId?: unknown; handled?: unknown }) : {};
-    const done = typeof r.reqId === "string" ? relays.get(r.reqId) : undefined;
-    done?.({ handled: r.handled === true });
+    });
   });
 
   const showMain = () => {
