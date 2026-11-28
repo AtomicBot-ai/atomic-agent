@@ -8,8 +8,8 @@
 //    core.fsmonitor program, and chat worktrees (chat-worktree-ipc.ts
 //    gitExecWith) with a post-checkout hook.
 // `@diff` and `@git:N` moved into the agent with ATO-2472 (#2046); their
-// real-git checks (F1979.1 format.pretty, R2-1979.A submodule diff.external)
-// live in src/mentions/mention-git.test.ts.
+// real-git checks (F1979.1 format.pretty, R2-1979.A submodule diff.external,
+// F1979-R3.1 submodule clean filter) live in src/mentions/mention-git.test.ts.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
