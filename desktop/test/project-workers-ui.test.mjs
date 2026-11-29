@@ -57,7 +57,7 @@ function load() {
     projectsWorkers: async () => ({ ok: true, data: { groups: [] } }),
   };
   vm.createContext(ctx);
-  for (const f of ["chat-list.js", "project-workers.js"]) vm.runInContext(read("../renderer/" + f), ctx, { filename: f });
+  for (const f of ["human-error.js", "chat-list.js", "project-workers.js"]) vm.runInContext(read("../renderer/" + f), ctx, { filename: f });
   vm.runInContext("var PROJECTS = {state: projectsCoerce({projects: [{id: 'paaaaaa', name: 'app', folder: '/src/app'}]})};", ctx);
   return ctx;
 }
