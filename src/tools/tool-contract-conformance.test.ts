@@ -455,7 +455,9 @@ describe("whole built-in tool catalog conformance", () => {
     expect(disabled.registrations).toEqual([]);
     const families = [
       { group: GATED_TOOL_NAMES.browser, next: { ...gates, browser: { enabled: false } } },
-      { group: GATED_TOOL_NAMES.webSearch, next: { ...gates, web: { search: { enabled: false } } } },
+      // ATO-2507: with web search off, research.deep goes too unless My files can feed it.
+      { group: [...GATED_TOOL_NAMES.webSearch, ...GATED_TOOL_NAMES.research], next: { ...gates, web: { search: { enabled: false } } } },
+      { group: GATED_TOOL_NAMES.webSearch, next: { ...gates, web: { search: { enabled: false } }, research: { documents: true } } },
       { group: GATED_TOOL_NAMES.vision, next: { ...gates, vision: { enabled: true, providerAvailable: false } } },
       { group: GATED_TOOL_NAMES.audio, next: { ...gates, audio: { enabled: false } } },
       ...Object.entries(gates.memory).map(([key]) => ({ group: key === "profile" ? GATED_TOOL_NAMES.memoryProfile : key === "notes" ? GATED_TOOL_NAMES.memoryNotes : key === "lessons" ? GATED_TOOL_NAMES.memoryLessons : GATED_TOOL_NAMES.memoryProcedures, next: { ...gates, memory: { ...gates.memory, [key]: { enabled: false } } } })),
