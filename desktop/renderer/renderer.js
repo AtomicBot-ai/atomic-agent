@@ -21617,7 +21617,7 @@ function fzSwapWaitsFor() {
   if (SWX.pending > 0) return 'switch';
   if (S.pending) return 'approval';
   if (S.busy || RUNNING.size > 0) return 'turn';
-  if (S.queued.length > 0) return 'queue';
+  if (S.queued.length > 0 || qeditOn()) return 'queue';   // ATO-2792: the one being edited is still queued
   if (OB.open) return 'setup';
   return null;
 }
