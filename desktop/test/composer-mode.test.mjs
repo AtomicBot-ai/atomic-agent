@@ -44,7 +44,7 @@ test('wired: the composer draws "+", mic and send, then the chip beside the perm
   assert.match(r, /attButtonHTML\(\) \+ micButton\(\) \+ sendButton\(\) \+ '<\/div>'/);
   assert.doesNotMatch(r, /wsnapButtonHTML|goalButtonHTML|convButtonHTML/);
   assert.match(r, /cmodePickChipHTML\(\{esc, ic\}\) : ''\)\n\s+\+ codingModeChip\(\)/);
-  assert.match(r, /cmodeMenuHTML\(\{esc, ic\}\)/);
+  assert.match(r, /cmodeMenuHTML\(\{esc, ic, kbdText\}\)/);
   assert.doesNotMatch(src('../renderer/converse.js'), /function convButtonHTML/);
   assert.doesNotMatch(src('../renderer/goal-card.js'), /function goalButtonHTML/);
   assert.doesNotMatch(src('../renderer/attachments.js'), /data-ovn="open"/);
@@ -117,7 +117,7 @@ test('ATO-2790: the menu spells the Voice chord through kbdText, so Windows and 
 
 test('ATO-2790: the unknown-command line spells ⌘K per platform and has no long dash', () => {
   const r = src('../renderer/renderer.js');
-  const line = r.split('\n').find((l) => l.includes("'Unknown command /'"));
+  const line = r.split('\n').find((l) => l.includes("'Unknown command /' + esc(name)"));
   assert.ok(line, 'unknown-command line present');
   assert.match(line, /kbd\('⌘K'\)/);
   assert.ok(!line.includes('—'));
