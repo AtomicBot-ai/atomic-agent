@@ -270,7 +270,7 @@ const V0_2_2_SLASH_COMMANDS = [
   },
   {
     name: "context",
-    description: "show where this session's context window went",
+    description: "show where this session's context window went · `/context detail` also lists each MCP server's tools",
   },
   // ATO-569: the cost and limit breakdown behind the composer readout.
   {
