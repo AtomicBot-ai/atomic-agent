@@ -246,6 +246,12 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "ask a quick side question: `/btw <question>` — the model sees this chat, runs no tools, and nothing is saved to the session",
   },
+  // ATO-2432: several models answer, rank each other, a chairman writes the answer.
+  {
+    name: "council",
+    description:
+      "ask several models at once: `/council <question>`. They answer, rank each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat",
+  },
   // ATO-2133: web research with checked quotes.
   {
     name: "research",
