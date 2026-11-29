@@ -109,7 +109,11 @@ test('analytics: the mode picks and the W2 sidebar verbs are allowlisted words',
 
 test('ATO-2790: the menu spells the Voice chord through kbdText, so Windows and Linux read Ctrl Shift J', () => {
   const offMac = (t) => String(t).replace('⇧⌘J', 'Ctrl Shift J');
-  const menu = M.cmodeMenuHTML({...deps, kbdText: offMac});
+  // The Voice row is offered only where dictation exists (BR.voiceSupported).
+  globalThis.BR = {voiceSupported: true};
+  let menu;
+  try { menu = M.cmodeMenuHTML({...deps, kbdText: offMac}); } finally { delete globalThis.BR; }
+  assert.match(menu, /data-cmode="voice"/);
   assert.match(menu, /Ctrl Shift J/);
   assert.doesNotMatch(menu, /⇧⌘J/);
   assert.match(src('../renderer/renderer.js'), /cmodeMenuHTML\(\{esc, ic, kbdText\}\)/);
