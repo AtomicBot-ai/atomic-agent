@@ -87,7 +87,8 @@ test("Skip during Make notes: diarize stops waiting for the download at once", {
 });
 
 test("the store keeps a channel whole as a WAV whose sizes are set before the diarizer reads it", () => {
-  const store = new MeetingStore(() => join(base, `s-${++n}`));
+  const root = join(base, `s-${++n}`);
+  const store = new MeetingStore(() => root);
   const meta = store.create(Date.now(), "en-US");
   assert.equal(store.fullWav(meta.id), null);
   store.appendFull(meta.id, new Uint8Array(3200), "them");
@@ -101,7 +102,8 @@ test("the store keeps a channel whole as a WAV whose sizes are set before the di
 });
 
 test("diarizeChannel moves the other side's spans onto the meeting's clock", async () => {
-  const store = new MeetingStore(() => join(base, `s-${++n}`));
+  const root = join(base, `s-${++n}`);
+  const store = new MeetingStore(() => root);
   const meta = store.create(Date.now(), "en-US");
   store.appendFull(meta.id, new Uint8Array(3200), "them");
   const voices = { diarize: async () => [{ start: 1, end: 2, speaker: 0 }] };
