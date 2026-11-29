@@ -337,4 +337,4 @@
 .llm-pane .lsv-pull .tk-spin,.llm-pane .lsv-manage .btn .tk-spin,.llm-pane .lsv-start .btn .tk-spin{width:12px;height:12px;margin-right:6px;vertical-align:-2px}
 .llm-pane .lsv-start{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 4px 0}
 .llm-pane .lsv-detail summary{cursor:pointer;margin-top:4px}
-.llm-pane .lsv-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;font-size:12px}
+.llm-pane .lsv-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;font-size:var(--fs-label)}
