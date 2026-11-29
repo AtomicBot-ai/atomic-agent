@@ -1,5 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { dirname, join } from "node:path";
+import type { Readable } from "node:stream";
 
 /**
  * Running the sherpa-onnx diarizer (ATO-2514) on a 16 kHz mono WAV.
@@ -104,7 +105,7 @@ export function runDiarize(binary: string, input: DiarizeArgsInput, opts: Diariz
     let pending = "";
     let settled = false;
     const finish = (r: DiarizeRunResult) => { if (!settled) { settled = true; resolve(r); } };
-    let child: ChildProcessWithoutNullStreams;
+    let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
       child = spawn(binary, diarizeArgs(input), {
         env: diarizeEnv(binary, platform, opts.env ?? process.env),
