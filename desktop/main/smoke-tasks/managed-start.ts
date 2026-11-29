@@ -177,7 +177,9 @@ export async function managedStart(model: "qwen35" | "dense"): Promise<ManagedSt
   writeFileSync(script, STAND_IN);
   writeFileSync(join(dir, "calls.log"), "");
   const server = join(backend, "llama-server");
-  writeFileSync(server, ["#!/bin/sh", `ELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(script)} "$@"`, ""].join("\n"));
+  // Run as `<backend>/llama-server` (argv[0], what macOS `ps -o comm=` reports): the stop
+  // signals a recorded pid only when its image is llama-server (ATO-2766).
+  writeFileSync(server, ["#!/bin/sh", `ELECTRON_RUN_AS_NODE=1 exec -a "$0" ${q(process.execPath)} ${q(script)} "$@"`, ""].join("\n"));
   chmodSync(server, 0o755);
 
   const port = await standInPort();
