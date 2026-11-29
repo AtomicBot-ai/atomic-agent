@@ -34,7 +34,9 @@ function mdirBytes(n) {
 /** "Moving qwen-3.5-4b (2 of 5)…", then ", 3.1 of 12.0 GB copied" across disks; a plain "Moving…" before the first model. */
 function mdirProgressLine(p) {
   if (!p || typeof p.entry !== 'string' || !(p.total > 0)) return 'Moving your models…';
-  const bytes = p.size > 0 && p.done >= 0 ? ', ' + mdirBytes(p.done) + ' of ' + mdirBytes(p.size) + ' copied' : '';
+  // Both in GB: the unit is said once ("3.1 of 12.0 GB"); otherwise each keeps its own ("850 MB of 12.0 GB").
+  const done = p.done >= 1e9 && p.size >= 1e9 ? (p.done / 1e9).toFixed(1) : mdirBytes(p.done);
+  const bytes = p.size > 0 && p.done >= 0 ? ', ' + done + ' of ' + mdirBytes(p.size) + ' copied' : '';
   return 'Moving ' + p.entry + ' (' + p.index + ' of ' + p.total + ')' + bytes + '…';
 }
 
