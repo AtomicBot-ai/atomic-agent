@@ -70,7 +70,7 @@ test("Chat and files sends no flags, as before", async () => {
   fakeWindow(calls);
   startBack(FILES_PREVIEW);
   await R.rewindAct("go");
-  assert.deepEqual(calls.slice(0, 2), [["rewind", "s-1", 1, "old text", undefined], ["open", "s-1"]]);
+  assert.deepEqual(calls.slice(0, 2), [["rewind", "s-1", 1, "old text", undefined, undefined, false], ["open", "s-1"]]);
 });
 
 test("Chat only sends files: false and returns the question to the composer", async () => {
@@ -78,7 +78,7 @@ test("Chat only sends files: false and returns the question to the composer", as
   fakeWindow(calls);
   startBack(FILES_PREVIEW);
   await R.rewindAct("go-chat");
-  assert.deepEqual(calls.slice(0, 2), [["rewind", "s-1", 1, "old text", false], ["open", "s-1"]]);
+  assert.deepEqual(calls.slice(0, 2), [["rewind", "s-1", 1, "old text", false, undefined, false], ["open", "s-1"]]);
   assert.equal(globalThis.S.draft, "old text");
 });
 
@@ -121,5 +121,5 @@ test("main passes conversation: false on to the agent for a rollback only", () =
   assert.deepEqual(M.rewindRequestBody(0, "x", true, false), { priorQuestions: 0, expectText: "x", files: true, conversation: false });
   assert.deepEqual(M.rewindRequestBody(0, "x", undefined, "no"), { priorQuestions: 0, expectText: "x" });
   assert.match(src("../main/chat-rewind-ipc.ts"), /rollback \? conversation : undefined/);
-  assert.match(src("../preload/preload.ts"), /files\?: boolean, conversation\?: boolean\) =>/);
+  assert.match(src("../preload/preload.ts"), /files\?: boolean, conversation\?: boolean, keepBranch\?: boolean\) =>/);
 });
