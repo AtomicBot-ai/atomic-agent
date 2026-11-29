@@ -12,7 +12,11 @@ import { parseSessionRailConfig, type SessionRailConfig } from "./session-rail-c
  * which is exactly as far as it should carry.
  */
 export interface TuiNotifyConfig {
-  /** Off means the terminal is never written to out of band. */
+  /**
+   * Off means the terminal is never written to out of band. The desktop
+   * app reads the same switch for its native notifications and the phone
+   * push: a turn ending, and a chat waiting for your OK (ATO-2755).
+   */
   enabled: boolean;
   /**
    * How long a turn must have run before its *successful* ending is
