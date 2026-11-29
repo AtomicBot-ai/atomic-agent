@@ -98,7 +98,7 @@ describe("FallbackOrchestrator persistence", () => {
       addableProviderIds: ["local-llama"],
     });
     expect(
-      (refresh as { links: { providerId: string }[] }).links.map(
+      (refresh as { links: readonly { providerId: string }[] }).links.map(
         (l) => l.providerId,
       ),
     ).toEqual(["cloud-a", "cloud-b"]);
@@ -268,7 +268,7 @@ describe("FallbackOrchestrator persistence", () => {
     expect(refresh).toBeDefined();
     // resolveFallbackChain hoists cloud-b (the new active) to the head.
     expect(
-      (refresh as { links: { providerId: string; isActive: boolean }[] })
+      (refresh as { links: readonly { providerId: string; isActive: boolean }[] })
         .links[0],
     ).toMatchObject({ providerId: "cloud-b", isActive: true });
   });
