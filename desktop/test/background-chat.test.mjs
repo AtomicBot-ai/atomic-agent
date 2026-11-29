@@ -26,7 +26,7 @@ test("the palette row: only with a query and other results; the empty state has 
   assert.equal(row.sc, "⌘↩");
   assert.match(row.t, /New background chat: “deploy”/);
   assert.equal(BG.bgChatEmptyRowHTML("  "), "");
-  assert.match(BG.bgChatEmptyRowHTML("deploy"), /data-act="bgchat:".*New background chat: &ldquo;deploy&rdquo;/);
+  assert.match(BG.bgChatEmptyRowHTML("deploy"), /data-act="bgchat:".*New background chat: “deploy”/);
 });
 
 test("the end toast: none while the chat is on screen, red for a failure", () => {
