@@ -431,6 +431,7 @@ export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
     minRamGb: 48,
     recommendedRamGb: 64,
     family: "qwen",
+    sampling: QWEN_SAMPLING,
     supportsVision: false,
   },
   {
