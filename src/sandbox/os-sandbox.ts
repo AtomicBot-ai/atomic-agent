@@ -67,6 +67,7 @@ import {
 } from "./sandbox-protected-paths.js";
 import { seatbeltNewGitDirRules } from "./seatbelt-new-git-dir.js";
 import {
+  bwrapMountPoint,
   bwrapSocketMaskArgs,
   linuxLocalSocketMasks,
   type OsSandboxSocketMask,
@@ -624,18 +625,23 @@ function bwrapArgs(
   // A private pid namespace: `/proc` shows only the sandbox's own
   // processes, so `/proc/<host pid>/root` cannot reach the hidden paths.
   const out = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc"];
-  for (const dir of policy.writableRoots) {
-    // A cache folder that does not exist yet cannot be bound; skipped.
-    if (existsSync(dir)) out.push("--bind", dir, dir);
-  }
+  // Every mount at its real path: bwrap will not mount through a link
+  // (`bwrapMountPoint`). A path that is missing is skipped. `source` is
+  // null for a tmpfs and "" for a bind of the path onto itself.
+  const mount = (flag: string, source: string | null, path: string) => {
+    const at = bwrapMountPoint(path);
+    if (at === null) return;
+    out.push(flag, ...(source === null ? [] : [source === "" ? at : source]), at);
+  };
+  // A cache folder that does not exist yet cannot be bound; skipped.
+  for (const dir of policy.writableRoots) mount("--bind", "", dir);
   for (const path of policy.denyRead) {
     if (!existsSync(path)) continue;
-    if (isFile(path)) out.push("--ro-bind", "/dev/null", path);
-    else out.push("--tmpfs", path);
+    if (isFile(path)) mount("--ro-bind", "/dev/null", path);
+    else mount("--tmpfs", null, path);
   }
   for (const entry of policy.reopen) {
-    if (!existsSync(entry.path)) continue;
-    out.push(entry.write ? "--bind" : "--ro-bind", entry.path, entry.path);
+    mount(entry.write ? "--bind" : "--ro-bind", "", entry.path);
   }
   // Git hooks and config, shell rc files, `.envrc` and editor configs
   // found in the working folders bound back read-only, after the
@@ -655,9 +661,7 @@ function bwrapArgs(
   );
   // The denied sockets (`SSH_AUTH_SOCK`, Docker) covered with `/dev/null`,
   // so a connect to them fails; the folder around each stays as it is.
-  for (const path of policy.denySockets ?? []) {
-    if (existsSync(path)) out.push("--ro-bind", "/dev/null", path);
-  }
+  for (const path of policy.denySockets ?? []) mount("--ro-bind", "/dev/null", path);
   // Without network, the local sockets bound to a file path too: the
   // network namespace alone leaves them reachable (ATO-1652). Never over
   // a writable root or a reopened folder.
