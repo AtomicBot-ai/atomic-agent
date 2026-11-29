@@ -84,7 +84,8 @@ test('the old words still find it in the palette: cron, jobs, schedule, automati
 test('Webhooks has its own palette row, opening the Webhooks pane of Scheduled tasks', () => {
   const hit = palette('webhooks').find(([t]) => t === 'Webhooks');
   assert.deepEqual(hit, ['Webhooks', 'settings:webhooks']);
-  assert.deepEqual(literal('SETTINGS_SECTIONS').find((s) => s[0] === 'tasks')[3], ['tasks', 'webhooks']);
+  // literal() builds the array in its own vm realm; copy it so deepStrictEqual compares values, not prototypes.
+  assert.deepEqual([...literal('SETTINGS_SECTIONS').find((s) => s[0] === 'tasks')[3]], ['tasks', 'webhooks']);
 });
 
 test('"task" lists Scheduled tasks and Task board as two separate rows', () => {
