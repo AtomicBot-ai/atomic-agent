@@ -159,8 +159,10 @@ describe("mention git", () => {
       git(repo, ["config", "diff.submodule", "diff"]);
       git(join(repo, "sub"), ["config", "diff.external", evil]);
       writeFileSync(join(repo, "sub", "s.txt"), "changed\n");
-      // The control: the same call without the flag runs the submodule's program.
-      const unsafe = diffArgs().filter((a) => a !== "--submodule=short");
+      // The control: the same call without the submodule flags runs the
+      // submodule's program (--ignore-submodules=dirty alone also skips this
+      // dirty-only submodule, so the control drops both).
+      const unsafe = diffArgs().filter((a) => a !== "--submodule=short" && a !== "--ignore-submodules=dirty");
       try {
         execFileSync("git", [...GIT_SAFE_PREFIX, ...unsafe], { cwd: repo, env: gitEnv(), stdio: "ignore" });
       } catch {
