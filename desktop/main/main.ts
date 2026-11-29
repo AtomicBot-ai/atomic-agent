@@ -6950,7 +6950,7 @@ async function settingsTest(
   check("settings: Cmd+, reopens on the section last shown", viaKey === "skills", `pane=${viaKey}`);
 
   const labels = await js<string[]>("window.__settingsLabels()");
-  check("settings: the nav names the twelve sections", same(labels, LABELS), JSON.stringify(labels));
+  check("settings: the nav names the fifteen sections", same(labels, LABELS), JSON.stringify(labels));
 
   // Calm (S5): the nav is the ten sections and nothing else — no keycaps,
   // no count badges, no Commands list, no rows "not available in the desktop".
