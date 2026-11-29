@@ -137,6 +137,8 @@ function fixture(over = {}) {
     turnSumHTML:() => '', turnSumMs:() => 0, dur:() => '',
     // ATO-1145: what the agent allowed by itself is covered in turn-summary tests; these chats have none.
     autoApprovedOf:() => [],
+    // ATO-2529: approval receipts and security records are covered in approval-security tests; these chats have none.
+    apprIsPersonAnswer:() => true, securityRecordsOf:() => [],
     // ATO-1257: no quiet failures here (tool-failures.test.mjs covers them).
     TOOL_QUIET:new Set(), quietToolFailures:() => new Set(), failRunHTML:() => '',
   }, over));
