@@ -17,6 +17,7 @@ const localModelTypeOwners = new Set([
   'src/local-llm/server/swa-full.ts',
   'src/local-llm/server/cpu-moe.ts',
   'src/local-llm/server/rpc-peers.ts',
+  'src/local-llm/catalog/model-sampling-sets.ts',
 ]);
 const localModelDefaultOwners = new Set([
   'src/config/local-models/local-models-types.ts',
@@ -31,6 +32,8 @@ const localModelParserOwners = new Set([
   ...localModelTypeOwners,
   'src/local-llm/downloads/download-settings.ts',
   'src/local-llm/catalog/huggingface-endpoint.ts',
+  'src/config/local-models/model-sampling-config.ts',
+  'src/local-llm/server/draft-model.ts',
 ]);
 const sharedViews = new Set([
   'pick-list.tsx', 'pick-list-geometry.ts', 'chip.tsx',
@@ -47,12 +50,13 @@ const sharedViews = new Set([
 sharedViews.add('src/tui/row-window.ts');
 
 const resourceConfigOwners = {
-  'src/config/agent/agent-types.ts': ['src/approval/approval-level.ts', 'src/config/agent-execution-config.ts', 'src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts', 'src/config/agent/persona-config.ts'],
-  'src/config/agent/agent-defaults.ts': ['src/config/agent/agent-types.ts', 'src/config/agent-execution-config.ts', 'src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts'],
+  'src/config/agent/agent-types.ts': ['src/approval/approval-level.ts', 'src/config/agent-execution-config.ts', 'src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts', 'src/config/agent/persona-config.ts', 'src/config/agent/security-config.ts'],
+  'src/config/agent/agent-defaults.ts': ['src/config/agent/agent-types.ts', 'src/config/agent-execution-config.ts', 'src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts', 'src/config/agent/security-config.ts'],
+  'src/config/agent/security-config.ts': ['src/config/config-primitives.ts', 'src/config/config-validation-error.ts'],
   'src/config/agent/compaction-config.ts': ['src/config/config-primitives.ts', 'src/config/config-validation-error.ts'],
   'src/config/agent/prompt-config.ts': ['src/config/config-primitives.ts', 'src/config/config-validation-error.ts'],
   'src/config/agent/persona-config.ts': ['src/config/config-validation-error.ts'],
-  'src/config/agent/agent-parser.ts': ['src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts', 'src/config/agent/persona-config.ts', 'src/config/agent/agent-types.ts', 'src/approval/approval-level.ts', 'src/config/agent-execution-config.ts', 'src/config/config-primitives.ts', 'src/config/config-validation-error.ts'],
+  'src/config/agent/agent-parser.ts': ['src/config/agent/compaction-config.ts', 'src/config/agent/prompt-config.ts', 'src/config/agent/persona-config.ts', 'src/config/agent/security-config.ts', 'src/config/agent/agent-types.ts', 'src/approval/approval-level.ts', 'src/config/agent-execution-config.ts', 'src/config/config-primitives.ts', 'src/config/config-validation-error.ts'],
   ...Object.fromEntries(['http-config', 'tool-config', 'skills-config'].map(owner => [`src/config/${owner}.ts`, ['src/config/config-primitives.ts', 'src/config/config-values.ts', 'src/config/config-validation-error.ts']])),
   ...Object.fromEntries(['session-retention-config', 'tracing-config'].map(owner => [`src/config/${owner}.ts`, ['src/config/config-primitives.ts', 'src/config/config-validation-error.ts']])),
 };

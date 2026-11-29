@@ -240,7 +240,7 @@ export function dictateFinishTimeoutMs(platform: NodeJS.Platform | string): numb
 /* ---------------- placement ---------------- */
 
 /** The pill: centred near the bottom of the display under the cursor, over the Dock or taskbar's edge. */
-export function dictatePillBounds(cursor: { x: number; y: number }, displays: QuickEntryDisplay[], size = DICTATE_PILL_SIZE): Rect {
+export function dictatePillBounds(cursor: { x: number; y: number }, displays: QuickEntryDisplay[], size: { readonly width: number; readonly height: number } = DICTATE_PILL_SIZE): Rect {
   const d = displayUnderCursor(cursor, displays);
   const area = d ? d.workArea : { x: 0, y: 0, width: size.width, height: size.height };
   const width = Math.max(1, Math.min(size.width, area.width - 32));

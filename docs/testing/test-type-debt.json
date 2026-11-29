@@ -6969,43 +6969,11 @@
       "count": 1
     },
     {
-      "path": "src/tui/llm-panel/fallback/fallback-key-bindings.test.ts",
-      "code": 2739,
-      "message": "Type '{ onFallbackMoveRequested: (providerId: string, delta: 1 | -1) => number; onFallbackAddRequested: (providerId: string) => number; onFallbackRemoveRequested: (providerId: string) => number; onFallbackAppendLocalToggleRequested: () => number; }' is missing the following properties from type 'TuiAppCallbacks': onApprovalDecision, onAbort, onQuit, onMessageSubmitted",
-      "anchor": "callbacks",
-      "line": 77,
-      "count": 1
-    },
-    {
-      "path": "src/tui/llm-panel/fallback/fallback-orchestrator.test.ts",
-      "code": 2352,
-      "message": "Conversion of type '{ type: \"fallback_refresh\"; links: readonly FallbackLinkRow[]; addableProviderIds: readonly string[]; appendLocal: boolean; } | undefined' to type '{ links: { providerId: string; }[]; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.   Type '{ type: \"fallback_refresh\"; links: readonly FallbackLinkRow[]; addableProviderIds: readonly string[]; appendLocal: boolean; }' is not comparable to type '{ links: { providerId: string; }[]; }'.     Types of property 'links' are incompatible.       The type 'readonly FallbackLinkRow[]' is 'readonly' and cannot be assigned to the mutable type '{ providerId: string; }[]'.",
-      "anchor": "refresh as { links: { providerId: string }[] }",
-      "line": 101,
-      "count": 1
-    },
-    {
-      "path": "src/tui/llm-panel/fallback/fallback-orchestrator.test.ts",
-      "code": 2352,
-      "message": "Conversion of type '{ type: \"fallback_refresh\"; links: readonly FallbackLinkRow[]; addableProviderIds: readonly string[]; appendLocal: boolean; } | undefined' to type '{ links: { providerId: string; isActive: boolean; }[]; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.   Type '{ type: \"fallback_refresh\"; links: readonly FallbackLinkRow[]; addableProviderIds: readonly string[]; appendLocal: boolean; }' is not comparable to type '{ links: { providerId: string; isActive: boolean; }[]; }'.     Types of property 'links' are incompatible.       The type 'readonly FallbackLinkRow[]' is 'readonly' and cannot be assigned to the mutable type '{ providerId: string; isActive: boolean; }[]'.",
-      "anchor": "refresh as { links: { providerId: string; isActive: boolean }[] }",
-      "line": 221,
-      "count": 1
-    },
-    {
       "path": "src/tui/llm-panel/fallback/fallback-seam.test.ts",
       "code": 2322,
       "message": "Type '{ upArrow: boolean; downArrow: boolean; leftArrow: boolean; rightArrow: boolean; pageDown: boolean; pageUp: boolean; home?: boolean | undefined; end?: boolean | undefined; return: boolean; ... 11 more ...; eventType?: \"press\" | \"repeat\" | \"release\" | undefined; }' is not assignable to type 'Key'.   Types of property 'home' are incompatible.     Type 'boolean | undefined' is not assignable to type 'boolean'.       Type 'undefined' is not assignable to type 'boolean'.",
       "anchor": "return",
       "line": 36,
-      "count": 1
-    },
-    {
-      "path": "src/tui/llm-panel/fallback/fallback-seam.test.ts",
-      "code": 2739,
-      "message": "Type '{ onFallbackMoveRequested: (providerId: string, delta: 1 | -1) => void; onFallbackAddRequested: (providerId: string) => void; onFallbackRemoveRequested: (providerId: string) => void; onFallbackAppendLocalToggleRequested: () => void; }' is missing the following properties from type 'TuiAppCallbacks': onApprovalDecision, onAbort, onQuit, onMessageSubmitted",
-      "anchor": "callbacks",
-      "line": 114,
       "count": 1
     },
     {
