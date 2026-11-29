@@ -187,7 +187,7 @@ export class ApprovalNotifier {
     remember(this.seen, d.approvalId);
     // Someone looking at that very chat sees the card come up.
     if (d.onScreen && this.deps.isFocused()) return false;
-    return this.raise(formatApprovalNote(d), d, () => d.onScreen && this.deps.isFocused());
+    return this.raise(formatApprovalNote(d), { approvalId: d.approvalId, sessionId: d.sessionId }, () => d.onScreen && this.deps.isFocused());
   }
 
   /** A frame of the agent's events stream. Only used while no page draws it. */
