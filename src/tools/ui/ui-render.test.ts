@@ -72,11 +72,14 @@ describe("ui.render (ATO-2457)", () => {
     }
   });
 
-  it("is read-only and has a rare-tier descriptor that points a blocking question at ask_user", () => {
+  // ATO-489: ask_user is hidden from clients that cannot draw its card, so
+  // this always-listed summary must not name it (ask-user-visibility.test.ts).
+  it("is read-only and has a rare-tier descriptor that does not name ask_user", () => {
     expect(uiRenderTool.name).toBe(UI_RENDER_TOOL);
     expect(uiRenderTool.readonly).toBe(true);
     const d = DEFAULT_TOOL_DESCRIPTORS_B.find((x) => x.name === UI_RENDER_TOOL);
     expect(d?.tier).toBe("rare");
-    expect(d?.summary).toContain("ask_user");
+    expect(d?.summary).toContain("Not for a question that must be answered first");
+    expect(d?.summary).not.toContain("ask_user");
   });
 });
