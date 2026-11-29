@@ -60,7 +60,7 @@ test("the first picture goes along as the reference when the model takes one", (
   assert.equal(next.mode, "reference");
   assert.deepEqual(next.referenceImages, [{ base64: "QUJD" }]);
   assert.match(next.prompt, /same character/i);
-  assert.match(next.prompt, /asleep/);
+  assert.match(next.prompt, /asleep/i);
   const noRef = M.petmRequest({ ...local, reference: false }, "x", "working", "QUJD");
   assert.equal(noRef.mode, "create");
 });
