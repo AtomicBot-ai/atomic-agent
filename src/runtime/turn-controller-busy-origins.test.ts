@@ -80,7 +80,7 @@ describe("TurnController.busyTurns (ATO-2519)", () => {
     const p = controller.enqueue({ sessionId: "s", origin: "slack", run: turn.body });
     await waitUntil(() => turn.started());
 
-    const snapshot = controller.busyTurns() as Array<{ origin: string }>;
+    const snapshot = controller.busyTurns() as unknown as Array<{ origin: string }>;
     snapshot[0]!.origin = "http";
     expect(controller.busyTurns()[0]!.origin).toBe("slack");
 
