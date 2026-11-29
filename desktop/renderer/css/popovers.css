@@ -176,6 +176,12 @@ body.electron .popover{-webkit-app-region:no-drag}
 .ctxpop .kvgrid dd{text-align:right;font-size:var(--fs-label);line-height:18px;color:var(--ink)}
 .ctxpop .kvgrid .ter{color:var(--ink-2)}
 .ctxpop .ctxin > .cap{margin:0;line-height:1.5}
+/* ATO-2549: the parts of `prompt scaffold` and `loaded tools`, nested under
+   their row: indented past the swatch, muted, a step smaller. */
+.ctxpop .kvgrid dt.ctxsub{padding-left:28px;font-size:var(--fs-label)}
+.ctxpop .kvgrid .ctxsub{color:var(--ink-2)}
+.ctxpop .ctxmore{padding:0;border:0;background:none;font:inherit;color:var(--ink-2);cursor:pointer}
+.ctxpop .ctxmore:hover{color:var(--ink);text-decoration:underline}
 /* ---- Item 7C: the context panel's binding line ---- */
 .ctxbound{display:flex;align-items:flex-start;gap:6px;color:var(--amber-text)}
 .ctxbound > svg{flex:none;width:13px;height:13px;margin-top:2px}

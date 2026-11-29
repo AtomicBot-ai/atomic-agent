@@ -236,6 +236,7 @@ function openReplyPath(p) {
 const CTX = { tokens:0, source:null, stablePrefix:0, tail:0, draftTokens:0, cacheHitTokens:null, modelId:null,
   window:null, windowLabel:'', baseline:null, sections:null, pairsCap:0, reserved:0, replyCap:0,
   previewSupported:null, seq:0, chipTimer:null, draftTimer:null };
+CTX.partsOpen = new Set(); // ATO-2549: rows whose "+N more" is open; cleared when the panel opens
 /* Calm (S2) — the composer loader. While the agent works, a band of light
    travels the composer's rim. Its motion is CSS (composer.css); this only
    remembers WHEN it started and stopped, because render() rebuilds
@@ -6016,6 +6017,24 @@ function ctxReplyReserve(cap, win, tokens) {
   if (!(cap > 0) || !(win > 0)) return 0;
   return Math.min(cap, Math.floor(win * REPLY_RESERVE_MAX_WINDOW_SHARE), Math.max(0, win - (tokens || 0)));
 }
+/* ATO-2549: what `prompt scaffold` and `loaded tools` are made of, from
+   contextUsage.parts (src/session/context-usage.ts). An agent older than
+   the field sends none, and the panel then draws exactly the old rows. The
+   five largest show; the rest fold into a "+N more" row that opens them. */
+const CTX_PARTS_SHOWN = 5;
+function ctxPartRows(parent) {
+  const parts = (CTX.parts || []).filter((p) => p && p.parent === parent && p.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens);
+  const shown = CTX.partsOpen.has(parent) ? parts : parts.slice(0, CTX_PARTS_SHOWN);
+  const sub = (label, value) => '<dt class="ter ctxsub">' + label + '</dt><dd class="mono tnum ter ctxsub">' + value + '</dd>';
+  let html = shown.map((p) => sub(esc(p.mcpServer ? 'MCP: ' + p.mcpServer : p.label), fmtTokens(p.tokens))).join('');
+  const rest = parts.slice(shown.length);
+  if (rest.length) {
+    html += sub('<button type="button" class="ctxmore" data-ctx-parts="' + esc(parent) + '">+' + rest.length + ' more</button>',
+      fmtTokens(rest.reduce((n, p) => n + p.tokens, 0)));
+  }
+  return html;
+}
 function contextHTML() {
   const agent = (LIVE_CONFIG && LIVE_CONFIG.agent) || {};
   const pairs = agent.conversationMaxPairs || PAIRS_DEFAULT;
@@ -6060,7 +6079,7 @@ function contextHTML() {
   let body = '';
   if (CTX.tokens) {
     if ((CTX.source === 'built' || CTX.source === 'measured') && CTX.sections && CTX.sections.length) {
-      body = CTX.sections.map((s) => row(s.label, fmtTokens(s.tokens))).join('');
+      body = CTX.sections.map((s) => row(s.label, fmtTokens(s.tokens)) + ctxPartRows(s.label)).join('');
     }
     else if (proj) {
       body = row('prompt scaffold', fmtTokens(CTX.stablePrefix));
@@ -7654,7 +7673,7 @@ function act(a) {
   if (a === 'palette') { close(); S.overlay = 'palette'; render(); if (SK.workingDir) refreshSkillList(); return; }
   if (a === 'palette:slash') { close(); S.overlay = 'palette'; S.q = ''; render(); toast('Slash commands', 'Type / in the composer for the in-context list'); return; }
   if (a === 'shortcuts') { close(); S.overlay = 'shortcuts'; render(); return; }
-  if (a === 'context') { close(); S.overlay = 'context'; render(); return; }
+  if (a === 'context') { close(); S.overlay = 'context'; CTX.partsOpen.clear(); render(); return; }
   if (a === 'context:compact') { close(); render(); compactNow(); return; }
   if (a === 'modes') { close(); S.overlay = 'modes'; render(); return; }
   if (a === 'sel:add') { WIZ.phase = 'pick_kind'; WIZ.scope = null; WIZ.kindQ = ''; WIZ.alone = false; WIZ.row = null; WIZ.apiKey = ''; WIZ.baseUrl = ''; WIZ.error = null; WIZ.softError = null; WIZ.errorKind = null; WIZ.forId = null; SEL.err = null; SEL.addOpen = false; render(); return; }
@@ -8929,6 +8948,8 @@ document.addEventListener('click', (e) => {
   }
   const ctxStep = t.closest('[data-ctx-step]');
   if (ctxStep) { ctxAdjust(ctxStep.dataset.ctxStep); return; }
+  const ctxParts = t.closest('[data-ctx-parts]');
+  if (ctxParts) { CTX.partsOpen.add(ctxParts.dataset.ctxParts); render(); return; }
   const modeRow = t.closest('[data-mode]');
   if (modeRow) { setCodingMode(modeRow.dataset.mode); return; }
   const sk = t.closest('[data-skill]');
@@ -20453,7 +20474,7 @@ async function refreshContext(stateDirOverride) {
       const sec = (label) => { const x = (u.sections || []).find((y) => y.label === label); return x ? x.tokens : 0; };
       usage = {tokens:u.tokens, source:'measured', stablePrefix:sec('prompt scaffold'),
         tail: typeof u.conversationTokens === 'number' ? u.conversationTokens : sec('conversation'),
-        cacheHitTokens:null, modelId:null, baseline:null, sections:u.sections || [],
+        cacheHitTokens:null, modelId:null, baseline:null, sections:u.sections || [], parts:u.parts || [],
         pairsCap: u.conversationPairsCap || 0, reserved:0, replyCap:0,
         builtWindow: u.contextWindow > 0 ? u.contextWindow : null};
     }
@@ -20469,7 +20490,7 @@ async function refreshContext(stateDirOverride) {
       CTX.previewSupported = true;
       const sec = (label) => { const s = (r.usage.sections || []).find((x) => x.label === label); return s ? s.tokens : 0; };
       usage = {tokens:r.usage.tokens, source:'built', stablePrefix:sec('prompt scaffold'), tail:sec('conversation'),
-        cacheHitTokens:null, modelId:null, baseline:null, sections:r.usage.sections || [],
+        cacheHitTokens:null, modelId:null, baseline:null, sections:r.usage.sections || [], parts:r.usage.parts || [],
         pairsCap:r.pairsCap || r.usage.conversationPairsCap || 0, reserved:r.reservedForReply || 0, replyCap:r.replyCap || 0,
         builtWindow:r.contextWindow > 0 ? r.contextWindow : null};
     }
