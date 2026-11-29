@@ -99,5 +99,5 @@ test('the renderer draws both card lines and loads the module before renderer.js
   assert.match(src, /apprEgressLine\(m\)/);
   assert.match(src, /\.\.\.apprSecurityFields\(payload\)/);
   const html = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
-  assert.ok(html.indexOf('approval-security.js') > 0 && html.indexOf('approval-security.js') < html.indexOf('renderer.js'));
+  assert.ok(html.indexOf('src="approval-security.js"') > 0 && html.indexOf('src="approval-security.js"') < html.indexOf('src="renderer.js"'));
 });
