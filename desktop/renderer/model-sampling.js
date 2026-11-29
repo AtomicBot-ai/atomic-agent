@@ -119,7 +119,7 @@ if (typeof module !== 'undefined') {
 /* ---- the pane (renderer only; uses renderer.js globals at call time) ---- */
 
 /* status: idle | loading | ready | error | older. */
-const MS = {id: null, status: 'idle', report: null, error: null, editing: false, draft: null, busy: false, note: null, invalid: null};
+const MSAMP = {id: null, status: 'idle', report: null, error: null, editing: false, draft: null, busy: false, note: null, invalid: null};
 
 function msModelId() {
   const lm = llmLocalModels();
@@ -128,22 +128,22 @@ function msModelId() {
 
 async function msLoad(id) {
   if (!BR || !BR.modelSamplingGet) return;
-  MS.id = id; MS.status = 'loading'; MS.error = null; MS.editing = false;
+  MSAMP.id = id; MSAMP.status = 'loading'; MSAMP.error = null; MSAMP.editing = false;
   const res = await BR.modelSamplingGet(id);
-  if (MS.id !== id) return; // the model changed while it read
-  if (res && res.ok && res.report) { MS.status = 'ready'; MS.report = res.report; MS.draft = msDraftFromReport(res.report); }
-  else if (res && res.older) MS.status = 'older';
-  else { MS.status = 'error'; MS.error = (res && res.error) || 'No answer from the agent.'; }
+  if (MSAMP.id !== id) return; // the model changed while it read
+  if (res && res.ok && res.report) { MSAMP.status = 'ready'; MSAMP.report = res.report; MSAMP.draft = msDraftFromReport(res.report); }
+  else if (res && res.older) MSAMP.status = 'older';
+  else { MSAMP.status = 'error'; MSAMP.error = (res && res.error) || 'No answer from the agent.'; }
   llmRepaint();
 }
 
 function msInputHTML(mode, f) {
-  const v = MS.draft && MS.draft[mode] ? MS.draft[mode][f.key] : '';
+  const v = MSAMP.draft && MSAMP.draft[mode] ? MSAMP.draft[mode][f.key] : '';
   return '<input class="tk-input ms-input" type="number" inputmode="decimal" data-ms="' + mode + ':' + f.key + '"'
     + ' min="' + f.min + '" max="' + f.max + '" step="' + f.step + '" value="' + esc(v) + '"'
-    + ' placeholder="' + esc(msPlaceholder(MS.report, mode, f.key)) + '"'
+    + ' placeholder="' + esc(msPlaceholder(MSAMP.report, mode, f.key)) + '"'
     + ' aria-label="' + esc(f.label + ', ' + (mode === 'thinking' ? 'thinking on' : 'thinking off')) + '"'
-    + (MS.busy ? ' disabled' : '') + '>';
+    + (MSAMP.busy ? ' disabled' : '') + '>';
 }
 
 function msEditorHTML() {
@@ -152,10 +152,10 @@ function msEditorHTML() {
     + MS_FIELDS.map((f) => '<span class="ms-row">' + esc(f.label) + '</span>'
         + MS_MODES.map(([mode]) => msInputHTML(mode, f)).join('')).join('')
     + '</div>'
-    + (MS.invalid ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(MS.invalid) + '</span></div>' : '')
+    + (MSAMP.invalid ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(MSAMP.invalid) + '</span></div>' : '')
     + '<div class="ms-actions"><span class="tk-help">An empty box keeps the value shown in grey.</span><span class="grow"></span>'
-    + (MS.report && MS.report.source === 'custom' ? '' : '<button class="btn btn-g sm" data-act="llm:ms:cancel"' + (MS.busy ? ' disabled' : '') + '>Cancel</button>')
-    + '<button class="btn btn-p sm" data-act="llm:ms:save"' + (MS.busy ? ' disabled' : '') + '>Save</button></div>';
+    + (MSAMP.report && MSAMP.report.source === 'custom' ? '' : '<button class="btn btn-g sm" data-act="llm:ms:cancel"' + (MSAMP.busy ? ' disabled' : '') + '>Cancel</button>')
+    + '<button class="btn btn-p sm" data-act="llm:ms:save"' + (MSAMP.busy ? ' disabled' : '') + '>Save</button></div>';
 }
 
 function msSummaryHTML(report) {
@@ -166,22 +166,22 @@ function msSummaryHTML(report) {
 function msSectionHTML() {
   const id = msModelId();
   if (!id || !BR || !BR.modelSamplingGet) return '';
-  if (MS.id !== id) { MS.id = id; MS.status = 'idle'; MS.report = null; MS.note = null; MS.invalid = null; }
-  if (MS.status === 'idle') { MS.status = 'loading'; setTimeout(() => msLoad(id), 0); }
+  if (MSAMP.id !== id) { MSAMP.id = id; MSAMP.status = 'idle'; MSAMP.report = null; MSAMP.note = null; MSAMP.invalid = null; }
+  if (MSAMP.status === 'idle') { MSAMP.status = 'loading'; setTimeout(() => msLoad(id), 0); }
   const head = '<section class="llm-section llm-tune"><div class="tk-sh llm-sh"><span class="llm-sh-t">Sampling</span>'
-    + (MS.busy || MS.status === 'loading' || MS.status === 'idle' ? '<span class="tk-spin"></span>' : '') + '</div><div class="llm-tune-card">';
+    + (MSAMP.busy || MSAMP.status === 'loading' || MSAMP.status === 'idle' ? '<span class="tk-spin"></span>' : '') + '</div><div class="llm-tune-card">';
   let body;
-  if (MS.status === 'loading' || MS.status === 'idle') {
+  if (MSAMP.status === 'loading' || MSAMP.status === 'idle') {
     body = llmTuneRowHTML('Sampling', 'Reading this model’s sampling…', '');
-  } else if (MS.status === 'older') {
+  } else if (MSAMP.status === 'older') {
     body = llmTuneRowHTML('Sampling', 'This agent cannot set sampling per model yet. Update it to choose your own values.', '');
-  } else if (MS.status === 'error') {
+  } else if (MSAMP.status === 'error') {
     body = '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">Couldn’t read this model’s sampling.'
-      + '<details class="ms-details"><summary>Details</summary><span class="mono">' + esc(MS.error || '') + '</span></details></span>'
+      + '<details class="ms-details"><summary>Details</summary><span class="mono">' + esc(MSAMP.error || '') + '</span></details></span>'
       + '<button class="llm-link" data-act="llm:ms:retry">Try again</button></div>';
   } else {
-    const r = MS.report;
-    const custom = r.source === 'custom' || MS.editing;
+    const r = MSAMP.report;
+    const custom = r.source === 'custom' || MSAMP.editing;
     body = llmTuneRowHTML('Sampling', 'Model default uses the values below. Custom keeps your own values for this model only.',
         msSegHTML(custom ? 'custom' : 'default'))
       + (custom ? msEditorHTML() : msSummaryHTML(r))
@@ -189,16 +189,16 @@ function msSectionHTML() {
         '<span class="tk-seg llm-tuneseg" role="group" aria-label="Use the model’s recommended values">'
           + [['off', 'Off'], ['on', 'On']].map(([v, t]) => {
             const on = (v === 'on') === !!r.modelSampling;
-            return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" data-act="llm:ms:own:' + v + '"' + (MS.busy ? ' disabled' : '') + '>' + t + '</button>';
+            return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" data-act="llm:ms:own:' + v + '"' + (MSAMP.busy ? ' disabled' : '') + '>' + t + '</button>';
           }).join('') + '</span>');
   }
-  return head + body + '</div>' + (MS.note ? restartLine(MS.note) : '') + '</section>';
+  return head + body + '</div>' + (MSAMP.note ? restartLine(MSAMP.note) : '') + '</section>';
 }
 
 function msSegHTML(cur) {
   return '<span class="tk-seg llm-tuneseg" role="group" aria-label="Sampling">'
     + [['default', 'Model default'], ['custom', 'Custom']].map(([v, t]) => '<button class="' + (v === cur ? 'on' : '') + '" aria-pressed="' + (v === cur) + '" data-act="llm:ms:mode:' + v + '"'
-      + (MS.busy ? ' disabled' : '') + '>' + t + '</button>').join('') + '</span>';
+      + (MSAMP.busy ? ' disabled' : '') + '>' + t + '</button>').join('') + '</span>';
 }
 
 /* Keep what was typed across repaints. */
@@ -206,60 +206,60 @@ if (typeof document !== 'undefined') {
   document.addEventListener('input', (e) => {
     const t = e.target;
     const key = t && t.dataset ? t.dataset.ms : null;
-    if (!key || !MS.draft) return;
+    if (!key || !MSAMP.draft) return;
     const [mode, field] = key.split(':');
-    if (MS.draft[mode]) MS.draft[mode][field] = t.value;
+    if (MSAMP.draft[mode]) MSAMP.draft[mode][field] = t.value;
   });
 }
 
 async function msWrite(id, set, said) {
-  MS.busy = true; MS.note = null; llmRepaint();
+  MSAMP.busy = true; MSAMP.note = null; llmRepaint();
   const res = await BR.modelSamplingSet(id, set);
-  MS.busy = false;
+  MSAMP.busy = false;
   if (!res || !res.ok || !res.report) {
-    MS.status = 'error'; MS.error = (res && res.error) || 'The agent did not save it.';
+    MSAMP.status = 'error'; MSAMP.error = (res && res.error) || 'The agent did not save it.';
     llmRepaint(); return;
   }
   await refreshLiveConfig();
-  MS.report = res.report; MS.status = 'ready'; MS.editing = false; MS.invalid = null;
-  MS.draft = msDraftFromReport(res.report);
-  MS.note = said;
+  MSAMP.report = res.report; MSAMP.status = 'ready'; MSAMP.editing = false; MSAMP.invalid = null;
+  MSAMP.draft = msDraftFromReport(res.report);
+  MSAMP.note = said;
   llmRepaint();
 }
 
 /* `llm:ms:<verb>[:<arg>]` from renderer.js's llm act switch. */
 async function msAct(verb, arg) {
   const id = msModelId();
-  if (!id || !BR || MS.busy) return;
-  if (verb === 'retry') { MS.status = 'idle'; llmRepaint(); return; }
-  if (MS.status !== 'ready' || !MS.report) return;
+  if (!id || !BR || MSAMP.busy) return;
+  if (verb === 'retry') { MSAMP.status = 'idle'; llmRepaint(); return; }
+  if (MSAMP.status !== 'ready' || !MSAMP.report) return;
   if (verb === 'mode' && arg === 'custom') {
-    if (MS.report.source !== 'custom' && !MS.editing) { MS.editing = true; MS.draft = msDraftFromReport(MS.report); MS.invalid = null; llmRepaint(); }
+    if (MSAMP.report.source !== 'custom' && !MSAMP.editing) { MSAMP.editing = true; MSAMP.draft = msDraftFromReport(MSAMP.report); MSAMP.invalid = null; llmRepaint(); }
     return;
   }
   if (verb === 'mode' && arg === 'default') {
-    if (MS.editing && MS.report.source !== 'custom') { MS.editing = false; llmRepaint(); return; }
-    if (MS.report.source === 'custom') await msWrite(id, null, 'Sampling: model default.');
+    if (MSAMP.editing && MSAMP.report.source !== 'custom') { MSAMP.editing = false; llmRepaint(); return; }
+    if (MSAMP.report.source === 'custom') await msWrite(id, null, 'Sampling: model default.');
     return;
   }
-  if (verb === 'cancel') { MS.editing = false; MS.invalid = null; llmRepaint(); return; }
+  if (verb === 'cancel') { MSAMP.editing = false; MSAMP.invalid = null; llmRepaint(); return; }
   if (verb === 'save') {
-    if (!MS.draft) MS.draft = msDraftFromReport(MS.report);
-    MS.invalid = msValidate(MS.draft);
-    if (MS.invalid) { llmRepaint(); return; }
-    const set = msSetFromDraft(MS.draft, MS.report.custom);
+    if (!MSAMP.draft) MSAMP.draft = msDraftFromReport(MSAMP.report);
+    MSAMP.invalid = msValidate(MSAMP.draft);
+    if (MSAMP.invalid) { llmRepaint(); return; }
+    const set = msSetFromDraft(MSAMP.draft, MSAMP.report.custom);
     await msWrite(id, Object.keys(set).length ? set : null, Object.keys(set).length ? 'Sampling: custom.' : 'Sampling: model default.');
     return;
   }
   if (verb === 'own' && (arg === 'on' || arg === 'off')) {
-    if ((arg === 'on') === !!MS.report.modelSampling) return;
-    MS.busy = true; llmRepaint();
+    if ((arg === 'on') === !!MSAMP.report.modelSampling) return;
+    MSAMP.busy = true; llmRepaint();
     const res = await BR.configSet('localModels.modelSampling', arg === 'on' ? 'true' : 'false');
-    MS.busy = false;
-    if (!res || res.ok === false) { MS.status = 'error'; MS.error = llmFail('localModels.modelSampling write failed', res); llmRepaint(); return; }
+    MSAMP.busy = false;
+    if (!res || res.ok === false) { MSAMP.status = 'error'; MSAMP.error = llmFail('localModels.modelSampling write failed', res); llmRepaint(); return; }
     await refreshLiveConfig();
-    MS.note = 'The model’s recommended values: ' + arg + '.';
-    MS.status = 'idle'; // read the report again: what the model runs with changed
+    MSAMP.note = 'The model’s recommended values: ' + arg + '.';
+    MSAMP.status = 'idle'; // read the report again: what the model runs with changed
     llmRepaint();
   }
 }
