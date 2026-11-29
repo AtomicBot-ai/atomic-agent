@@ -21,9 +21,9 @@
    Its buttons are [data-ptx] (file-preview.js takes [data-fp] clicks).
 
    Shared with the Node checks (test/project-tree.test.mjs): ptListHtml,
-   ptRowsHtml, ptJoin, PT. */
+   ptRowsHtml, ptJoin, PTREE. */
 
-const PT = {mode: 'chat', sid: undefined, root: '', name: '', git: false, nodes: new Map(), open: new Set(), seq: 0};
+const PTREE = {mode: 'chat', sid: undefined, root: '', name: '', git: false, nodes: new Map(), open: new Set(), seq: 0};
 const PT_MARK_TITLE = {M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', U: 'Untracked', C: 'Conflict'};
 
 function ptSid() { return typeof S !== 'undefined' && S ? (S.sessionId || S.agentSession || null) : null; }
@@ -39,32 +39,32 @@ function ptJoin(root, rel) {
 /** Another chat on screen: its own tree, from the top. */
 function ptSyncChat() {
   const sid = ptSid();
-  if (PT.sid === sid) return;
-  PT.sid = sid; PT.root = ''; PT.name = ''; PT.git = false; PT.nodes = new Map(); PT.open = new Set(); PT.seq++;
+  if (PTREE.sid === sid) return;
+  PTREE.sid = sid; PTREE.root = ''; PTREE.name = ''; PTREE.git = false; PTREE.nodes = new Map(); PTREE.open = new Set(); PTREE.seq++;
 }
 
 /** Asks main for folder `rel` once; repaints the list when it answers. */
 function ptLoad(rel) {
   const br = typeof fpBridge === 'function' ? fpBridge() : null;
-  const n = PT.nodes.get(rel);
+  const n = PTREE.nodes.get(rel);
   if (n && n.state !== 'error') return;
-  PT.nodes.set(rel, {state: 'loading'});
-  if (!br || typeof br.filesTree !== 'function') { PT.nodes.set(rel, {state: 'error', reason: 'failed'}); return; }
-  const seq = PT.seq;
-  Promise.resolve().then(() => br.filesTree(PT.sid, rel)).then((r) => r, () => null).then((r) => {
-    if (seq !== PT.seq) return;   // another chat, or Reload, meanwhile
+  PTREE.nodes.set(rel, {state: 'loading'});
+  if (!br || typeof br.filesTree !== 'function') { PTREE.nodes.set(rel, {state: 'error', reason: 'failed'}); return; }
+  const seq = PTREE.seq;
+  Promise.resolve().then(() => br.filesTree(PTREE.sid, rel)).then((r) => r, () => null).then((r) => {
+    if (seq !== PTREE.seq) return;   // another chat, or Reload, meanwhile
     if (r && r.ok) {
-      PT.nodes.set(rel, {state: 'ok', entries: Array.isArray(r.entries) ? r.entries : [], cut: !!r.cut});
-      if (!rel) { PT.root = String(r.root || ''); PT.name = String(r.name || ''); PT.git = !!r.git; }
+      PTREE.nodes.set(rel, {state: 'ok', entries: Array.isArray(r.entries) ? r.entries : [], cut: !!r.cut});
+      if (!rel) { PTREE.root = String(r.root || ''); PTREE.name = String(r.name || ''); PTREE.git = !!r.git; }
     } else {
-      PT.nodes.set(rel, {state: 'error', reason: (r && r.reason) || 'failed'});
+      PTREE.nodes.set(rel, {state: 'error', reason: (r && r.reason) || 'failed'});
     }
     ptRepaint();
   });
 }
 
 function ptRepaint() {
-  if (typeof FP === 'undefined' || !FP.open || FP.path || PT.mode !== 'tree' || typeof fpEl !== 'function') return;
+  if (typeof FP === 'undefined' || !FP.open || FP.path || PTREE.mode !== 'tree' || typeof fpEl !== 'function') return;
   const body = fpEl() && fpEl().querySelector('.fp-body');
   const top = body ? body.scrollTop : 0;
   if (typeof fpPaintHead === 'function') fpPaintHead();
@@ -83,13 +83,13 @@ function ptWhy(reason) {
 
 /** The rows of folder `rel` at `depth`, its open subfolders under them. */
 function ptRowsHtml(rel, depth) {
-  const node = PT.nodes.get(rel);
+  const node = PTREE.nodes.get(rel);
   const pad = 'padding-left:' + (8 + depth * 14) + 'px';
   if (!node || node.state === 'loading') return '<li class="pt-msg" style="' + pad + '">Loading…</li>';
   if (node.state === 'error') return '<li class="pt-msg" style="' + pad + '">' + fpEsc(ptWhy(node.reason)) + '</li>';
   if (!node.entries.length) return '<li class="pt-msg" style="' + pad + '">' + (rel ? 'Empty folder' : 'This folder is empty.') + '</li>';
   return node.entries.map((e) => {
-    const open = e.dir && PT.open.has(e.rel);
+    const open = e.dir && PTREE.open.has(e.rel);
     const mark = !e.dir && e.mark && PT_MARK_TITLE[e.mark] ? '<span class="pt-mark pt-m-' + e.mark + '" title="' + PT_MARK_TITLE[e.mark] + '">' + e.mark + '</span>'
       : e.changed ? '<span class="pt-dot" title="Has changes"></span>' : '';
     return '<li><button class="pt-row' + (e.mark ? ' pt-has-' + e.mark : '') + '" data-ptx="' + (e.dir ? 'toggle' : 'open') + '" data-pt-rel="' + fpEsc(e.rel) + '"'
@@ -104,33 +104,33 @@ function ptRowsHtml(rel, depth) {
 /** The list view's body: the switch, then the chat's list (`chatHtml`) or the tree. */
 function ptListHtml(chatHtml) {
   ptSyncChat();
-  const tab = (mode, label) => '<button class="pt-tab' + (PT.mode === mode ? ' on' : '') + '" role="tab" aria-selected="' + (PT.mode === mode)
+  const tab = (mode, label) => '<button class="pt-tab' + (PTREE.mode === mode ? ' on' : '') + '" role="tab" aria-selected="' + (PTREE.mode === mode)
     + '" data-ptx="mode" data-pt-mode="' + mode + '">' + label + '</button>';
   const bar = '<div class="pt-switch" role="tablist">' + tab('chat', 'This chat') + tab('tree', 'Project')
-    + (PT.mode === 'tree' ? '<button class="fp-btn pt-reload" data-ptx="reload" title="Read the folder again" aria-label="Read the folder again">↻</button>' : '') + '</div>';
-  if (PT.mode !== 'tree') return bar + chatHtml;
-  if (!PT.nodes.has('')) ptLoad('');
+    + (PTREE.mode === 'tree' ? '<button class="fp-btn pt-reload" data-ptx="reload" title="Read the folder again" aria-label="Read the folder again">↻</button>' : '') + '</div>';
+  if (PTREE.mode !== 'tree') return bar + chatHtml;
+  if (!PTREE.nodes.has('')) ptLoad('');
   return bar + '<ul class="pt-tree" role="tree">' + ptRowsHtml('', 0) + '</ul>';
 }
 
 /** The head's title in the tree: the folder's name, and whether it is a git checkout. */
 function ptHead() {
-  if (PT.mode !== 'tree') return null;
+  if (PTREE.mode !== 'tree') return null;
   ptSyncChat();
-  return {name: PT.name || 'Project', meta: PT.root ? (PT.git ? 'Git checkout' : 'Folder') : ''};
+  return {name: PTREE.name || 'Project', meta: PTREE.root ? (PTREE.git ? 'Git checkout' : 'Folder') : ''};
 }
 
 function ptClick(b) {
   const what = b.dataset.ptx;
   const rel = b.dataset.ptRel || '';
-  if (what === 'mode') { PT.mode = b.dataset.ptMode === 'tree' ? 'tree' : 'chat'; ptRepaintAny(); return; }
-  if (what === 'reload') { PT.nodes = new Map(); PT.seq++; ptRepaintAny(); for (const r of PT.open) ptLoad(r); return; }
+  if (what === 'mode') { PTREE.mode = b.dataset.ptMode === 'tree' ? 'tree' : 'chat'; ptRepaintAny(); return; }
+  if (what === 'reload') { PTREE.nodes = new Map(); PTREE.seq++; ptRepaintAny(); for (const r of PTREE.open) ptLoad(r); return; }
   if (what === 'toggle') {
-    if (PT.open.has(rel)) PT.open.delete(rel); else { PT.open.add(rel); ptLoad(rel); }
+    if (PTREE.open.has(rel)) PTREE.open.delete(rel); else { PTREE.open.add(rel); ptLoad(rel); }
     ptRepaint();
     return;
   }
-  if (what === 'open' && PT.root && typeof filePreviewOpen === 'function') filePreviewOpen(ptJoin(PT.root, rel), {listed: true});
+  if (what === 'open' && PTREE.root && typeof filePreviewOpen === 'function') filePreviewOpen(ptJoin(PTREE.root, rel), {listed: true});
 }
 function ptRepaintAny() {
   if (typeof FP === 'undefined' || !FP.open || FP.path) return;
@@ -147,4 +147,4 @@ if (typeof document !== 'undefined') {
   }, true);
 }
 
-if (typeof module !== 'undefined') module.exports = {ptListHtml, ptRowsHtml, ptJoin, ptHead, PT};
+if (typeof module !== 'undefined') module.exports = {ptListHtml, ptRowsHtml, ptJoin, ptHead, PTREE};

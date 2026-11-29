@@ -177,7 +177,7 @@ test("the list view has This chat / Project; Project loads the root, then each f
   const chat = run("ptListHtml('<ul>chat</ul>')");
   assert.match(chat, /aria-selected="true" data-ptx="mode" data-pt-mode="chat"/);
   assert.match(chat, /<ul>chat<\/ul>/);
-  run("PT.mode = 'tree';");
+  run("PTREE.mode = 'tree';");
   assert.match(run("ptListHtml('')"), /Loading…/);
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
@@ -186,7 +186,7 @@ test("the list view has This chat / Project; Project loads the root, then each f
   assert.match(tree, /class="pt-dot"/);
   assert.match(tree, /pt-mark pt-m-M" title="Modified">M</);
   assert.equal(run("JSON.stringify(ptHead())"), JSON.stringify({ name: "proj", meta: "Git checkout" }));
-  run("PT.open.add('src'); ptListHtml('');");
+  run("PTREE.open.add('src'); ptListHtml('');");
   assert.deepEqual(asked, [""], "a folder is read when it is opened, not before");
   assert.equal(run("ptJoin('/w/proj', 'src/a.ts')"), "/w/proj/src/a.ts");
   assert.equal(run("ptJoin('C:\\\\w\\\\proj', 'src/a.ts')"), "C:\\w\\proj\\src\\a.ts");
@@ -194,11 +194,11 @@ test("the list view has This chat / Project; Project loads the root, then each f
 
 test("the tree's error and empty states read plainly", () => {
   const run = loadPanel(async () => ({ ok: false, reason: "remote" }));
-  run("PT.mode = 'tree'; PT.sid = null; PT.nodes.set('', {state: 'error', reason: 'remote'});");
+  run("PTREE.mode = 'tree'; PTREE.sid = null; PTREE.nodes.set('', {state: 'error', reason: 'remote'});");
   assert.match(run("ptRowsHtml('', 0)"), /on another computer/);
-  run("PT.nodes.set('', {state: 'ok', entries: [], cut: false});");
+  run("PTREE.nodes.set('', {state: 'ok', entries: [], cut: false});");
   assert.match(run("ptRowsHtml('', 0)"), /This folder is empty\./);
-  run("PT.nodes.set('', {state: 'ok', entries: [{name: 'x', rel: 'x', dir: true}], cut: true}); PT.open.add('x'); PT.nodes.set('x', {state: 'ok', entries: [], cut: false});");
+  run("PTREE.nodes.set('', {state: 'ok', entries: [{name: 'x', rel: 'x', dir: true}], cut: true}); PTREE.open.add('x'); PTREE.nodes.set('x', {state: 'ok', entries: [], cut: false});");
   const html = run("ptRowsHtml('', 0)");
   assert.match(html, /Empty folder/);
   assert.match(html, /Showing the first 1 item of this folder\./);
