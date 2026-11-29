@@ -270,5 +270,5 @@ function meetingsTab() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {MS, msReasonText, msParseAct, msTitle, msSizeText, msVoicesText, meetingsAct, meetingsTab};
+  module.exports = {MS, msReasonText, msParseAct, msTitle, msSizeText, msVoicesText, meetingsTabEntered, meetingsAct, meetingsTab};
 }
