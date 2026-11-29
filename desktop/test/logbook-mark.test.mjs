@@ -85,7 +85,7 @@ test("the menu bar menu offers Pause while on and Resume while paused, Stop alwa
 
 test("wiring: main keeps the mark, the toolbar draws the chip, the bridge has its calls", () => {
   const main = src("../main/main.ts");
-  assert.match(main, /const logbook = wireLogbookIpc\(\{ client, window: \(\) => win, tray: createLogbookTray\(/);
+  assert.match(main, /const logbook = wireLogbookIpc\(\{ client, window: \(\) => win, away: logbookAway, tray: createLogbookTray\(/);
   const ipc = src("../main/logbook-ipc.ts");
   assert.match(ipc, /call\("POST", "\/api\/logbook\/indicator", mark\)/);
   assert.match(ipc, /if \(deps\.client\.isRemote\) return;/, "a remote agent's screen is not this one");
