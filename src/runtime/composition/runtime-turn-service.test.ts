@@ -134,10 +134,14 @@ describe("runtime turn ownership recipes", () => {
   it("loop budgets retain ceiling/leg distinction, option order and the supplied signal", async () => {
     fixture.config.agent.maxSteps = 10;
     const abort = new AbortController();
-    const filter = () => true;
+    const filter = (name: string) => name !== "os.shell.run";
     await fixture.service.executeTurn(session(), "request", { maxSteps: 17, taskMaxDurationMs: 200, reasoningEffort: "high", maxOutputTokens: 99, toolFilter: filter, signal: abort.signal });
     const options = fixture.loop.runTurn.mock.calls[0]?.[1];
-    expect(options).toMatchObject({ maxSteps: 10, taskMaxSteps: 17, taskMaxDurationMs: 200, reasoningEffort: "high", maxOutputTokens: 99, toolFilter: filter, signal: abort.signal });
+    expect(options).toMatchObject({ maxSteps: 10, taskMaxSteps: 17, taskMaxDurationMs: 200, reasoningEffort: "high", maxOutputTokens: 99, toolFilter: expect.any(Function), signal: abort.signal });
+    // The caller's filter still decides; a turn that runs no task also hides the board card tools (ATO-2497).
+    expect(options?.toolFilter?.("os.fs.read")).toBe(true);
+    expect(options?.toolFilter?.("os.shell.run")).toBe(false);
+    expect(options?.toolFilter?.("tasks.comment")).toBe(false);
     expect(Object.keys(options ?? {})).toEqual(["userMessage", "modelModePolicy", "originalRequest", "reasoningEffort", "maxOutputTokens", "maxSteps", "taskMaxSteps", "taskMaxDurationMs", "toolFilter", "signal", "onStepCheckpoint"]);
     await fixture.service.executeTurn(session("other"), "request");
     expect(fixture.loop.runTurn.mock.calls[1]?.[1]).not.toHaveProperty("taskMaxSteps");
