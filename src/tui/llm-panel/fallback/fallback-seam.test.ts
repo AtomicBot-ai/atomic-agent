@@ -112,6 +112,10 @@ function mountSeam(): Harness {
   };
   bus.subscribe(dispatch);
   const callbacks: TuiAppCallbacks = {
+    onApprovalDecision: () => {},
+    onAbort: () => {},
+    onQuit: () => {},
+    onMessageSubmitted: () => {},
     onFallbackMoveRequested: (providerId, delta) =>
       orchestrator.move(providerId, delta),
     onFallbackAddRequested: (providerId) => orchestrator.add(providerId),

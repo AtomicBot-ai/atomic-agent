@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { createEmptySessionState, type SessionState } from "../../session/index.js";
 import { runDiscordFork, threadName, type DiscordForkRef } from "./discord-fork-command.js";
@@ -25,7 +25,7 @@ function makeDeps(source: SessionState, createThread?: (channelId: string, name:
   const saved: SessionState[] = [];
   const chats = new Map<string, { current: string | null; label?: string }>([["c1", { current: source.id }]]);
   const releaseApprovalSession = vi.fn();
-  const api: { createThread?: ReturnType<typeof vi.fn> } = createThread
+  const api: { createThread?: Mock<(channelId: string, name: string) => Promise<string>> } = createThread
     ? { createThread: vi.fn(createThread) }
     : {};
   const deps = {

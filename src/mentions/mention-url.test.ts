@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetOfflineNetworkForTests, setOfflineNetwork } from "../llm/offline-network.js";
 import { isLocalHost } from "./mention-hosts.js";
 import { htmlToText } from "./mention-html.js";
+import type { FetchLike } from "./mention-url-hops.js";
 import { UrlSkip, createFetchUrl } from "./mention-url.js";
 
-const page = (body: string, type = "text/html; charset=utf-8", status = 200): typeof fetch =>
-  (async () => new Response(body, { status, headers: { "content-type": type } })) as typeof fetch;
+const page = (body: string, type = "text/html; charset=utf-8", status = 200): FetchLike =>
+  async () => new Response(body, { status, headers: { "content-type": type } });
 
 afterEach(() => resetOfflineNetworkForTests());
 
@@ -25,8 +26,8 @@ describe("createFetchUrl", () => {
   });
 
   it("asks for each redirect by hand instead of letting fetch follow it (ATO-2797)", async () => {
-    let seen: RequestInit | undefined;
-    const spy = (async (_url: string, init: RequestInit) => { seen = init; return new Response("ok", { headers: { "content-type": "text/plain" } }); }) as unknown as typeof fetch;
+    let seen: Parameters<FetchLike>[1] | undefined;
+    const spy: FetchLike = async (_url, init) => { seen = init; return new Response("ok", { headers: { "content-type": "text/plain" } }); };
     await createFetchUrl(spy, opts)("https://public.example/go");
     expect(seen?.redirect).toBe("manual");
   });
@@ -34,7 +35,7 @@ describe("createFetchUrl", () => {
   it("says offline mode is on instead of asking the network", async () => {
     setOfflineNetwork(true);
     let called = false;
-    const spy = (async () => { called = true; return new Response("x"); }) as typeof fetch;
+    const spy: FetchLike = async () => { called = true; return new Response("x"); };
     await expect(createFetchUrl(spy, opts)("https://example.com/")).rejects.toThrow("offline mode is on");
     expect(called).toBe(false);
   });
