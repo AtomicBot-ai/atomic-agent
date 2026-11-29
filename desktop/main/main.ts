@@ -6896,15 +6896,15 @@ async function settingsTest(
   const TABS = ["tasks", "skills", "memory", "mcp", "llm", "telegram", "import", "privacy"];
   // Calm (S5): the window's own panes and nav sections, in nav order.
   // ATO-1129 (#1533): Phone push sits in Connections, after Discord. ATO-1630: Monid after Composio.
-  const PANES = ["general", "llm", "mcp", "telegram", "discord", "linear", "push", "composio", "monid", "memory", "myfiles", "myapps", "tasks", "webhooks", "skills", "plugins", "privacy", "import", "diagnostics"];
-  const LABELS = ["General", "Models", "Connections", "Memory", "My files", "My apps", "Scheduled tasks", "Skills", "Plugins", "Privacy", "Import", "Diagnostics"];   // W2, ATO-2743: Tasks reads "Scheduled tasks"
-  const SECTION_OF: Record<string, string> = { general: "general", llm: "models", mcp: "connections", telegram: "connections", discord: "connections", linear: "connections", push: "connections", composio: "connections", monid: "connections", memory: "memory", myfiles: "myfiles", myapps: "myapps",
+  const PANES = ["general", "llm", "usage", "mcp", "telegram", "discord", "linear", "push", "phone", "composio", "monid", "memory", "myfiles", "myapps", "logbook", "meetings", "tasks", "webhooks", "skills", "plugins", "privacy", "import", "diagnostics"];
+  const LABELS = ["General", "Models", "Usage", "Connections", "Memory", "My files", "My apps", "Logbook", "Meetings", "Scheduled tasks", "Skills", "Plugins", "Privacy", "Import", "Diagnostics"];   // W2, ATO-2743: Tasks reads "Scheduled tasks"
+  const SECTION_OF: Record<string, string> = { general: "general", llm: "models", usage: "usage", mcp: "connections", telegram: "connections", discord: "connections", linear: "connections", push: "connections", phone: "connections", composio: "connections", monid: "connections", memory: "memory", myfiles: "myfiles", myapps: "myapps", logbook: "logbook", meetings: "meetings",
     tasks: "tasks", webhooks: "tasks", skills: "skills", plugins: "plugins", privacy: "privacy", import: "import", diagnostics: "diagnostics" };
 
   const groups = await js<string[]>("window.__menuGroups()");
   check("settings: menu groups are the TUI's minus Go and Observe", same(groups, GROUPS), JSON.stringify(groups));
   const tabs = await js<string[]>("window.__settingsTabs()");
-  check("settings: the panes are General, Models, Connections (MCP, Telegram, Discord, Linear, Phone push, Composio, Monid) … Diagnostics", same(tabs, PANES), JSON.stringify(tabs));
+  check("settings: the panes are General, Models, Usage, Connections (MCP, Telegram, Discord, Linear, Phone push, Connect phone, Composio, Monid) … Diagnostics", same(tabs, PANES), JSON.stringify(tabs));
 
   // Every node of the menu tree, verbatim label and ctrl+g chord, in registry
   // order (src/tui/menu/menu-registry.ts:107-675) — except that Go, Observe and
