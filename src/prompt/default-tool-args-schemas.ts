@@ -627,10 +627,12 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         skill: stringSchema,
         script: stringSchema,
         args: stringArraySchema,
-        // The skill's own env_keys for this run (ATO-2530). A list, not
-        // a map like `verify.run.env`, so the tool keeps a strict schema.
+        // The skill's own env_keys for this run (ATO-2530), a list of
+        // {name, value}. Its items nest an object, so `maxItems` keeps the
+        // tool off the strict path like `plan.update`.
         env: {
           type: "array",
+          maxItems: 16,
           items: obj({ name: stringSchema, value: stringSchema }, ["name", "value"]),
         },
         timeoutMs: numberSchema,
