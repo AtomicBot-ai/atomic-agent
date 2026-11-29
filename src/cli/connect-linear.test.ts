@@ -48,7 +48,8 @@ describe("atag connect linear (ATO-2464)", () => {
       mention: "agent",
     });
     expect(out.join("")).not.toContain("lin_api_abc");
-    expect(out.join("")).not.toContain("cloudflared");
+    // The mode menu names cloudflared for the webhook option; polling prints no tunnel step.
+    expect(out.join("")).not.toContain("cloudflared tunnel");
   });
 
   it("--webhook also saves the signing secret and prints the tunnel step", async () => {
