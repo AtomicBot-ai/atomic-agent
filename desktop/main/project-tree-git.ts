@@ -4,8 +4,8 @@
  * .gitignore leaves out, and each changed file's status.
  *
  * Every call is execFile with fixed arguments (no shell), in the chat's
- * folder, with mention-git.ts's GIT_SAFE_PREFIX in front (no fsmonitor hook,
- * no index write) and without inherited GIT_DIR and friends, a time limit and
+ * folder, with git-safe-args.ts's prefix in front (no fsmonitor, hook or
+ * pager, no index write) and without inherited GIT_DIR and friends, a time limit and
  * an output cap. `git check-ignore` answers exit code 1 when nothing is
  * ignored; that is an answer here, not a failure. Its paths go on stdin
  * (`--stdin -z`: git refuses `-z` without `--stdin`, and stdin has no
@@ -16,7 +16,12 @@
 
 import { execFile } from "node:child_process";
 
-import { GIT_MAX_OUTPUT, GIT_SAFE_PREFIX, GIT_TIMEOUT_MS } from "./mention-git.js";
+import { gitSafeArgs } from "./git-safe-args.js";
+
+const GIT_TIMEOUT_MS = 5_000;
+/** Most output kept from git. */
+const GIT_MAX_OUTPUT = 1024 * 1024;
+const GIT_SAFE_PREFIX: readonly string[] = gitSafeArgs();
 
 /** One file's state, as the tree shows it (VS Code's letters). */
 export type GitMark = "M" | "A" | "D" | "R" | "U" | "C";
