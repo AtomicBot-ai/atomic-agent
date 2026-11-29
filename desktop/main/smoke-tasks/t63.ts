@@ -121,7 +121,7 @@ export async function checks63(js: Js, check: Check): Promise<void> {
   );
   check(
     "T63 (ATO-2495): the agent's own usage.replyReserve wins over any recomputation",
-    !!aw && aw.rows["reserved for reply"] === "5.0k",
+    !!aw && aw.rows["reserved for reply"] === "5k",
     show(aw?.rows),
   );
 
