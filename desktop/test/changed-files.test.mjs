@@ -175,7 +175,7 @@ test('the page loads changed-files.js before renderer.js, and the renderer draws
   const at = html.indexOf('src="changed-files.js"');
   assert.ok(at > 0 && at < html.indexOf('src="renderer.js"'));
   const r = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
-  assert.match(r, /replyFilesStrip\(m\) \+ changedFilesCardHTML\(m\.changed, \{esc, ic\}\) \+ attachStrip\(m\)/);
+  assert.match(r, /replyFilesStrip\(m\) \+ changedFilesCardHTML\(m\.changed, \{esc, ic\}\) \+ \(typeof researchCardsHTML === 'function' \? researchCardsHTML\(m\.research, \{esc, ic\}\) : ''\) \+ attachStrip\(m\)/);
   assert.match(r, /item\.changed = changedFilesAdd\(item\.changed, changedFile\)/);
   assert.match(r, /\['results','Results'\]/);
   assert.match(r, /body = resultsPaneHTML\(S\.log, \{esc, ic\}\)/);
