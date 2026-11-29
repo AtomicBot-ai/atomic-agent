@@ -19,6 +19,8 @@ export const MIN_RETENTION_DAYS = 1;
 export const MAX_RETENTION_DAYS = 365;
 /** Most extra apps a person can exclude; more is a typo, not a list. */
 export const MAX_EXCLUDED_APPS = 50;
+/** Longest app name or bundle id kept in either list; longer ones are dropped on read. */
+export const MAX_APP_NAME_LENGTH = 200;
 
 export interface LogbookSettings {
   enabled: boolean;
@@ -61,7 +63,7 @@ function appList(value: unknown): string[] {
     ? value
         .filter((v): v is string => typeof v === "string")
         .map((v) => v.trim())
-        .filter((v) => v.length > 0 && v.length <= 200)
+        .filter((v) => v.length > 0 && v.length <= MAX_APP_NAME_LENGTH)
         .slice(0, MAX_EXCLUDED_APPS)
     : [];
 }

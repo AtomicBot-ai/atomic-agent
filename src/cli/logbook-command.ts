@@ -21,7 +21,7 @@ import {
   type LogbookSettings,
 } from "../logbook/index.js";
 import { recipeToLink, renderRecipePrompt, STANDUP_RECIPE } from "../recipes/index.js";
-import { MORE_HELP_LINES, standupScheduleCommand, titleOnlyCommand } from "./logbook-command-more.js";
+import { appListAddRefusal, MORE_HELP_LINES, standupScheduleCommand, titleOnlyCommand } from "./logbook-command-more.js";
 import { askYesNo, confirmClearAll } from "./logbook-clear-confirm.js";
 
 /**
@@ -263,6 +263,11 @@ function exclude(env: Env, args: readonly string[]): number {
   const app = words.join(" ").trim();
   if (!app || (verb !== "add" && verb !== "remove")) throw new UsageError("exclude add|remove <app name or bundle id>");
   const others = settings.excludeApps.filter((item) => item.toLowerCase() !== app.toLowerCase());
+  const refusal = verb === "add" ? appListAddRefusal("exclude", others, app) : null;
+  if (refusal !== null) {
+    env.writeErr(refusal);
+    return 2;
+  }
   const excludeApps = verb === "add" ? [...others, app] : others;
   return update(env, (s) => ({ ...s, excludeApps }), verb === "add" ? `${app} will never be captured.` : `${app} removed from the excluded apps.`);
 }
