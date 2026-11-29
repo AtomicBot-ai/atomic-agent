@@ -13,7 +13,11 @@ import { resetConfigCache } from "../config/index.js";
  * with a scripted local model (the same wrapping as run-agent-headless.test.ts).
  */
 
-const model = vi.hoisted(() => ({ emits: "", shaped: "" }));
+const model = vi.hoisted(() => ({
+  emits: "",
+  shaped: "",
+  usage: undefined as { promptTokens: number; completionTokens: number } | undefined,
+}));
 const shapeCalls = vi.hoisted(() => [] as Array<{ grammar: string; prompt: string }>);
 const turns = vi.hoisted(
   () => [] as Array<{ message: string; toolFilter?: (name: string) => boolean }>,
@@ -64,7 +68,11 @@ vi.mock("../runtime/bootstrap.js", async (importOriginal) => {
             message: args[1],
             ...(args[2]?.toolFilter ? { toolFilter: args[2].toolFilter } : {}),
           });
-          return runTurn(...args);
+          const result = await runTurn(...args);
+          // The injected completer bypasses the turn usage meter, so the
+          // turn hands back the usage runTurn would set (as in
+          // openai-chat-completions.test.ts).
+          return model.usage ? { ...result, usage: model.usage } : result;
         },
       });
     },
@@ -99,6 +107,7 @@ describe("run headless leftovers (ATO-2440)", () => {
     resetConfigCache();
     model.emits = reply("hello there");
     model.shaped = "";
+    model.usage = undefined;
     shapeCalls.length = 0;
     turns.length = 0;
     stdout = "";
@@ -242,10 +251,11 @@ describe("run headless leftovers (ATO-2440)", () => {
   });
 
   it("reports the turn's prompt and completion tokens in result.usage", async () => {
+    model.usage = { promptTokens: 5, completionTokens: 3 };
     const code = await runAgentCommand([...base(), "--output-format", "json", "say hi"]);
     expect(code).toBe(0);
     const usage = jsonLines()[0]!.usage as Record<string, unknown>;
-    expect(usage.promptTokens).toBeGreaterThan(0);
-    expect(usage.completionTokens).toBeGreaterThan(0);
+    expect(usage.promptTokens).toBe(5);
+    expect(usage.completionTokens).toBe(3);
   }, 60_000);
 });
