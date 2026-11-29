@@ -87,13 +87,13 @@ test("renderer: Open on local model types the command main built, falls back to 
   };
   await R.hubOpenLocal(row);
   await tick();
-  assert.deepEqual(typed.pop(), { command: "'" + MAC_BIN + "' launch claude", cwd: "/w/app" });
+  assert.deepEqual(typed.pop(), { command: "'" + MAC_BIN + "' launch claude", cwd: "/w/app", shell: "powershell" });
 
   // An older preload with no hub:launchCommand: the bare line, as before.
   globalThis.BR = { terminalOpenWithCommand: (req) => { typed.push(req); return { ok: true }; } };
   await R.hubOpenLocal({ agent: "codex", id: "x1", cwd: null });
   await tick();
-  assert.deepEqual(typed.pop(), { command: "atag launch codex", cwd: null });
+  assert.deepEqual(typed.pop(), { command: "atag launch codex", cwd: null, shell: "powershell" });
 
   // Remote: nothing typed, the reason in a toast.
   globalThis.BR = {

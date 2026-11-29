@@ -18,8 +18,10 @@ const ast = ts.createSourceFile('renderer.js', source, ts.ScriptTarget.Latest, t
 const functions = new Map(ast.statements.filter(ts.isFunctionDeclaration).map((n) => [n.name.text, n.getText(ast)]));
 const consts = new Map(ast.statements.filter(ts.isVariableStatement)
   .flatMap((n) => n.declarationList.declarations.map((d) => [d.name.getText(ast), n.getText(ast)])));
+/** renderer.js's platform consts, which PAL's Quit row reads (ATO-2521). */
+const PLATFORM_CONSTS = {IS_MAC: true, IS_WIN: false};
 /** A top-level literal const of renderer.js, evaluated on its own. */
-const literal = (name) => vm.runInContext(consts.get(name) + '; ' + name, vm.createContext({}));
+const literal = (name) => vm.runInContext(consts.get(name) + '; ' + name, vm.createContext({...PLATFORM_CONSTS}));
 const menu = readFileSync(new URL('../main/menu.ts', import.meta.url), 'utf8');
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -66,7 +68,7 @@ function palette(q) {
   const c = vm.createContext({
     S: {scope: null, q, cur: 0, palMoreFor: null}, SCOPES: {}, SESSIONS: [], TASKS: [], SKILLS: [], SK: {workingDir: null},
     chatStatusWord: () => '', folderPaletteWord: () => '', chatDot: () => ['empty', ''], taskDot: () => ['empty', ''],
-    fuzzyRank, fuzzyFilter, BR: null, String, Array, Set,
+    fuzzyRank, fuzzyFilter, BR: null, String, Array, Set, ...PLATFORM_CONSTS,
   });
   vm.runInContext(consts.get('PAL'), c);
   vm.runInContext(consts.get('PAL_CHATS_SHOWN'), c);

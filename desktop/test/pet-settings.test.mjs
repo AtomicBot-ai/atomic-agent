@@ -65,7 +65,8 @@ function palette() {
   const at = renderer.indexOf("\nconst PAL = [");
   assert.ok(at >= 0, "PAL is a top-level const in renderer.js");
   const text = renderer.slice(at + 1, renderer.indexOf("\n];", at) + 3);
-  return vm.runInContext(text + "; PAL", vm.createContext({}));
+  // ATO-2521: the Quit row reads IS_MAC / IS_WIN, top-level consts of renderer.js.
+  return vm.runInContext(text + "; PAL", vm.createContext({ IS_MAC: true, IS_WIN: false }));
 }
 
 test("the palette has the pet's row, and its title says what a click does", () => {

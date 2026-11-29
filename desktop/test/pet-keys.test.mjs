@@ -33,7 +33,8 @@ function el(doc, id) {
 function boot(onAnswer) {
   const listeners = { doc: {}, win: {} };
   const on = (bag) => (type, fn) => { (bag[type] ||= []).push(fn); };
-  const doc = { body: { className: "" }, activeElement: null, addEventListener: on(listeners.doc) };
+  // documentElement: petBoot sets the main window's theme on it (ATO-2741).
+  const doc = { body: { className: "" }, documentElement: { setAttribute() {}, removeAttribute() {} }, activeElement: null, addEventListener: on(listeners.doc) };
   const ids = ["pet", "bubble", "skin", "badge", "b-title", "b-text", "b-detail", "b-risk", "b-msg", "b-allow", "b-deny", "b-open", "b-more", "b-keys", "b-close"];
   const els = Object.fromEntries(ids.map((id) => [id, el(doc, id)]));
   doc.getElementById = (id) => els[id] || null;

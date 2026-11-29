@@ -119,6 +119,7 @@ function runRealSubmit(boxText, opts) {
     attPreparing: () => false, attComposeMessage: (t) => t,
     BSW: { gating: false }, SK: { workingDir: "/w" }, SLASH: [["quit"], ["runmode"]],
     submitSkillCommand: (t) => did.push("skill:" + t), runSlash: (a) => did.push("slash:" + a.join(" ")),
+    ownSlashRows: () => [], ownCommandResolve: () => null, submitOwnCommand: (t) => did.push("own:" + t),
     openHoldsComposer: () => false, OPENING: {}, swxWaitsForRoute: () => false, DRAIN_OWED: false, SWX: {},
     toast: (t) => did.push("toast:" + t), widgetSubmitPlain: W.widgetSubmitPlain,
   });

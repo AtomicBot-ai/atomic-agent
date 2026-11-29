@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const C = require("../out/main/linear-key-check.js");
 const cli = require("../out/main/agent-cli.js");
+const keys = require("../out/main/keychain-keys.js");
 
 const KEY = "lin_api_dummy0123456789abcdefghijklmnop";
 const OAUTH = "lin_oauth_dummy0123456789abcdefghijklmn";
@@ -67,6 +68,7 @@ test("the window may write LINEAR_API_KEY and LINEAR_WEBHOOK_SECRET, one line, s
   assert.equal(cli.desktopDotenvError("LINEAR_API_KEY", null), null, "null removes it");
   assert.equal(cli.desktopDotenvError("LINEAR_API_KEY", "short"), C.LINEAR_KEY_INVALID);
   assert.equal(cli.desktopDotenvError("LINEAR_WEBHOOK_SECRET", "two words here and more words"), C.LINEAR_SECRET_INVALID);
-  assert.equal(cli.desktopDotenvError("LINEAR_API_KEY", KEY + "\nPATH=/tmp/evil"), "value must be one line");
+  // ATO-2745: the refusal is a sentence a person can act on (was "value must be one line").
+  assert.equal(cli.desktopDotenvError("LINEAR_API_KEY", KEY + "\nPATH=/tmp/evil"), keys.KEY_ONE_LINE);
   assert.match(String(cli.desktopDotenvError("LINEAR_OAUTH_REFRESH_TOKEN", KEY)), /may be written from the desktop/);
 });
