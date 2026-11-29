@@ -17,6 +17,7 @@ const localModelTypeOwners = new Set([
   'src/local-llm/server/swa-full.ts',
   'src/local-llm/server/cpu-moe.ts',
   'src/local-llm/server/rpc-peers.ts',
+  'src/local-llm/catalog/model-sampling-sets.ts',
 ]);
 const localModelDefaultOwners = new Set([
   'src/config/local-models/local-models-types.ts',
@@ -31,6 +32,8 @@ const localModelParserOwners = new Set([
   ...localModelTypeOwners,
   'src/local-llm/downloads/download-settings.ts',
   'src/local-llm/catalog/huggingface-endpoint.ts',
+  'src/config/local-models/model-sampling-config.ts',
+  'src/local-llm/server/draft-model.ts',
 ]);
 const sharedViews = new Set([
   'pick-list.tsx', 'pick-list-geometry.ts', 'chip.tsx',
