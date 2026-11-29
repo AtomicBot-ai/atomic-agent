@@ -14,7 +14,7 @@ import {
 } from "./plugin-permissions.js";
 import { writeClaudePlugin } from "./plugin-test-helpers.js";
 
-const empty: PluginPermissionSnapshot = { name: "p", version: "1", runsCode: false, hooks: [], mcpServers: [], scripts: [], treeSha256: "", treeComplete: true, skills: [], commands: [], agents: [] };
+const empty: PluginPermissionSnapshot = { name: "p", version: "1", runsCode: false, hooks: [], mcpServers: [], monitors: [], scripts: [], treeSha256: "", treeComplete: true, skills: [], commands: [], agents: [] };
 
 describe("plugin permissions", () => {
   let base: string;
