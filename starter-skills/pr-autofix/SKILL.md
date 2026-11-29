@@ -1,6 +1,6 @@
 ---
 name: pr-autofix
-description: Fix a pull request's failing CI, merge conflicts and review comments, and push the fix to the PR branch only, opt-in per PR, at most 3 attempts; can watch the PR in the background. Use for /pr-autofix, "fix the CI on PR #N", "fix the review comments on PR #N", "resolve the conflicts on PR #N" or "watch PR #N".
+description: Fix a PR's failing CI, conflicts or review comments, pushing to its branch only; opt-in per PR, at most 3 tries. Use for /pr-autofix, "fix PR #N", "watch PR #N".
 version: 2.0.0
 requires_tools:
   - github.pr.checks
