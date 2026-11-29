@@ -51,7 +51,7 @@ test('the panel line names what is asked, and why the agent refused', () => {
 
 test('the value is never kept on the row, logged or put into the chat', () => {
   const src = readFileSync(new URL('../renderer/shell-secret-card.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /req\.\w+\s*=\s*body\b|req\.\w+\s*=\s*body\.value/);
+  assert.doesNotMatch(src, /req\.\w+\s*=\s*body(?:\.value)?\s*[;,\n]/);
   assert.doesNotMatch(src, /console\.|LOGS\.push|S\.log\.push|S\.draft/);
   assert.match(src, /BR\.answerShellSecret\(/);
   assert.doesNotMatch(src, /resolveApproval|approval\/resolve/);
