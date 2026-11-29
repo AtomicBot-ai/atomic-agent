@@ -32,7 +32,9 @@ describe("model sampling sets (ATO-2482)", () => {
   it("validates a stored set and refuses a value llama.cpp would not take", () => {
     expect(parseLocalModelSampling({ ...QWEN, unknownKey: 3 }, "s")).toEqual(QWEN);
     expect(() => parseLocalModelSampling({ temperature: 70 }, "s")).toThrow(SamplingSetError);
-    expect(() => parseLocalModelSampling({ noThinking: { topP: 0 } }, "s")).toThrow(/s\.noThinking\.topP/);
+    expect(() => parseLocalModelSampling({ noThinking: { topP: 0 } }, "s")).toThrow(
+      expect.objectContaining({ field: "s.noThinking.topP" }),
+    );
     expect(() => parseLocalModelSampling([1], "s")).toThrow(SamplingSetError);
   });
 
