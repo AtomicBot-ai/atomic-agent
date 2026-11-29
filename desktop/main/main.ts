@@ -6952,7 +6952,7 @@ async function settingsTest(
   const labels = await js<string[]>("window.__settingsLabels()");
   check("settings: the nav names the fifteen sections", same(labels, LABELS), JSON.stringify(labels));
 
-  // Calm (S5): the nav is the ten sections and nothing else — no keycaps,
+  // Calm (S5): the nav is the LABELS sections and nothing else: no keycaps,
   // no count badges, no Commands list, no rows "not available in the desktop".
   // The chords themselves still run (the ctrl+g check below).
   const navDom = await js<{ rows: number; keycaps: number; counts: number; na: number; text: string }>(
@@ -6987,10 +6987,9 @@ async function settingsTest(
   );
   check(
     "settings: Go, Observe and the debug pane left the tree",
-    /* 33 rows since `help.report` joined Help, 34 since Run › Where it runs…
-       (round 2, Fusion) — the count is here to catch a Go/Observe node
-       creeping back in, so it moves with a deliberate addition rather than
-       pinning the menu's size forever. */
+    /* The Settings menu has one row per nav section (LABELS.length); the
+       check is here to catch a Go/Observe node creeping back in, so it
+       moves with a deliberate addition rather than pinning a fixed count. */
     gone.ids.length === 0 && gone.subs === 0 && gone.rows === LABELS.length,
     JSON.stringify(gone),
   );

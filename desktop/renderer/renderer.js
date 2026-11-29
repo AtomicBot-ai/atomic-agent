@@ -1225,10 +1225,11 @@ const MENU_ACTS = {
   'help.commands':'palette', 'help.tools':'tools', 'help.quit':'quit',
   'help.dump':'dump', 'help.report':'help.report',
 };
-/* Calm (S5): Settings is ordinary app preferences. Nine sections, in a
-   fixed order; a section shows one pane, except Connections, which holds
-   three (MCP servers, Telegram and Composio) behind a segmented control in
-   its header.
+/* Calm (S5): Settings is ordinary app preferences. Fifteen sections, in
+   a fixed order; a section shows one pane, except Connections, which
+   holds several (MCP servers, Telegram, Discord, Linear, Push, Connect phone,
+   Composio, Monid) behind a segmented control in its header, and Scheduled
+   tasks (tasks and webhooks).
    The pane ids are the ones the rest of the file already keys on (the TUI's
    MANAGE_TABS, plus `general` and `diagnostics`), so every pane's own state,
    poll and write path is untouched: [section id, label, icon, pane ids]. */
