@@ -75,6 +75,10 @@ function press(input: string, key: Key, state: TuiState) {
   const dispatched: TuiAction[] = [];
   const calls: unknown[][] = [];
   const callbacks: TuiAppCallbacks = {
+    onApprovalDecision: () => {},
+    onAbort: () => {},
+    onQuit: () => {},
+    onMessageSubmitted: () => {},
     onFallbackMoveRequested: (providerId, delta) =>
       calls.push(["move", providerId, delta]),
     onFallbackAddRequested: (providerId) => calls.push(["add", providerId]),
