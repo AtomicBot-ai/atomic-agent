@@ -112,7 +112,7 @@ export function createBoardProfilesHandler(): HttpHandler {
         sendError(res, 404, openaiError(`task not found: ${taskId}`));
         return;
       }
-      dir = ctx.runtime.sessionStore.load(task.sessionId)?.workingDir ?? dir;
+      if (task.sessionId) dir = ctx.runtime.sessionStore.load(task.sessionId)?.workingDir ?? dir;
     }
     const set = loadRuntimeAgentProfiles(getConfig(), dir);
     sendJson(res, 200, {
