@@ -70,7 +70,7 @@ test('the wiring: failures go to the pill, the notification only when it cannot 
   const pageIpc = src('../main/dictate-pill-ipc.ts');
   assert.doesNotMatch(win, /Notification|notify\(/, 'the take never notifies itself');
   assert.match(pillSrc, /if \(!this\.show\(true\)\) \{ this\.failure = null; notifyDictation\(view\.line\); return; \}/);
-  assert.equal((pillSrc.match(/notifyDictation\(/g) || []).length, 1, 'one notification left: the fallback');
+  assert.equal((pillSrc.match(/(?<!function )notifyDictation\(/g) || []).length, 1, 'one notification left: the fallback');
   assert.match(pillSrc, /if \(!forFailure && !globalShortcut\.isRegistered\("Escape"\)\)/, 'a failure pill does not take Esc');
   assert.match(win, /fail\(\{ kind: "start-failed" \}, res\.error\)/, 'the raw error goes to the log line');
   assert.match(win, /fail\(\{ kind: "mic-off" \}\)/);
