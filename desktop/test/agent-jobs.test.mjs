@@ -213,7 +213,8 @@ test('with the panel open and the caret in the chat box, a password prompt still
 test('a password the agent asked for (shell_secret_input) answers that request, not the job\'s stdin', async () => {
   const sent = [];
   const ask = {approvalId: 'a-1', secret: {jobId: 1}};
-  const {ctx, calls, field} = loadPanel({ssOpenFor: (sid, id) => (sid === 's-1' && id === 1 ? ask : null), ssSend: (req, body) => sent.push([req, body])});
+  // The body is built inside the vm (another realm): copy it so deepEqual compares values, not prototypes.
+  const {ctx, calls, field} = loadPanel({ssOpenFor: (sid, id) => (sid === 's-1' && id === 1 ? ask : null), ssSend: (req, body) => sent.push([req, {...body}])});
   field.value = 'Tr0ub4dor&3';
   await vm.runInContext('ajSend(false)', ctx);
   assert.deepEqual(sent, [[ask, {value: 'Tr0ub4dor&3'}]]);
