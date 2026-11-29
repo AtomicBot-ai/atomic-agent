@@ -22,7 +22,7 @@ describe("dangerous.read_credentials on Windows paths and readers (ATO-2728)", (
     String.raw`type %USERPROFILE%\.ssh\id_rsa`,
     String.raw`more %USERPROFILE%\.aws\credentials`,
     String.raw`Get-Content $env:USERPROFILE\.aws\credentials`,
-    String.raw`gc ${env:USERPROFILE}\.ssh\id_ed25519`,
+    "gc ${env:USERPROFILE}\\.ssh\\id_ed25519",
     String.raw`copy C:\Users\x\.ssh\id_rsa C:\tmp\k`,
     String.raw`xcopy /s /e %USERPROFILE%\.ssh E:\backup`,
     String.raw`robocopy C:\Users\x\.ssh D:\backup`,
