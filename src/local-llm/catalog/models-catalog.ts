@@ -419,7 +419,7 @@ export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
      one GGUF (46,067,137,312 bytes on Hugging Face, 28.11.2026). */
   {
     id: "qwen-3-next-80b-a3b",
-    name: "Qwen3-Next 80B-A3B GGUF",
+    name: "Qwen 3 Next 80B-A3B GGUF",
     filename: "Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
     huggingFaceUrl:
       "https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/resolve/main/Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
@@ -431,6 +431,7 @@ export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
     minRamGb: 48,
     recommendedRamGb: 64,
     family: "qwen",
+    sampling: QWEN_SAMPLING,
     supportsVision: false,
   },
   {

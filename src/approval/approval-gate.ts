@@ -273,6 +273,11 @@ export type ApprovalEmitter = (request: ApprovalRequest) => void;
 export interface ApprovalPromptHooks {
   beforePrompt(request: ApprovalRequest, signal?: AbortSignal): Promise<string | undefined>;
   onPrompt(request: ApprovalRequest): void;
+  /**
+   * False when no PermissionRequest hook would run for `request`: the
+   * prompt then goes out at once, as with no hooks. Absent counts as true.
+   */
+  hasPermissionHooks?(request: ApprovalRequest): boolean;
 }
 
 /**
@@ -929,7 +934,10 @@ export class ApprovalGate {
       });
     }
     // PermissionRequest hooks may refuse before the person is asked (ATO-2462).
-    if (this.promptHooks !== undefined) return this.requestAfterPromptHooks(request, this.promptHooks, signal);
+    const hooks = this.promptHooks;
+    if (hooks !== undefined && hooks.hasPermissionHooks?.(request) !== false) {
+      return this.requestAfterPromptHooks(request, hooks, signal);
+    }
     return this.promptPerson(request, signal);
   }
 

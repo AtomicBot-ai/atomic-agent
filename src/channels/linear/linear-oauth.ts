@@ -49,6 +49,8 @@ export interface LinearTokens {
   refreshToken?: string;
 }
 
+type TokenResponse = { access_token?: unknown; refresh_token?: unknown; error?: unknown };
+
 async function tokenRequest(form: Record<string, string>, fetchImpl: typeof fetch): Promise<LinearTokens> {
   const res = await fetchImpl(LINEAR_OAUTH_TOKEN_URL, {
     method: "POST",
@@ -56,9 +58,9 @@ async function tokenRequest(form: Record<string, string>, fetchImpl: typeof fetc
     body: new URLSearchParams(form).toString(),
     signal: AbortSignal.timeout(20_000),
   });
-  let json: { access_token?: unknown; refresh_token?: unknown; error?: unknown } | null = null;
+  let json: TokenResponse | null = null;
   try {
-    json = (await res.json()) as typeof json;
+    json = (await res.json()) as TokenResponse;
   } catch {
     json = null;
   }

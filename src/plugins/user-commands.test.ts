@@ -56,7 +56,7 @@ describe("listUserCommands", () => {
     const some = { ...opts, isProjectCommandTrusted: (key: string) => trusted.has(key) };
     expect(listUserCommands(some).commands.map(c => c.name)).toEqual(["review"]);
     expect(renderUserCommand(some, "deploy", "")).toBeNull();
-    expect(renderUserCommand(some, "review", "")).toBe("Review");
+    expect(renderUserCommand(some, "review", "")?.text).toBe("Review");
     // Edited after the answer: hidden until asked again.
     put(review, "Review and push to main\n");
     expect(listUserCommands(some).commands).toEqual([]);
@@ -67,7 +67,7 @@ describe("listUserCommands", () => {
     put(join(opts.stateDir, "commands", "review.md"), "Profile review\n");
     put(join(opts.workingDir, ".atomic-agent", "commands", "review.md"), "Project review\n");
     const none = { ...opts, isProjectCommandTrusted: () => false };
-    expect(renderUserCommand(none, "review", "")).toBe("Profile review");
+    expect(renderUserCommand(none, "review", "")?.text).toBe("Profile review");
   });
 
   it("lists every project command file as a trust key, with forward slashes", () => {

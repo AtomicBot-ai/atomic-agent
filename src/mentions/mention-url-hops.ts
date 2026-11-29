@@ -52,7 +52,12 @@ export const defaultVetHost: VetHost = (url) => assertHostAllowed(url);
  * default is undici's own `fetch`; without a dispatcher it uses the same
  * process-wide pool (proxy, offline guard) as every other request.
  */
-export type FetchLike = (url: string, init: RequestInit & { dispatcher?: Dispatcher }) => Promise<Response>;
+export type FetchLike = (
+  url: string,
+  // The global `RequestInit` types `dispatcher` with @types/node's own copy of
+  // undici, which an `Agent` from the undici package does not match.
+  init: Omit<RequestInit, "dispatcher"> & { dispatcher?: Dispatcher },
+) => Promise<Response>;
 export const defaultFetch = undiciFetch as unknown as FetchLike;
 
 export interface HopOptions {

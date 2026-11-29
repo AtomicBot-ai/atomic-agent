@@ -532,7 +532,7 @@ describe("toStrictJsonSchema", () => {
    * knowingly — either the schema loses a bound it does not need, or
    * the tool joins this list.
    */
-  it("converts all but ten of the sampled built-in tool schemas", () => {
+  it("converts all but eleven of the sampled built-in tool schemas", () => {
     const refused: string[] = [];
     let converted = 0;
     for (const name of DEFAULT_TOOL_NAMES) {
@@ -558,16 +558,18 @@ describe("toStrictJsonSchema", () => {
       "os.http.request",
       // `minItems` keeps it off the strict path: its items nest an object.
       "plan.update",
+      // `maxItems` on `env`, whose items nest an object (ATO-2530).
+      "skill.run_script",
       // `env` is a map of arbitrary variable names.
       "verify.run",
       // maxItems on `paths`.
       "vision.describe",
     ]);
     expect(converted).toBe(DEFAULT_TOOL_NAMES.length - refused.length);
-    // 97 registered schemas, 87 of them strict. Pinned as a number so
+    // 97 registered schemas, 86 of them strict. Pinned as a number so
     // the sample cannot quietly shrink.
     expect(DEFAULT_TOOL_NAMES.length).toBe(97);
-    expect(converted).toBe(87);
+    expect(converted).toBe(86);
   });
 
   /**

@@ -55,6 +55,7 @@ describe("extractFileText: scanned PDFs (ATO-2205)", () => {
         { page: 1, text: "Lease agreement page 1: rent is due on the fifth" },
         { page: 2, text: "Lease agreement page 2: rent is due on the fifth" },
       ],
+      ocrPages: 2,
     });
   });
 

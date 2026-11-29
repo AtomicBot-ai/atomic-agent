@@ -121,6 +121,12 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "one plain note per step under its tool card: `/verbose` toggles | `/verbose on` | `/verbose off`",
   },
+  // ATO-2513: the terminal pet in the top bar.
+  {
+    name: "pet",
+    description:
+      "a small face in the top bar that shows what the agent is doing: `/pet` toggles | `/pet on` | `/pet off`",
+  },
   {
     name: "session",
     description: "show current session id",
@@ -262,6 +268,12 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "ask a quick side question: `/btw <question>` — the model sees this chat, runs no tools, and nothing is saved to the session",
   },
+  // ATO-2432: several models answer, rank each other, a chairman writes the answer.
+  {
+    name: "council",
+    description:
+      "ask several models at once: `/council <question>`. They answer, rank each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat",
+  },
   // ATO-2133: web research with checked quotes.
   {
     name: "research",
@@ -286,7 +298,7 @@ const V0_2_2_SLASH_COMMANDS = [
   },
   {
     name: "context",
-    description: "show where this session's context window went",
+    description: "show where this session's context window went · `/context detail` also lists each MCP server's tools",
   },
   // ATO-569: the cost and limit breakdown behind the composer readout.
   {

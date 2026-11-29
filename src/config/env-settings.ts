@@ -77,8 +77,8 @@ export const ENV_SETTINGS: readonly EnvSetting[] = [
   env("ATOMIC_AGENT_REPLY_POLISH", true, "Clean up the final reply before a chat surface shows it."),
 
   // Safe Mode: the OS sandbox around the agent's shell commands (ATO-469, ATO-472).
-  env("ATOMIC_AGENT_SANDBOX", "off", "Set to workspace to run the agent's shell commands in the OS sandbox: writes only in the working folder (not when it is the home folder or above it) and temp, package caches in a private sandbox cache under temp, no reads of credential folders or the state directory. Where no sandbox exists (Windows, Linux without bwrap) commands are refused. Unset or any other value: off."),
-  env("ATOMIC_AGENT_SANDBOX_NETWORK", "off", "Set to on to let commands inside the Safe Mode sandbox reach the network; loopback always works. Unset or any other value: no network inside the sandbox, and no local sockets (Docker, ssh-agent, D-Bus): all of them on macOS, the known socket places on Linux (see `src/sandbox/README.md`)."),
+  env("ATOMIC_AGENT_SANDBOX", "off", "Set to workspace to run the agent's shell commands in the OS sandbox: writes only in the working folder (not when it is the home folder or above it) and temp, package caches in a private sandbox cache under temp, no reads of credential folders or the state directory, and, even in the working folder, `.git` (and a git folder with another name, such as a bare `.bare`) read-only apart from the data git writes itself (on Linux all of it; on macOS `git rebase`, a cherry-pick or revert of several commits and making a new git folder fail too), hook folders (`.husky`, `.githooks`, the `core.hooksPath` folder), shell rc files, `.envrc`, git's and fish's config and editor settings (`.vscode`, `.idea`). Where no sandbox exists (Windows, Linux without bwrap) commands are refused. Unset or any other value: off."),
+  env("ATOMIC_AGENT_SANDBOX_NETWORK", "off", "Set to on to let commands inside the Safe Mode sandbox reach the network; loopback always works. Unset or any other value: no network inside the sandbox, and no local sockets (Docker, ssh-agent, D-Bus): all of them on macOS and on x64 and arm64 Linux (a seccomp filter), the known socket places on other Linux hosts (see `src/sandbox/README.md`)."),
 
   // Browser tools.
   env("ATOMIC_AGENT_BROWSER_ENABLED", ENV_DEFAULTS.BROWSER_ENABLED, "Register the browser tools."),
@@ -158,6 +158,7 @@ export const INTERNAL_ENV_NAMES: ReadonlyMap<string, string> = new Map([
   ["ATOMIC_AGENT_KEYCHAIN_PROBE", "a throwaway keychain account name, not a variable"],
   ["ATOMIC_AGENT_INK_INCREMENTAL", "a one-off switch for the session-swap render measurement, not a user setting"],
   ["ATOMIC_AGENT_TOKEN", "set by `atag launch` on the CLI it starts (Codex, OpenCode) to carry the serve key"],
+  ["ATOMIC_AGENT_LAUNCH_SERVE", "set by `atag launch` on the serve it starts, so no other launch reuses that serve"],
 ]);
 
 /** The env variable that wins over `configKey`, or null. */

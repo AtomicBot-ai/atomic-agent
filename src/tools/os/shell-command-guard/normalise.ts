@@ -20,8 +20,17 @@ export function basenameCommand(cmd: string): string {
   return idx === -1 ? normalised : normalised.slice(idx + 1);
 }
 
+/**
+ * A first word that is code, not a program path: PowerShell's
+ * `[IO.StreamReader]::new('C:\Users\x\.ssh\id_rsa')` or `$p='~/.ssh/id_rsa';`.
+ * Cutting it at its last `\` or `/` would drop the path the rules read
+ * (review round 3 of ATO-2728), so it is kept whole.
+ */
+const CODE_WORD = /[()[\]{}]|^\$[A-Za-z_][A-Za-z0-9_:]*=/;
+
 export function normaliseCommand(input: GuardInput): NormalisedCommand {
-  const cmdOriginal = normaliseField(basenameCommand(input.cmd));
+  const program = CODE_WORD.test(input.cmd) ? input.cmd : basenameCommand(input.cmd);
+  const cmdOriginal = normaliseField(program);
   const args = input.rawArgs.map(normaliseField);
   const joined = normaliseWhitespace(`${cmdOriginal} ${args.join(" ")}`.trim());
   return {

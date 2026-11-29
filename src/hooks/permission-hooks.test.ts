@@ -27,6 +27,12 @@ function setup(hooks: Record<string, unknown>, answers: Record<string, Partial<H
 }
 
 describe("PermissionRequest / Notification hooks (ATO-2462)", () => {
+  it("reports whether a PermissionRequest hook would run, so a prompt with none is not delayed", () => {
+    expect(setup({}).hooks.hasPermissionHooks(request())).toBe(false);
+    expect(setup({ PermissionRequest: entry("guard", "Bash") }).hooks.hasPermissionHooks(request())).toBe(true);
+    expect(setup({ PermissionRequest: entry("guard") }).hooks.hasPermissionHooks(request({ category: "user_question" }))).toBe(false);
+  });
+
   it("a PermissionRequest exit 2 refuses with stderr as the reason, matched on the Claude tool name", async () => {
     const { hooks, inputs } = setup({ PermissionRequest: entry("guard", "Bash") }, { guard: { exitCode: 2, stderr: "no pushes on Friday" } });
     expect(await hooks.beforePrompt(request())).toBe("no pushes on Friday");
