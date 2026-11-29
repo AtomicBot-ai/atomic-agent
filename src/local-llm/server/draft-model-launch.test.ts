@@ -64,7 +64,7 @@ describe("resolveDraftLaunch (ATO-2424)", () => {
   it("keeps the draft off on a build whose --help lacks a draft flag", () => {
     const d = resolveDraftLaunch({ ...base(), preference: draftPath, readHelp: () => "--model-draft FNAME\n" });
     expect(d?.args).toEqual([]);
-    expect(d?.reason).toMatch(/does not list --gpu-layers-draft/);
+    expect(d?.reason).toMatch(/does not list --spec-type, --gpu-layers-draft, --device-draft\)/);
   });
 
   it("keeps the draft off on a build that cannot draft with a separate model", () => {
