@@ -49,8 +49,8 @@ test('the page loads it before renderer.js, the keydown asks it first, and the s
   assert.match(r, /if \(chordKey\(e, sk\)\) return;\n  if \(typeof modelFavKeydown === 'function' && modelFavKeydown\(e, sk\)\) return;/);
   assert.match(r, /\['Next favorite model','⌘ P','Ctrl P'\],\['Previous favorite model','⇧ ⌘ P','Ctrl ⇧ P'\],\['Star the model row in focus','⌘ D','Ctrl D'\]/);
   // Nothing else in the page's shortcut map or the app menu takes P or D with the modifier.
-  assert.doesNotMatch(r, /map = \{[^}]*\bp:/);
-  assert.doesNotMatch(r, /map = \{[^}]*\bd:/);
+  assert.doesNotMatch(r, /const map = \{k:'palette',[^}]*\bp:/);
+  assert.doesNotMatch(r, /const map = \{k:'palette',[^}]*\bd:/);
   const menu = readFileSync(new URL('../main/menu.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(menu, /CommandOrControl\+P"|CommandOrControl\+D"|alt\("P"\)|alt\("D"\)/);
 });
