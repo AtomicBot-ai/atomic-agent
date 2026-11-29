@@ -59,7 +59,7 @@ describe("locateCut (ATO-1678)", () => {
   });
 
   it("a name that is not a bounded identifier is left out, and nothing to read is null", () => {
-    expect(locateCut(cut('[{"tool":"rm -rf / please","args":{')).toEqual({ part: "tool_call" });
+    expect(locateCut(cut('[{"tool":"rm -rf / please","args":{'))).toEqual({ part: "tool_call" });
     expect(locateCut(cut('{"path":"a"'))).toEqual({ part: "tool_call" });
     expect(locateCut(cut("   "))).toBeNull();
   });
