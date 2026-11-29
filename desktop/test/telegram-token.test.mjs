@@ -131,7 +131,7 @@ test('renderer wiring: the helper loads before renderer.js; the card, the prompt
   // The bridge and its handler, never logging the value.
   assert.ok(preload.includes('telegramCheckToken: (value: string) => ipcRenderer.invoke("telegram:checkToken", { value })'));
   assert.ok(main.includes('ipcMain.handle("telegram:checkToken"'));
-  assert.ok(main.includes('return checkTelegramToken({ token: value });'));
+  assert.ok(main.includes('const res = await checkTelegramToken({ token: value });'));
   assert.ok(!/console\.(log|info|warn|error)\([^)]*tg-token/.test(source));
 });
 
