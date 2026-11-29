@@ -35,9 +35,15 @@ export function notificationMessageFor(request: Pick<ApprovalRequest, "category"
  */
 export class PermissionHooks {
   constructor(
-    private readonly engine: Pick<SessionHookEngine, "runEvent">,
+    private readonly engine: Pick<SessionHookEngine, "runEvent" | "matching">,
     private readonly logger?: HookLogger,
   ) {}
+
+  /** Whether a PermissionRequest hook is configured for `request`; with none the prompt is not delayed. */
+  hasPermissionHooks(request: ApprovalRequest): boolean {
+    if (NOT_PERMISSIONS.has(request.category)) return false;
+    return this.engine.matching("PermissionRequest", request.tool).length > 0;
+  }
 
   /** A refusal reason, or undefined to let the prompt go out. */
   async beforePrompt(request: ApprovalRequest, signal?: AbortSignal): Promise<string | undefined> {
