@@ -9,6 +9,7 @@ import {
 } from "../registry/provider-types.js";
 import { registerBuiltInProviderKinds } from "../registry/register-built-in-providers.js";
 import { claudeCliAdapter } from "./claude-cli-adapter.js";
+import { cliInstallHint } from "./cli-install-hint.js";
 import {
   runCliCommand,
   type CliRunOptions,
@@ -277,8 +278,9 @@ describe("SubscriptionCliProvider.health", () => {
     });
     const health = await provider.health();
     expect(health.reachable).toBe(false);
-    expect(health.error).toMatch(
-      /^Claude Code isn't installed \(the `definitely-not-a-real-binary-xyz` command was not found\)\. Install Claude Code and sign in, or choose another provider\./,
+    // ATO-1679: the platform's install command, not a bare "install it".
+    expect(health.error).toBe(
+      `Claude Code isn't installed (the \`definitely-not-a-real-binary-xyz\` command was not found). ${cliInstallHint("claude", process.platform)}`,
     );
   });
 });
