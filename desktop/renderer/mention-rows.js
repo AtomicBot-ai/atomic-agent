@@ -52,7 +52,7 @@ function mrKindRows(query) {
   }
   if (mrUrl(q)) return [q];
   if (mrRange(q)) return [q];
-  if (q.length > 1 && q.endsWith('/')) return [q];
+  if (q.length > 1 && q.endsWith('/') && !/^https?:/i.test(q)) return [q];   // a link with no host yet is not a folder
   const low = q.toLowerCase();
   return MR_WORDS.filter((w) => w.startsWith(low));
 }
@@ -66,7 +66,7 @@ function mrRowHint(row) {
   if (mrUrl(r)) return 'Web page';
   const range = mrRange(r);
   if (range) return range.start === range.end ? 'Line ' + range.start : 'Lines ' + range.start + ' to ' + range.end;
-  if (r.length > 1 && r.endsWith('/')) return 'Folder';
+  if (r.length > 1 && r.endsWith('/') && !/^https?:/i.test(r)) return 'Folder';
   return '';
 }
 
