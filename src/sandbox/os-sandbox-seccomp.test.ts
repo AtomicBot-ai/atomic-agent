@@ -93,6 +93,16 @@ describe.skipIf(process.platform === "win32")("startCommandJob fd3Input", () => 
   });
 });
 
+/** What a failed real-bwrap run said, for the assertion message. */
+function explain(job: ReturnType<typeof startCommandJob>, args: readonly string[]): string {
+  const exit = job.exited();
+  return [
+    `exit ${String(exit?.exitCode)} signal ${String(exit?.signal)}`,
+    `stderr: ${job.output().stderr}`,
+    `bwrap args: ${args.join(" ")}`,
+  ].join("\n");
+}
+
 // The bypass, on a real bubblewrap: a socket in the working folder (a
 // writable root, so no path mask covers it) is listened on outside the
 // sandbox, and a sandboxed `node` tries to connect to it.
@@ -127,8 +137,9 @@ describe.skipIf(realBwrap === null || unixSocketBlockProgram() === null)(
       });
       expect(await job.waitFor(20_000)).toBe("exited");
       const out = job.output().stdout;
-      expect(out).not.toContain("connected");
-      expect(out).toContain("blocked EPERM");
+      const why = explain(job, w.args);
+      expect(out, why).not.toContain("connected");
+      expect(out, why).toContain("blocked EPERM");
     });
 
     // Review F1933.1: a datagram pair could `sendto` a named datagram
@@ -155,9 +166,10 @@ describe.skipIf(realBwrap === null || unixSocketBlockProgram() === null)(
       });
       expect(await job.waitFor(20_000)).toBe("exited");
       const out = job.output().stdout;
-      expect(out).not.toContain("dgram pair made");
-      expect(out).toContain("dgram blocked EPERM");
-      expect(out).toContain("stream pair ok");
+      const why = explain(job, w.args);
+      expect(out, why).not.toContain("dgram pair made");
+      expect(out, why).toContain("dgram blocked EPERM");
+      expect(out, why).toContain("stream pair ok");
     });
   },
 );
