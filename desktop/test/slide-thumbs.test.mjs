@@ -60,7 +60,8 @@ test('a comparison draws both columns: split at its second heading, or at the mi
 
 test('the renderer keeps a tool_update\'s slide and draws the strip on the card; the page loads it first', () => {
   const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
-  const update = src.slice(src.indexOf("if (ev.kind === 'tool_update') {"), src.indexOf("if (ev.kind === 'delta') {"));
+  const from = src.indexOf("if (ev.kind === 'tool_update') {");
+  const update = src.slice(from, src.indexOf("if (ev.kind === 'delta') {", from));
   assert.match(update, /if \(typeof slideThumbsAdd === 'function'\) slideThumbsAdd\(card, ev\.payload\);/);
   assert.match(src, /\+ \(running && !m\.slides \? toolProgressHTML\(m, esc\) : ''\)/);
   assert.match(src, /\+ \(typeof slideThumbsHTML === 'function' \? slideThumbsHTML\(m, esc\) : ''\)/);
