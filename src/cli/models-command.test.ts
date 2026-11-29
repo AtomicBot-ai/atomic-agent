@@ -103,7 +103,7 @@ describe("modelsCommand", () => {
             l.includes("nemotron-") ||
             l.includes("muse-"),
         ),
-    ).toHaveLength(14);
+    ).toHaveLength(15);
   });
 
   describe("models the operator added from Hugging Face", () => {
