@@ -20,7 +20,7 @@ describe("checkPageScripts (ATO-2457)", () => {
   });
 
   it("names the script and the page line of a syntax error", () => {
-    const page = ["<h1>Calc</h1>", "<script>", "let x = 1;", "function add( {", "}", "</script>"].join("\n");
+    const page = ["<h1>Calc</h1>", "<script>", "let x = 1;", "let y = ;", "x + 1;", "</script>"].join("\n");
     const [p] = checkPageScripts(page);
     expect(p).toMatchObject({ script: 1, line: 4 });
     expect(p!.message).toMatch(/^SyntaxError: /);
