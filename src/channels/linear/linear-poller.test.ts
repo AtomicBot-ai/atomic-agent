@@ -22,7 +22,7 @@ function comment(id: string, at: number) {
 function api(pages: Array<Array<ReturnType<typeof comment>>>) {
   let i = 0;
   return {
-    query: vi.fn(async () => ({ comments: { nodes: pages[Math.min(i++, pages.length - 1)], pageInfo: { hasNextPage: false } } })),
+    query: vi.fn(async (_query: string, _variables: Record<string, unknown>) => ({ comments: { nodes: pages[Math.min(i++, pages.length - 1)], pageInfo: { hasNextPage: false } } })),
   };
 }
 
