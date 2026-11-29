@@ -189,7 +189,7 @@ describe("captureLogbookFrame on Windows (ATO-2526)", () => {
   });
 });
 
-describe("cleanObservation"describe("cleanObservation", () => {
+describe("cleanObservation", () => {
   it("flattens, masks secrets and caps the text", () => {
     expect(cleanObservation("a\n\n b")).toBe("a b");
     expect(cleanObservation(`key sk-or-v1-${"a".repeat(48)} on screen`)).not.toContain("a".repeat(48));
