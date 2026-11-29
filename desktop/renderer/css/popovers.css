@@ -307,3 +307,4 @@ body.electron .popover{-webkit-app-region:no-drag}
 .sespop .seskv{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:3px 8px;font-size:var(--fs-cap)}
 .sespop .seskey{flex:none;color:var(--ink-2)}
 .sespop .sesval{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.sespop .sesfiles{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:3px 8px 6px;font-size:var(--fs-cap)}

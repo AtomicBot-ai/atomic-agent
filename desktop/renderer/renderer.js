@@ -6124,12 +6124,17 @@ function sessionHTML() {
   const wd = pm ? pm.folderOf(S.agentSession || null, workingDir()) : workingDir();
   const win = CTX.window, ctx = !CTX.tokens ? 'Not measured yet' : win
     ? Math.min(100, Math.round(CTX.tokens / win * 100)) + '% used, ' + fmtTokens(CTX.tokens) + ' / ' + fmtTokens(win) : fmtTokens(CTX.tokens) + ' used';
+  const files = typeof chatFilesNow === 'function' ? chatFilesNow() : [];   // ATO-2556: newest first (chat-files.js)
   const kv = (k, v, tip) => '<div class="seskv"><span class="seskey">' + esc(k) + '</span><span class="sesval"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + v + '</span></div>';
   return '<div class="scrim" data-close="1" style="background:transparent">'
     + '<div class="popover sespop tk-pop" role="dialog" aria-label="Session" style="' + at + '">'
     + '<div class="seshd">Environment</div>' + kv('Folder', esc(wd ? workingDirLabel(wd) : 'Not chosen yet'), wd)
     + kv('Runs on', pm && pm.state.remote ? 'Remote agent' : 'This computer')
     + '<div class="seshd">Context</div><div class="seskv"><button class="btn btn-g xs" data-act="context" title="Show the context breakdown">' + esc(ctx) + '</button>' + compactButtonHTML() + '</div>'
+    /* ATO-2556: the chat's five newest files as the replies' own chips (same click and menu), and the whole list in the panel. */
+    + '<div class="seshd">Outputs</div><div class="sesfiles">' + (files.length ? files.slice(0, 5).map((f) => '<button class="filechip" data-file="' + esc(f.path) + '" title="' + esc(f.path) + '">'
+        + ic(f.kind === 'image' ? 'image' : f.kind === 'video' ? 'play' : 'doc') + '<span>' + esc(f.name) + '</span></button>').join('')
+      + '<button class="btn btn-g xs" data-act="toggle:files">All files (' + files.length + ')</button>' : '<span class="seskey">Nothing yet</span>') + '</div>'
     + '</div></div>';
 }
 
@@ -8849,6 +8854,7 @@ document.addEventListener('click', (e) => {
   // Still loading: it opens as the file it is, through the chip's path below.
   if (cimg && openImageViewer(cimg.dataset.imgOpen)) return;
   const fchip = t.closest('[data-file]');
+  if (fchip && S.overlay === 'session') { S.overlay = null; render(); }   // ATO-2556: a chip in the Session popover closes it
   // Chat review (Д23): a chip from a reply's text opens through main's own check again (openReplyPath).
   /* ATO-1053: a click previews the file beside the chat (file-preview.js); the
      panel's Open goes through the same opener as before. ⌘/Ctrl-click, or a
