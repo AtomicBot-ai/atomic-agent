@@ -122,6 +122,9 @@ test("the panel draws a Parquet table that sorts, and says how much of it is sho
   const plain = run("fpBodyHtml(FP.data)");
   assert.match(plain, /Showing the first 3 of 52,314 rows\./);
   assert.match(plain, /data-fp="sort" data-fp-col="0"/);
+  // ATO-2753: the headers take Tab focus, so Enter or Space sorts them as in a CSV table.
+  assert.match(plain, /<th class="fp-sortable" data-fp="sort" data-fp-col="0" aria-sort="none" tabindex="0"/);
+  assert.match(plain, /<th class="fp-sortable" data-fp="sort" data-fp-col="1" aria-sort="none" tabindex="0"/);
   assert.match(plain, /&lt;b&gt;/, "a column name is escaped");
   assert.doesNotMatch(plain, /Edit/, "a Parquet table is not editable");
   run("FP.sort = {col: 0, dir: 'asc'};");

@@ -29,7 +29,7 @@ function fpParquetNote(t, sorted) {
   return parts.length ? parts.join(' and ') + '. Open the file to see all of it.' : '';
 }
 
-/** The table for `d.table`; the header cells sort (data-fp="sort"), as in fpTableHtml. */
+/** The table for `d.table`; the header cells sort (data-fp="sort") and take the keyboard (tabindex, Enter or Space: ATO-2753), as in fpTableHtml. */
 function fpParquetHtml(d) {
   const t = d && d.table;
   if (!t || !Array.isArray(t.columns) || !Array.isArray(t.rows)) return '<div class="fp-msg">This file could not be read.</div>';
@@ -40,7 +40,7 @@ function fpParquetHtml(d) {
   const th = (name, i) => {
     const on = sort && sort.col === i;
     const aria = on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-    return '<th class="fp-sortable' + (on ? ' on' : '') + '" data-fp="sort" data-fp-col="' + i + '" aria-sort="' + aria + '" title="Sort by this column">'
+    return '<th class="fp-sortable' + (on ? ' on' : '') + '" data-fp="sort" data-fp-col="' + i + '" aria-sort="' + aria + '" tabindex="0" title="Sort by this column">'
       + fpEsc(name == null ? '' : name) + (on ? '<span class="fp-sort-ic" aria-hidden="true">' + (sort.dir === 'asc' ? '▲' : '▼') + '</span>' : '') + '</th>';
   };
   const note = fpParquetNote(t, !!sort);
