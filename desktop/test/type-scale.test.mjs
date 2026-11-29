@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = new URL("../renderer/", import.meta.url);
-const files = ["styles.css", ...readdirSync(new URL("css/", dir)).filter((f) => f.endsWith(".css")).map((f) => "css/" + f)];
+// slide-thumbs.css (ATO-2444) draws a slide's own text shrunk into a thumbnail:
+// those sizes follow the slide, not the app's type scale.
+const files = ["styles.css", ...readdirSync(new URL("css/", dir)).filter((f) => f.endsWith(".css") && f !== "slide-thumbs.css").map((f) => "css/" + f)];
 
 test("no raw font size of 20px or less outside the tokens", () => {
   const bad = [];
