@@ -11,6 +11,8 @@ import vm from "node:vm";
 const require = createRequire(import.meta.url);
 const B = require("../renderer/mini-chat-background.js");
 const { mcComposeWithSelection } = require("../renderer/mini-chat-selection.js");
+// mini-chat.html loads mini-chat-selection.js as a page script, so go() finds it as a global.
+globalThis.mcComposeWithSelection = mcComposeWithSelection;
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 
 const key = (o) => ({ key: "Enter", shiftKey: false, altKey: false, metaKey: false, ctrlKey: false, isComposing: false, ...o });
