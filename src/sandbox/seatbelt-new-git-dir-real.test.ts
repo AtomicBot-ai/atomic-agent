@@ -92,7 +92,9 @@ describe.skipIf(!real)("review round 3 on the real sandbox (macOS)", () => {
     );
     expect(existsSync(join(base, "note.txt"))).toBe(true);
     expect(existsSync(join(base, "src/HEAD"))).toBe(false);
-    expect(existsSync(join(base, "moved"))).toBe(false);
+    // `.git/refs/x` is an ordinary ref folder and may move; its `HEAD`
+    // was refused, so what moves out is no git folder.
+    expect(existsSync(join(base, "moved/HEAD"))).toBe(false);
     expect(existsSync(join(base, "moved2"))).toBe(false);
     // Outside the sandbox `src` is no repo of its own, so no fsmonitor runs.
     git(join(base, "src"), "status");
