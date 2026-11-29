@@ -231,7 +231,7 @@ describe("TUI configuration ownership", () => {
     expect(defaults.pet).toBe(false);
     expect(parseTuiConfig({}, () => defaults).pet).toBe(false);
     expect(parseTuiConfig({ pet: true }, () => defaults).pet).toBe(true);
-    expect(thrownError(() => parseTuiConfig({ pet: "yes" }, () => defaults)))
+    expect(thrownError(() => parseTuiConfig({ pet: "maybe" }, () => defaults)))
       .toBeInstanceOf(ConfigValidationError);
     expect(parseUserConfigFile({ tui: { pet: true } }).tui.pet).toBe(true);
     expect(parseUserConfigFile({}).tui.pet).toBe(false);
