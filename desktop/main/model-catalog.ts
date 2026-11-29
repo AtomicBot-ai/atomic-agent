@@ -232,7 +232,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     id: "qwen-3-next-80b-a3b",
     moe: true,
     purpose: "reasoning",
-    name: "Qwen3-Next 80B-A3B GGUF",
+    name: "Qwen 3 Next 80B-A3B GGUF",
     description: "Biggest Qwen, text only, for 64 GB machines and up",
     minRamGb: 48,
     recommendedRamGb: 64,
