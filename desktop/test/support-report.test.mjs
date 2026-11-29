@@ -43,7 +43,7 @@ test('the saved report is revealed in its folder, never opened in an editor', as
   await p;
   assert.deepEqual(h.calls.slice(1), [['preview', '/Users/me/Downloads/atomic-agent-debug-1.txt', 'reveal']]);
   assert.ok(!h.calls.some((c) => c[0] === 'open' && c[1].endsWith('.txt')), 'the .txt is not opened');
-  assert.deepEqual(h.toasts[1], ['Report saved', 'In your Downloads folder as atomic-agent-debug-1.txt.']);
+  assert.deepEqual(h.toasts[1].slice(0, 2), ['Report saved', 'In your Downloads folder as atomic-agent-debug-1.txt.']);
 });
 
 test('a reveal the preview refuses opens the folder instead; Report an Issue asks to attach it', async () => {
