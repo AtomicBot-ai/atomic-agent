@@ -28,8 +28,12 @@ export function checkVerifySecrets(
   const check = checkToolSecretNames(secretTexts(args), source);
   if (!check.ok || check.names.length === 0) return check;
   // The program itself stays something the guard and the human saw.
+  // The placeholder's own braces read as shell syntax, so the program is
+  // `cmd` itself, or the first word of a line given alone in `cmd`.
   for (const command of verifyRunCommands(args)) {
-    if (!needsShellInterpretation(command.cmd, command.args) && secretPlaceholderNames([command.cmd]).length > 0) {
+    const line = command.cmd.trim();
+    const program = command.args.length === 0 ? (line.split(/\s+/)[0] ?? "") : command.cmd;
+    if (secretPlaceholderNames([program]).length > 0) {
       return { ok: false, message: "a secret placeholder cannot be the program name; put it in args" };
     }
   }

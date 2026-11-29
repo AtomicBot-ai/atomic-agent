@@ -60,7 +60,8 @@ afterEach(async () => {
 
 const ctx = (): ToolContext => ({ workingDir: work, sessionId: "s1", stepIndex: 0, signal: new AbortController().signal });
 
-const PROBE = `const v=${JSON.stringify(VALUE)};console.log("arg=" + (process.argv[1] === v) + " env=" + (process.env.DEMO_TOKEN === v) + " echo=" + process.argv[1])`;
+// The value is built from two halves so the probe itself never spells it.
+const PROBE = `const v=${JSON.stringify(VALUE.slice(0, 7))}+${JSON.stringify(VALUE.slice(7))};console.log("arg=" + (process.argv[1] === v) + " env=" + (process.env.DEMO_TOKEN === v) + " echo=" + process.argv[1])`;
 
 describe("verify.run with {{secret:NAME}}", () => {
   it("asks as shell_secret even inside a fan-out scope, fills after approval, and keeps the placeholder in what it shows", async () => {
