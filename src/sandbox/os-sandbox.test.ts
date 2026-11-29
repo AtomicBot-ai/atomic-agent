@@ -260,7 +260,7 @@ describe("ssh-agent socket (ATO-620)", () => {
   });
 
   it("covers the SSH_AUTH_SOCK path with /dev/null on Linux", () => {
-    const dir = mkdtempSync(join(tmpdir(), "atomic-sbx-agent-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-agent-")));
     try {
       const sock = join(dir, "agent.1");
       writeFileSync(sock, "");
@@ -318,7 +318,8 @@ describe("wrapWithOsSandbox", () => {
   });
 
   it("covers a secret file with /dev/null and a folder with tmpfs on Linux", () => {
-    const home = mkdtempSync(join(tmpdir(), "atomic-sbx-home-"));
+    // Real path: bwrap mounts at it (macOS temp sits behind a link).
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-home-")));
     try {
       writeFileSync(join(home, ".netrc"), "machine x login y password z\n");
       mkdirSync(join(home, ".ssh"));
@@ -390,7 +391,7 @@ describe("MCP extras (ATO-620)", () => {
   });
 
   it("covers a Docker socket path with /dev/null on Linux", () => {
-    const dir = mkdtempSync(join(tmpdir(), "atomic-sbx-docker-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-docker-")));
     try {
       const sock = join(dir, "docker.sock");
       writeFileSync(sock, "");
@@ -439,12 +440,12 @@ describe("local sockets without network on Linux (ATO-1652)", () => {
       const sock = join(dir, "agent.7");
       writeFileSync(sock, "");
       const args = linuxArgs(socketPolicy(false, rt, sock));
-      expect(args[args.indexOf(rt) - 1]).toBe("--tmpfs");
+      expect(args[args.indexOf(realpathSync(rt)) - 1]).toBe("--tmpfs");
       const at = args.lastIndexOf(realpathSync(sock));
       expect(at).toBeGreaterThan(0);
       expect(args[at - 1]).toBe("/dev/null");
       expect(args[at - 2]).toBe("--ro-bind");
-      expect(args.indexOf(rt)).toBeLessThan(args.indexOf("--"));
+      expect(args.indexOf(realpathSync(rt))).toBeLessThan(args.indexOf("--"));
       expect(args).toContain("--unshare-net");
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -25,7 +25,7 @@
  *
  * macOS needs none of this: Seatbelt denies `(remote unix-socket)`.
  */
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
 /** A place to cover, and what to cover inside it if it cannot be. */
@@ -154,22 +154,45 @@ function kind(path: string): "dir" | "other" | null {
 }
 
 /**
+ * Where bwrap must mount `path`: its real path, or null when it is
+ * missing. bwrap refuses to mount through a link: on most distributions
+ * `/var/run` is a link to `/run`, and `--ro-bind /dev/null
+ * /var/run/docker.sock` stops the whole sandbox with "Can't create
+ * file at /var/run/docker.sock". The real path covers the same socket.
+ */
+export function bwrapMountPoint(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The bwrap arguments that cover the masks: `--tmpfs` on a folder,
- * `/dev/null` on anything else. A mask that would hide a path in `keep`
- * (a writable root, a reopened folder) is not covered whole; its known
- * inner sockets are covered instead. Missing paths are skipped.
+ * `/dev/null` on anything else, each at its real path (once, though the
+ * list names it twice: `/run/docker.sock` and `/var/run/docker.sock`).
+ * A mask that would hide a path in `keep` (a writable root, a reopened
+ * folder) is not covered whole; its known inner sockets are covered
+ * instead. Missing paths are skipped.
  */
 export function bwrapSocketMaskArgs(
   masks: readonly OsSandboxSocketMask[],
   keep: readonly string[],
 ): string[] {
   const out: string[] = [];
+  const done = new Set<string>();
   const cover = (path: string) => {
     if (keep.some((k) => isInside(k, path))) return false;
-    const found = kind(path);
+    const at = bwrapMountPoint(path);
+    if (at === null) return true;
+    if (keep.some((k) => isInside(k, at))) return false;
+    if (done.has(at)) return true;
+    const found = kind(at);
     if (found === null) return true;
-    if (found === "dir") out.push("--tmpfs", path);
-    else out.push("--ro-bind", "/dev/null", path);
+    done.add(at);
+    if (found === "dir") out.push("--tmpfs", at);
+    else out.push("--ro-bind", "/dev/null", at);
     return true;
   };
   for (const mask of masks) {
