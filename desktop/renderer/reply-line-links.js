@@ -104,7 +104,7 @@ async function lineLinkOpen(el) {
   try { r = await br.resolveLinePath(sid, path); } catch (e) { r = null; }
   if (r && r.ok && r.path && typeof filePreviewOpen === 'function' && filePreviewOpen(r.path, {listed: true, line, col})) return;
   if (typeof toast === 'function') {
-    toast('File not found', r && r.reason === 'remote' ? 'This chat’s folder is on another computer.' : 'It is not in this chat’s folder.');
+    toast('File not found', r && r.reason === 'remote' ? 'This chat’s folder is on another computer.' : 'It is not in this chat’s folder.', 'bad');
   }
 }
 

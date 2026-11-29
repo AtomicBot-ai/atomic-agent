@@ -70,7 +70,7 @@ async function fpEditorOpen(id) {
   if (typeof toast === 'function') {
     toast('Could not open it in ' + name, r && r.reason === 'outside' ? 'It is outside the folders the preview can read.'
       : r && r.reason === 'missing' ? 'The file is no longer there.'
-      : r && r.reason === 'no-editor' ? name + ' is no longer installed.' : name + ' did not start.');
+      : r && r.reason === 'no-editor' ? name + ' is no longer installed.' : name + ' did not start.', 'bad');
   }
 }
 

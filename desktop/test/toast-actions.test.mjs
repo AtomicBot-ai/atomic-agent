@@ -74,8 +74,8 @@ test("the action lives about as long as its toast", () => {
 
 test("renderer.js: toast() takes the next id, toastHTML has the hook inside the body; index.html loads the module first", () => {
   const src = read("../renderer/renderer.js");
-  const fn = src.slice(src.indexOf("\nfunction toast(t, s, kind) {"), src.indexOf("\nfunction chatToast("));
-  assert.match(fn, /const id = \+\+S\.toastId;\n\s*S\.toasts\.push\(\{id, t, s, kind\}\);\n\s*renderToasts\(\);/);
+  const fn = src.slice(src.indexOf("\nfunction toast(t, s, kind, action) {"), src.indexOf("\nfunction chatToast("));
+  assert.match(fn, /const id = \+\+S\.toastId;\n\s*S\.toasts\.push\(\{id, t, s, kind, action\}\);\n\s*renderToasts\(\);/);
   const html = src.slice(src.indexOf("\nfunction toastHTML(t) {"), src.indexOf("\nfunction renderToasts("));
   assert.match(html, /\+ \(typeof toastActionHTML === 'function' \? toastActionHTML\(t\) : ''\) \+ '<\/span>'/);
   assert.ok(html.indexOf("toastActionHTML(t)") < html.indexOf("toast-x"), "under the text, before the cross");
