@@ -48,8 +48,8 @@ describe.skipIf(process.platform === "win32")("guest diff of a changed submodule
 
   it("a guest's working-tree diff shows only the submodule commit line", async () => {
     const res = await osGitDiffTool.run({}, guestCtx(outer));
-    expect(res.output).not.toContain("submodule-env-secret");
-    expect(res.output).toContain("Subproject commit");
+    expect(res.summary).not.toContain("submodule-env-secret");
+    expect(res.summary).toContain("Subproject commit");
   });
 
   it("a guest's show of the commit that moves the submodule hides its .env", async () => {
