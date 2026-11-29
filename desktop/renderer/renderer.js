@@ -20554,7 +20554,7 @@ async function refreshContext(stateDirOverride) {
  * session:new and when a slow catalogue answer lands seconds later.
  */
 function paintContext() {
-  if (S.overlay === 'context') { render(); return; }
+  if (S.overlay === 'context' || S.overlay === 'session') { render(); return; }   // ATO-2545: the Session popover shows the same figure
   repaintContextChip();
 }
 
