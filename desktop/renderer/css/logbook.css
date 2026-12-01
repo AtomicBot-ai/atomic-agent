@@ -41,7 +41,7 @@
 
 /* ATO-2526: the day timeline (renderer/logbook-timeline.js), drawn into #lbt-root. */
 #lbt-root{position:fixed;top:0;left:0;width:0;height:0;z-index:2147481000}
-.lbt-scrim{position:fixed;inset:0;background:var(--scrim, rgba(0,0,0,.28))}
+.lbt-scrim{position:fixed;inset:0;background:var(--scrim)}
 .lbt-sheet{position:fixed;top:48px;left:50%;transform:translateX(-50%);width:640px;max-width:calc(100vw - 32px);max-height:calc(100vh - 80px);
   display:flex;flex-direction:column;background:var(--lift);border:1px solid var(--bd);border-radius:var(--r-sheet);box-shadow:var(--sh-pop);
   font:400 var(--fs-cap)/1.45 var(--font-ui);color:var(--ink);-webkit-app-region:no-drag}

@@ -17,6 +17,8 @@
     "build": "node scripts/ensure-electron.mjs && tsc -p tsconfig.json && node scripts/copy-renderer.mjs && node scripts/vendor-math.mjs && node scripts/build-speech-helper.mjs",
     "lint": "tsc -p tsconfig.json --noEmit",
     "test:unit": "node --test test/*.test.mjs",
+    "test:contrast": "node --test test/token-contrast.test.mjs test/token-literals.test.mjs test/ink-contrast.test.mjs",
+    "lint:css": "node scripts/lint-css.mjs",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron . --dev",
     "smoke": "npm run build && electron . --smoke",
@@ -35,6 +37,8 @@
     "drive:fusion": "npm run build && node test/fusion.drive.mjs",
     "drive:live": "npm run build && node test/live-routes.drive.mjs",
     "drive:studio-live": "npm run build && node test/studio-live.drive.mjs",
+    "visual": "npm run build && node test/visual/run.mjs",
+    "visual:update": "npm run build && node test/visual/run.mjs --update",
     "dist": "npm run build && node -e \"require('node:fs').rmSync('release',{recursive:true,force:true})\" && node scripts/fetch-core.mjs --platform darwin --arch arm64 && electron-builder --mac --arm64 --publish never",
     "dist:win": "npm run build && node -e \"require('node:fs').rmSync('release',{recursive:true,force:true})\" && node scripts/fetch-core.mjs --platform win32 --arch x64 && electron-builder --win --x64 --publish never",
     "dist:linux": "npm run build && node -e \"require('node:fs').rmSync('release',{recursive:true,force:true})\" && node scripts/fetch-core.mjs --platform linux && electron-builder --linux --publish never",
@@ -43,6 +47,9 @@
   "devDependencies": {
     "electron": "44.0.0",
     "electron-builder": "26.15.3",
+    "pixelmatch": "^7.1.0",
+    "pngjs": "^7.0.0",
+    "stylelint": "^16.10.0",
     "typescript": "^5.6.0"
   },
   "dependencies": {
