@@ -28499,7 +28499,7 @@ function llmPanelHTML() {
       ? '<div class="tk-notice tk-notice--blue llm-start"><span class="tk-spin"></span><span class="grow"><b>The model is starting</b>'
         + '<span class="llm-note">Loading it into memory. Chats wait until it is ready.</span></span></div>' : '')
     + (view === 'local' && LLMP.pulling ? llmDownloadBannerHTML() : '')
-    + (msg ? (msg.restart ? restartLine(msg.text) : llmMsgHTML(msg.text)) : '')
+    + (msg ? (msg.restart ? restartLine(msg.text) : llmMsgHTML(msg.text, msg.detail)) : '')
     + (view === 'fusion' ? llmFusionHTML()
       : view === 'cloud' ? (mode === 'fallback' ? llmFallbackHTML() : llmCloudHTML())
       : llmLocalHTML())
@@ -28601,13 +28601,14 @@ function llmMsgNow() {
   return sameServer ? m : {text: m.workers.short};
 }
 /* The `local-llm:` tag is the log's (and the smoke's, which reads LLMP.msg);
-   the pane shows the sentence without it (ATO-488). */
-function llmMsgHTML(text) {
+   the pane shows the sentence without it (ATO-488). `detail`, when given, is
+   the raw error folded under Details (human-error.js, ATO-2801). */
+function llmMsgHTML(text, detail) {
   const bad = /^! /.test(text);
   // A tag after a sentence's end (a daemonLine appended to one) starts a sentence too.
   const shown = String(text).replace(/(^|[.!?…]\s+|\s)local-llm:\s+([a-z]?)/g,
     (m, pre, c) => pre + (/^$|[.!?…]\s+$/.test(pre) ? c.toUpperCase() : c)).replace(/^[a-z]/, (c) => c.toUpperCase());
-  return '<div class="tk-notice ' + (bad ? 'tk-notice--red' : 'llm-msg') + '">' + ic(bad ? 'alert' : 'info') + '<span class="grow">' + esc(shown) + '</span></div>';
+  return '<div class="tk-notice ' + (bad ? 'tk-notice--red' : 'llm-msg') + '">' + ic(bad ? 'alert' : 'info') + '<span class="grow">' + esc(shown) + (detail ? herrDetailsHTML(detail, shown) : '') + '</span></div>';
 }
 /* A provider entry's mark: a subscription entry wears its CLI's (Claude Code,
    Codex) whatever its id; else its id's logo, else its kind's, else the server icon. */
@@ -30577,7 +30578,8 @@ async function llmFallbackPersist(chain, appendLocal) {
   LLMP.busy = true; llmRepaint();
   const res = await llmWrite('fallback', next);
   LLMP.busy = false;
-  if (!res || res.ok === false) { llmReport(llmFail('fallback write failed', res), 'cloud'); LLMP.msg = {text:'! ' + ((res && res.error) || 'fallback write failed')}; llmRepaint(); return; }
+  // ATO-2801: the sentence the "Start on the local model" switch says; the raw words stay under Details.
+  if (!res || res.ok === false) { llmReport(llmFail('fallback write failed', res), 'cloud'); LLMP.msg = {text:'! Could not save this setting. Try again.', detail:(res && res.error) || 'unknown error'}; llmRepaint(); return; }
   await refreshLiveConfig();
   // ATO-1461: turned on by hand here, so the one-time "Keep it?" question is answered.
   if (appendLocal && (llm.fallback || {}).appendLocal !== true) ALQ.answer('keep');
