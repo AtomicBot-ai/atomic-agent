@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 import { esc, renderReport } from "./visual/report.mjs";
 import { hooksNeeded, partitionByHooks, SCREENS } from "./visual/screens.mjs";
-import { scrubVersions } from "./visual/stabilize.mjs";
+import { scrubPaths, scrubVersions } from "./visual/stabilize.mjs";
 
 const V = { width: 1470, height: 923, scale: 1 };
 const META = { platform: "darwin-arm64", when: "2026-11-27T12:00:00.000Z", mode: "compare",
@@ -88,4 +88,14 @@ test("version text is pinned so a version bump is not a visual change", () => {
   assert.equal(scrubVersions("Atomic Agent 0.0.11 (core v0.10.0)"), "Atomic Agent 0.0.0 (core v0.0.0)");
   assert.equal(scrubVersions("build 1.2.3-beta.4"), "build 0.0.0");
   assert.equal(scrubVersions("qwen3.5-4b and 4.5 GB"), "qwen3.5-4b and 4.5 GB");
+});
+
+test("the throwaway workspace folder reads the same on every run", () => {
+  const ws = "/var/folders/rc/x/T/atag-visual-ws-7yPL27";
+  const real = "/private" + ws;
+  assert.equal(scrubPaths(`Working in ${real}`, [ws, real]), "Working in /tmp/atag-visual-ws");
+  assert.equal(scrubPaths(`Working in ${ws}`, [ws, real]), "Working in /tmp/atag-visual-ws");
+  assert.equal(scrubPaths("atag-visual-ws-7yPL27", [ws, real]), "atag-visual-ws");
+  assert.equal(scrubPaths("C:\\Temp\\atag-visual-ws-Ab12", ["C:\\Temp\\atag-visual-ws-Ab12"]), "/tmp/atag-visual-ws");
+  assert.equal(scrubPaths("no folder here", [ws]), "no folder here");
 });

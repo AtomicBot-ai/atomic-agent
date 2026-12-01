@@ -90,6 +90,45 @@ export function scrubVersionsExpr() {
   })()`;
 }
 
+/** What a throwaway folder looks like on every shot, whatever its real name. */
+export const PLACEHOLDER_DIR = '/tmp/atag-visual-ws';
+
+/**
+ * Pure: the text with every given folder path replaced by PLACEHOLDER_DIR,
+ * and the folder's own name by its placeholder name. The temp folders get a
+ * random suffix per run (and a per-user prefix per machine), so without this
+ * the workspace switcher and "Working in ..." differ on every run.
+ */
+export function scrubPaths(text, paths) {
+  let out = String(text);
+  const list = [...new Set(paths.filter(Boolean))].sort((a, b) => b.length - a.length);
+  for (const p of list) out = out.split(p).join(PLACEHOLDER_DIR);
+  const base = PLACEHOLDER_DIR.split('/').pop();
+  for (const p of list) {
+    const name = p.split(/[\\/]/).filter(Boolean).pop();
+    if (name && name !== base) out = out.split(name).join(base);
+  }
+  return out;
+}
+
+/** The same as scrubPaths, on visible text nodes. */
+export function scrubPathsExpr(paths) {
+  return `(() => {
+    const scrub = ${scrubPaths.toString()};
+    const PLACEHOLDER_DIR = ${JSON.stringify(PLACEHOLDER_DIR)};
+    const paths = ${JSON.stringify(paths)};
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n, hits = 0;
+    while ((n = w.nextNode())) {
+      const p = n.parentElement;
+      if (!p || p.closest('script,style,textarea,input')) continue;
+      const v = scrub(n.nodeValue, paths);
+      if (v !== n.nodeValue) { n.nodeValue = v; hits++; }
+    }
+    return hits;
+  })()`;
+}
+
 /**
  * The font check from visual.drive.mjs, verbatim in what it asks: Figtree
  * for Latin, Inter for Cyrillic, DM Mono for code. Copied rather than
@@ -160,12 +199,13 @@ export async function waitQuiet(app, { quietMs = 800, timeout = 8000 } = {}) {
 
 /** Everything a shot needs right before the capture. `quick` skips the
     quiet wait, for a screen that would leave by itself while it waits. */
-export async function readyForShot(app, v, { quick = false } = {}) {
+export async function readyForShot(app, v, { quick = false, scrubDirs = [] } = {}) {
   await app.eval(injectCssExpr());
   /* The pointer goes to the bottom-right corner, away from the sidebar,
      the toolbar and the composer, so no hover state is in the picture. */
   await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: v.width - 2, y: v.height - 2, button: 'none' });
   if (!quick) await waitQuiet(app);
   await app.eval(scrubVersionsExpr());
+  if (scrubDirs.length) await app.eval(scrubPathsExpr(scrubDirs));
   await app.eval(TWO_FRAMES_EXPR);
 }
