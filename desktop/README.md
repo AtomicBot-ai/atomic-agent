@@ -438,7 +438,8 @@ Real, driven by the running agent:
   arrives as a `tool_update` with `slide`, and the running card draws it as a
   small 16:9 sketch in the deck's theme (title, bullets, the layout's shape,
   a box where the picture, table or chart goes), before the approval card;
-  `renderer/slide-thumbs.js`. An older agent sends none and the card reads as before
+  `renderer/slide-thumbs.js`. An older agent sends none and the card reads as before;
+  a reopened chat draws the strip again from the call's stored arguments (ATO-3039)
 - approval prompts, resolved over `/api/approval/resolve`
 - installed skills, durable tasks, and sessions — named by their first
   message and opened in full from the sidebar
