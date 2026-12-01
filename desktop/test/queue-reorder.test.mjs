@@ -168,6 +168,21 @@ test('the sidebar counter and the restart guard still count a message while its 
   assert.equal(w.anyChatQueued(), true);
 });
 
+test('a queued model swap still waits for a queued message while its edit field is open (ATO-2792)', () => {
+  const ts = createRequire(import.meta.url)('typescript');
+  const source = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('renderer.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const fns = new Map(ast.statements.filter(ts.isFunctionDeclaration).map((n) => [n.name.text, n.getText(ast)]));
+  const w = world();
+  Object.assign(w, {SWX: {pending: 0}, OB: {open: false}});
+  vm.runInContext(fns.get('fzSwapWaitsFor'), w);
+  w.S.queued.push('only one');
+  w.qeditStart(0);
+  w.S.busy = false; w.RUNNING = new Set();   // no turn running: only the queue can hold the swap back
+  assert.equal(w.S.queued.length, 0, 'the message is out of S.queued while edited');
+  assert.equal(w.fzSwapWaitsFor(), 'queue');
+});
+
 test('wiring: loaded between queue-edit.js and renderer.js; tray, clicks, keys, paint hooked; analytics allows the actions', () => {
   const html = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   const at = html.indexOf('src="queue-reorder.js"');
