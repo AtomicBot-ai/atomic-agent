@@ -14,8 +14,11 @@
    These are sketches of the layout, like the preview panel's text cards
    (office-preview.js): the file itself, drawn by LibreOffice or Quick Look,
    is a click on the file chip once it is written. An older agent sends no
-   `slide`: no strip, the card reads as before. A reopened chat has no strip
-   either (the store keeps no progress). */
+   `slide`: no strip, the card reads as before. The store keeps no progress,
+   so a reopened chat (ATO-3039) draws the strip from the call's stored
+   arguments instead (slideThumbsOfArgs): the same thumbnails, except that
+   the layout the agent picked by itself reads as 'bullets' and no slide
+   shows points moved to the speaker notes. */
 
 const SLIDE_THUMBS_MAX = 200;
 const SLIDE_THEMES = {
@@ -62,6 +65,25 @@ function slideThumbsAdd(card, payload) {
   card.slides = list;
   card.slideCount = s.count;
   return true;
+}
+
+/** ATO-3039: os.fs.write_pptx's arguments as the thumbnails its frames gave, through slideOfUpdate; [] for anything else. */
+function slideThumbsOfArgs(args) {
+  const a = args && typeof args === 'object' ? args : {};
+  const slides = Array.isArray(a.slides) ? a.slides : [];
+  const theme = typeof a.theme === 'string' ? a.theme.toLowerCase() : a.theme;
+  let accent = typeof a.accentColor === 'string' ? a.accentColor.trim().replace(/^#/, '') : '';
+  if (/^[0-9A-Fa-f]{3}$/.test(accent)) accent = accent.replace(/./g, '$&$&');
+  accent = accent.toUpperCase();   // as the agent stores it
+  const list = [];
+  slides.slice(0, SLIDE_THUMBS_MAX).forEach((s, index) => {
+    if (!s || typeof s !== 'object') return;
+    const visual = s.image != null ? 'image' : s.table != null ? 'table' : s.chart != null ? 'chart' : '';
+    const t = slideOfUpdate({slide: {index, count: slides.length, layout: s.layout, title: s.title, subtitle: s.subtitle,
+      bullets: s.bullets, visual, moved: 0, theme, accent}});
+    if (t) list[index] = t;
+  });
+  return list;
 }
 
 function slideThumbBullets(lines, esc, cls) {
@@ -125,4 +147,4 @@ function slideThumbsHTML(card, esc) {
     + '<div class="st-list">' + shown.map((s) => slideThumbHTML(s, e)).join('') + '</div></div>';
 }
 
-if (typeof module !== 'undefined') module.exports = {slideOfUpdate, slideThumbsAdd, slideThumbsHTML, SLIDE_THEMES, SLIDE_THUMBS_MAX};
+if (typeof module !== 'undefined') module.exports = {slideOfUpdate, slideThumbsAdd, slideThumbsOfArgs, slideThumbsHTML, SLIDE_THEMES, SLIDE_THUMBS_MAX};

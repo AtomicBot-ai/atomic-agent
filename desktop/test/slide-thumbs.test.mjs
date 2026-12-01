@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const T = require('../renderer/slide-thumbs.js');
@@ -69,4 +70,59 @@ test('the renderer keeps a tool_update\'s slide and draws the strip on the card;
   const at = html.indexOf('src="slide-thumbs.js"');
   assert.ok(at > 0 && at < html.indexOf('src="renderer.js"'));
   assert.ok(html.includes('href="css/slide-thumbs.css"'));
+});
+
+// ATO-3039: a reopened chat has no tool_update, only the call's stored arguments.
+const deck = {path: '/tmp/q3.pptx', theme: 'Dark', accentColor: '#2f6feb', slides: [
+  {title: 'Q3 review', subtitle: 'Team', layout: 'title'},
+  {title: 'Revenue', chart: {type: 'column', categories: ['Jul'], series: [{name: 'A', values: [1]}]}, bullets: ['Up 12%', '  EU first']},
+  {title: 'x'.repeat(300), table: [['a', 'b'], [1, 2]], layout: 'table'},
+]};
+
+test('a deck\'s stored arguments give the thumbnails its frames gave, in order', () => {
+  const list = T.slideThumbsOfArgs(deck);
+  assert.equal(list.length, 3);
+  assert.deepEqual(list.map((s) => [s.index, s.count, s.layout, s.visual]), [[0, 3, 'title', ''], [1, 3, 'bullets', 'chart'], [2, 3, 'table', 'table']]);
+  assert.deepEqual(list[1].bullets, ['Up 12%', '  EU first']);
+  assert.equal(list[2].title.length, 120, 'the same clipping as a frame');
+  assert.ok(list.every((s) => s.theme === 'dark' && s.accent === '#2F6FEB' && s.moved === 0));
+  assert.equal(T.slideThumbsOfArgs({slides: Array.from({length: T.SLIDE_THUMBS_MAX + 5}, () => ({title: 't'}))}).length, T.SLIDE_THUMBS_MAX);
+  const card = {k: 'tool', name: 'os.fs.write_pptx', ok: true, slides: list, slideCount: 3};
+  assert.match(T.slideThumbsHTML(card, esc), /role="status">3 slides<\/div>/);
+});
+
+test('arguments that are not a deck give an empty strip and never throw', () => {
+  for (const bad of [undefined, null, 0, 'slides', [], {}, {slides: 'x'}, {slides: [null, 7, 'a', [], {title: 5}, {bullets: ['no title']}]},
+    {slides: [{title: 'ok', layout: '<b>', bullets: 'not a list', image: null}], theme: 42, accentColor: 'red'}]) {
+    const list = T.slideThumbsOfArgs(bad);
+    assert.ok(Array.isArray(list), JSON.stringify(bad));
+  }
+  assert.deepEqual(T.slideThumbsOfArgs({slides: [null, {title: 5}]}), []);
+  const [one] = T.slideThumbsOfArgs({slides: [{title: 'ok', layout: '<b>', bullets: 'not a list', image: null}], theme: 42, accentColor: 'red'});
+  assert.deepEqual([one.layout, one.bullets, one.visual, one.theme, one.accent], ['bullets', [], '', 'light', '']);
+});
+
+test('sessionTurnsToLog puts the strip back on a reopened os.fs.write_pptx card, and only there', () => {
+  const ts = require('typescript');
+  const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('renderer.js', src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const fn = ast.statements.find((n) => ts.isFunctionDeclaration(n) && n.name.text === 'sessionTurnsToLog');
+  const c = vm.createContext({
+    nid: (() => { let i = 0; return () => 'n' + (++i); })(), summariseArgs: () => '', reasonStepAt: () => 0,
+    replyFilesOf: () => [], apprIsPersonAnswer: () => true, CATEGORY_LABEL: {}, autoApprovedOf: () => [],
+    securityRecordsOf: () => [], revalidateChatImages() {},
+  });
+  vm.runInContext(readFileSync(new URL('../renderer/slide-thumbs.js', import.meta.url), 'utf8'), c);
+  vm.runInContext(fn.getText(ast), c);
+  const call = (tool, args) => [{kind: 'assistant_tool_call', tool, args, at: 1}, {kind: 'tool_result', tool, status: 'ok', summary: 'done'}];
+  const [card] = c.sessionTurnsToLog(call('os.fs.write_pptx', deck));
+  assert.equal(card.slides.length, 3);
+  assert.equal(card.slideCount, 3);
+  assert.equal(card.ok, true);
+  for (const args of [undefined, null, 'garbage', {slides: [{}]}, {slides: 3}]) {
+    const [plain] = c.sessionTurnsToLog(call('os.fs.write_pptx', args));
+    assert.equal(plain.slides, undefined, JSON.stringify(args));
+  }
+  const [other] = c.sessionTurnsToLog(call('os.fs.write_docx', deck));
+  assert.equal(other.slides, undefined, 'another tool keeps its card as it was');
 });

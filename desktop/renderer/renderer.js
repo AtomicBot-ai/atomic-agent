@@ -22149,6 +22149,9 @@ function sessionTurnsToLog(turns) {
            line from the stored args. An older agent sends none: the table's
            own wording stays. */
         doneLine: typeof t.done_line === 'string' && t.done_line ? t.done_line.slice(0, 200) : null});
+      // ATO-3039: a deck's slides come back from its stored arguments (slide-thumbs.js); the store keeps no tool_update.
+      const slides = t.tool === 'os.fs.write_pptx' && typeof slideThumbsOfArgs === 'function' ? slideThumbsOfArgs(t.args) : [];
+      if (slides.length) { log[log.length - 1].slides = slides; log[log.length - 1].slideCount = slides.find(Boolean).count; }
       return;
     }
     if (t.kind === 'tool_result') {
