@@ -39,8 +39,9 @@ Narrow a run from the environment:
 
 A screen is reached through renderer hooks that already exist (`window.__obOpen`,
 `__settingsOpen`, `__selOpen`, `__dlSeed` and so on). If a hook disappears,
-the screen is listed under "Screens left out" in the report instead of failing
-in a confusing way. Add a screen by adding an entry to `SCREENS` with the hooks
+the screen is listed under "Screens left out" in the report and the run exits 1,
+so a renamed hook cannot leave the gate quietly green. Fix the hook name in
+`screens.mjs` in the same PR. Add a screen by adding an entry to `SCREENS` with the hooks
 it needs.
 
 ## How shots are kept stable

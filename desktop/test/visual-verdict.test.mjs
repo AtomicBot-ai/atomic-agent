@@ -50,6 +50,11 @@ test("fonts that did not load fail the run even with nothing changed", () => {
   assert.equal(summarize([{ status: "same" }], { fontsOk: false }).exitCode, 1);
 });
 
+test("a screen left out or unknown fails the run even with nothing changed", () => {
+  assert.equal(summarize([{ status: "same" }], { missingScreens: 1 }).exitCode, 1);
+  assert.equal(summarize([{ status: "same" }], { missingScreens: 0 }).exitCode, 0);
+});
+
 test("the report order puts problems first", () => {
   const sorted = sortForReport([
     { name: "b", status: "same" }, { name: "a", status: "new" }, { name: "c", status: "changed" }, { name: "d", status: "error" },
