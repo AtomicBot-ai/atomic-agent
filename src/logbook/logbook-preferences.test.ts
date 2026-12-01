@@ -32,6 +32,13 @@ describe("logbook preferences", () => {
     expect(parseLogbookPreferences({ excludeApps: names(50) }).ok).toBe(true);
   });
 
+  it("refuses an app name longer than settings.json keeps instead of dropping it", () => {
+    const long = "x".repeat(201);
+    expect(parseLogbookPreferences({ excludeApps: ["Slack", long] })).toMatchObject({ ok: false, field: "excludeApps" });
+    expect(parseLogbookPreferences({ titleOnlyApps: [long] })).toMatchObject({ ok: false, field: "titleOnlyApps" });
+    expect(parseLogbookPreferences({ excludeApps: ["x".repeat(200)] }).ok).toBe(true);
+  });
+
   it("tells a preference body from an action body", () => {
     expect(hasPreferences({ action: "stop" })).toBe(false);
     expect(hasPreferences({ standupAt: null })).toBe(true);
