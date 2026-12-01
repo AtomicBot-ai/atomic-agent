@@ -117,8 +117,11 @@ jobs:
           set +e
           node desktop/test/visual/run.mjs --out "$VISUAL_OUT_ROOT/try-1"
           code=$?
-          if [ "$code" -ne 0 ]; then
-            echo "::warning::visual diff exited $code, retrying once"
+          # Retry only a run that stopped (exit 2: launch hung or crashed, which
+          # VS Code also sees on Windows runners). A real change (exit 1) is not
+          # retried, so a flaky diff cannot turn green on the second try.
+          if [ "$code" -eq 2 ]; then
+            echo "::warning::visual diff stopped (exit 2), retrying once"
             node desktop/test/visual/run.mjs --out "$VISUAL_OUT_ROOT/try-2"
             code=$?
           fi
