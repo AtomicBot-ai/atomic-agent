@@ -1362,6 +1362,7 @@ const TK = {
   rows:[], filter:'all', search:'', searchOpen:false, auto:true, lastRefreshedAt:null, loading:false,
   primed:false, mode:'list', cursor:0, detailId:null, cancel:null, msg:null, err:null, timer:null,
   form:null,
+  msgErr:null, // ATO-2791: {text, detail} when `msg` is a failure; drawn red with Details while `msg` is still its text
   note:null, // muted line under `msg` (the 0.5.4 one-shot caveat used it; nothing sets it since ATO-193)
 };
 const TK_FILTER_ORDER = ['all','pending','running','paused','completed','failed','blocked','cancelled','recurring'];
@@ -25477,10 +25478,14 @@ function tkStatusChip(status) {
     + (status === 'running' ? '<span class="tk-dot tk-dot--brand tk-dot--pulse"></span>' : '') + esc(status) + '</span>';
 }
 function tkMessages() {
+  if (TK.msg && TK.msgErr && TK.msgErr.text === TK.msg) return herrNoticeHTML(TK.msgErr, {icon: ic('alert')}) + tkErrHTML();
   return (TK.msg ? '<div class="tuimsg tk-notice tk-notice--blue">' + ic('info') + '<span class="grow">' + esc(TK.msg)
       + (TK.note ? '<span class="set-note">' + esc(TK.note) + '</span>' : '') + '</span></div>' : '')
-    + (TK.err ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TK.err) + '</span>'
-      + '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button></div>' : '');
+    + tkErrHTML();
+}
+function tkErrHTML() {
+  return TK.err ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TK.err) + '</span>'
+    + '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button></div>' : '';
 }
 /* ST-04: recurring tasks ask first (one-shot tasks cancel straight away). */
 function tkCancelModal() {
@@ -25712,7 +25717,7 @@ async function tkSubmit() {
   await tasksRefresh();
   return {ok:true, id:res.id};
 }
-/* Cancel: DELETE /api/tasks/{id}; the lines are the TUI orchestrator's. */
+/* Cancel: DELETE /api/tasks/{id}; the lines are the TUI orchestrator's, except a refused cancel (ATO-2791). */
 async function tkCancel(id) {
   if (!BR) return;
   const res = await BR.cancelTask(id);
@@ -25721,8 +25726,9 @@ async function tkCancel(id) {
     const after = res.data || {};
     TK.msg = after.status === 'cancelled' ? 'task ' + id + ' cancelled' : 'task ' + id + ' already ' + after.status + ' (cannot cancel)';
   } else {
-    const msg = (res && res.error) || 'unknown error';
-    TK.msg = /not found/i.test(msg) ? 'task ' + id + ' not found' : 'cancel ' + id + ' failed: ' + msg;
+    const msg = (res && res.error) || '';
+    if (/not found/i.test(msg)) TK.msg = 'task ' + id + ' not found';
+    else { TK.msgErr = {text: "Couldn't cancel this task. Try again.", detail: msg}; TK.msg = TK.msgErr.text; }   // ATO-2791: the agent's words under Details (human-error.js)
   }
   TK.cancel = null;
   await tasksRefresh();
