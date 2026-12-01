@@ -14,23 +14,27 @@
     "color-no-hex #acb2bb": 1,
     "color-no-hex #fff": 1
   },
+  "renderer/css/pet-maker.css": {
+    "color-no-hex #0b3d91": 1,
+    "color-no-hex #5b9dff": 1
+  },
   "renderer/css/pet.css": {
     "color-no-hex #0b3d91": 1,
     "color-no-hex #101112": 1,
-    "color-no-hex #17191b": 1,
-    "color-no-hex #1e2124": 1,
+    "color-no-hex #17191b": 2,
+    "color-no-hex #1e2124": 2,
     "color-no-hex #1f9d55": 1,
-    "color-no-hex #2a2e32": 1,
+    "color-no-hex #2a2e32": 2,
     "color-no-hex #4a4e52": 1,
     "color-no-hex #5b9dff": 1,
-    "color-no-hex #a6acb2": 1,
+    "color-no-hex #a6acb2": 2,
     "color-no-hex #c4342f": 1,
     "color-no-hex #d8dbde": 1,
     "color-no-hex #e8a317": 1,
-    "color-no-hex #edeff1": 1,
+    "color-no-hex #edeff1": 2,
     "color-no-hex #f1f2f4": 1,
     "color-no-hex #ff8a80": 1,
-    "color-no-hex #fff": 8,
+    "color-no-hex #fff": 9,
     "color-no-hex #ffffff": 1,
     "function-disallowed-list rgba": 2
   },
