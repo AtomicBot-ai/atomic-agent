@@ -77,12 +77,15 @@ export function formatPercent(ratio) {
  * @param {object} [o]
  * @param {boolean} [o.fontsOk=true]  the vendored fonts loaded; a run without
  *                                    them compares fallback letterforms and fails
+ * @param {number} [o.missingScreens=0]  screens left out (hook gone) or asked for
+ *                                    but unknown; a renamed hook must not leave
+ *                                    the gate quietly green
  */
-export function summarize(results, { fontsOk = true } = {}) {
+export function summarize(results, { fontsOk = true, missingScreens = 0 } = {}) {
   const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, 0]));
   for (const r of results) counts[r.status] = (counts[r.status] || 0) + 1;
   const failing = results.filter((r) => FAILING.has(r.status)).length;
-  return { counts, total: results.length, failing, exitCode: failing > 0 || !fontsOk ? 1 : 0 };
+  return { counts, total: results.length, failing, exitCode: failing > 0 || !fontsOk || missingScreens > 0 ? 1 : 0 };
 }
 
 /** Results sorted the way a reviewer wants to read them: problems first. */

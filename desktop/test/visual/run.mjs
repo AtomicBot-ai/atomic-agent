@@ -154,7 +154,7 @@ const meta = {
   unknownScreens: matrix.unknownScreens,
   version: appVersion,
 };
-const sum = summarize(results, { fontsOk: fonts.ok });
+const sum = summarize(results, { fontsOk: fonts.ok, missingScreens: dropped.length + matrix.unknownScreens.length });
 writeFileSync(join(OUT, 'report.html'), renderReport(results, meta));
 writeFileSync(join(OUT, 'summary.json'), JSON.stringify({ ...meta, ...sum, fatal: fatal ? String(fatal.message || fatal) : null,
   results: results.map(({ images, ...rest }) => rest) }, null, 2));
