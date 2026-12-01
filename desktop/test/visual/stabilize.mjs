@@ -27,6 +27,13 @@ export const STABLE_CSS = `
   caret-color: transparent !important;
   scroll-behavior: auto !important;
 }
+/* Windows: the toolbar keeps clear of the caption buttons with
+   100vw - env(titlebar-area-width). The shot size is emulated, so 100vw is
+   the shot's width while env() still measures the real window, which on a
+   CI runner is smaller: the right-hand toolbar buttons would land mid-window.
+   Pin the result a real window of the shot's size gives (138px of caption
+   buttons + 12px, shell.css). */
+body.electron.platform-win32 #toolbar { padding-right: 150px !important; }
 `;
 
 /** Add (or keep) the stylesheet above. Survives the app's innerHTML repaints: it lives in <head>. */
