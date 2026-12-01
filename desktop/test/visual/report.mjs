@@ -56,12 +56,13 @@ function row(r) {
  */
 export function renderReport(results, meta) {
   const fontsOk = meta.fonts ? meta.fonts.ok !== false : true;
-  const sum = summarize(results, { fontsOk });
+  const missing = (meta.dropped || []).length + (meta.unknownScreens || []).length;
+  const sum = summarize(results, { fontsOk, missingScreens: missing });
   const counts = STATUS_ORDER.filter((s) => sum.counts[s] > 0)
     .map((s) => `<li class="c-${s}"><b>${sum.counts[s]}</b> ${esc(LABEL[s])}</li>`).join('');
   const verdict = sum.exitCode === 0
     ? '<p class="ok">Nothing over the limit.</p>'
-    : `<p class="bad">${sum.failing} shot(s) changed or could not be shot${fontsOk ? '' : ', and the vendored fonts did not load'}.</p>`;
+    : `<p class="bad">${sum.failing} shot(s) changed or could not be shot${fontsOk ? '' : ', and the vendored fonts did not load'}${missing ? `, and ${missing} screen(s) were left out` : ''}.</p>`;
 
   const warnings = [];
   if (!fontsOk) warnings.push(`The vendored fonts did not load (${esc(meta.fonts.detail || '')}). Every shot uses fallback letterforms; do not take these as baselines.`);
