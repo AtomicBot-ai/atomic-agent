@@ -50,7 +50,8 @@ it needs.
 injected stylesheet, `prefers-reduced-motion` is on, the clock is frozen at
 27 Nov 2026 12:00 UTC with the timezone set to UTC and the locale to en-US,
 the pointer is parked in the bottom-right corner, any `x.y.z` version in the
-visible text reads `0.0.0`, and the vendored fonts are awaited with the same
+visible text reads `0.0.0`, the throwaway workspace folder (random name per
+run) reads `/tmp/atag-visual-ws`, and the vendored fonts are awaited with the same
 check `visual.drive.mjs` makes. Model replies are never live: the chat
 screen pushes a fixed question and answer. Each run uses a throwaway state
 dir, checked by `state-guard.mjs`.

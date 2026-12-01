@@ -16,7 +16,7 @@
  * README.md in this folder has the review workflow.
  */
 
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,8 @@ if (UPDATE) mkdirSync(BASELINES, { recursive: true });
 
 const stateDir = mkdtempSync(join(tmpdir(), 'atag-visual-state-'));
 const workspace = mkdtempSync(join(tmpdir(), 'atag-visual-ws-'));
+/* Both spellings: macOS shows /var/... or the real /private/var/... */
+const scrubDirs = [workspace, realpathSync(workspace)];
 const results = [];
 let fonts = { ok: true, detail: '' };
 let dropped = [];
@@ -72,7 +74,7 @@ async function shootOne(app, screen, theme, variant) {
   try {
     if (screen.phase === 'app') await leaveOnboarding(app);
     await screen.run(app);
-    await readyForShot(app, variant, { quick: !!screen.quick });
+    await readyForShot(app, variant, { quick: !!screen.quick, scrubDirs });
     if (screen.check && !(await app.eval(screen.check))) throw new Error('the screen moved on before the shot');
     await app.screenshot(actual);
   } catch (e) {
