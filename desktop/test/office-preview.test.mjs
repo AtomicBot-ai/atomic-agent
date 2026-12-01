@@ -306,7 +306,7 @@ test("file-preview.js hands an office preview to office-preview.js, loaded befor
     delete globalThis.fpOfficeHtml;
   }
   const src = readFileSync(new URL("../renderer/file-preview.js", import.meta.url), "utf8");
-  assert.match(src, /if \(d\.kind === 'office' && typeof fpOfficeHtml === 'function'\) return fpOfficeHtml\(d\);/);
+  assert.match(src, /if \(d\.kind === 'office' && typeof fpOfficeHtml === 'function'\) return fpOfficeHtml\(d, FP\.view\);/);
   const index = readFileSync(new URL("../renderer/index.html", import.meta.url), "utf8");
   const at = index.indexOf('<script src="office-preview.js"></script>');
   assert.ok(at > 0 && at < index.indexOf('<script src="file-preview.js"></script>'));

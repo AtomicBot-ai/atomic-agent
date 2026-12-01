@@ -911,7 +911,7 @@ describe("os.http.request", () => {
       ),
     ).rejects.toMatchObject({ name: "ApprovalDeniedError" });
     const request = asked[0]!;
-    expect(request.reason).toBe("POST https://api.example.com/v1?api_key=****&page=2");
+    expect(request.reason).toBe("POST https://api.example.com/v1?api_key=****&page=2 (sends what looks like a secret (secret) to api.example.com)");
     expect(request.affectedResources).toEqual(["https://api.example.com/v1?api_key=****&page=2"]);
     expect(request.grantKey).toBe("https://api.example.com");
     const preview = request.preview ?? "";

@@ -22,15 +22,24 @@ const AGENT_CATALOG = new URL("../../src/local-llm/catalog/models-catalog.ts", i
 const AGENT_WORDS = new URL("../../src/local-llm/catalog/model-memory-words.ts", import.meta.url);
 const DESKTOP_WORDS = new URL("../main/model-memory-words.ts", import.meta.url);
 
-/** An agent module with no imports, transpiled and run as CommonJS. */
-function loadAgent(url) {
+/**
+ * An agent module transpiled and run as CommonJS. Its own relative imports
+ * (./catalog-sampling.js, ATO-2482) load the same way from the .ts next to
+ * it; anything else is an unexpected dependency.
+ */
+function loadAgent(url, seen = new Map()) {
+  if (seen.has(url.href)) return seen.get(url.href);
   const { outputText } = ts.transpileModule(readFileSync(url, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const exports = {};
+  seen.set(url.href, exports);
   vm.runInNewContext(outputText, {
     exports,
-    require: (s) => assert.fail(`unexpected agent dependency: ${s}`),
+    require: (s) => {
+      if (!/^\.\.?\/[\w./-]+\.js$/.test(s)) assert.fail(`unexpected agent dependency: ${s}`);
+      return loadAgent(new URL(s.replace(/\.js$/, ".ts"), url), seen);
+    },
   }, { filename: url.pathname });
   return exports;
 }
