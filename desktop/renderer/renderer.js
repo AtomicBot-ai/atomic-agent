@@ -1364,6 +1364,7 @@ const TK = {
   form:null,
   msgErr:null, // ATO-2791: {text, detail} when `msg` is a failure; drawn red with Details while `msg` is still its text
   note:null, // muted line under `msg` (the 0.5.4 one-shot caveat used it; nothing sets it since ATO-193)
+  runErr:null, loadErr:null, // ATO-3040: {text, detail} of a failed run-now / refresh, drawn by tkNotices()
 };
 const TK_FILTER_ORDER = ['all','pending','running','paused','completed','failed','blocked','cancelled','recurring'];
 const TK_MAX_ROWS = 14; // tasks-panel.tsx:24 — the Tasks list is a 14-row window around the cursor, as in the TUI
@@ -25390,7 +25391,8 @@ async function tasksRefresh(quiet) {
     applyTasks(res.data.tasks);
     renderSidebar();
   } else {
-    TK.err = 'tasks refresh failed: ' + ((res && res.error) || 'unknown error');
+    TK.loadErr = {text: "Couldn't load tasks. Try again.", detail: (res && res.error) || ''};   // ATO-3040: the agent's words under Details
+    TK.err = TK.loadErr.text;
   }
   // A poll must not steal the caret from the search box or the create form,
   // nor the focus from a hint/kind button: unchanged rows repaint only the
@@ -25539,7 +25541,7 @@ function tkListHTML() {
       + '</tbody></table></div>';
   }
   // Calm (S5): no key-hint row; run now and cancel are on the task's own page, the rest in the toolbar.
-  return '<div class="set-pane set-tasks">' + tkFilterBar(rows.length) + tkMessages() + body + tkCancelModal() + '</div>';
+  return '<div class="set-pane set-tasks">' + tkFilterBar(rows.length) + tkNotices() + body + tkCancelModal() + '</div>';
 }
 /* ST-02: everything the agent exposes about one task, the last error in
    full, and its three actions. */
@@ -25562,7 +25564,7 @@ function tkDetailHTML() {
     ['Session', row.sessionId ?? '—'],
     ['Created', formatUnixMs(row.createdAt) + ' · updated ' + formatUnixMs(row.updatedAt) + (row.completedAt !== null ? ' · completed ' + formatUnixMs(row.completedAt) : '')],
   ];
-  return '<div class="set-pane set-taskdetail">' + tkMessages()
+  return '<div class="set-pane set-taskdetail">' + tkNotices()
     + '<div class="tk-bar">' + back + '<span class="grow"></span>'
       + '<button class="btn btn-s sm" data-act="tasks:open:' + esc(id) + '" title="Open the task\'s chat (O)">' + ic('chat') + 'Open session</button>'
       + '<button class="btn btn-s sm" data-act="tasks:run:' + esc(id) + '" title="Run now (Shift+R)">' + ic('play') + 'Run now</button>'
@@ -25741,10 +25743,25 @@ async function tkRunNow(id) {
   if (res && res.ok) {
     TK.msg = taskRunNowLine(id, res.data && res.data.task);   // ATO-590: a paused task stays paused
   } else {
-    TK.msg = 'run-now ' + id + ' failed: ' + ((res && res.error) || 'unknown error');
+    TK.runErr = {text: "Couldn't run this task. Try again.", detail: (res && res.error) || ''};   // ATO-3040: the agent's words under Details
+    TK.msg = TK.runErr.text;
   }
   await tasksRefresh();
   if (TK.mode === 'detail' && TK.detailId === id) taskRunsLoad(id, () => { if (TK.mode === 'detail' && TK.detailId === id) tkRepaintKeepFocus(); });   // ATO-590: the run just made
+}
+/** ATO-3040: tkMessages(), but a failed run-now or refresh is drawn red with the raw text under Details
+    (human-error.js). Each shows only while TK.msg / TK.err still hold its sentence, so the next line replaces it. */
+function tkNotices() {
+  const run = TK.runErr && TK.msg && TK.msg === TK.runErr.text ? TK.runErr : null;
+  const load = TK.loadErr && TK.err && TK.err === TK.loadErr.text ? TK.loadErr : null;
+  if (!run && !load) return tkMessages();
+  const keep = {msg: TK.msg, err: TK.err};
+  if (run) TK.msg = null;
+  if (load) TK.err = null;
+  try {
+    return (run ? herrNoticeHTML(run, {icon: ic('alert'), cls: 'tuierr'}) : '') + tkMessages()
+      + (load ? herrNoticeHTML(load, {icon: ic('alert'), cls: 'tuierr', extra: '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button>'}) : '');
+  } finally { TK.msg = keep.msg; TK.err = keep.err; }
 }
 /** item 6: a sidebar task row lands on that task in the Tasks tab. */
 function tkFocusTask(id) {
