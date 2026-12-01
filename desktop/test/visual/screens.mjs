@@ -169,6 +169,10 @@ export const SCREENS = [
     async run(app) {
       await app.eval("window.__selOpen('model')");
       await app.waitFor("!!document.querySelector('#overlays .selpop')", 'the model picker', { timeout: 8000 });
+      /* The list fills in after the picker opens: wait out "Loading models..."
+         (a spinner in .selnote), or the shot catches it on a slow runner. */
+      await app.waitFor("!document.querySelector('#overlays .selpop .selnote .tk-spin')", 'the model list', { timeout: 20000 });
+      await app.waitSteady('#overlays .selpop', { quietMs: 800 });
     },
     after: backToChat,
   },
