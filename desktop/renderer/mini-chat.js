@@ -225,6 +225,12 @@ function mcApproval(st, payload) {
   return true;
 }
 
+/** One row until the text needs more, then up to the box's max-height (css). */
+function mcFitInput(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 2 + 'px';   // + the 1px border top and bottom
+}
 const mcTitle = (st) => st.title || (st.rows.find((r) => r.k === 'user') || {}).text || '';   // the chat's title, or its first message
 function mcApprovalLine(a) {
   if (a.question) return 'The agent is asking you a question. Open the main window to answer it.';
@@ -292,6 +298,7 @@ function mcBoot() {
     send.classList.toggle('stop', st.busy);
     send.disabled = st.busy ? !st.turnId : (st.loading || st.locked || !$('mc-input').value.trim());
     if (bg) bg.paint();
+    mcFitInput($('mc-input'));
     if (own) {
       const name = mcTitle(st) || 'Chat';
       $('mc-title').textContent = name;

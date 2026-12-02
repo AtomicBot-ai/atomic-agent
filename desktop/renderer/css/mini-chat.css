@@ -15,8 +15,8 @@ body.mini-chat{display:flex;flex-direction:column;height:100%;background:var(--p
 .mc-wait[hidden]{display:none}
 .mc-wait.approval{color:var(--amber-text);font-weight:500}
 .mc-dot{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.4s ease-in-out infinite}
-.mc-foot{flex:none;display:flex;align-items:flex-end;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
-.mc-input{flex:1 1 auto;min-height:36px;max-height:120px;resize:none;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--lift);color:var(--ink);font:inherit;line-height:1.4}
+.mc-foot{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.mc-input{flex:1 1 auto;min-height:34px;max-height:120px;resize:none;padding:7px 10px;border:1px solid var(--line);border-radius:10px;background:var(--lift);color:var(--ink);font:inherit;line-height:1.4}
 .mc-input:focus{outline:2px solid var(--brand);outline-offset:0}
 #mc-send.stop{background:var(--critical);color:var(--paper)}
 /* ATO-985: the selection chip, its actions and Translate's language menu, over the message box. */
@@ -32,14 +32,19 @@ body.mini-chat{display:flex;flex-direction:column;height:100%;background:var(--p
 .mc-replace-row{display:flex;margin-top:6px}
 .mc-replace{border-color:var(--brand)}
 .mc-replace:disabled{opacity:.6;cursor:default}
-/* ATO-2736: the one-line notice over the message box (mini-chat-notice.js). */
-.mc-notice{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:var(--fs-cap);color:var(--ink-2);border-top:1px solid var(--line-hair)}
+/* ATO-2736: a dashed chip over the message box, in the place the selected text takes (mini-chat-notice.js).
+   Quiet on purpose: the window still works, it just opened without the text. */
+.mc-notice{flex:none;display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:5px 6px 5px 10px;border:1px dashed var(--line);border-radius:8px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-2)}
 .mc-notice[hidden]{display:none}
-.mc-notice.warn{color:var(--amber-text)}
-.mc-notice.bad{color:var(--critical)}
-.mc-notice span{flex:1 1 auto;min-width:0}
+.mc-notice.bad{border-color:var(--critical);color:var(--critical)}
+.mc-notice-icon{flex:none;width:18px;height:18px;border-radius:4px;background:var(--lift);color:var(--ink-3);font-size:var(--fs-micro);font-weight:600;line-height:18px;text-align:center}
+.mc-notice.bad .mc-notice-icon{display:none}
+#mc-notice-text{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mc-notice button{flex:none}
 .mc-notice button[hidden]{display:none}
+.mc-notice-x{width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ink-3);font:inherit;font-size:var(--fs-lead);line-height:22px;cursor:pointer}
+.mc-notice-x:hover,.mc-notice-x:focus-visible{background:var(--lift);color:var(--ink);outline:none}
+.mc-notice + .mc-foot{border-top:0}
 @media (prefers-reduced-motion: reduce){.mc-dot{animation:none}}
 /* ATO-2738: the preview before Replace: what was selected (red) and what goes there (green). */
 .mc-rp{margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--lift)}

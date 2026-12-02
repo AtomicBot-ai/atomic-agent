@@ -26,10 +26,10 @@
     <div id="mc-actions" class="mc-actions" role="group" aria-label="Use the selected text"></div>
     <div id="mc-lang" class="mc-lang" role="menu" aria-label="Translate into" hidden></div>
   </section>
-  <!-- ATO-2736: one line when the selected text did not come, and how to fix it (mini-chat-notice.js). -->
-  <div id="mc-notice" class="mc-notice" role="status" hidden><span id="mc-notice-text"></span><button id="mc-notice-btn" class="btn btn-s sm" type="button" hidden></button></div>
+  <!-- ATO-2736: a dashed chip where the selected text would be when it did not come, and how to fix it (mini-chat-notice.js). -->
+  <div id="mc-notice" class="mc-notice" role="status" hidden><span class="mc-notice-icon" aria-hidden="true">T</span><span id="mc-notice-text"></span><button id="mc-notice-btn" class="btn btn-s sm" type="button" hidden></button><button id="mc-notice-x" class="mc-notice-x" type="button" aria-label="Dismiss" title="Dismiss">×</button></div>
   <footer class="mc-foot">
-    <textarea id="mc-input" class="mc-input" rows="2" spellcheck="true" placeholder="Ask Atomic Agent…" aria-label="Message"></textarea>
+    <textarea id="mc-input" class="mc-input" rows="1" spellcheck="true" placeholder="Ask Atomic Agent…" aria-label="Message"></textarea>
     <!-- ATO-2478: a new chat that runs in the background in the main window (mini-chat-background.js). -->
     <button id="mc-bg" class="btn btn-s sm" type="button" disabled hidden>Background</button>
     <button id="mc-send" class="btn btn-p sm" type="button" disabled>Send</button>

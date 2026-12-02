@@ -12,8 +12,8 @@
 function mcSelectionNoticeView(n) {
   if (!n || typeof n !== 'object' || typeof n.text !== 'string' || !n.text) return null;
   return n.settings === true
-    ? {text: n.text, tone: 'warn', button: 'Open Settings', act: 'settings'}
-    : {text: n.text, tone: 'warn', button: null, act: null};
+    ? {text: n.text, tone: null, button: 'Allow access', act: 'settings', title: 'Open Settings to allow Accessibility access'}
+    : {text: n.text, tone: null, button: null, act: null};
 }
 
 /** Draws `view` in #mc-notice (null hides it); the button calls onAct(view.act). */
@@ -22,11 +22,16 @@ function mcShowNotice(view, onAct) {
   if (!box) return;
   if (!view) { box.hidden = true; return; }
   box.className = 'mc-notice' + (view.tone ? ' ' + view.tone : '');
-  document.getElementById('mc-notice-text').textContent = view.text;
+  const t = document.getElementById('mc-notice-text');
+  t.textContent = view.text;
+  t.title = view.text;   // the chip cuts a long line; the whole of it on hover
   const b = document.getElementById('mc-notice-btn');
   b.hidden = !view.button;
   b.textContent = view.button || '';
+  b.title = view.title || '';
   b.onclick = view.button ? () => onAct(view.act) : null;
+  const x = document.getElementById('mc-notice-x');
+  if (x) x.onclick = () => { box.hidden = true; };
   box.hidden = false;
 }
 
