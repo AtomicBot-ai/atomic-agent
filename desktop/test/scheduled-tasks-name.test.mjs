@@ -46,7 +46,7 @@ test('the sidebar row, the View menu, the palette and Settings all spell the sam
 });
 
 test('no visible string in the desktop still says "Cron jobs" or "Scheduled jobs"', () => {
-  const files = ['../renderer/renderer.js', '../renderer/sidebar-nav.js', '../renderer/workboard.js', '../renderer/overnight.js', '../main/menu.ts'];
+  const files = ['../renderer/renderer.js', '../renderer/sidebar-nav.js', '../renderer/workboard.js', '../renderer/overnight.js', '../renderer/meeting-tasks.js', '../main/menu.ts'];
   for (const f of files) {
     const text = readFileSync(new URL(f, import.meta.url), 'utf8');
     const sf = ts.createSourceFile(f, text, ts.ScriptTarget.Latest, true, f.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS);
