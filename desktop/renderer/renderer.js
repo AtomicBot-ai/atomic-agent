@@ -22877,15 +22877,30 @@ function wizSubInstallCmd(cli) {
   if (cli === 'claude') return win ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash';
   return 'npm install -g @openai/codex';
 }
+/* ATO-2788: the app drives an agent on another computer. The CLI that matters
+   is there, and a Terminal opened here signs in this computer's copy. Same
+   signal as the ChatGPT sign-in (ATO-2512): main's chatgptOauth:status says remote. */
+function wizSubRemote() {
+  if (typeof chatgptOauthAskSupported !== 'function' || typeof CHATGPT_OAUTH === 'undefined') return false;
+  chatgptOauthAskSupported(BR, render);
+  return CHATGPT_OAUTH.remote === true;
+}
+/** The sign-in command the step names: `codex login`, or `claude` (it asks to sign in, or /login). */
+function wizSubLoginCmd(cli) { return cli === 'codex' ? 'codex login' : 'claude'; }
 /** False only when the CLI is known to be missing: the step's button then waits for it. */
-function wizSubReady(k) { const st = wizSubStatus(k); return !(st && st.installed === false); }
+function wizSubReady(k) { const st = wizSubStatus(k); return wizSubRemote() || !(st && st.installed === false); }
 /** What the subscription step says, in order: what is found, what to do, then the billing warning when it applies. */
 function wizSubscriptionLines(k) {
   const st = wizSubStatus(k);
   const cli = k.subscriptionCli;
   const terminal = /win/i.test(navigator.platform || '') ? 'PowerShell' : 'Terminal';
   const lines = [];
-  if (!st || st.installed === null) {
+  if (wizSubRemote()) {
+    /* ATO-2788: no Terminal button here; this computer's CLI says nothing about that agent. */
+    lines.push({text: 'This app is connected to an agent on another computer, so it cannot sign in to ' + wizService(k) + ' from here. '
+      + 'On that computer, run the command below and sign in with your ' + k.plan + ' account, then press ' + wizSubButton(k) + '.'});
+    lines.push({code: true, copy: true, text: wizSubLoginCmd(cli)});
+  } else if (!st || st.installed === null) {
     lines.push({text: 'No API key needed. The agent runs your signed-in ' + cli
       + ' CLI on your ' + wizService(k) + ' plan, so it must be installed and signed in on ' + THIS_MACHINE + '.'});
   } else if (!st.installed) {
@@ -22907,7 +22922,7 @@ function wizSubscriptionLines(k) {
     }
     if (WIZ_SUB_POLL.cli === cli && WIZ_SUB_POLL.failed) lines.push({warn: true, text: 'Could not open ' + terminal + '. Run the command below in it yourself.'});
     lines.push({small: true, text: (WIZ_SUB_POLL.cli === cli && WIZ_SUB_POLL.failed ? '' : terminal + ' did not open? ') + 'Run this in ' + terminal + ':'});
-    lines.push({code: true, copy: true, text: cli === 'codex' ? 'codex login' : 'claude'});
+    lines.push({code: true, copy: true, text: wizSubLoginCmd(cli)});
   } else if (st.signedIn === true) {
     lines.push({text: 'Found ' + wizService(k) + ' and you are signed in. Press the button and the agent answers on your ' + k.plan + ' plan, no API key needed.'});
   } else {
@@ -22926,7 +22941,8 @@ function wizSubscriptionEntry(k) {
   /* ATO-756: a CLI found outside the app's PATH (a Dock-opened app gets a short
      one) is saved with its path, or the agent would not find it. */
   const st = wizSubStatus(k);
-  const binPath = st && st.installed && st.binPath ? st.binPath : null;
+  /* ATO-2788: not this computer's path on an agent on another computer. */
+  const binPath = !wizSubRemote() && st && st.installed && st.binPath ? st.binPath : null;
   return {id: k.id, kind: k.kind, subscriptionCli: {cli: k.subscriptionCli, ...(binPath ? {binPath} : {})}, ...(k.defaultModel ? {defaultChatModel: k.defaultModel} : {})};
 }
 /** The subscription step's main button: "Use my Claude subscription". */
@@ -22954,7 +22970,7 @@ function wizSubNextCls(k) {
     && chatgptOauthIsPrimary(CHATGPT_OAUTH, wizSubStatus(k)) ? 'btn-s' : 'btn-p';
 }
 /** Signed out, as far as the login file says: the step's main button is Sign in. */
-function wizSubNeedsLogin(k) { const st = wizSubStatus(k); return !!(st && st.installed && st.signedIn === false); }
+function wizSubNeedsLogin(k) { const st = wizSubStatus(k); return !wizSubRemote() && !!(st && st.installed && st.signedIn === false); }
 /* The sign-in poll. After the click the step asks main every few seconds
    (files only, nothing is run) and moves on once the CLI is signed in; it
    stops when the step is left, after ten minutes, or on success. */
@@ -22995,6 +23011,7 @@ function wizSubCopy(k) {
 }
 async function wizSubLogin(k) {
   if (!k || !k.subscriptionCli || !BR || !BR.subscriptionLogin) return;
+  if (wizSubRemote()) return;   // ATO-2788: a Terminal here would sign in the wrong computer
   /* A second click while the terminal is still opening would open a second
      one and start a second poll. */
   if (WIZ_SUB_POLL.opening) return;
