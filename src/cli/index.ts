@@ -225,7 +225,7 @@ const COMMANDS: CommandDescriptor[] = [
   },
   {
     name: "logbook",
-    summary: "Day journal from screenshots, described by a local model only; macOS only for now (start|stop|pause|status|today|clear|standup)",
+    summary: "Day journal from screenshots, described by a local model only; macOS, Windows and Linux on X11 (start|stop|pause|status|today|clear|standup)",
     run: (args) => logbookCommand(args),
   },
   {
