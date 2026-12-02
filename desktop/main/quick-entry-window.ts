@@ -201,9 +201,11 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
     return { trusted: w.platform !== "darwin" || keystrokesAllowed(false) };
   });
   // The failed read's "Paste": the clipboard into the message box. Only from the mini chat.
-  ipcMain.handle("app:quickEntryPaste", (event) => {
+  ipcMain.handle("app:quickEntryPaste", async (event) => {
     if (!box || box.isDestroyed() || event.sender !== box.webContents) return { text: "" };
-    return { text: clipboard.readText().slice(0, 20_000) };
+    // Electron 44: readText() is async.
+    const text = await clipboard.readText();
+    return { text: String(text || "").slice(0, 20_000) };
   });
   /* ATO-2736: the line's button. Settings › General in the main window,
      where "Use selected text" and its Accessibility button are. */
