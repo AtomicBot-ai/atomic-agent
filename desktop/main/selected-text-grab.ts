@@ -58,8 +58,8 @@ export async function grabSelectionWith(d: GrabDeps): Promise<SelectionGrab> {
  */
 export function selectionMissNotice(miss: SelectionMiss | null): { text: string; settings: boolean } | null {
   if (miss === "permission") {
-    return { text: "The selected text was not added: Atomic Agent needs Accessibility permission.", settings: true };
+    return { text: "Selected text wasn't captured", settings: true };
   }
-  if (miss === "failed") return { text: "The selected text could not be read. Copy it and paste it here instead.", settings: false };
+  if (miss === "failed") return { text: "Selected text couldn't be read. Copy it and paste it here.", settings: false };
   return null;
 }

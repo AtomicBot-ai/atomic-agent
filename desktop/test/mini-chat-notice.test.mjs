@@ -58,18 +58,29 @@ test('a line only for permission and a failed read; Settings only where it fixes
   assert.equal(G.selectionMissNotice('empty'), null, 'nothing was selected');
   const perm = G.selectionMissNotice('permission');
   assert.equal(perm.settings, true);
-  assert.match(perm.text, /Accessibility/);
+  assert.match(perm.text, /wasn't captured/);
   const failed = G.selectionMissNotice('failed');
   assert.equal(failed.settings, false);
   assert.match(failed.text, /paste it here/);
+  for (const n of [perm, failed]) assert.ok(n.text.length <= 60, 'short enough for one line in the chip');
   for (const n of [perm, failed]) assert.doesNotMatch(n.text, /—/, 'no long dash');
 });
 
-test('the page draws main\'s line with an Open Settings button', () => {
+test('the page draws main\'s line as a quiet chip with an Allow access button', () => {
   assert.equal(N.mcSelectionNoticeView(null), null);
   assert.equal(N.mcSelectionNoticeView({text: ''}), null);
-  assert.deepEqual(N.mcSelectionNoticeView({text: 'a', settings: true}), {text: 'a', tone: 'warn', button: 'Open Settings', act: 'settings'});
-  assert.deepEqual(N.mcSelectionNoticeView({text: 'b', settings: false}), {text: 'b', tone: 'warn', button: null, act: null});
+  assert.deepEqual(N.mcSelectionNoticeView({text: 'a', settings: true}), {text: 'a', tone: null, button: 'Allow access', act: 'settings', title: 'Open Settings to allow Accessibility access'});
+  assert.deepEqual(N.mcSelectionNoticeView({text: 'b', settings: false}), {text: 'b', tone: null, button: null, act: null});
+});
+
+test('the chip has a dismiss button and sits on a one-row message box', () => {
+  const html = src('../renderer/mini-chat.html');
+  assert.match(html, /id="mc-notice-x"[^>]*aria-label="Dismiss"/);
+  assert.match(html, /id="mc-input" class="mc-input" rows="1"/);
+  const css = src('../renderer/css/mini-chat.css');
+  assert.match(css, /\.mc-notice\{[^}]*border:1px dashed/);
+  assert.match(css, /\.mc-foot\{[^}]*align-items:center/);
+  assert.match(src('../renderer/mini-chat.js'), /mcFitInput\(\$\('mc-input'\)\)/, 'grows with the text');
 });
 
 test('the mini chat is wired: notice from main, the line in the page, Settings › General in the main window', () => {
