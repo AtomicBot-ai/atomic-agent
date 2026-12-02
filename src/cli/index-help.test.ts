@@ -64,7 +64,7 @@ describe("atomic-agent --help", () => {
     expect(entry).not.toContain("\u2014");
   }, 60_000);
 
-  it("says the logbook is macOS only and that export writes PDF (ATO-2770)", async () => {
+  it("names the logbook platforms and says export writes PDF (ATO-2770, ATO-3436)", async () => {
     const chunks: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
       chunks.push(String(chunk));
@@ -76,7 +76,9 @@ describe("atomic-agent --help", () => {
       expect(chunks.join("")).toContain("Day journal from screenshots");
     });
     const lines = chunks.join("").split("\n");
-    expect(lines.find((l) => l.includes("Day journal from screenshots"))).toContain("macOS only");
+    const logbook = lines.find((l) => l.includes("Day journal from screenshots"));
+    expect(logbook).toContain("macOS, Windows and Linux on X11");
+    expect(logbook).not.toContain("macOS only");
     expect(lines.find((l) => l.includes("Save one chat as"))).toContain("Word or PDF");
   }, 60_000);
 });
