@@ -22,12 +22,13 @@
   <div id="mc-wait" class="mc-wait" role="status" hidden><span class="mc-dot" aria-hidden="true"></span><span id="mc-wait-text"></span></div>
   <!-- ATO-985: the text selected in the app in front when the hotkey opened this window, and what to do with it. -->
   <section id="mc-sel" class="mc-sel" aria-label="Selected text" hidden>
-    <blockquote id="mc-sel-text" class="mc-chip"></blockquote>
+    <div class="mc-sel-head"><span id="mc-sel-meta" class="mc-sel-meta"></span><button id="mc-sel-x" class="mc-sel-x" type="button" aria-label="Remove the selected text" title="Remove the selected text"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></div>
+    <blockquote id="mc-sel-text" class="mc-chip" tabindex="0" role="button" aria-expanded="false" title="Show all of it"></blockquote>
     <div id="mc-actions" class="mc-actions" role="group" aria-label="Use the selected text"></div>
     <div id="mc-lang" class="mc-lang" role="menu" aria-label="Translate into" hidden></div>
   </section>
-  <!-- ATO-2736: a dashed chip where the selected text would be when it did not come, and how to fix it (mini-chat-notice.js). -->
-  <div id="mc-notice" class="mc-notice" role="status" hidden><span class="mc-notice-icon" aria-hidden="true">T</span><span id="mc-notice-text"></span><button id="mc-notice-btn" class="btn btn-s sm" type="button" hidden></button><button id="mc-notice-x" class="mc-notice-x" type="button" aria-label="Dismiss" title="Dismiss">×</button></div>
+  <!-- ATO-2736: why the selected text did not come, and the one step that fixes it (mini-chat-notice.js). -->
+  <div id="mc-notice" class="mc-notice" role="status" hidden><span id="mc-notice-icon" class="mc-notice-icon" aria-hidden="true"></span><span id="mc-notice-text"></span><div id="mc-notice-btns" class="mc-notice-btns"></div></div>
   <footer class="mc-foot">
     <textarea id="mc-input" class="mc-input" rows="1" spellcheck="true" placeholder="Ask Atomic Agent…" aria-label="Message"></textarea>
     <!-- ATO-2478: a new chat that runs in the background in the main window (mini-chat-background.js). -->

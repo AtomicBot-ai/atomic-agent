@@ -51,15 +51,27 @@ export async function grabSelectionWith(d: GrabDeps): Promise<SelectionGrab> {
   }
 }
 
+/** What the mini chat's line is about: which buttons it gets (renderer/mini-chat-notice.js). */
+export type SelectionNoticeKind = "permission" | "failed";
+
+export interface SelectionNotice {
+  kind: SelectionNoticeKind;
+  text: string;
+  /** True where macOS's Accessibility pane fixes it (only "permission", only macOS). */
+  settings: boolean;
+}
+
 /**
  * The line the mini chat shows for a miss, or null when it shows nothing.
  * Only "permission" and "failed" are worth a line: "off" is the user's
  * choice and "empty" is the hotkey pressed with nothing selected.
+ * "permission" only happens on macOS (selectedTextSkip), so the Accessibility
+ * button never shows on Windows or Linux.
  */
-export function selectionMissNotice(miss: SelectionMiss | null): { text: string; settings: boolean } | null {
+export function selectionMissNotice(miss: SelectionMiss | null): SelectionNotice | null {
   if (miss === "permission") {
-    return { text: "Selected text wasn't captured", settings: true };
+    return { kind: "permission", text: "Allow Accessibility so Atomic Agent can read selected text", settings: true };
   }
-  if (miss === "failed") return { text: "Selected text couldn't be read. Copy it and paste it here.", settings: false };
+  if (miss === "failed") return { kind: "failed", text: "Couldn't read the selection", settings: false };
   return null;
 }

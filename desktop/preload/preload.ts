@@ -486,6 +486,9 @@ contextBridge.exposeInMainWorld("atomic", {
   quickEntryHide: () => ipcRenderer.send("app:quickEntryHide"),
   quickEntryReplace: (text: string) => ipcRenderer.invoke("app:quickEntryReplace", text),
   quickEntryOpenSettings: () => ipcRenderer.invoke("app:quickEntryOpenSettings"),   // ATO-2736
+  quickEntryOpenAccessibility: () => ipcRenderer.invoke("app:quickEntryOpenAccessibility"),
+  quickEntryTrust: () => ipcRenderer.invoke("app:quickEntryTrust"),
+  quickEntryPaste: () => ipcRenderer.invoke("app:quickEntryPaste"),
   quickEntryCopy: (text: string) => ipcRenderer.invoke("app:quickEntryCopy", text),   // ATO-2750
   // ATO-2738: what was selected and what the answer will put there, before Replace.
   quickEntryReplacePreview: (text: string) => ipcRenderer.invoke("app:quickEntryReplacePreview", text),

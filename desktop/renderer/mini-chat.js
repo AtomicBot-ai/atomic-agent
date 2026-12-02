@@ -357,25 +357,50 @@ function mcBoot() {
     const t = $('mc-actions').querySelector('[data-act="translate"]');
     if (t) t.setAttribute('aria-expanded', 'false');
   };
-  const actionButton = (label) => {
+  const actionButton = (label, key) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'mc-act';
-    b.textContent = label;
+    if (key) {
+      // The digit that picks it while the message box is empty.
+      const k = document.createElement('span');
+      k.className = 'mc-act-key';
+      k.setAttribute('aria-hidden', 'true');
+      k.textContent = key;
+      b.appendChild(k);
+      b.setAttribute('aria-keyshortcuts', key);
+    }
+    b.appendChild(document.createTextNode(label));
     return b;
   };
-  const showSelection = (sel, saved) => {
+  // The chip shows one line; a click (or Enter) shows all of it, scrolling past six lines.
+  const chip = $('mc-sel-text');
+  const setChipOpen = (open) => {
+    chip.classList.toggle('open', open);
+    chip.setAttribute('aria-expanded', String(open));
+    chip.title = open ? '' : 'Show all of it';
+    chip.textContent = open ? selection : mcSelectionPreview(selection);
+    if (!open) chip.scrollTop = 0;
+  };
+  chip.addEventListener('click', () => { if (selection && !chip.classList.contains('open')) setChipOpen(true); });
+  chip.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    if (selection) setChipOpen(!chip.classList.contains('open'));
+  });
+  const showSelection = (sel, saved, source) => {
     if (typeof mcSelectionPreview !== 'function' || selection !== null) return;
     selection = sel;
-    $('mc-sel-text').textContent = mcSelectionPreview(sel);
+    setChipOpen(false);
+    $('mc-sel-meta').textContent = typeof mcSelectionMeta === 'function' ? mcSelectionMeta(sel, source) : '';
     let system = null;
     try { system = mcLanguageName(navigator.language, new Intl.DisplayNames(['en'], {type: 'language'})); } catch (e) { /* no name: the common list */ }
     const langs = mcLanguageOptions(system, saved);
     const row = $('mc-actions'), menu = $('mc-lang');
     const translate = MC_SELECTION_ACTIONS.find((a) => a.id === 'translate');
     let lang = mcDefaultLanguage(saved, langs);
-    for (const a of MC_SELECTION_ACTIONS) {
-      const b = actionButton(a.label);
+    MC_SELECTION_ACTIONS.forEach((a, i) => {
+      const b = actionButton(a.label, String(i + 1));
       b.dataset.act = a.id;
       if (a === translate) {
         // Translate asks which language first; the one used last is marked.
@@ -392,7 +417,7 @@ function mcBoot() {
         b.addEventListener('click', () => { closeLanguages(); putMessage(mcSelectionPrompt(a) + ' '); });
       }
       row.appendChild(b);
-    }
+    });
     for (const l of langs) {
       const m = actionButton(l);
       m.setAttribute('role', 'menuitemradio');
@@ -408,8 +433,11 @@ function mcBoot() {
       });
       menu.appendChild(m);
     }
-    // Esc in the menu closes the menu, not the window.
+    // Arrows move through the languages; Esc closes the menu, not the window.
     menu.addEventListener('keydown', (e) => {
+      const items = Array.from(menu.children);
+      const next = typeof mcMenuStep === 'function' ? mcMenuStep(e.key, items.indexOf(document.activeElement), items.length) : -1;
+      if (next >= 0) { e.preventDefault(); items[next].focus(); return; }
       if (e.key !== 'Escape') return;
       e.preventDefault();
       closeLanguages();
@@ -421,10 +449,13 @@ function mcBoot() {
   };
   const dropSelection = () => {
     selection = '';
+    chip.classList.remove('open');
     closeLanguages();
     $('mc-sel').hidden = true;
     $('mc-input').placeholder = 'Ask Atomic Agent…';
   };
+
+  $('mc-sel-x').addEventListener('click', () => { dropSelection(); $('mc-input').focus(); });
 
   const submit = () => {
     const input = $('mc-input');
@@ -454,6 +485,12 @@ function mcBoot() {
     repaint();
   });
   $('mc-input').addEventListener('keydown', (e) => {
+    // 1-4 pick an action while the message box is empty and the selection is shown.
+    if (selection && !$('mc-input').value && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && typeof mcActionForKey === 'function') {
+      const a = mcActionForKey(e.key);
+      const b = a && $('mc-actions').querySelector('[data-act="' + a.id + '"]');
+      if (b) { e.preventDefault(); b.click(); return; }
+    }
     if (bg && bg.usable && mcBgIsChord(e, bg.platform)) { e.preventDefault(); bg.go(); return; }   // ATO-2478: before Enter, which would send it here
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!st.busy) submit(); }
   });
@@ -479,7 +516,8 @@ function mcBoot() {
   if (BR.quickEntryOpened) BR.quickEntryOpened().then((opened) => {
     const input = $('mc-input');
     if (!opened || st.rows.length) return;
-    if (typeof mcSelectionNotice === 'function') mcSelectionNotice(opened.notice, BR);   // ATO-2736 (mini-chat-notice.js)
+    // ATO-2736 (mini-chat-notice.js): a pasted clipboard text becomes the selection, as if it had been read.
+    if (typeof mcSelectionNotice === 'function') mcSelectionNotice(opened.notice, BR, {hotkey: opened.label, paste: (text) => { if (!st.rows.length) showSelection(text, null, 'clipboard'); }});
     if (typeof opened.draft === 'string' && opened.draft && !input.value) {
       input.value = opened.draft;
       input.setSelectionRange(input.value.length, input.value.length);
@@ -489,7 +527,7 @@ function mcBoot() {
     if (typeof opened.selection === 'string' && opened.selection) {
       st.replaceLabel = typeof opened.replace === 'string' && opened.replace ? opened.replace : null;   // ATO-2268
       const saved = BR.selectedTextGet ? BR.selectedTextGet().catch(() => null) : Promise.resolve(null);
-      saved.then((info) => { if (!st.rows.length) showSelection(opened.selection, info && info.translateTo); });
+      saved.then((info) => { if (!st.rows.length) showSelection(opened.selection, info && info.translateTo, opened.app); });
     }
   }, () => {});
   // ATO-561: opened from the sidebar for a stored chat: its messages, then it goes on here.
