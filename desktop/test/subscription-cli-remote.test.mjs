@@ -32,6 +32,8 @@ function load(remote) {
     setInterval: () => 1,
     clearInterval() {},
     Date,
+    // This computer's CLI is still being checked: on a remote agent that line is not shown.
+    subLiveLine: () => ({ small: true, text: 'Checking that the CLI is signed in' }),
     ANX: { subscriptionLoginClicked() {}, subscriptionTerminalOpened() {}, subscriptionLoginSucceeded() {} },
     BR: {
       subscriptionStatus: (cli) => Promise.resolve({ ok: true, status: { cli, installed: true, binPath: '/usr/local/bin/' + cli, signedIn: false } }),
@@ -64,6 +66,7 @@ for (const [i, cli, cmd] of [[3, 'claude', 'claude'], [4, 'codex', 'codex login'
     assert.doesNotMatch(lines.map((l) => l.text).join(' '), /Terminal window opens|did not open/);
     assert.doesNotMatch(lines.map((l) => l.text).join(' '), /—/);
     assert.deepEqual(lines.filter((l) => l.code).map((l) => [l.text, l.copy]), [[cmd, true]]);
+    assert.equal(lines.length, 2, 'nothing about this computer\'s CLI follows the line');
     await ctx.login(k);
     assert.equal(logins.length, 0, 'nothing is opened on this computer');
     assert.equal(ctx.entry(k).subscriptionCli.binPath, undefined, 'this computer\'s path is not saved');

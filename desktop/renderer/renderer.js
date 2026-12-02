@@ -22900,7 +22900,10 @@ function wizSubscriptionLines(k) {
     lines.push({text: 'This app is connected to an agent on another computer, so it cannot sign in to ' + wizService(k) + ' from here. '
       + 'On that computer, run the command below and sign in with your ' + k.plan + ' account, then press ' + wizSubButton(k) + '.'});
     lines.push({code: true, copy: true, text: wizSubLoginCmd(cli)});
-  } else if (!st || st.installed === null) {
+    /* The live check and the billing variable below are about this computer's CLI, not that agent's. */
+    return lines;
+  }
+  if (!st || st.installed === null) {
     lines.push({text: 'No API key needed. The agent runs your signed-in ' + cli
       + ' CLI on your ' + wizService(k) + ' plan, so it must be installed and signed in on ' + THIS_MACHINE + '.'});
   } else if (!st.installed) {
