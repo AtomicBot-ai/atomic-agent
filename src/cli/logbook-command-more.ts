@@ -1,4 +1,10 @@
-import { isStandupClock, MAX_EXCLUDED_APPS, readLogbookSettings, writeLogbookSettings } from "../logbook/index.js";
+import {
+  isStandupClock,
+  MAX_APP_NAME_LENGTH,
+  MAX_EXCLUDED_APPS,
+  readLogbookSettings,
+  writeLogbookSettings,
+} from "../logbook/index.js";
 
 /**
  * ATO-2526: the logbook's newer switches, beside `logbook-command.ts`:
@@ -15,6 +21,23 @@ export const MORE_HELP_LINES = [
   "  title-only add|remove <app> | title-only list  Apps noted by window title only (no screenshot)",
   "  standup --every-morning HH:MM | standup --off   Write the standup every morning (a scheduled task)",
 ];
+
+/**
+ * Why `<list> add <app>` cannot be saved, or `null` when it can (ATO-2826).
+ * settings.json keeps at most MAX_EXCLUDED_APPS names of at most
+ * MAX_APP_NAME_LENGTH characters and drops the rest on write, so the
+ * command refuses instead of saying the app was added. `others` is the
+ * list without `app`, so re-adding a name already there is not an extra one.
+ */
+export function appListAddRefusal(list: "exclude" | "title-only", others: readonly string[], app: string): string | null {
+  if (app.length > MAX_APP_NAME_LENGTH) {
+    return `An app name or bundle id can be at most ${MAX_APP_NAME_LENGTH} characters; this one has ${app.length}. Nothing was changed.\n`;
+  }
+  if (others.length >= MAX_EXCLUDED_APPS) {
+    return `${list} can hold at most ${MAX_EXCLUDED_APPS} apps. Remove one first: atomic-agent logbook ${list} remove <app>\n`;
+  }
+  return null;
+}
 
 interface MoreEnv {
   stateDir: string;
@@ -35,12 +58,9 @@ export function titleOnlyCommand(env: MoreEnv, args: readonly string[]): number 
     return 2;
   }
   const others = settings.titleOnlyApps.filter((item) => item.toLowerCase() !== app.toLowerCase());
-  // settings.json keeps the first MAX_EXCLUDED_APPS names only, so a 51st
-  // would be dropped on write: refuse it, as PUT /api/logbook does.
-  if (verb === "add" && others.length >= MAX_EXCLUDED_APPS) {
-    (env.writeErr ?? env.write)(
-      `title-only can hold at most ${MAX_EXCLUDED_APPS} apps. Remove one first: atomic-agent logbook title-only remove <app>\n`,
-    );
+  const refusal = verb === "add" ? appListAddRefusal("title-only", others, app) : null;
+  if (refusal !== null) {
+    (env.writeErr ?? env.write)(refusal);
     return 2;
   }
   writeLogbookSettings(env.stateDir, { ...settings, titleOnlyApps: verb === "add" ? [...others, app] : others });
