@@ -22,7 +22,15 @@ body.mini-chat{display:flex;flex-direction:column;height:100%;background:var(--p
 /* ATO-985: the selection chip, its actions and Translate's language menu, over the message box. */
 .mc-sel{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 12px 0;border-top:1px solid var(--line-hair)}
 .mc-sel[hidden]{display:none}
-.mc-chip{margin:0;padding:6px 10px;border-left:3px solid var(--line);border-radius:6px;background:var(--lift);color:var(--ink-2);font-size:var(--fs-cap);line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-sel-head{display:flex;align-items:center;gap:8px;min-height:22px}
+.mc-sel-meta{flex:1 1 auto;min-width:0;color:var(--ink-3);font-size:var(--fs-label);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-sel-x{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ink-3);cursor:pointer}
+.mc-sel-x:hover,.mc-sel-x:focus-visible{background:var(--lift);color:var(--ink);outline:none}
+.mc-chip{margin:0;padding:6px 10px;border-left:3px solid var(--line);border-radius:6px;background:var(--lift);color:var(--ink-2);font-size:var(--fs-cap);line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.mc-chip:hover{border-left-color:var(--ink-3)}
+.mc-chip:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.mc-chip.open{white-space:pre-wrap;overflow-wrap:anywhere;text-overflow:clip;max-height:calc(18px * 6 + 12px);overflow-y:auto;cursor:text;user-select:text}
+.mc-act-key{display:inline-block;min-width:14px;margin-right:6px;padding:0 3px;border:1px solid var(--line);border-radius:4px;color:var(--ink-3);font-size:var(--fs-micro);line-height:14px;text-align:center}
 .mc-actions,.mc-lang{display:flex;flex-wrap:wrap;gap:6px}
 .mc-lang[hidden]{display:none}
 .mc-act{border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--ink);padding:3px 12px;font:inherit;font-size:var(--fs-cap);line-height:18px;cursor:pointer}
@@ -34,16 +42,16 @@ body.mini-chat{display:flex;flex-direction:column;height:100%;background:var(--p
 .mc-replace:disabled{opacity:.6;cursor:default}
 /* ATO-2736: a dashed chip over the message box, in the place the selected text takes (mini-chat-notice.js).
    Quiet on purpose: the window still works, it just opened without the text. */
-.mc-notice{flex:none;display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:5px 6px 5px 10px;border:1px dashed var(--line);border-radius:8px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-2)}
+.mc-notice{flex:none;display:grid;grid-template-columns:16px 1fr;column-gap:8px;row-gap:8px;align-items:start;margin:8px 12px 0;padding:8px 10px;border:1px dashed var(--line);border-radius:8px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-2)}
 .mc-notice[hidden]{display:none}
 .mc-notice.bad{border-color:var(--critical);color:var(--critical)}
-.mc-notice-icon{flex:none;width:18px;height:18px;border-radius:4px;background:var(--lift);color:var(--ink-3);font-size:var(--fs-micro);font-weight:600;line-height:18px;text-align:center}
-.mc-notice.bad .mc-notice-icon{display:none}
-#mc-notice-text{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mc-notice button{flex:none}
-.mc-notice button[hidden]{display:none}
-.mc-notice-x{width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ink-3);font:inherit;font-size:var(--fs-lead);line-height:22px;cursor:pointer}
-.mc-notice-x:hover,.mc-notice-x:focus-visible{background:var(--lift);color:var(--ink);outline:none}
+.mc-notice.good{border-style:solid;border-color:var(--success);color:var(--ink)}
+.mc-notice-icon{width:16px;height:18px;display:flex;align-items:center;color:var(--ink-3)}
+.mc-notice.bad .mc-notice-icon{color:var(--critical)}
+.mc-notice.good .mc-notice-icon{color:var(--success)}
+#mc-notice-text{min-width:0;overflow-wrap:anywhere}
+.mc-notice-btns{grid-column:2;display:flex;flex-wrap:wrap;gap:6px}
+.mc-notice-btns:empty{display:none}
 .mc-notice + .mc-foot{border-top:0}
 @media (prefers-reduced-motion: reduce){.mc-dot{animation:none}}
 /* ATO-2738: the preview before Replace: what was selected (red) and what goes there (green). */

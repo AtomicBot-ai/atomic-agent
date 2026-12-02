@@ -58,24 +58,46 @@ test('a line only for permission and a failed read; Settings only where it fixes
   assert.equal(G.selectionMissNotice('empty'), null, 'nothing was selected');
   const perm = G.selectionMissNotice('permission');
   assert.equal(perm.settings, true);
-  assert.match(perm.text, /wasn't captured/);
+  assert.equal(perm.text, 'Allow Accessibility so Atomic Agent can read selected text');
   const failed = G.selectionMissNotice('failed');
   assert.equal(failed.settings, false);
-  assert.match(failed.text, /paste it here/);
+  assert.equal(failed.text, "Couldn't read the selection");
   for (const n of [perm, failed]) assert.ok(n.text.length <= 60, 'short enough for one line in the chip');
   for (const n of [perm, failed]) assert.doesNotMatch(n.text, /—/, 'no long dash');
 });
 
-test('the page draws main\'s line as a quiet chip with an Allow access button', () => {
+test('permission: Allow access, Not now, Don\'t ask again; a failed read offers Paste', () => {
   assert.equal(N.mcSelectionNoticeView(null), null);
   assert.equal(N.mcSelectionNoticeView({text: ''}), null);
-  assert.deepEqual(N.mcSelectionNoticeView({text: 'a', settings: true}), {text: 'a', tone: null, button: 'Allow access', act: 'settings', title: 'Open Settings to allow Accessibility access'});
-  assert.deepEqual(N.mcSelectionNoticeView({text: 'b', settings: false}), {text: 'b', tone: null, button: null, act: null});
+  const perm = N.mcSelectionNoticeView({text: 'a', settings: true});
+  assert.equal(perm.text, 'a');
+  assert.equal(perm.icon, 'lock');
+  assert.deepEqual(perm.buttons.map((b) => [b.label, b.act]), [['Allow access', 'access'], ['Not now', 'hide'], ["Don't ask again", 'never']]);
+  assert.equal(perm.buttons[0].primary, true);
+  const failed = N.mcSelectionNoticeView({text: 'b', settings: false});
+  assert.deepEqual(failed.buttons.map((b) => [b.label, b.act]), [['Paste', 'paste'], ['Not now', 'hide']]);
 });
 
-test('the chip has a dismiss button and sits on a one-row message box', () => {
+test('after Allow access: a waiting line, then a granted line naming the shortcut', () => {
+  const granted = N.mcAccessGrantedView('⌥Space');
+  assert.equal(granted.tone, 'good');
+  assert.equal(granted.text, 'Access granted. Select text and press ⌥Space again.');
+  assert.match(N.mcAccessGrantedView(null).text, /press the shortcut again/);
+  assert.deepEqual(N.mcAccessWaitingView().buttons.map((b) => b.act), ['access', 'hide']);
+  assert.match(N.mcNeverAskView().text, /Settings › General/);
+  assert.deepEqual(N.mcPasteEmptyView().buttons.map((b) => b.act), ['paste', 'hide']);
+  const views = [N.mcSelectionNoticeView({text: 'a', settings: true}), N.mcSelectionNoticeView({text: 'b'}), granted,
+    N.mcAccessWaitingView(), N.mcNeverAskView(), N.mcPasteEmptyView()];
+  for (const v of views) assert.doesNotMatch(v.text + ' ' + v.buttons.map((b) => b.label + ' ' + (b.title || '')).join(' '), /[—–]/, 'no long dash');
+  assert.ok(N.MC_NOTICE_POLL_MS >= 500 && N.MC_NOTICE_POLL_MS * N.MC_NOTICE_POLL_LIMIT <= 5 * 60_000, 'the line stops waiting within minutes');
+  for (const name of ['lock', 'text', 'check']) assert.match(N.mcNoticeIconSVG(name), /^<svg[^>]*stroke="currentColor"/, name);
+});
+
+test('the line has an icon and its own buttons, and sits on a one-row message box', () => {
   const html = src('../renderer/mini-chat.html');
-  assert.match(html, /id="mc-notice-x"[^>]*aria-label="Dismiss"/);
+  assert.match(html, /id="mc-notice-icon"/);
+  assert.match(html, /id="mc-notice-btns"/);
+  assert.doesNotMatch(html, /id="mc-notice-x"/, 'Not now replaces the bare cross');
   assert.match(html, /id="mc-input" class="mc-input" rows="1"/);
   const css = src('../renderer/css/mini-chat.css');
   assert.match(css, /\.mc-notice\{[^}]*border:1px dashed/);
@@ -86,14 +108,19 @@ test('the chip has a dismiss button and sits on a one-row message box', () => {
 test('the mini chat is wired: notice from main, the line in the page, Settings › General in the main window', () => {
   const qw = src('../main/quick-entry-window.ts');
   assert.match(qw, /create\(grab\.selection, selectionMissNotice\(grab\.miss\)\)/);
-  assert.match(qw, /selection, notice \}\)\)/);
+  assert.match(qw, /selection,\s*notice,\s*\}\)\)/);
+  assert.match(qw, /ipcMain\.handle\("app:quickEntryOpenAccessibility", \(event\) => \{\s*if \(w\.platform !== "darwin"/, 'the pane only on macOS');
+  assert.match(qw, /ipcMain\.handle\("app:quickEntryTrust"/);
+  assert.match(qw, /ipcMain\.handle\("app:quickEntryPaste"/);
   assert.match(qw, /ipcMain\.handle\("app:quickEntryOpenSettings"/);
   assert.match(qw, /main\.webContents\.send\("app:menu", "settings:general"\)/);
   assert.match(src('../preload/preload.ts'), /quickEntryOpenSettings: \(\) => ipcRenderer\.invoke\("app:quickEntryOpenSettings"\)/);
   const html = src('../renderer/mini-chat.html');
   assert.match(html, /id="mc-notice"[^>]*hidden/);
   assert.ok(html.indexOf('mini-chat-notice.js') > 0 && html.indexOf('mini-chat-notice.js') < html.indexOf('mini-chat.js"'), 'loaded before the page script');
-  assert.match(src('../renderer/mini-chat.js'), /mcSelectionNotice\(opened\.notice, BR\)/);
+  assert.match(src('../renderer/mini-chat.js'), /mcSelectionNotice\(opened\.notice, BR, \{hotkey: opened\.label, paste: /);
+  const pre = src('../preload/preload.ts');
+  for (const k of ['quickEntryOpenAccessibility', 'quickEntryTrust', 'quickEntryPaste']) assert.match(pre, new RegExp(k + ': \\(\\) => ipcRenderer\\.invoke'), k);
   assert.match(src('../main/selected-text-ipc.ts'), /grabSelectionWith\(\{/);
 });
 

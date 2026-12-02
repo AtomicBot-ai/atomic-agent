@@ -165,7 +165,8 @@ test('the page: the button only under a finished answer to the selection', () =>
 test('the wiring: main keeps the app, the page marks the answer and asks main', () => {
   const qw = src('../main/quick-entry-window.ts');
   assert.match(qw, /source = sel \? sel\.app : null;/);
-  assert.match(qw, /replace: source \? replaceLabel\(source\) : null, selection, notice \}/);
+  assert.match(qw, /replace: source \? replaceLabel\(source\) : null,/);
+  assert.match(qw, /app: source && source\.name \? source\.name : null,\s+platform: w\.platform,\s+selection,\s+notice,\s+\}\)\);/);
   assert.match(qw, /ipcMain\.handle\("app:quickEntryReplace"/);
   assert.match(qw, /event\.sender !== box\.webContents/, 'only the mini chat that has the selection');
   assert.match(qw, /replaceInSourceApp\(\{[\s\S]*?paste: pasteIntoFrontApp,[\s\S]*?\}, source, raw, \{ focusMs: replaceFocusMs\(source\), pasteKey: pasteKeyLabel\(w\.platform\), selection \}\)/, 'the selection goes along, so its own first line is kept');
@@ -220,7 +221,7 @@ test('ATO-2750: the wiring: hidden, not destroyed, during the paste; Copy answer
   assert.match(qw, /hide: \(\) => \{ replacing = true; if \(box && !box\.isDestroyed\(\)\) box\.hide\(\); \},/);
   assert.match(qw, /bringBack: \(\) => \{\s*replacing = false;[\s\S]*?box\.show\(\);[\s\S]*?return true;/);
   // Bringing the source app to the front blurs the box: the blur must not destroy it mid-Replace.
-  assert.match(qw, /win\.on\("blur", \(\) => \{ if \(box === win && !replacing\) hide\(\); \}\);/);
+  assert.match(qw, /win\.on\("blur", \(\) => \{ if \(box === win && !replacing && !granting\) hide\(\); \}\);/);
   assert.match(qw, /\}, source, raw, \{[^}]*\}\)\.finally\(\(\) => \{ replacing = false; \}\);/, 'cleared once Replace is over');
   const hideAt = qw.indexOf('const hide = () => {');
   assert.match(qw.slice(hideAt, qw.indexOf('\n  };', hideAt)), /replacing = false;/, 'and when the box goes');
@@ -229,7 +230,7 @@ test('ATO-2750: the wiring: hidden, not destroyed, during the paste; Copy answer
   assert.match(src('../preload/preload.ts'), /quickEntryCopy: \(text: string\) => ipcRenderer\.invoke\("app:quickEntryCopy", text\)/);
   assert.match(src('../renderer/mini-chat.js'), /if \(res && res\.copy && typeof mcReplaceFailed === 'function'\) \{ put\.disabled = false; mcReplaceFailed\(res\.error, row\.text, BR\); return; \}/);
   const N = require('../renderer/mini-chat-notice.js');
-  assert.deepEqual(N.mcReplaceFailedView('Could not switch back to Safari.'), {text: 'Could not switch back to Safari.', tone: 'bad', button: 'Copy answer', act: 'copy'});
+  assert.deepEqual(N.mcReplaceFailedView('Could not switch back to Safari.'), {text: 'Could not switch back to Safari.', tone: 'bad', icon: 'warn', buttons: [{label: 'Copy answer', act: 'copy', primary: true}, {label: 'Dismiss', act: 'hide'}]});
   assert.equal(N.mcReplaceFailedView('').text, 'The text could not be replaced.');
 });
 

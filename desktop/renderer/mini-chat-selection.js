@@ -70,6 +70,35 @@ function mcSelectionPreview(selection, max) {
   return line.length > cap ? line.slice(0, cap - 1).trimEnd() + '…' : line;
 }
 
+/**
+ * The line over the chip: how much was selected and where from
+ * ("312 chars · from Safari"). `source` is the app's name, or null.
+ */
+function mcSelectionMeta(selection, source) {
+  const n = Array.from(String(selection || '')).length;
+  const count = String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (n === 1 ? ' char' : ' chars');
+  const from = typeof source === 'string' ? source.trim() : '';
+  return from ? count + ' · from ' + from : count;
+}
+
+/** Which action a digit key picks while the message box is empty: "1" is the first button; null for any other key. */
+function mcActionForKey(key, actions) {
+  const list = Array.isArray(actions) ? actions : MC_SELECTION_ACTIONS;
+  if (typeof key !== 'string' || !/^[1-9]$/.test(key)) return null;
+  return list[Number(key) - 1] || null;
+}
+
+/** The next item in a menu for an arrow key (wraps round); -1 when the key does not move. */
+function mcMenuStep(key, index, count) {
+  if (!count) return -1;
+  const i = index < 0 ? -1 : index;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (i + 1) % count;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return i <= 0 ? count - 1 : i - 1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return -1;
+}
+
 /** The message sent: the request, then the selection as a Markdown quote. No selection: the request alone. */
 function mcComposeWithSelection(prompt, selection) {
   const ask = String(prompt || '').trim();
@@ -103,5 +132,5 @@ function mcReplaceHTML(row, label, streaming, esc) {
 
 if (typeof module !== 'undefined') {
   module.exports = {MC_SELECTION_ACTIONS, MC_TRANSLATE_LANGUAGES, mcLanguageName, mcLanguageOptions, mcDefaultLanguage,
-    mcSelectionPrompt, mcSelectionPreview, mcComposeWithSelection, mcReplaceOffered, mcReplaceHTML};
+    mcSelectionPrompt, mcSelectionPreview, mcSelectionMeta, mcActionForKey, mcMenuStep, mcComposeWithSelection, mcReplaceOffered, mcReplaceHTML};
 }

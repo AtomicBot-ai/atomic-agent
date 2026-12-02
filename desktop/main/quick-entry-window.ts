@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, ipcMain, Notification, screen } from "electron";
+import { BrowserWindow, clipboard, ipcMain, Notification, screen, shell } from "electron";
 import { join } from "node:path";
 
 import { quickEntryBounds, quickEntryText, quickEntryWindowLevel } from "./quick-entry.js";
@@ -9,7 +9,7 @@ import { activateApp } from "./replace-front-app-host.js";
 import { pasteKeyLabel, replaceFocusMs } from "./replace-front-app.js";
 import { replacePreview } from "./replace-preview.js";
 import { replaceInSourceApp, replaceLabel, replacementText, type SourceApp } from "./replace-selection.js";
-import { selectionMissNotice, type SelectionGrab } from "./selected-text-grab.js";
+import { selectionMissNotice, type SelectionGrab, type SelectionNotice } from "./selected-text-grab.js";
 
 /**
  * The Electron half of ATO-523 (quick-entry.ts holds the rest; the hotkey
@@ -54,6 +54,8 @@ export interface QuickEntryWiring {
 
 const quickWindows = new WeakSet<BrowserWindow>();
 
+const ACCESSIBILITY_PANE_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
 /** True for the quick-entry box: not "a window of the app" for the Dock reopen. */
 export function isQuickEntryWindow(win: BrowserWindow): boolean {
   return quickWindows.has(win);
@@ -69,12 +71,16 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
   // ATO-2268: the app the selection came from, for "Replace in …" (ATO-2738: its window on Windows and Linux).
   let source: SourceApp | null = null;
   // ATO-2736: why the hotkey brought no selection, as the mini chat's one line (null: nothing to say).
-  let notice: { text: string; settings: boolean } | null = null;
+  let notice: SelectionNotice | null = null;
   let opening = false;
   /* ATO-2750: true while Replace has the box out of sight and the source
      app in front. That switch blurs the box; the blur must not destroy it,
      or a failed paste has no window to come back to. */
   let replacing = false;
+  /* The mini chat's "Allow access" sent the user to System Settings. That
+     blurs the box too; it stays up (out of the way) until it has the focus
+     again, so the "Access granted" line has somewhere to show. */
+  let granting = false;
   let disposed = false;
 
   const hide = () => {
@@ -84,14 +90,18 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
     source = null;
     notice = null;
     replacing = false;
+    granting = false;
     if (b && !b.isDestroyed()) b.destroy();
   };
 
   const open = () => {
     if (box && !box.isDestroyed()) {
-      // A second press while it shows: the hotkey toggles, as Spotlight's does.
+      /* A second press while it shows: the hotkey toggles, as Spotlight's does.
+         Not when it was left up for System Settings: then the press comes
+         from the app with the new selection, so the box opens again with it. */
+      const regrab = granting && !box.isFocused();
       hide();
-      return;
+      if (!regrab) return;
     }
     if (opening) return;
     if (!w.grabSelection) { create(null); return; }
@@ -141,7 +151,8 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (event) => event.preventDefault());
     // Clicking another app puts the box away; the typed text waits for next time.
-    win.on("blur", () => { if (box === win && !replacing) hide(); });
+    win.on("blur", () => { if (box === win && !replacing && !granting) hide(); });
+    win.on("focus", () => { if (box === win) granting = false; });
     win.on("closed", () => { if (box === win) box = null; });
     win.once("ready-to-show", () => {
       if (win.isDestroyed()) return;
@@ -165,7 +176,37 @@ export function wireQuickEntry(w: QuickEntryWiring): { dispose: () => void; show
   const hotkey = wireQuickEntryHotkey(w, open);
 
   // The box's own page.
-  ipcMain.handle("app:quickEntryOpened", () => ({ draft, label: hotkey.label(), replace: source ? replaceLabel(source) : null, selection, notice }));
+  ipcMain.handle("app:quickEntryOpened", () => ({
+    draft,
+    label: hotkey.label(),
+    replace: source ? replaceLabel(source) : null,
+    // The app the selection came from, for the chip's "from Safari".
+    app: source && source.name ? source.name : null,
+    platform: w.platform,
+    selection,
+    notice,
+  }));
+  /* The line's "Allow access" on macOS: the Accessibility pane itself, the
+     mini chat left up so it can say when the permission lands. */
+  ipcMain.handle("app:quickEntryOpenAccessibility", (event) => {
+    if (w.platform !== "darwin" || !box || box.isDestroyed() || event.sender !== box.webContents) return { ok: false };
+    granting = true;
+    // Puts Atomic Agent in the list, so the user only has to switch it on.
+    if (!keystrokesAllowed(false)) keystrokesAllowed(true);
+    return shell.openExternal(ACCESSIBILITY_PANE_URL).then(() => ({ ok: true }), () => { granting = false; return { ok: false }; });
+  });
+  // Asked every few seconds while the permission line shows (asking is cheap, it never prompts).
+  ipcMain.handle("app:quickEntryTrust", (event) => {
+    if (!box || box.isDestroyed() || event.sender !== box.webContents) return { trusted: false };
+    return { trusted: w.platform !== "darwin" || keystrokesAllowed(false) };
+  });
+  // The failed read's "Paste": the clipboard into the message box. Only from the mini chat.
+  ipcMain.handle("app:quickEntryPaste", async (event) => {
+    if (!box || box.isDestroyed() || event.sender !== box.webContents) return { text: "" };
+    // Electron 44: readText() is async.
+    const text = await clipboard.readText();
+    return { text: String(text || "").slice(0, 20_000) };
+  });
   /* ATO-2736: the line's button. Settings › General in the main window,
      where "Use selected text" and its Accessibility button are. */
   ipcMain.handle("app:quickEntryOpenSettings", (event) => {
