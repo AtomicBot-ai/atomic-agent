@@ -297,8 +297,8 @@ function mcBoot() {
     send.textContent = st.busy ? 'Stop' : 'Send';
     send.classList.toggle('stop', st.busy);
     send.disabled = st.busy ? !st.turnId : (st.loading || st.locked || !$('mc-input').value.trim());
-    mcFitInput($('mc-input'));
     if (bg) bg.paint();
+    mcFitInput($('mc-input'));
     if (own) {
       const name = mcTitle(st) || 'Chat';
       $('mc-title').textContent = name;
