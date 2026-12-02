@@ -77,3 +77,10 @@ test("wiring: the button sits in the reply's action row and the file loads befor
   assert.ok(at > 0 && at < html.indexOf('src="renderer.js"'));
   assert.match(src("../renderer/meeting-tasks.js"), /BR\.taskCreate\(\{message: meetingTaskMessage\(it\), kind: 'at', expression: String\(meetingTaskAt\(it\.day\)\)\}\)/);
 });
+
+test("the sheet and the toast name the pane Scheduled tasks, not Cron jobs (ATO-3436)", () => {
+  const file = src("../renderer/meeting-tasks.js");
+  assert.match(file, /<p class="mttintro">Each ticked item becomes a reminder at 9:00 on its date\. They show on the task board and in Settings, Scheduled tasks\.<\/p>/);
+  assert.match(file, /toast\(made === 1 \? 'Task created' : made \+ ' tasks created', 'They are on the task board and in Settings, Scheduled tasks\.'\)/);
+  assert.doesNotMatch(file, /cron jobs?/i);
+});

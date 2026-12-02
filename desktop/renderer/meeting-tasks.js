@@ -6,9 +6,9 @@
    gets a Create tasks button in its action row: it opens a short list of
    the items, each ticked, with its owner and a date (the due date when the
    notes give one, else tomorrow), and creates one scheduled reminder per
-   ticked item through the same `task create` the Cron jobs pane uses
+   ticked item through the same `task create` the Scheduled tasks pane uses
    (BR.taskCreate, kind `at`, 09:00 local). The reminders land on the task
-   board and in Settings, Cron jobs. Nothing is created without the click.
+   board and in Settings, Scheduled tasks. Nothing is created without the click.
 
    Like Granola's and Otter's "action items to tasks" and Zoom AI notes'
    follow-up list. Drawn into its own #mtt-root, outside render(). Loaded
@@ -97,7 +97,7 @@ function mttPaint() {
   const n = MTT.items.filter((it) => it.pick).length;
   mttRoot().innerHTML = '<div class="sheetwrap mttwrap" data-mtt="close"><div class="sheet mttsheet" role="dialog" aria-label="Create tasks">'
     + '<div class="sheethead"><div class="ttl">Create tasks</div><button class="iconbtn sheetx" data-mtt="close" title="Close" aria-label="Close">' + ic('x') + '</button></div>'
-    + '<div class="sheetbody"><p class="mttintro">Each ticked item becomes a reminder at 9:00 on its date. They show on the task board and in Settings, Cron jobs.</p>'
+    + '<div class="sheetbody"><p class="mttintro">Each ticked item becomes a reminder at 9:00 on its date. They show on the task board and in Settings, Scheduled tasks.</p>'
     + rows + (MTT.error ? '<p class="mtterr">' + esc(MTT.error) + '</p>' : '') + '</div>'
     + '<div class="sheetfoot"><button class="btn btn-g sm" data-mtt="close"' + (MTT.busy ? ' disabled' : '') + '>Cancel</button>'
     + '<button class="btn btn-p sm" data-mtt="create"' + (n && !MTT.busy ? '' : ' disabled') + '>'
@@ -128,7 +128,7 @@ async function meetingTasksCreate() {
   MTT.busy = false;
   if (made === chosen.length) {
     MTT.open = false; mttPaint();
-    toast(made === 1 ? 'Task created' : made + ' tasks created', 'They are on the task board and in Settings, Cron jobs.');
+    toast(made === 1 ? 'Task created' : made + ' tasks created', 'They are on the task board and in Settings, Scheduled tasks.');
     if (typeof tasksRefresh === 'function') tasksRefresh();
     return;
   }
