@@ -108,6 +108,8 @@ input.tk-inp.sd-name{width:100%;font:400 var(--fs-label)/1.5 var(--font-mono)}
 /* W2 QA (16.11): the add box's catalog as cards, and one server's short form. */
 .sd-cat-search.tk-inpwrap{width:100%}
 .sd-cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;max-height:min(46vh,380px);overflow-y:auto;padding:2px}
+/* ATO-3915: the empty search spans every column instead of squeezing into one card's cell. */
+.sd-cat-none{grid-column:1 / -1;margin:0;padding:12px 2px}
 .sd-cat-card{display:grid;grid-template-columns:24px minmax(0,1fr);grid-template-rows:auto auto;column-gap:8px;row-gap:2px;align-items:center;text-align:left;padding:10px 12px;border-radius:var(--r-card,10px);background:transparent;box-shadow:inset 0 0 0 1px var(--bd-2);cursor:pointer;color:var(--ink)}
 .sd-cat-card:hover,.sd-cat-card:focus-visible{background:var(--lift)}
 .sd-cat-card .sd-cat-ic{grid-row:1 / 3}

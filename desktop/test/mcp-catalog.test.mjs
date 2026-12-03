@@ -109,7 +109,7 @@ test('W2 QA: two steps: cards with a search, then only the fields a server needs
   for (const e of C.MCP_CATALOG.entries) assert.ok(cards.includes('data-act="mcp:catalog:' + e.id + '"'), e.id);
   const found = C.mcpCatalogFilter('brave');
   assert.ok(found.some((e) => e.id === 'brave-search') && !found.some((e) => e.id === 'git'));
-  assert.match(C.mcpCatalogCardsHTML('zzzz-nothing', {esc}), /Add a custom server/);
+  assert.match(C.mcpCatalogCardsHTML('zzzz-nothing', {esc}), /sd-cat-none/);
 
   const gh = C.mcpCatalogEntry('github');
   const ph = gh.inputs[0].placeholder;
@@ -141,4 +141,15 @@ test('Monid signs in through the browser: no fields, a sign-in note on the card 
     if (e.auth !== undefined) assert.ok(e.auth === 'oauth' && typeof e.server.url === 'string', e.id + ' auth only on a url server');
   }
   assert.doesNotMatch(C.mcpCatalogFormHTML(C.mcpCatalogEntry('fetch'), {vals: {}}, {esc}), /Sign in after adding/);
+});
+
+test('ATO-3915: an empty search is one full-width line, and "Add a custom server" shows once', () => {
+  const none = C.mcpCatalogCardsHTML('zzzz-nothing', {esc});
+  assert.match(none, /class="tk-help sd-cat-none">No server matches\.<\/p>/);
+  assert.doesNotMatch(none, /mcp:custom/, 'the button under the grid is the only way to the custom step');
+  const css = readFileSync(new URL('../renderer/css/settings-data.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sd-cat-none\{[^}]*grid-column:1 \/ -1/, 'the message spans every grid column');
+  const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  const modal = src.slice(src.indexOf('function mcpAddModalHTML()'), src.indexOf('function mcpCatalogMark('));
+  assert.equal(modal.split('data-act="mcp:custom"').length - 1, 1, 'one custom button in the add box');
 });
