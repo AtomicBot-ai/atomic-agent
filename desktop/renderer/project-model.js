@@ -36,11 +36,12 @@ function projectLocalUrl(url) {
   const v4 = host.split('.');
   if (v4.length === 4 && v4.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
     const a = Number(v4[0]), b = Number(v4[1]);
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
   }
   if (host.includes(':')) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
   if (!host.includes('.')) return true;
-  return ['.local', '.lan', '.internal', '.home.arpa'].some((s) => host.endsWith(s));
+  return ['.local', '.lan', '.internal', '.home.arpa', '.ts.net'].some((s) => host.endsWith(s));
 }
 
 /* A provider entry a project's model can run on: configured and not on this machine. */
