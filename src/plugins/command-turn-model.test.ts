@@ -11,6 +11,9 @@ const resolved: ResolvedLlmConfig = {
     { id: "local-llama", kind: "llama-server", url: "http://127.0.0.1:19091" },
     { id: "openrouter", kind: "openrouter", defaultChatModel: "z-ai/glm-5" },
     { id: "groq", kind: "openai-compatible", baseUrl: "https://api.groq.com/openai/v1", defaultChatModel: "llama-3.3-70b" },
+    { id: "vllm", kind: "openai-compatible", baseUrl: "https://llm.example.com/v1", defaultChatModel: "big",
+      userModels: [{ id: "small", kind: "chat" }] },
+    { id: "claude-sub", kind: "subscription-cli", subscriptionCli: { cli: "claude" } } as ResolvedLlmConfig["providers"][number],
   ],
 };
 
@@ -40,5 +43,30 @@ describe("an own command's model: field (ATO-2285)", () => {
 
   it("refuses a provider prefix with no model after it", () => {
     expect(resolveCommandTurnModel("groq/", resolved, "openrouter").kind).toBe("refused");
+  });
+
+  // Review G3-2181-1: a pinned turn never falls over, so a model the
+  // provider does not serve must not pin it.
+  it("refuses a bare Claude Code alias on a provider that does not serve it", () => {
+    const pick = resolveCommandTurnModel("haiku", resolved, "openrouter");
+    expect(pick.kind).toBe("refused");
+    expect(pick.kind === "refused" && pick.reason).toBe('"openrouter" does not list a model "haiku"');
+    expect(resolveCommandTurnModel("sonnet", resolved, "groq").kind).toBe("refused");
+    expect(resolveCommandTurnModel("claude-haiku-4-5", resolved, "groq").kind).toBe("refused");
+    expect(resolveCommandTurnModel("groq/claude-haiku-4-5", resolved, "openrouter").kind).toBe("refused");
+  });
+
+  it("refuses an id an endpoint with no catalog does not list, and pins one it lists", () => {
+    expect(resolveCommandTurnModel("other", resolved, "vllm").kind).toBe("refused");
+    expect(resolveCommandTurnModel("small", resolved, "vllm"))
+      .toEqual({ kind: "pinned", providerId: "vllm", model: "small" });
+    expect(resolveCommandTurnModel("big", resolved, "vllm"))
+      .toEqual({ kind: "pinned", providerId: "vllm", model: "big" });
+  });
+
+  it("pins a Claude alias on a Claude CLI entry, which resolves it itself", () => {
+    expect(resolveCommandTurnModel("haiku", resolved, "claude-sub"))
+      .toEqual({ kind: "pinned", providerId: "claude-sub", model: "haiku" });
+    expect(resolveCommandTurnModel("claude-haiku-4-5", resolved, "claude-sub").kind).toBe("pinned");
   });
 });

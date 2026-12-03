@@ -1,4 +1,5 @@
 import { perTurnModelRefusal } from "../runtime/per-turn-model.js";
+import { providerServesModel } from "./command-model-served.js";
 import type { ResolvedLlmConfig } from "../llm/provider/registry/provider-types.js";
 
 /**
@@ -19,6 +20,11 @@ import type { ResolvedLlmConfig } from "../llm/provider/registry/provider-types.
  * llama.cpp link serves the one model it loaded, so a command cannot
  * pick a model there; it is refused and the command runs on the current
  * model, with the reason shown, rather than failing.
+ *
+ * The same holds for a model the provider is not known to serve
+ * (`command-model-served.ts`): a Claude Code command's `model: haiku`
+ * under OpenRouter or Groq would otherwise pin a turn that can only
+ * fail, since a pinned turn never falls over.
  */
 export type CommandTurnModel =
   | { kind: "current" }
@@ -41,5 +47,9 @@ export function resolveCommandTurnModel(
   if (model.length === 0) return { kind: "refused", reason: `"${value}" names no model` };
   const refusal = perTurnModelRefusal(resolved, providerId, model);
   if (refusal !== null) return { kind: "refused", reason: refusal };
+  const entry = resolved.providers.find((p) => p.id === providerId);
+  if (entry !== undefined && !providerServesModel(entry, model)) {
+    return { kind: "refused", reason: `"${providerId}" does not list a model "${model}"` };
+  }
   return { kind: "pinned", providerId, model };
 }

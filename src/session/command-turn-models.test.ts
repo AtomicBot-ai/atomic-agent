@@ -1,23 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { commandTurnModelOf, rememberCommandTurnModel } from "./command-turn-models.js";
+import { rememberCommandTurnModel, takeCommandTurnModel } from "./command-turn-models.js";
 
-describe("a command's model, looked up by its message (ATO-2285)", () => {
-  it("returns the model remembered for that text and nothing for other text", () => {
+describe("a command's model, one per submission (ATO-2285)", () => {
+  it("returns the model remembered for that text once, and nothing for other text", () => {
     rememberCommandTurnModel("review a", { providerId: "openrouter", model: "m-1" });
-    expect(commandTurnModelOf("review a")).toEqual({ providerId: "openrouter", model: "m-1" });
-    expect(commandTurnModelOf("review b")).toBeUndefined();
+    expect(takeCommandTurnModel("review b")).toBeUndefined();
+    expect(takeCommandTurnModel("review a")).toEqual({ providerId: "openrouter", model: "m-1" });
   });
 
-  it("forgets the model when the same text is rendered by a command without one", () => {
-    rememberCommandTurnModel("same text", { providerId: "openrouter", model: "m-1" });
-    rememberCommandTurnModel("same text", null);
-    expect(commandTurnModelOf("same text")).toBeUndefined();
+  // Review G3-2181-2: the same text typed by hand later is not pinned.
+  it("is consumed by the first turn, so the same text sent again runs on the current model", () => {
+    rememberCommandTurnModel("hi", { providerId: "openrouter", model: "x" });
+    expect(takeCommandTurnModel("hi")).toEqual({ providerId: "openrouter", model: "x" });
+    expect(takeCommandTurnModel("hi")).toBeUndefined();
   });
 
-  it("keeps at most 64 texts, dropping the oldest", () => {
+  it("pins each submission of the same text once, in order", () => {
+    rememberCommandTurnModel("twice", { providerId: "p", model: "first" });
+    rememberCommandTurnModel("twice", { providerId: "p", model: "second" });
+    expect(takeCommandTurnModel("twice")).toEqual({ providerId: "p", model: "first" });
+    expect(takeCommandTurnModel("twice")).toEqual({ providerId: "p", model: "second" });
+    expect(takeCommandTurnModel("twice")).toBeUndefined();
+  });
+
+  it("records nothing for a command without a model", () => {
+    expect(rememberCommandTurnModel("plain", null)).toBeNull();
+    expect(takeCommandTurnModel("plain")).toBeUndefined();
+  });
+
+  it("keeps at most 64 pending submissions, dropping the oldest", () => {
     for (let i = 0; i < 65; i += 1) rememberCommandTurnModel(`cap-${i}`, { providerId: "p", model: `m-${i}` });
-    expect(commandTurnModelOf("cap-0")).toBeUndefined();
-    expect(commandTurnModelOf("cap-64")).toEqual({ providerId: "p", model: "m-64" });
+    expect(takeCommandTurnModel("cap-0")).toBeUndefined();
+    expect(takeCommandTurnModel("cap-64")).toEqual({ providerId: "p", model: "m-64" });
   });
 });

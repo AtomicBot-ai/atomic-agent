@@ -81,4 +81,24 @@ describe("ChatOrchestrator and a command's model (ATO-2285)", () => {
     expect(seen[0]).not.toHaveProperty("providerId");
     expect(seen[0]).not.toHaveProperty("model");
   });
+
+  // Review G3-2181-2: the pin belongs to the command's own submission.
+  it("does not pin the same text typed by hand after the command's turn", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const orchestrator = new ChatOrchestrator(stubRuntime(seen), makeTuiEventBus(), {
+      maxSteps: 5,
+      llamaUrl: "http://127.0.0.1:8080",
+      readGateFacts: cloudGateFacts,
+    });
+    rememberCommandTurnModel("hi", { providerId: "openrouter", model: "x/fast" });
+    orchestrator.sendMessage("hi");
+    await settle();
+    await settle();
+    orchestrator.sendMessage("hi");
+    for (let i = 0; i < 5; i += 1) await settle();
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ providerId: "openrouter", model: "x/fast" });
+    expect(seen[1]).not.toHaveProperty("providerId");
+    expect(seen[1]).not.toHaveProperty("model");
+  });
 });

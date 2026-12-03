@@ -6,7 +6,7 @@ import { pluginSlashCommands, resolveSlashCommand } from "../commands/slash-comm
 import { dispatchSlashCommand } from "../commands/slash-command-handler.js";
 import { MENTION_BLOCK_OPEN } from "../../mentions/mention-block.js";
 import type { AgentRuntime } from "../../runtime/bootstrap.js";
-import { commandTurnModelOf } from "../../session/command-turn-models.js";
+import { takeCommandTurnModel } from "../../session/command-turn-models.js";
 import { SkillsOrchestrator } from "./skills-orchestrator.js";
 import type { PluginCommandRow } from "./skills-panel-state.js";
 
@@ -134,7 +134,7 @@ describe("SkillsOrchestrator.preparePluginCommand for own commands", () => {
     put(join(stateDir, "commands", "fact-check.md"), "---\nmodel: qwen-3.5-4b\n---\nFact-check: $ARGUMENTS\n");
     const text = watched.preparePluginCommand("fact-check", "the moon") as string;
     expect(text).toBe("Fact-check: the moon");
-    expect(commandTurnModelOf(text)).toBeUndefined();
+    expect(takeCommandTurnModel(text)).toBeUndefined();
     const warning = emitted.find(a => a.type === "system_message" && a.variant === "warn");
     expect(warning?.text).toContain("/fact-check asks for model \"qwen-3.5-4b\", which cannot be used");
   });
