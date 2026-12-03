@@ -61,6 +61,9 @@ export function buildCloudPrompt(input: BuildPromptInput, stablePrefix: string):
       ...(sectionTokens("project") > 0 ? { project: sectionTokens("project") } : {}),
       // ATO-2443: attached path rules, journal entries like the skills above.
       ...(prefixTokens("project-rule:") > 0 ? { projectRules: prefixTokens("project-rule:") } : {}),
+      // ATO-2775: reported for the /context rows; `total` already counts them through the text.
+      ...(sectionTokens("lessons") > 0 ? { lessons: sectionTokens("lessons") } : {}),
+      ...(sectionTokens("procedures") > 0 ? { procedures: sectionTokens("procedures") } : {}),
       ...(schemaTokens > 0 ? { toolSchema: schemaTokens } : {}), total },
     limits: defaultBudget(window ?? Number.MAX_SAFE_INTEGER, { conversation: cap, session: cap, worldSnapshot: cap }),
     truncated: false,
