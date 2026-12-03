@@ -43,8 +43,8 @@ describe("tesseractLocation", () => {
 });
 
 describe("tesseractInstallCommand", () => {
-  it("installs into <root>/node_modules, where the loader looks", () => {
-    expect(tesseractInstallCommand({ root: "/opt/atomic-agent", sea: true })).toBe('npm install --prefix "/opt/atomic-agent" tesseract.js@7.0.0');
+  it("installs into <root>/node_modules, where the loader looks, without touching the agent's package.json", () => {
+    expect(tesseractInstallCommand({ root: "/opt/atomic-agent", sea: true })).toBe('npm install --no-save --prefix "/opt/atomic-agent" tesseract.js@7.0.0');
   });
 });
 

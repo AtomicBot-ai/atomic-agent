@@ -77,7 +77,7 @@ Where the agent looks ([tesseract-package.ts](../../src/tools/os/media-text/tess
 
 Steps:
 
-1. `npm install --prefix "<that folder>" tesseract.js@7.0.0` (the skip reason and `atag doctor` print the line with the folder filled in). It is picked up from the next file, without a restart.
+1. `npm install --no-save --prefix "<that folder>" tesseract.js@7.0.0` (the skip reason and `atag doctor` print the line with the folder filled in). It is picked up from the next file, without a restart.
 2. Put `rus.traineddata.gz` (2.68 MB) and `eng.traineddata.gz` (2.95 MB) in `<localModelsDataDir>/tesseract/4.0.0_best_int/` (by default `~/.atomic-agent/models/tesseract/4.0.0_best_int/`). They come from `https://cdn.jsdelivr.net/npm/@tesseract.js-data/rus/4.0.0_best_int/rus.traineddata.gz` and the same URL with `eng`. A file counts only at exactly that size. Fetching them yourself is the consent; the agent never downloads them while reading a file.
 3. `POST /api/files/retry` puts the skipped scans back in the queue; a restart with `vision.indexFiles` on does the same.
 

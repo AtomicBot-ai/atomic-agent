@@ -5,7 +5,7 @@ import { getUserConfigPath, loadConfig, resolveStateDir, type AtomicAgentConfig 
 import { readRawConfigTree, writeRawUserConfigFileSync } from "../config/config-paths.js";
 import { readSupportId } from "../analytics/index.js";
 import { runEngineChecks, type EngineProbes } from "./doctor-engine-checks.js";
-import { checkScanOcr } from "./doctor-ocr-check.js";
+import { checkScanOcr, type OcrProbes } from "./doctor-ocr-check.js";
 import { findOnPath, runDoctorChecks, type DoctorContext, type DoctorFinding } from "./doctor-checks.js";
 
 /**
@@ -41,6 +41,8 @@ export interface DoctorCommandDeps {
   /** null skips the engine and key checks (tests of the config checks). */
   engine?: EngineProbes | null;
   loadConfig?: () => AtomicAgentConfig;
+  /** Test seam for the `ocr` line; defaults to the real tesseract.js lookup. */
+  ocr?: OcrProbes;
   /** The support id line (ATO-1466); defaults to `readSupportId` over `stateDir`. */
   supportId?: () => string | null;
 }
@@ -139,12 +141,16 @@ export async function doctorCommand(args: string[], deps: DoctorCommandDeps = {}
 
   // The engine and the key are read from the loaded config, once, and only while config.json is valid.
   if (deps.engine !== null && !findings.some((f) => f.check === "config" && f.status === "fail")) {
+    let cfg: AtomicAgentConfig | null = null;
     try {
-      const cfg = (deps.loadConfig ?? loadConfig)();
-      findings = [...findings, ...(await runEngineChecks(cfg, deps.engine ?? undefined)), checkScanOcr(cfg)];
+      cfg = (deps.loadConfig ?? loadConfig)();
+      findings = [...findings, ...(await runEngineChecks(cfg, deps.engine ?? undefined))];
     } catch (err) {
       findings = [...findings, { check: "engine", status: "warn", message: `could not read the engine state: ${err instanceof Error ? err.message : String(err)}` }];
     }
+    // The OCR line does not hang on the engine probes (review round 1 of
+    // ATO-2502): an engine check that throws still leaves it in the report.
+    if (cfg !== null) findings = [...findings, checkScanOcr(cfg, deps.ocr ?? undefined)];
   }
 
   if (args.includes("--json")) {

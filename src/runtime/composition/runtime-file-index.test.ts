@@ -60,7 +60,7 @@ describe("fileIndexReaders", () => {
     });
     expect(await readers.ocr()?.unavailableReason(["rus", "eng"])).toBe(
       `no vision model is configured: ${LOCAL_VISION_HINT}; ` +
-        'tesseract.js is not installed: install it with npm install --prefix "/opt/atomic-agent" tesseract.js@7.0.0, ' +
+        'tesseract.js is not installed: install it with npm install --no-save --prefix "/opt/atomic-agent" tesseract.js@7.0.0, ' +
         "then put rus.traineddata.gz and eng.traineddata.gz (5.6 MB, @tesseract.js-data 4.0.0_best_int) in " +
         join("/models", "tesseract", "4.0.0_best_int"),
     );

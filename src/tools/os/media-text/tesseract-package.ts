@@ -19,8 +19,11 @@ import { fileURLToPath } from "node:url";
  *   Node's usual lookup from the agent's files, which finds
  *   `<agent package>/node_modules/tesseract.js` first.
  *
- * `npm install --prefix "<root>" tesseract.js@7.0.0` puts the package
- * exactly there; {@link tesseractInstallCommand} prints that line.
+ * `npm install --no-save --prefix "<root>" tesseract.js@7.0.0` puts the
+ * package exactly there; {@link tesseractInstallCommand} prints that line.
+ * `--no-save` (review round 1) keeps npm from writing the dependency
+ * into the agent's own `package.json` and lockfile on an npm or source
+ * install, where `<root>` is the agent's package.
  */
 
 export const TESSERACT_PACKAGE = "tesseract.js";
@@ -41,7 +44,7 @@ export interface TesseractModule {
 export type TesseractLoader = () => Promise<TesseractModule | undefined>;
 
 export interface TesseractLocation {
-  /** The folder `npm install --prefix` takes; the package goes to `<root>/node_modules`. */
+  /** The folder `npm install --no-save --prefix` takes; the package goes to `<root>/node_modules`. */
   root: string;
   /** True for the single-file binary. */
   sea: boolean;
@@ -74,7 +77,7 @@ export function tesseractLocation(deps: TesseractLocationDeps = {}): TesseractLo
 
 /** The line that installs the package where {@link loadTesseract} looks. */
 export function tesseractInstallCommand(location: TesseractLocation = tesseractLocation()): string {
-  return `npm install --prefix "${location.root}" ${TESSERACT_PACKAGE}@${TESSERACT_PACKAGE_VERSION}`;
+  return `npm install --no-save --prefix "${location.root}" ${TESSERACT_PACKAGE}@${TESSERACT_PACKAGE_VERSION}`;
 }
 
 /** Node's lookup from `<root>`: `<root>/node_modules` first, then the folders above it. */

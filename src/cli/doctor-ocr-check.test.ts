@@ -31,7 +31,7 @@ describe("checkScanOcr", () => {
       message:
         "offline OCR for scanned PDFs is off (tesseract.js is not installed); scans in My files are read only by a vision model " +
         "served on this computer or the local network. To read them offline, install it with " +
-        'npm install --prefix "/opt/atomic-agent" tesseract.js@7.0.0, then put rus.traineddata.gz and eng.traineddata.gz ' +
+        'npm install --no-save --prefix "/opt/atomic-agent" tesseract.js@7.0.0, then put rus.traineddata.gz and eng.traineddata.gz ' +
         `(5.6 MB, @tesseract.js-data 4.0.0_best_int) in ${DATA_DIR}`,
     });
   });

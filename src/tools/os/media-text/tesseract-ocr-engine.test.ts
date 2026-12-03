@@ -57,7 +57,7 @@ describe("createTesseractOcrEngine (ATO-2502)", () => {
     const location = { root: "/opt/atomic-agent", sea: true };
     const engine = createTesseractOcrEngine({ dataDir: dir, load: async () => undefined, location });
     expect(engine.id).toBe(TESSERACT_OCR_ENGINE_ID);
-    const installed = 'tesseract.js is not installed: install it with npm install --prefix "/opt/atomic-agent" tesseract.js@7.0.0';
+    const installed = 'tesseract.js is not installed: install it with npm install --no-save --prefix "/opt/atomic-agent" tesseract.js@7.0.0';
     expect(await engine.unavailableReason(["rus", "eng"])).toBe(installed);
     await expect(engine.recognizePdfPages(REQUEST)).rejects.toThrow(installed);
   });
@@ -65,7 +65,7 @@ describe("createTesseractOcrEngine (ATO-2502)", () => {
   it("adds the language data step to the install line when the data is missing too", async () => {
     const engine = createTesseractOcrEngine({ dataDir: dir, load: async () => undefined, location: { root: "/opt/a", sea: true } });
     expect(await engine.unavailableReason(["rus", "eng"])).toBe(
-      'tesseract.js is not installed: install it with npm install --prefix "/opt/a" tesseract.js@7.0.0, ' +
+      'tesseract.js is not installed: install it with npm install --no-save --prefix "/opt/a" tesseract.js@7.0.0, ' +
         `then put rus.traineddata.gz and eng.traineddata.gz (5.6 MB, @tesseract.js-data 4.0.0_best_int) in ${dir}`,
     );
   });
