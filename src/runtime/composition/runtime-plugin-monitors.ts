@@ -43,6 +43,16 @@ import { watchSkillInvocations } from "./plugin-monitor-skill-trigger.js";
 /** Sessions remembered before the ones the session's end already reset are dropped. */
 const PRUNE_ABOVE_SESSIONS = 64;
 
+/**
+ * How many sessions are remembered as eligible (their turn ran
+ * `startFor`), most recently used first. Pruning the monitor maps never
+ * touches this set (review round 2 of ATO-3921): a session mid-turn that
+ * has started nothing yet must still see its `on-skill-invoke` monitor
+ * start, however many other chats began a turn meanwhile. Only ids are
+ * kept, so the cap can sit well above any real number of live chats.
+ */
+export const KNOWN_SESSIONS_CAP = 1024;
+
 export interface PluginMonitorStarter {
   /** Called as a turn of `session` starts (not for subagent or Fusion workers). */
   startFor(session: { id: string; workingDir: string; metadata?: Record<string, unknown> }): void;
@@ -67,8 +77,16 @@ export function createPluginMonitorStarter(deps: {
   const start = deps.start ?? ((jobs, spec) => startDeclaredMonitor(jobs, spec, { envPassthrough: deps.envPassthrough?.() ?? [] }));
   /** Session → monitor key → its job, or `null` when it could not start. */
   const started = new Map<string, Map<string, ShellJobRecord | null>>();
-  /** Sessions whose turn ran `startFor` (not a worker, not a guest). */
+  /** Sessions whose turn ran `startFor` (not a worker, not a guest), least recently used first. */
   const known = new Set<string>();
+  const touch = (sessionId: string) => {
+    known.delete(sessionId);
+    known.add(sessionId);
+    for (const oldest of known) {
+      if (known.size <= KNOWN_SESSIONS_CAP) break;
+      known.delete(oldest);
+    }
+  };
   /** Session → keys of skill monitors whose skill was invoked there. Kept, so they restart like the others. */
   const triggered = new Map<string, Set<string>>();
   const skippedLogged = new Set<string>();
@@ -76,11 +94,13 @@ export function createPluginMonitorStarter(deps: {
    * Forget sessions that started nothing, or whose every monitor the
    * session's end stopped: they would start again anyway, so dropping
    * them changes nothing, except that a skill monitor of a dropped
-   * session waits for its skill again. All three maps are pruned (review
-   * round 1 of ATO-3921), so none grows with every chat of a long run.
+   * session waits for its skill again. The monitor maps are pruned
+   * (review round 1 of ATO-3921), so neither grows with every chat of a
+   * long run; `known` is not (review round 2), it is bounded by
+   * `KNOWN_SESSIONS_CAP` instead, so a live session stays eligible.
    */
   const prune = (keep: string) => {
-    for (const sessionId of new Set([...known, ...started.keys(), ...triggered.keys()])) {
+    for (const sessionId of new Set([...started.keys(), ...triggered.keys()])) {
       if (sessionId === keep) continue;
       const monitors = started.get(sessionId);
       const allEnded =
@@ -90,7 +110,6 @@ export function createPluginMonitorStarter(deps: {
         );
       if (allEnded) {
         started.delete(sessionId);
-        known.delete(sessionId);
         triggered.delete(sessionId);
       }
     }
@@ -141,8 +160,8 @@ export function createPluginMonitorStarter(deps: {
   const starter: PluginMonitorStarter = {
     startFor(session) {
       if (isChannelGuestSession({ metadata: session.metadata ?? {} })) return;
-      known.add(session.id);
-      if (known.size > PRUNE_ABOVE_SESSIONS || started.size > PRUNE_ABOVE_SESSIONS) prune(session.id);
+      touch(session.id);
+      if (started.size > PRUNE_ABOVE_SESSIONS || triggered.size > PRUNE_ABOVE_SESSIONS) prune(session.id);
       const current = read();
       if (!current) return;
       const mine = started.get(session.id);
@@ -163,6 +182,7 @@ export function createPluginMonitorStarter(deps: {
     },
     skillInvoked(session, skillName) {
       if (!known.has(session.id)) return;
+      touch(session.id);
       const current = read();
       if (!current) return;
       const matching = current.monitors.filter((m) => monitorSkillMatches(m, skillName));

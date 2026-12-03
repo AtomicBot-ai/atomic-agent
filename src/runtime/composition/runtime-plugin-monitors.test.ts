@@ -4,7 +4,7 @@ import type { PluginMonitorList, StartablePluginMonitor } from "../../plugins/in
 import type { DeclaredMonitorSpec, DeclaredMonitorStart, ShellJobRecord } from "../../tools/os/index.js";
 import { ShellJobRegistry } from "../../tools/os/index.js";
 import { StructuredLogger } from "../../tracing/structured-logger.js";
-import { createPluginMonitorStarter } from "./runtime-plugin-monitors.js";
+import { KNOWN_SESSIONS_CAP, createPluginMonitorStarter } from "./runtime-plugin-monitors.js";
 import { channelGuestMetadata } from "../../session/channel-guest-session.js";
 
 /**
@@ -159,7 +159,33 @@ describe("plugin monitors: memory over a long run (ATO-3921 review round 1)", ()
   it("does not remember every chat when no plugin declares a monitor", () => {
     const h = harness();
     h.setListed({ monitors: [], skipped: [] });
-    for (let i = 0; i < 200; i += 1) h.starter.startFor({ id: `s-${i}`, workingDir: "/work" });
-    expect(h.starter.trackedSessionCount()).toBeLessThanOrEqual(65);
+    for (let i = 0; i < KNOWN_SESSIONS_CAP + 200; i += 1) h.starter.startFor({ id: `s-${i}`, workingDir: "/work" });
+    expect(h.starter.trackedSessionCount()).toBeLessThanOrEqual(KNOWN_SESSIONS_CAP);
+  });
+});
+
+describe("plugin monitors: pruning keeps live sessions eligible (ATO-3921 review round 2)", () => {
+  const ON_DEPLOY: StartablePluginMonitor = { ...MONITOR, name: "watch", key: "demo/watch", skill: "deploy" };
+  const ended = () => ({ ok: true, record: { state: "killed", stopReason: "session_end" } } as unknown as DeclaredMonitorStart);
+
+  it("starts a session's on-skill-invoke monitor after more than 64 other chats began a turn", () => {
+    const h = harness();
+    h.setListed({ monitors: [ON_DEPLOY], skipped: [] });
+    h.starter.startFor({ id: "s-0", workingDir: "/w" });
+    for (let i = 1; i <= 70; i += 1) h.starter.startFor({ id: `s-${i}`, workingDir: "/w" });
+    h.starter.skillInvoked({ id: "s-0", workingDir: "/w" }, "demo:deploy");
+    expect(h.specs.map((s) => s.sessionId)).toEqual(["s-0"]);
+  });
+
+  it("still starts it when pruning dropped that session's ended monitors", () => {
+    const h = harness();
+    h.setListed({ monitors: [MONITOR, ON_DEPLOY], skipped: [] });
+    for (let i = 0; i <= 70; i += 1) {
+      h.failNext(ended());
+      h.starter.startFor({ id: `s-${i}`, workingDir: "/w" });
+    }
+    h.starter.skillInvoked({ id: "s-0", workingDir: "/w" }, "demo:deploy");
+    expect(h.specs).toHaveLength(72);
+    expect(h.specs[71]!.sessionId).toBe("s-0");
   });
 });
