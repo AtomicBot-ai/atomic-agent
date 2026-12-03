@@ -20,9 +20,27 @@ first.
 
 `screens.mjs`: first run (title card, setup, providers, API key), the empty
 chat, a chat with a fixed answer, the slash menu, Settings (General and
-Models), the model picker and the download card. Each in the light and the
-dark theme, at 1100x700, 1470x923 and 1920x1080, plus 1470x923 at 1.5x
-(`matrix.mjs`). That is 11 screens x 2 themes x 4 sizes = 88 shots.
+Models), the model picker and the download card.
+
+Added in ATO-3923, for screens nobody had looked at in the running app and
+their empty, error and edge states:
+
+- `screens-settings.mjs`: Models › Fusion "Models by role", Usage (empty and
+  a week of chats), Connect phone (QR), Logbook and its day feed, Meetings,
+  My apps, Privacy (top, then Known hosts and guard.md).
+- `screens-mcp.mjs`: MCP servers with none set up, the Add server catalog,
+  a catalog search with no match (ATO-3915), a catalog search with a URL,
+  the custom-server box (empty and with a URL detected), a server row that
+  needs sign-in, the remove confirm with its danger buttons, and the cloud
+  wizard's key step with an error line.
+- `screens-chat.mjs`: file previews (Parquet, Compare after a change on
+  disk, the project tree), a ui.render card, an MCP App card, the task
+  board, a chat in Trash (read only), a danger confirm and the chat window
+  (mini-chat.html, in its own window).
+
+Each in the light and the dark theme, at 1100x700, 1470x923 and 1920x1080,
+plus 1470x923 at 1.5x (`matrix.mjs`). The chat window is shot at its own
+size (760x780) at each scale.
 
 Narrow a run from the environment:
 
@@ -36,6 +54,35 @@ Narrow a run from the environment:
 | `VISUAL_BASELINES` | a folder | `test/visual/baselines/<process.platform>` |
 | `VISUAL_OUT` | a folder | `test/visual/out` |
 | `VISUAL_PORT` | `9496` | `9495` |
+
+## Adding a shot
+
+1. Pick the file by area (`screens-settings.mjs`, `screens-mcp.mjs`,
+   `screens-chat.mjs`, or a new `screens-<area>.mjs` added to `SCREENS` in
+   `screens.mjs`; keep each file under 300 lines).
+2. Add an entry: `id` (kebab-case, it names the PNGs), `label`, `phase`
+   (`app`, or `onboarding` for the first-run flow), `hooks` (the
+   `window.__*` functions and top-level functions it calls) and `globals`
+   (top-level `const`/`let` of the renderer scripts it reads by bare name,
+   such as `US`, `MCP`, `WB`). A missing name leaves the screen out loudly.
+3. `run(app, {variant})` puts the screen up and waits for a selector that
+   proves it is drawn, then `waitSteady` on its container. `after(app)` puts
+   the window back to the plain chat (close modals, drop overrides). `check`
+   is read again right before the shot.
+4. Seed data, never the network: fixed data in `fixtures.mjs` put into the
+   pane's own state, or a file the main process reads written by `seed.mjs`
+   before launch. Do not write `config.json`: it changes every other screen.
+5. Pin everything run-dependent: dates relative to the frozen clock, paths
+   inside the workspace or the state dir (both scrubbed), no spinner or
+   "Loading" in the picture (wait for it to go), nothing from this machine
+   (RAM is `--fake-ram=16`, found model files and running servers are
+   emptied). If a later section paints after an async read, await that read
+   (see `openModelsPane`), do not lengthen the quiet wait.
+6. A screen in another window returns `{target, viewport}` from `run`
+   (`second-window.mjs`); `after(app, ret)` closes that window.
+7. Add the id to `test/visual-coverage.test.mjs`. The first run reports the
+   new shots as **new** (never a failure); `npm run visual:update` on the
+   second Mac writes their baselines.
 
 A screen is reached through renderer hooks that already exist (`window.__obOpen`,
 `__settingsOpen`, `__selOpen`, `__dlSeed` and so on). If a hook disappears,
@@ -51,7 +98,9 @@ injected stylesheet, `prefers-reduced-motion` is on, the clock is frozen at
 27 Nov 2026 12:00 UTC with the timezone set to UTC and the locale to en-US,
 the pointer is parked in the bottom-right corner, any `x.y.z` version in the
 visible text reads `0.0.0`, the throwaway workspace folder (random name per
-run) reads `/tmp/atag-visual-ws`, and the vendored fonts are awaited with the same
+run) reads `/tmp/atag-visual-ws`, the throwaway state dir reads
+`/tmp/atag-visual-state`, the main process runs with `TZ=UTC`, host RAM is
+`--fake-ram=16`, and the vendored fonts are awaited with the same
 check `visual.drive.mjs` makes. Model replies are never live: the chat
 screen pushes a fixed question and answer. Each run uses a throwaway state
 dir, checked by `state-guard.mjs`.
@@ -107,6 +156,11 @@ committed as the first Windows baselines.
 | --- | --- |
 | `run.mjs` | the entry point: launch, walk the matrix, compare, write the report |
 | `screens.mjs` | the screen list and how to reach each one |
+| `screens-settings.mjs`, `screens-mcp.mjs`, `screens-chat.mjs` | the screens added in ATO-3923 |
+| `screen-helpers.mjs` | the moves screens share (open a pane, back to chat, first-run walks) |
+| `fixtures.mjs` | fixed data the screens show (pure) |
+| `seed.mjs` | files written into the state dir and workspace before launch |
+| `second-window.mjs` | attach to another window of the app (the chat window) |
 | `matrix.mjs` | sizes, scales, themes, file names (pure) |
 | `stabilize.mjs` | what is pinned before a shot |
 | `compare.mjs` | pixelmatch + pngjs, the only file that loads them |
