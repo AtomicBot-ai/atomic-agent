@@ -90,12 +90,20 @@ export class LlamaServerProvider implements LlmProvider {
       requestTimeoutMs: number;
       /** The model whose template is in force; keys the rendered-prefix cache. */
       getModelId?: () => string | null;
+      /**
+       * This entry points at a llama.cpp server other than the main local
+       * one (ATO-3451). `getProfile` / `getModelId` describe the main
+       * server's model, so its recommended sampling is not sent and the
+       * template cache is keyed by this entry instead.
+       */
+      foreignServer?: boolean;
       logger?: StructuredLogger;
     },
   ) {
     this.id = options.id ?? "local-llama";
     this.getProfile = options.getProfile;
     this.getModelId = options.getModelId;
+    this.foreignServer = options.foreignServer === true;
     this.templates = new ServerTemplateRenderer({
       applyTemplate: (messages, kwargs) => client.applyTemplate(messages, kwargs),
       ...(options.logger ? { logger: options.logger } : {}),
@@ -111,6 +119,7 @@ export class LlamaServerProvider implements LlmProvider {
 
   private readonly getProfile: () => ModelProfile;
   private readonly getModelId: (() => string | null) | undefined;
+  private readonly foreignServer: boolean;
   private readonly templates: ServerTemplateRenderer;
   private readonly visionEnabledByConfig: boolean;
   private readonly visionAutoDetect: boolean;
@@ -139,7 +148,9 @@ export class LlamaServerProvider implements LlmProvider {
   private async rendered(input: CompletionRequest): Promise<CompletionRequest> {
     const request = this.withModelSampling(input);
     if (request.chat === undefined) return request;
-    const modelKey = `${this.getProfile().id}/${this.getModelId?.() ?? ""}`;
+    const modelKey = this.foreignServer
+      ? `foreign:${this.id}`
+      : `${this.getProfile().id}/${this.getModelId?.() ?? ""}`;
     const prompt = await this.templates.render(request.chat, modelKey);
     if (prompt === null) return request;
     return { ...request, prompt };
@@ -152,8 +163,13 @@ export class LlamaServerProvider implements LlmProvider {
    * (`request-sampling.ts`). The client decides whether to use the
    * model's (`localModels.modelSampling`) and keeps the request's own
    * fields above both. A set the caller already put on the request stays.
+   *
+   * Not on another llama.cpp server (ATO-3451): it serves a model of its
+   * own, and the main model's recommended set would override that
+   * server's defaults. Its own `--temp` / `--top-p` stay in force.
    */
   private withModelSampling(request: CompletionRequest): CompletionRequest {
+    if (this.foreignServer) return request;
     if (request.modelSampling !== undefined && request.userSampling !== undefined) {
       return request;
     }

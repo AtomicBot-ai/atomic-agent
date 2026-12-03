@@ -1,12 +1,10 @@
-import { getConfig } from "../../../config/index.js";
-import { LlamaServerClient } from "../../llama-server-client.js";
 import { AimlapiProvider } from "../aimlapi/aimlapi-provider.js";
 import { AIMLAPI_DEFAULT_CHAT_MODEL } from "../aimlapi/aimlapi-models-catalog.js";
 import {
   GeminiProvider,
   GEMINI_DEFAULT_CHAT_MODEL,
 } from "../gemini/gemini-provider.js";
-import { LlamaServerProvider } from "../llama-server/llama-server-provider.js";
+import { createLlamaServerProvider } from "./llama-server-provider-factory.js";
 import { OpenAiProvider } from "../openai/openai-provider.js";
 import { createKeyPool, orderedUniqueKeys } from "../../fallback/key-pool.js";
 import { resolveExtraApiKeys } from "../../../config/resolve-llm-api-key.js";
@@ -132,33 +130,7 @@ export function registerBuiltInProviderKinds(): void {
   if (registered) return;
   registered = true;
 
-  registerProviderKind("llama-server", (ctx) => {
-    const client = ctx.llamaClient ?? new LlamaServerClient();
-    const getProfile =
-      ctx.getProfile ??
-      (() => {
-        throw new Error("llama-server provider requires getProfile");
-      });
-    const config = getConfig();
-    return new LlamaServerProvider(client, {
-      id: ctx.entry.id,
-      getProfile,
-      visionEnabledByConfig: config.vision.enabled,
-      visionAutoDetect: config.vision.autoDetect,
-      maxImageBytes: config.vision.maxImageBytes,
-      maxImagesPerCall: config.vision.maxImagesPerCall,
-      baseUrlOverride: ctx.entry.url,
-      // The vision call's whole-request budget. Unforwarded it fell back
-      // to the provider's own hardcoded 120 s, which no knob reached,
-      // while text completions against the same server followed
-      // `localModels.requestTimeoutMs` — the entry's override first, as
-      // the openai-compatible kind does.
-      requestTimeoutMs:
-        ctx.entry.requestTimeoutMs ?? config.localModels.requestTimeoutMs,
-      ...(ctx.getModelId ? { getModelId: ctx.getModelId } : {}),
-      logger: ctx.logger,
-    });
-  });
+  registerProviderKind("llama-server", createLlamaServerProvider);
 
   registerProviderKind("openai-compatible", (ctx) => {
     const entry = ctx.entry;
