@@ -303,6 +303,12 @@ export interface PrivacyShieldStatus {
    * from an agent without the names switch.
    */
   localNames: unknown;
+  /**
+   * ATO-3033: `{ shielded, provider, kind }` for the active chat provider
+   * (ATO-3029), as the agent sent it (renderer/privacy-shield.js checks the
+   * shape), or null from an agent without it.
+   */
+  coverage: unknown;
 }
 
 /** The `error.message` of an agent's JSON error body, else the HTTP status. */
@@ -2218,11 +2224,12 @@ export class AgentClient extends EventEmitter {
       const text = await res.text();
       if (res.status === 404 && /No route for/.test(text)) return { supported: false };
       if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
-      const body = JSON.parse(text) as { enabled?: unknown; masked?: unknown; localNames?: unknown };
+      const body = JSON.parse(text) as { enabled?: unknown; masked?: unknown; localNames?: unknown; coverage?: unknown };
       if (typeof body.enabled !== "boolean") return { supported: true, ok: false, error: "the agent sent no Privacy Shield state" };
       const masked = typeof body.masked === "number" && Number.isFinite(body.masked) && body.masked >= 0 ? Math.floor(body.masked) : null;
       const names = body.localNames !== null && typeof body.localNames === "object" ? body.localNames : null;
-      return { supported: true, ok: true, data: { enabled: body.enabled, masked, localNames: names } };
+      const coverage = body.coverage !== null && typeof body.coverage === "object" ? body.coverage : null;
+      return { supported: true, ok: true, data: { enabled: body.enabled, masked, localNames: names, coverage } };
     } catch (err) {
       return { supported: true, ok: false, error: requestErrorText(err) };
     }
