@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const S = require('../renderer/mini-chat-selection.js');
-const {MC_SELECTION_ACTIONS, MC_TRANSLATE_LANGUAGES, mcSelectionPreview, mcComposeWithSelection} = S;
+const {MC_SELECTION_ACTIONS, MC_TRANSLATE_LANGUAGES, mcSelectionPreview, mcSelectionMeta, mcActionForKey, mcMenuStep, mcComposeWithSelection} = S;
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const {quickEntryRowHTML, qeSelectionRowHTML} = require('../renderer/quick-entry-settings.js');
 const T = require('../out/main/selected-text.js');
@@ -92,7 +92,7 @@ test('the mini chat page: the chip from quickEntryOpened, sent once with the fir
   const js = src('../renderer/mini-chat.js');
   assert.match(js, /typeof opened\.selection === 'string' && opened\.selection/, 'reads the selection main kept');
   assert.match(js, /BR\.selectedTextGet\(\)/, 'asks for the language used last');
-  assert.match(js, /showSelection\(opened\.selection, info && info\.translateTo\)/);
+  assert.match(js, /showSelection\(opened\.selection, info && info\.translateTo, opened\.app\)/);
   assert.match(js, /mcComposeWithSelection\(typed, selection\)/, 'the selection is quoted under the request');
   assert.match(js, /if \(selection\) dropSelection\(\);/, 'then the chip goes away');
   assert.match(js, /content: text\.trim\(\)/, 'the composed message is what is sent');
@@ -106,8 +106,8 @@ test('the mini chat page: the chip from quickEntryOpened, sent once with the fir
 
 test('the hotkey reads the selection before the mini chat opens; the menu and the tray do not', () => {
   const qw = src('../main/quick-entry-window.ts');
-  assert.match(qw, /w\.grabSelection\(\)\.catch\(\(\) => null\)\.then\(\(sel\) => \{/);
-  assert.match(qw, /ipcMain\.handle\("app:quickEntryOpened", \(\) => \(\{ draft, label: [^\n]*, selection \}\)\)/);
+  assert.match(qw, /w\.grabSelection\(\)\.catch\([^\n]*\)\.then\(\(grab\) => \{/);
+  assert.match(qw, /ipcMain\.handle\("app:quickEntryOpened", \(\) => \(\{\s*draft,\s*label: hotkey\.label\(\),[\s\S]*?app: source && source\.name \? source\.name : null,[\s\S]*?selection,\s*notice,\s*\}\)\)/);
   assert.match(qw, /win\.loadFile\(miniChatPagePath\(__dirname\)\)/, 'the page with the chip is the mini chat');
   const at = qw.indexOf('const show = () => {');
   const body = qw.slice(at, qw.indexOf('\n  };', at));
@@ -180,10 +180,10 @@ test('unset: on for macOS with Accessibility only; Windows and Linux opt in', ()
 });
 
 test('what Settings shows, and a write checked', () => {
-  assert.deepEqual(T.selectedTextInfo(N, 'darwin', true), {ok: true, on: true, hint: null, translateTo: null});
-  assert.deepEqual(T.selectedTextInfo(N, 'darwin', false), {ok: true, on: false, hint: T.SELECTED_TEXT_ACCESSIBILITY_HINT, translateTo: null});
-  assert.deepEqual(T.selectedTextInfo({use: true, translateTo: null}, 'darwin', false), {ok: true, on: true, hint: T.SELECTED_TEXT_ACCESSIBILITY_HINT, translateTo: null});
-  assert.deepEqual(T.selectedTextInfo(N, 'linux', true), {ok: true, on: false, hint: null, translateTo: null});
+  assert.deepEqual(T.selectedTextInfo(N, 'darwin', true), {ok: true, on: true, hint: null, openAccessibility: false, translateTo: null});
+  assert.deepEqual(T.selectedTextInfo(N, 'darwin', false), {ok: true, on: false, hint: T.SELECTED_TEXT_ACCESSIBILITY_HINT, openAccessibility: true, translateTo: null});
+  assert.deepEqual(T.selectedTextInfo({use: true, translateTo: null}, 'darwin', false), {ok: true, on: true, hint: T.SELECTED_TEXT_ACCESSIBILITY_HINT, openAccessibility: true, translateTo: null});
+  assert.deepEqual(T.selectedTextInfo(N, 'linux', true), {ok: true, on: false, hint: null, openAccessibility: false, translateTo: null});
   assert.deepEqual(T.mergeSelectedTextPref(N, {use: true}), {ok: true, pref: {use: true, translateTo: null}});
   assert.deepEqual(T.mergeSelectedTextPref({use: true, translateTo: 'French'}, {use: false}).pref, {use: false, translateTo: 'French'});
   assert.equal(T.mergeSelectedTextPref(N, {use: 'on'}).ok, false);
@@ -197,4 +197,44 @@ test('the Settings write asks macOS for Accessibility only when the switch is tu
   assert.match(ipc, /mergeSelectedTextPref\(pref, patch\)/);
   assert.match(ipc, /const turnedOn = merged\.pref\.use === true && pref\.use !== true;/);
   assert.match(ipc, /if \(turnedOn && w\.platform === "darwin" && !keystrokesAllowed\(false\)\) keystrokesAllowed\(true\);/);
+});
+
+test('the chip says how much was selected and where from', () => {
+  assert.equal(mcSelectionMeta('hello', 'Safari'), '5 chars · from Safari');
+  assert.equal(mcSelectionMeta('x', null), '1 char');
+  assert.equal(mcSelectionMeta('a'.repeat(1234), '  Notes '), '1,234 chars · from Notes');
+  assert.equal(mcSelectionMeta('😀😀', 'clipboard'), '2 chars · from clipboard', 'counted as characters, not UTF-16 units');
+  assert.doesNotMatch(mcSelectionMeta('abc', 'App'), /[—–]/);
+});
+
+test('digits 1 to 4 pick the actions in their order; nothing else does', () => {
+  assert.deepEqual(MC_SELECTION_ACTIONS.map((a, i) => mcActionForKey(String(i + 1)).id), MC_SELECTION_ACTIONS.map((a) => a.id));
+  assert.equal(MC_SELECTION_ACTIONS.length, 4);
+  for (const k of ['0', '5', '9', 'a', 'Enter', '', null, '12']) assert.equal(mcActionForKey(k), null, String(k));
+});
+
+test('arrows walk the language menu and wrap round', () => {
+  assert.equal(mcMenuStep('ArrowDown', -1, 3), 0, 'nothing focused: the first');
+  assert.equal(mcMenuStep('ArrowDown', 2, 3), 0, 'wraps from the last');
+  assert.equal(mcMenuStep('ArrowRight', 0, 3), 1);
+  assert.equal(mcMenuStep('ArrowUp', 0, 3), 2, 'wraps from the first');
+  assert.equal(mcMenuStep('ArrowLeft', 2, 3), 1);
+  assert.equal(mcMenuStep('Home', 2, 3), 0);
+  assert.equal(mcMenuStep('End', 0, 3), 2);
+  assert.equal(mcMenuStep('Tab', 0, 3), -1);
+  assert.equal(mcMenuStep('ArrowDown', 0, 0), -1);
+});
+
+test('the chip opens to the whole text, has its own remove button, and the keys are wired', () => {
+  const html = src('../renderer/mini-chat.html');
+  assert.match(html, /id="mc-sel-meta"/);
+  assert.match(html, /id="mc-sel-x"[^>]*aria-label="Remove the selected text"/);
+  assert.match(html, /id="mc-sel-text" class="mc-chip"[^>]*aria-expanded="false"/);
+  const css = src('../renderer/css/mini-chat.css');
+  assert.match(css, /\.mc-chip\.open\{[^}]*white-space:pre-wrap[^}]*max-height:calc\(18px \* 6 \+ 12px\)[^}]*overflow-y:auto/);
+  const js = src('../renderer/mini-chat.js');
+  assert.match(js, /\$\('mc-sel-x'\)\.addEventListener\('click', \(\) => \{ dropSelection\(\);/);
+  assert.match(js, /selection && !\$\('mc-input'\)\.value && !e\.metaKey/, 'digits only while the message box is empty');
+  assert.match(js, /mcMenuStep\(e\.key, items\.indexOf\(document\.activeElement\), items\.length\)/);
+  assert.match(js, /actionButton\(a\.label, String\(i \+ 1\)\)/, 'each action shows its digit');
 });

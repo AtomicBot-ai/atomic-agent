@@ -44,7 +44,7 @@ test('wired: the composer draws "+", mic and send, then the chip beside the perm
   assert.match(r, /attButtonHTML\(\) \+ micButton\(\) \+ sendButton\(\) \+ '<\/div>'/);
   assert.doesNotMatch(r, /wsnapButtonHTML|goalButtonHTML|convButtonHTML/);
   assert.match(r, /cmodePickChipHTML\(\{esc, ic\}\) : ''\)\n\s+\+ codingModeChip\(\)/);
-  assert.match(r, /cmodeMenuHTML\(\{esc, ic\}\)/);
+  assert.match(r, /cmodeMenuHTML\(\{esc, ic, kbdText\}\)/);
   assert.doesNotMatch(src('../renderer/converse.js'), /function convButtonHTML/);
   assert.doesNotMatch(src('../renderer/goal-card.js'), /function goalButtonHTML/);
   assert.doesNotMatch(src('../renderer/attachments.js'), /data-ovn="open"/);
@@ -105,4 +105,24 @@ test('analytics: the mode picks and the W2 sidebar verbs are allowlisted words',
   assert.match(acts, /chatsearch:\{clear:L, open:L\}/);
   assert.match(acts, /studio:\{menu:L, open:\{images:L, video:L\}\}/);
   assert.match(acts, /cmode:\{chat:L, endGoal:L, goal:L, overnight:L, voice:L\}/);
+});
+
+test('ATO-2790: the menu spells the Voice chord through kbdText, so Windows and Linux read Ctrl Shift J', () => {
+  const offMac = (t) => String(t).replace('⇧⌘J', 'Ctrl Shift J');
+  // The Voice row is offered only where dictation exists (BR.voiceSupported).
+  globalThis.BR = {voiceSupported: true};
+  let menu;
+  try { menu = M.cmodeMenuHTML({...deps, kbdText: offMac}); } finally { delete globalThis.BR; }
+  assert.match(menu, /data-cmode="voice"/);
+  assert.match(menu, /Ctrl Shift J/);
+  assert.doesNotMatch(menu, /⇧⌘J/);
+  assert.match(src('../renderer/renderer.js'), /cmodeMenuHTML\(\{esc, ic, kbdText\}\)/);
+});
+
+test('ATO-2790: the unknown-command line spells ⌘K per platform and has no long dash', () => {
+  const r = src('../renderer/renderer.js');
+  const line = r.split('\n').find((l) => l.includes("'Unknown command /' + esc(name)"));
+  assert.ok(line, 'unknown-command line present');
+  assert.match(line, /kbd\('⌘K'\)/);
+  assert.ok(!line.includes('—'));
 });

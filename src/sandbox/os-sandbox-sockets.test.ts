@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,7 +63,8 @@ describe("bwrapSocketMaskArgs", () => {
   let root: string;
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "atomic-sbx-mask-"));
+    // Real path: the masks are mounted at it (macOS temp sits behind a link).
+    root = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-mask-")));
   });
 
   afterEach(() => {
@@ -94,6 +95,20 @@ describe("bwrapSocketMaskArgs", () => {
     );
     expect(args).not.toContain(rt);
     expect(args).toEqual(["--ro-bind", "/dev/null", join(rt, "bus"), "--tmpfs", join(rt, "gnupg")]);
+  });
+
+  // `/var/run` is a link to `/run`: bwrap refused `--ro-bind /dev/null
+  // /var/run/docker.sock` and the whole sandbox failed to start.
+  it("covers a socket named through a linked folder at its real path, once", () => {
+    const run = join(root, "run");
+    mkdirSync(run);
+    writeFileSync(join(run, "docker.sock"), "");
+    symlinkSync(run, join(root, "var-run"));
+    const args = bwrapSocketMaskArgs(
+      [{ path: join(root, "var-run", "docker.sock") }, { path: join(run, "docker.sock") }],
+      [],
+    );
+    expect(args).toEqual(["--ro-bind", "/dev/null", join(run, "docker.sock")]);
   });
 
   it("still covers a socket folder that sits inside a writable root", () => {

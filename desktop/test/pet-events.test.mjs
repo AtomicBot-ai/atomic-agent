@@ -157,3 +157,22 @@ test("a preview the bubble cannot show whole: no Allow, the full card decides", 
   assert.equal(a.canAllow, false);
   assert.ok("error" in petDecision({ approvalId: "ap-1", decision: "allow" }, a));
 });
+
+// ATO-2741: the bubble asks in the main window's words, which go by the
+// request's category; the category reaches the page, and only as an id.
+test("the bubble's request carries the gate's category, checked", () => {
+  assert.equal(petApprovalFrom(ask(), 0).category, "shell");
+  assert.equal(petApprovalFrom(ask({ category: "fs_write_workspace" }), 0).category, "fs_write_workspace");
+  assert.equal(petApprovalFrom(ask({ category: undefined }), 0).category, "");
+  assert.equal(petApprovalFrom(ask({ category: "<b>x</b>" }), 0).category, "", "not an id: dropped");
+  assert.equal(petApprovalFrom(ask({ category: 7 }), 0).category, "");
+});
+
+test("a password the agent asks for (shell_secret_input) stays window-only: no Allow from the bubble", () => {
+  const req = ask({ category: "shell_secret_input", tool: "shell.write", reason: "sudo password", preview: "sudo apt update" });
+  assert.equal(petCanAllow(req), false, "Allow would type nothing: the window's card takes the value");
+  const a = petApprovalFrom(req, 0);
+  assert.equal(a.canAllow, false);
+  assert.ok("error" in petDecision({ approvalId: "ap-1", decision: "allow" }, a));
+  assert.deepEqual(petDecision({ approvalId: "ap-1", decision: "deny" }, a), { decision: "deny" });
+});

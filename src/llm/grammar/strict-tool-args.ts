@@ -52,13 +52,16 @@ export interface StrictArgsTool {
 /**
  * The caps. Per tool: past them that tool falls back. Per grammar: once
  * reached, the remaining tools (in name order) fall back. Rules a tool
- * shares with one converted before it do not count.
+ * shares with one converted before it do not count. The per-grammar
+ * caps leave room for every built-in tool (ATO-2457: `ui.render`'s
+ * nested lists pushed the tools after it, `vision.describe` first, past
+ * the old 800 / 96_000).
  */
 export const STRICT_ARGS_LIMITS = {
   perToolRules: 96,
   perToolChars: 12_000,
-  totalRules: 800,
-  totalChars: 96_000,
+  totalRules: 1_200,
+  totalChars: 144_000,
 } as const;
 
 /** The rule `tool-call` gains, listing every generated call rule. */

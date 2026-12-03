@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../renderer/renderer.js", import.meta.url), "utf8");
+// ATO-1673: turnFailure calls providerRefusalLine, which lives in its own file.
+const refusal = readFileSync(new URL("../renderer/provider-refusal-line.js", import.meta.url), "utf8");
 function fn(name) {
   const at = source.indexOf("\nfunction " + name + "(");
   if (at < 0) return "";
@@ -29,6 +31,7 @@ function window(config) {
     esc: (s) => String(s), providerWord: (id) => (id === "openrouter" ? "OpenRouter" : String(id)),
     savedKeyInvalid: () => false, billingFailureLine: () => "",
   });
+  vm.runInContext(refusal, c);
   for (const n of NAMES) { const src = fn(n); if (src) vm.runInContext(src, c); }
   return (ev) => c.turnFailure(ev);
 }
