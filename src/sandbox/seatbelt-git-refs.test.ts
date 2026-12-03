@@ -82,6 +82,12 @@ const REF_AND_INDEX_PATHS = [
   "/w/.git/logs/refs/heads/main",
   "/w/.git/worktrees/wt/logs/HEAD",
   "/w/.git/modules/sub/logs/HEAD",
+  // Review round 2: a submodule named like a data folder (`vendor/lfs`,
+  // `lib/objects`) keeps its reflog read-only too.
+  "/w/.git/modules/vendor/lfs/logs/HEAD",
+  "/w/.git/modules/vendor/lfs/logs/refs/heads/main",
+  "/w/.git/modules/lib/objects/logs/HEAD",
+  "/w/.git/modules/lib/objects/logs",
 ];
 
 describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {

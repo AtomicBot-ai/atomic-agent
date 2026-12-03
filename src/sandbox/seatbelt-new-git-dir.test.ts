@@ -96,7 +96,8 @@ describe("Low items of the same rules", () => {
       writeFileSync(join(base, ".bare/modules/sub/HEAD"), "ref: refs/heads/main\n");
       const data = gitDataDirs(join(base, ".bare"));
       expect(data).toContain(join(base, ".bare/modules/sub/objects"));
-      expect(data).toContain(join(base, ".bare/modules/sub/logs"));
+      // The reflog is not a data folder since review G1-2192-1.
+      expect(data).not.toContain(join(base, ".bare/modules/sub/logs"));
       expect(data).not.toContain(join(base, ".bare/modules/sub/refs"));
     } finally {
       rmSync(base, { recursive: true, force: true });

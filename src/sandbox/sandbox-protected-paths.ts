@@ -98,8 +98,11 @@ export const SEATBELT_PROTECTED_PATTERNS: readonly string[] = [
   // `lib`'s objects, which the git rule below leaves writable. What runs
   // code stays read-only under `modules/` whatever the reading, and so
   // do the refs (ATO-2825): `modules/sub/refs/heads/objects` also reads
-  // as the objects of a submodule named `sub/refs/heads`.
-  `/\\.git/modules/.+/(hooks(/.*)?|config|config\\.worktree|commondir|gitdir|sequencer(/.*)?|rebase-merge(/.*)?|rebase-apply(/.*)?|(${GIT_REF_DIRS.join("|")})(/.*)?)$`,
+  // as the objects of a submodule named `sub/refs/heads`. The reflog too
+  // (review round 2): `modules/vendor/lfs/logs/HEAD` also reads as the
+  // `lfs` data of a submodule named `vendor`. Costs git-lfs its error log
+  // in a submodule's `lfs/logs`.
+  `/\\.git/modules/.+/(hooks(/.*)?|config|config\\.worktree|commondir|gitdir|sequencer(/.*)?|rebase-merge(/.*)?|rebase-apply(/.*)?|logs(/.*)?|(${GIT_REF_DIRS.join("|")})(/.*)?)$`,
 ];
 
 /** `.git` itself (create, rename, replace, delete) and all inside it. */
