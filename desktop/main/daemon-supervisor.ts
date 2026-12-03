@@ -53,6 +53,8 @@
  * app runs.
  */
 
+import { gaveUpWhy } from "./gave-up-why.js";
+
 export const SUPERVISOR_TICK_MS = 3_000;
 export const DEAD_LOOKS_TO_RESTART = 2;
 export const QUICK_DEATH_MS = 60_000;
@@ -71,7 +73,8 @@ export type SupervisorNotice =
   | { kind: "restarting"; reason: string; quickDeaths: number }
   | { kind: "restarted"; afterMs: number }
   | { kind: "restart_failed"; error: string | null; fault: string | null }
-  | { kind: "gave_up"; deaths: number; fault: string | null }
+  /** ATO-1751: `why` is the fault in plain words (gave-up-why.ts), null when it names none. */
+  | { kind: "gave_up"; deaths: number; fault: string | null; why: string | null }
   | { kind: "clear" };
 
 export interface DaemonSupervisorDeps {
@@ -373,7 +376,7 @@ export class DaemonSupervisor {
         + `stopped restarting it${fault ? `: ${fault}` : ""}. Start it again in Settings › Models once that is fixed, `
         + "or set localModels.managed.autoRestart to false to manage it by hand",
     );
-    this.notify({ kind: "gave_up", deaths: MAX_QUICK_DEATHS, fault });
+    this.notify({ kind: "gave_up", deaths: MAX_QUICK_DEATHS, fault, why: gaveUpWhy(fault) });
   }
 
   private toldDied(): void {
