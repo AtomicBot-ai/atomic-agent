@@ -13,6 +13,7 @@ import {
   runGitRemote,
   type GitRemoteToolOptions,
 } from "./git-remote-policy.js";
+import { confirmRepoPrograms } from "./git-repo-programs.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 import { refuseOptionLike } from "./git-arg-guard.js";
 
@@ -71,6 +72,19 @@ export function buildOsGitPullTool(
         },
         ctx.signal,
       );
+      // Programs the repo's own config starts here: named in a second approval.
+      const programs = await confirmRepoPrograms({
+        tool: TOOL,
+        probe: { repo, workingDir: ctx.workingDir, signal: ctx.signal },
+        kinds: ["filters", "transport"],
+        ask: (reason, preview) =>
+          requireGitRemoteApproval(
+            options,
+            { sessionId: ctx.sessionId, tool: TOOL, reason, preview, affectedResources: [repoRoot] },
+            ctx.signal,
+          ),
+      });
+      if (programs !== null) return programs;
       const result = await runGitRemote(options, {
         repo,
         workingDir: ctx.workingDir,

@@ -6,6 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
+import { confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -69,6 +70,28 @@ export function buildOsGitCommitTool(
         },
         ctx.signal,
       );
+
+      // The repo's own filters run on add and commit: named in a second approval.
+      const filters = await confirmRepoPrograms({
+        tool: "os.git.commit",
+        probe,
+        kinds: ["filters"],
+        ask: (reason, prompt) =>
+          requireGitMutationApproval(
+            options,
+            {
+              sessionId: ctx.sessionId,
+              tool: "os.git.commit",
+              repoRoot: toplevel.root,
+              reason,
+              preview: prompt,
+              workingDir: ctx.workingDir,
+              trustConfigPaths: options.trustConfigPaths,
+            },
+            ctx.signal,
+          ),
+      });
+      if (filters !== null) return filters;
 
       if (all) {
         const add = await runGit({

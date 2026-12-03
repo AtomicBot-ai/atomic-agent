@@ -79,7 +79,7 @@ export type FilterOffResult =
   | { ok: true; args: string[]; names: string[] }
   | { ok: false; reason: string };
 
-interface FilterEntry {
+export interface FilterEntry {
   name: string;
   key: string;
   value: string | null;
@@ -117,7 +117,7 @@ export function hasLfsExtension(listing: string): boolean {
   return listing.split("\0").some((raw) => raw.toLowerCase().startsWith("lfs.extension."));
 }
 
-function isStandardLfs(entries: readonly FilterEntry[]): boolean {
+export function isStandardLfs(entries: readonly FilterEntry[]): boolean {
   return entries.every((entry) => {
     const expected = STANDARD_LFS[entry.key];
     return expected !== undefined && entry.value === expected;
