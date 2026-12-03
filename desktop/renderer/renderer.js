@@ -22127,7 +22127,7 @@ function sessionTurnsToLog(turns) {
   const cards = [];   // ATO-3037 / ATO-3038: stored canvas / ui rows waiting for their reply (history-cards.js)
   (Array.isArray(turns) ? turns : []).forEach((t) => {
     if (!t || typeof t !== 'object') return;
-    if (t.kind === 'user') cards.length = 0;
+    if (t.kind === 'user' && !t.steered) cards.length = 0;   // a steer joins the running turn
     // B4: a stored steer (agent ≥ 0.6.3 `steered: true`) keeps its caption.
     if (t.kind === 'user') { log.push(t.steered ? {id:nid(), k:'user', text:t.text || '', steered:true} : {id:nid(), k:'user', text:t.text || ''}); return; }
     // ATO-233: the agent's stop marker (`stopped: true`) is a note for the model, not a reply: the

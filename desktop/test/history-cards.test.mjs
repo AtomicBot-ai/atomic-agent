@@ -72,6 +72,15 @@ test("a card whose turn ended with no reply does not land on the next turn's rep
   assert.equal(log.find((m) => m.k === "assistant").uiCards, undefined);
 });
 
+test("a steer typed into the running turn keeps the card drawn before it", () => {
+  const { c } = load();
+  const log = c.sessionTurnsToLog([
+    { kind: "user", text: "pick" }, ...call("ui.render", { ui: DECISION }),
+    { kind: "user", text: "also this", steered: true }, { kind: "assistant_reply", text: "Here." },
+  ]);
+  assert.equal(log.find((m) => m.k === "assistant").uiCards.length, 1);
+});
+
 test("historyCardOf keeps only ok rows that carry a field", () => {
   assert.equal(H.historyCardOf({ kind: "tool_result", tool: "x", status: "ok" }), null);
   assert.deepEqual(H.historyCardOf({ kind: "tool_result", tool: "ui.render", status: "ok", ui: DECISION }), { tool: "ui.render", status: "ok", ui: DECISION });
