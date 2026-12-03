@@ -13,6 +13,18 @@ const SHIELD_NO_COUNTER = "Couldn't read the masked counter from the agent.";
 const SHIELD_READ_FAILED = "Couldn't read Privacy Shield from the agent.";
 const SHIELD_SWITCH_FAILED = "Couldn't switch Privacy Shield. Try again.";
 
+/* ATO-3033: the agent's `coverage` (ATO-3029) says whether the active chat
+   provider goes through the shield; a vendor CLI does not. The provider id
+   when it is not covered, else null (no field: an older agent, no warning). */
+function shieldUncovered(coverage) {
+  if (!coverage || typeof coverage !== 'object' || coverage.shielded !== false) return null;
+  return typeof coverage.provider === 'string' && coverage.provider.length > 0 ? coverage.provider : 'this provider';
+}
+
+function shieldUncoveredLine(provider) {
+  return 'Privacy Shield does not cover ' + provider + '. Messages to it go as written.';
+}
+
 function shieldCount(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
 }
@@ -42,21 +54,22 @@ function shieldNamesReader() {
 function createPrivacyShield(api, hooks) {
   const h = hooks || {};
   const st = {supported: null, loading: false, busy: false, error: null, enabled: null, masked: null, serial: 0,
-    names: undefined, namesBusy: false, namesError: null};
+    names: undefined, namesBusy: false, namesError: null, uncovered: null};
   let gen = null;
   let timer = null;
   const take = (res) => {
-    if (!res || res.supported === false) { st.supported = false; st.enabled = null; st.masked = null; st.error = null; st.names = undefined; return false; }
+    if (!res || res.supported === false) { st.supported = false; st.enabled = null; st.masked = null; st.error = null; st.names = undefined; st.uncovered = null; return false; }
     st.supported = true;
     if (!res.ok || !res.data || typeof res.data.enabled !== 'boolean') { st.error = {text: SHIELD_READ_FAILED, detail: String((res && res.error) || '')}; return false; }
     st.error = null;
     st.enabled = res.data.enabled;
     st.masked = shieldCount(res.data.masked);
+    st.uncovered = shieldUncovered(res.data.coverage);
     const readNames = shieldNamesReader();
     st.names = readNames ? readNames(res.data.localNames) : null;
     return true;
   };
-  const key = () => JSON.stringify([st.supported, st.enabled, st.masked, st.error, st.busy, st.names, st.namesBusy, st.namesError]);
+  const key = () => JSON.stringify([st.supported, st.enabled, st.masked, st.error, st.busy, st.names, st.namesBusy, st.namesError, st.uncovered]);
   const self = {
     state: st,
     /* Read again. A late answer for an older read, or one that lands during a switch, is dropped. */
@@ -72,7 +85,7 @@ function createPrivacyShield(api, hooks) {
     /* Another agent is on the wire: it may have the route the last one lacked. */
     reset() {
       st.supported = null; st.serial++; st.loading = false; st.busy = false; st.error = null; st.enabled = null; st.masked = null;
-      st.names = undefined; st.namesBusy = false; st.namesError = null;
+      st.names = undefined; st.namesBusy = false; st.namesError = null; st.uncovered = null;
     },
     /* Flip the switch through the agent. Only when the agent said it has one and what it is now. */
     async toggle() {
@@ -137,8 +150,9 @@ function createPrivacyShield(api, hooks) {
       const res = await pending;
       if (h.render) h.render();
       if (res && res.ok && h.toast) {
+        const onText = st.uncovered ? shieldUncoveredLine(st.uncovered) : 'Personal data and keys are masked before a cloud model sees them';
         h.toast(res.enabled ? 'Privacy Shield on' : 'Privacy Shield off',
-          res.enabled ? 'Personal data and keys are masked before a cloud model sees them' : 'Cloud models get your messages as written');
+          res.enabled ? onText : 'Cloud models get your messages as written');
       }
     },
   };
@@ -154,6 +168,7 @@ function privacyShieldHTML(st, deps) {
   let help = '';
   if (old) help = '<div class="tk-help set-shield-old">' + esc(SHIELD_OLD_AGENT) + '</div>';
   else if (known) help = '<div class="tk-help set-shield-count">' + esc(shieldCounterLine(st.masked) || SHIELD_NO_COUNTER) + '</div>';
+  if (on && st.uncovered) help = '<div class="tk-help tk-help--warn set-shield-uncovered">' + esc(shieldUncoveredLine(st.uncovered)) + '</div>' + help;
   if (st.error && !old) {
     const said = typeof herrBodyHTML === 'function' ? herrBodyHTML(st.error) : esc(st.error.text || st.error);
     help += '<div class="tk-help tk-help--warn set-shield-err">' + said
@@ -172,4 +187,4 @@ function privacyShieldHTML(st, deps) {
     + '</div>';
 }
 
-if (typeof module !== 'undefined') module.exports = {SHIELD_OLD_AGENT, SHIELD_NO_COUNTER, SHIELD_READ_FAILED, SHIELD_SWITCH_FAILED, shieldCounterLine, createPrivacyShield, privacyShieldHTML};
+if (typeof module !== 'undefined') module.exports = {SHIELD_OLD_AGENT, SHIELD_NO_COUNTER, SHIELD_READ_FAILED, SHIELD_SWITCH_FAILED, shieldCounterLine, shieldUncovered, shieldUncoveredLine, createPrivacyShield, privacyShieldHTML};

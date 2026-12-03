@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 // ATO-2744: the renderer loads human-error.js first; its functions are globals there.
 Object.assign(globalThis, require('../renderer/human-error.js'));
-const {SHIELD_OLD_AGENT, SHIELD_NO_COUNTER, shieldCounterLine, createPrivacyShield, privacyShieldHTML} =
+const {SHIELD_OLD_AGENT, SHIELD_NO_COUNTER, shieldCounterLine, shieldUncovered, createPrivacyShield, privacyShieldHTML} =
   require('../renderer/privacy-shield.js');
 const { AgentClient } = require('../out/main/agent-client.js');
 
@@ -138,7 +138,7 @@ test('client: read, switch, a bad body, and an agent from before the route', asy
   });
   try {
     const got = await s.client.privacyShield();
-    assert.deepEqual(got, {supported: true, ok: true, data: {enabled: false, masked: 3, localNames: null}});
+    assert.deepEqual(got, {supported: true, ok: true, data: {enabled: false, masked: 3, localNames: null, coverage: null}});
     assert.equal(s.seen[0].method, 'GET');
     assert.equal(s.seen[0].url, '/api/privacy-shield');
     const set = await s.client.privacyShield(true);
@@ -173,4 +173,40 @@ test('ATO-2744: a failed read says so in a sentence, never "Error: ..." or a low
   await empty.load();
   assert.deepEqual(empty.state.error, {text: "Couldn't read Privacy Shield from the agent.", detail: ''});
   assert.doesNotMatch(privacyShieldHTML(empty.state, {esc}), /<details/);
+});
+
+test('ATO-3033: an uncovered provider is named under the switch and in the toast', async () => {
+  const cli = {supported: true, ok: true, data: {enabled: true, masked: 0, coverage: {shielded: false, provider: 'claude-code', kind: 'subscription-cli'}}};
+  const shield = createPrivacyShield(fakeApi([cli]));
+  await shield.load();
+  assert.equal(shield.state.uncovered, 'claude-code');
+  const html = privacyShieldHTML(shield.state, {esc});
+  assert.match(html, /set-shield-uncovered/);
+  assert.match(html, /Privacy Shield does not cover claude-code\. Messages to it go as written\./);
+  // Off: nothing is promised, nothing to warn about.
+  assert.doesNotMatch(privacyShieldHTML({...shield.state, enabled: false}, {esc}), /set-shield-uncovered/);
+  // Covered, or an agent without the field: no warning.
+  assert.equal(shieldUncovered({shielded: true, provider: 'openai'}), null);
+  assert.equal(shieldUncovered(undefined), null);
+  const old = createPrivacyShield(fakeApi([ok(true, 2)]));
+  await old.load();
+  assert.equal(old.state.uncovered, null);
+  assert.doesNotMatch(privacyShieldHTML(old.state, {esc}), /set-shield-uncovered/);
+
+  // Turning it on says the same instead of promising masking.
+  const toasts = [];
+  const off = {supported: true, ok: true, data: {enabled: false, masked: 0, coverage: cli.data.coverage}};
+  const flip = createPrivacyShield(fakeApi([off], [cli]), {toast: (...a) => toasts.push(a)});
+  await flip.load();
+  await flip.act('toggle');
+  assert.deepEqual(toasts, [['Privacy Shield on', 'Privacy Shield does not cover claude-code. Messages to it go as written.']]);
+});
+
+test('ATO-3033: the client passes coverage through', async () => {
+  const coverage = {shielded: false, provider: 'codex-cli', kind: 'subscription-cli'};
+  const s = await standIn(() => [200, {enabled: true, masked: 0, sessions: 0, coverage}]);
+  try {
+    const got = await s.client.privacyShield();
+    assert.deepEqual(got.data.coverage, coverage);
+  } finally { await s.close(); }
 });
