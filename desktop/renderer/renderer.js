@@ -27750,9 +27750,17 @@ async function mcpAddSubmit(json) {
   MCP.addModal = null;
   const added = 'mcp: added ' + JSON.stringify(parsed.server.name) + ' (config.json updated, ' + (servers.length + 1) + ' total)';
   const oauthPick = m.catalogId && typeof mcpCatalogEntry === 'function' && (mcpCatalogEntry(m.catalogId) || {}).auth === 'oauth';
-  MCP.msg = res.live ? {text:added + (oauthPick ? '. Press Sign in on its row to connect your account.' : '. Press Restart on its row to connect it.')}
+  MCP.msg = res.live ? {text:mcpAddedHint(added, null, oauthPick)}
     : {text:added + ' — restart Atomic Agent for the new server to connect', restart:true};
   await mcpRefresh();
+  // ATO-3918: a remote server with no key may want a browser sign-in; connect it now (the Restart path), so a
+  // 401 that names its sign-in turns the row to Sign in at once instead of after a Restart the person never presses.
+  if (res.live && parsed.server.enabled !== false && mcpUsesOAuth(parsed.server)) {
+    const done = await mcpLiveAct('restart', parsed.server.name);
+    if (!done.ok) MCP.lastError = null;   // no answer: keep the Restart line, not an error for a connect nobody asked for
+    MCP.msg = {text:mcpAddedHint(added, done.ok ? done.status : null, oauthPick, (st) => mcpLiveSummary(parsed.server.name, 'restart', st))};
+    render();
+  }
   return {ok:true, name:parsed.server.name};
 }
 async function mcpRemoveConfirm() {

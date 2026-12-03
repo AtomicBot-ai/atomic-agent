@@ -108,3 +108,21 @@ test('new user-facing text has no em dashes', () => {
   assert.doesNotMatch(src('../renderer/mcp-auth.js'), /—/);
   assert.doesNotMatch(src('../main/mcp-auth-url.ts'), /—/);
 });
+
+test('ATO-3918: a remote server with no key is connected on Add, and a 401 sign-in says Sign in', () => {
+  const added = 'mcp: added "aimlapi" (config.json updated, 1 total)';
+  const sum = (st) => 'summary ' + st.state;
+  assert.equal(A.mcpAddedHint(added, {state:'needs_auth', authRequired:true}, false, sum), added + '. Press Sign in on its row to connect your account.');
+  assert.equal(A.mcpAddedHint(added, {state:'up', toolCount:3}, false, sum), added + '. summary up');
+  assert.equal(A.mcpAddedHint(added, null, false, sum), added + '. Press Restart on its row to connect it.', 'no answer keeps the Restart line');
+  assert.equal(A.mcpAddedHint(added, null, true), added + '. Press Sign in on its row to connect your account.', 'a catalog sign-in server as before');
+  // The connect's needs_auth is what turns the row into Sign in.
+  const aiml = {name:'aimlapi', transport:{kind:'streamable_http', url:'https://mcp.aimlapi.com/mcp'}};
+  assert.equal(A.mcpAuthViewOf(aiml, {state:'needs_auth'}, undefined, false), 'needs');
+
+  const r = src('../renderer/renderer.js');
+  const submit = r.slice(r.indexOf('async function mcpAddSubmit('), r.indexOf('async function mcpRemoveConfirm('));
+  assert.match(submit, /if \(res\.live && parsed\.server\.enabled !== false && mcpUsesOAuth\(parsed\.server\)\) \{\n\s+const done = await mcpLiveAct\('restart', parsed\.server\.name\);/, 'Add connects a server that may sign in');
+  assert.ok(submit.indexOf("mcpLiveAct('restart'") > submit.indexOf('await mcpRefresh()'), 'after the refresh, so the new row is known');
+  assert.doesNotMatch(submit, /Press Restart on its row/, 'the line comes from mcpAddedHint only');
+});
