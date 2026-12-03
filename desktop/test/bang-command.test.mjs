@@ -23,11 +23,13 @@ test("ordinary text is not a command", () => {
   }
 });
 
-test("only on macOS and only with the Terminal bridge", () => {
+// ATO-3937: the same platforms as a code block's "Open in Terminal" (ATO-1430), not macOS alone.
+test("on macOS, Windows and Linux, and only with the Terminal bridge", () => {
   const br = { terminalOpenWithCommand() {} };
   assert.equal(B.bangTerminalOkFor("darwin", br), true);
-  assert.equal(B.bangTerminalOkFor("win32", br), false);
-  assert.equal(B.bangTerminalOkFor("linux", br), false);
+  assert.equal(B.bangTerminalOkFor("win32", br), true);
+  assert.equal(B.bangTerminalOkFor("linux", br), true);
+  assert.equal(B.bangTerminalOkFor("freebsd", br), false);
   assert.equal(B.bangTerminalOkFor("darwin", {}), false);
   assert.equal(B.bangTerminalOkFor("darwin", null), false);
 });
@@ -46,4 +48,15 @@ test("submit() sends a `!command` to Terminal before the message is built", () =
 test("the page loads bang-command.js before renderer.js", () => {
   const a = html.indexOf('<script src="bang-command.js"></script>');
   assert.ok(a > 0 && a < html.indexOf('<script src="renderer.js"></script>'));
+});
+
+// ATO-3937: Windows and Linux leave the command on the clipboard; the toast says so, not "press Return".
+test("the toast uses main's hint when it sends one", () => {
+  assert.equal(B.bangOpenedHint({ ok: true, hint: "Paste with Ctrl+V, then press Enter." }), "Paste with Ctrl+V, then press Enter.");
+  assert.equal(B.bangOpenedHint({ ok: true }), "Press Return there to run it.");
+});
+
+test("a `!command` asks Windows for a PowerShell tab, as a code block does", () => {
+  const src = readFileSync(new URL("../renderer/bang-command.js", import.meta.url), "utf8");
+  assert.match(src, /terminalOpenWithCommand\(\{ command: cmd, cwd: cwd \|\| null, shell: 'powershell' \}\)/);
 });

@@ -5,9 +5,13 @@
    with the command typed into the input line but NOT run (ATO-1424,
    terminal:openWithCommand), so the person still presses Return themselves.
 
-   Only where "Open in Terminal" on a code block is offered (macOS for now,
-   ATO-1422) and only when the preload has the bridge; elsewhere `!ls` stays an
-   ordinary message, as before.
+   Only where "Open in Terminal" on a code block is offered and only when the
+   preload has the bridge; elsewhere `!ls` stays an ordinary message, as before.
+   ATO-3937: that is macOS, Windows and Linux since ATO-1430 (it was macOS
+   only here after the code block's button had moved on). Windows asks for a
+   PowerShell tab, as the code block does (ATO-2782), and the toast says
+   main's own next step (`hint`: paste with Ctrl+V there), since only macOS
+   types the command into the prompt.
 
    `!` alone, `!!` and `! ` with nothing after it are ordinary text. */
 
@@ -19,9 +23,17 @@ function bangCommandOf(text) {
   return cmd ? cmd : null;
 }
 
+/** The platforms with "Open in Terminal" (renderer.js codeBlockTerminalOk, agent-hub.js HUB_TERMINAL_PLATFORMS). */
+const BANG_TERMINAL_PLATFORMS = ['darwin', 'win32', 'linux'];
+
 /** Whether `!command` goes to Terminal here: the same platforms and bridge as a code block's button. */
 function bangTerminalOkFor(platform, bridge) {
-  return platform === 'darwin' && !!(bridge && typeof bridge.terminalOpenWithCommand === 'function');
+  return BANG_TERMINAL_PLATFORMS.includes(platform) && !!(bridge && typeof bridge.terminalOpenWithCommand === 'function');
+}
+
+/** The success toast's second line: main's own hint when it sent one (Windows, Linux), else the macOS words. */
+function bangOpenedHint(r) {
+  return r && typeof r.hint === 'string' && r.hint ? r.hint : 'Press Return there to run it.';
 }
 function bangTerminalOk() {
   return bangTerminalOkFor(typeof PLATFORM !== 'undefined' ? PLATFORM : null, typeof BR !== 'undefined' ? BR : null);
@@ -35,11 +47,11 @@ function bangOpen(cmd, typed, cwd) {
     if (typeof toast === 'function') toast("Couldn't open Terminal", typeof why === 'string' ? why : 'Your command is back in the box.', 'bad');
   };
   return Promise.resolve()
-    .then(() => BR.terminalOpenWithCommand({ command: cmd, cwd: cwd || null }))
-    .then((r) => { if (!r || r.ok !== true) fail(r && r.message); else if (typeof toast === 'function') toast('Opened in Terminal', 'Press Return there to run it.'); },
+    .then(() => BR.terminalOpenWithCommand({ command: cmd, cwd: cwd || null, shell: 'powershell' }))
+    .then((r) => { if (!r || r.ok !== true) fail(r && r.message); else if (typeof toast === 'function') toast('Opened in Terminal', bangOpenedHint(r)); },
       () => fail());
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {bangCommandOf, bangTerminalOkFor};
+  module.exports = {bangCommandOf, bangTerminalOkFor, bangOpenedHint};
 }
