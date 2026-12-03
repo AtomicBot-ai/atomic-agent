@@ -49,7 +49,7 @@
     { "fg": "--critical", "bg": "--critical-wash", "ground": ["--well", "--lift"], "kind": "text", "where": ".btn-danger, red chips" },
     { "fg": "--on-fill", "bg": "--critical", "kind": "text", "where": "filled danger buttons" },
     { "fg": "--paper", "bg": "--critical", "kind": "text", "where": "filled danger badges" },
-    { "fg": "--on-strong", "bg": "--critical", "kind": "text", "where": ".guard .b-confirm" },
+    { "fg": "--on-fill", "bg": "--critical", "kind": "text", "where": ".guard .b-confirm" },
     { "fg": "--amber-text", "bg": "--paper", "kind": "text", "where": "warning text" },
     { "fg": "--amber-text", "bg": "--lift", "kind": "text", "where": "warning text on cards" },
     { "fg": "--amber-text", "bg": "--amber-wash", "ground": ["--well", "--lift"], "kind": "text", "where": "amber chips" },
@@ -60,8 +60,6 @@
     { "fg": "--p-ink-2", "bg": "--badge", "kind": "ui", "where": "brand mark on its badge" }
   ],
   "knownFailures": [
-    { "fg": "--on-strong", "bg": "--critical", "theme": "dark-os", "ratio": 2.81, "issue": "ATO-2774" },
-    { "fg": "--on-strong", "bg": "--critical", "theme": "dark-forced", "ratio": 2.81, "issue": "ATO-2774" },
     { "fg": "--critical", "bg": "--critical-wash", "ground": "--well", "theme": "light", "ratio": 4.12, "issue": "ATO-2776" }
   ]
 }
