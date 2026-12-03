@@ -13149,7 +13149,7 @@ if (BR) {
        approval card is on screen. */
     const stopping = a === 'stop' ? screenTurnId() : null;
     if (stopping) {
-      const wasBusy = S.busy;   // a second Stop while the turn unwinds adds no second line
+      const wasBusy = S.busy || !!(S.pending && approvalTurnId(S.pending) === stopping);   // as abort(): an approval card holds the turn with S.busy off; a second Stop adds no second line
       BR.cancel(stopping); S.busy = false; clearInterval(ticker);
       // The card goes with the turn that asked, as in abort(): left up, its
       // buttons and the next message answered a request nobody holds.

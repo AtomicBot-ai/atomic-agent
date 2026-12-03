@@ -47,3 +47,20 @@ test("U-38: Stop pressed twice while the turn unwinds leaves one Stopped line", 
   c.stop("stop");
   assert.equal(c.S.log.filter((m) => m.sev === "stop").length, 1);
 });
+
+test("U-38: Stop pressed while the turn's approval card is up still writes the Stopped line (review round 2)", () => {
+  const at = src.indexOf("    const stopping = a === 'stop' ? screenTurnId() : null;");
+  const body = src.slice(at, src.indexOf("    if (a === 'agent:restart')", at));
+  const stoppedCards = [];
+  const c = vm.createContext({
+    S: { busy: false, pending: { id: 1 }, log: [] }, BR: { cancel() {} }, ticker: 0, clearInterval() {},
+    screenTurnId: () => "t1", approvalTurnId: () => "t1", stoppedCard: (p) => stoppedCards.push(p),
+    nid: () => 1, render() {}, STOPPED_LINE: "Stopped.",
+  });
+  c.dropPendingApproval = () => { c.S.pending = null; };
+  vm.runInContext(`function stop(a) {\n${body}\n}`, c);
+  c.stop("stop");
+  c.stop("stop");
+  assert.equal(c.S.log.filter((m) => m.sev === "stop").length, 1);
+  assert.equal(stoppedCards.length, 1);
+});
