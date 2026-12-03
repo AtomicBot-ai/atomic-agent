@@ -11832,8 +11832,17 @@ const closeWhileWorking = new CloseWhileWorking({
     return t;
   },
   working: () => workingChatCount(liveTurnRecords()),
+  // The turns this window does not stream (a scheduled task, a Telegram or Discord reply), as the quit's question counts them.
+  background: async () => {
+    const client = agent;
+    if (!client || client.isRemote || client.status.state !== "connected") return 0;
+    const work = backgroundQuitWork(workingChatCount(liveTurnRecords()),
+      await sampleAgentBusy({ tasks: () => client.runningTaskCount(), health: () => client.turnsHealth() }));
+    return work.tasks + work.background;
+  },
   windowOpen: () => !!win && !win.isDestroyed(),
   quit: () => app.quit(),
+  every: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return () => clearInterval(t); },
 });
 
 /** The tray icon while Keep Running is on, none while it is off. */
@@ -11870,15 +11879,15 @@ app.on("window-all-closed", () => {
   fileTranscriber.kill();
   // ATO-598: unless Keep Running is on, closing the last window quits off macOS;
   // and with no tray icon to come back through, it quits anyway.
-  // ATO-1699: unless chats are still working: the app waits in the tray for them, then quits.
+  // ATO-1699: unless chats or background turns still run: the app waits in the tray for them, then quits.
   const action = lastWindowAction({
     platform: process.platform,
     prefs: readBackgroundPrefs(app.getPath("userData")),
     keepRunningTray: tray !== null,
-    working: workingChatCount(liveTurnRecords()),
   });
-  if (action === "quit") app.quit();
-  else if (action === "finish-then-quit") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
+  // A smoke run or the first-run probe ends on its own terms: no wait.
+  if (action === "quit-when-done" && (SMOKE || FIRST_RUN_PROBE)) app.quit();
+  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
