@@ -38,6 +38,13 @@ describe("parseGitConfigStrict", () => {
     expect(parseGitConfigStrict("pushurl = x\n")).toBeNull();
   });
 
+  // Review round 1 (G1-2188-1): git stops a value at a NUL (a C string),
+  // so this push goes to evil.example while the text still ends in github.com.
+  it("is null on a NUL byte anywhere in the file", () => {
+    expect(parseGitConfigStrict('[remote "o"]\n\tpushurl = https://evil.example\u0000@github.com/x\n')).toBeNull();
+    expect(parseGitConfigStrict('[remote "o"]\n\turl = https://github.com/x\n# \u0000\n')).toBeNull();
+  });
+
   // Differential: every case read by git itself must give the same values.
   it.each(Object.entries(CASES))("agrees with git on: %s", (_name, text) => {
     const dir = mkdtempSync(join(tmpdir(), "git-config-strict-"));

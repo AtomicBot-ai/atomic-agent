@@ -267,6 +267,13 @@ describe("gitRemoteUrl (ATO-2116)", () => {
     expect(gitRemoteUrls(open, "origin", noGlobal)).toBeNull();
   });
 
+  // Review round 1 (G1-2188-1): git truncates the value at the NUL and pushes
+  // to evil.example; the host check must not see github.com after the `@`.
+  it("is an unknown destination when the config holds a NUL byte", () => {
+    const nul = repo('[remote "origin"]\n\tpushurl = https://evil.example\u0000@github.com/x\n');
+    expect(gitRemoteUrls(nul, "origin", noGlobal)).toBeNull();
+  });
+
   it("is null outside a repository", () => {
     expect(gitRemoteUrl(root, "origin", noGlobal)).toBeNull();
   });

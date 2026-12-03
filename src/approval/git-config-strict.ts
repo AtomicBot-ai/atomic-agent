@@ -15,6 +15,12 @@
  * of a line, an unknown escape, a malformed header or key) makes the
  * whole file `null`, which the caller reads as an unknown destination:
  * git would refuse to run, or do something this reader did not see.
+ *
+ * A NUL byte anywhere makes the file `null` too. git reads values as C
+ * strings, so `pushurl = https://evil.example\0@github.com/x` is
+ * `https://evil.example` to git while a JS string keeps the whole line and
+ * a host check finds `github.com` after the last `@`. Rather than mimic
+ * where git stops, the destination is unknown and the push is held.
  */
 
 /** One `[key, value]` per setting, in file order (as `GitConfigEntries` in git-remote-url.ts). */
@@ -143,6 +149,7 @@ function readEntry(r: Reader, section: string, entries: GitConfigEntries): boole
 
 /** Every setting in file order, or `null` where git would read the file differently or not at all. */
 export function parseGitConfigStrict(text: string): GitConfigEntries | null {
+  if (text.includes("\0")) return null;
   const r = new Reader(text.startsWith("﻿") ? text.slice(1) : text);
   const entries: GitConfigEntries = [];
   let section = "";
