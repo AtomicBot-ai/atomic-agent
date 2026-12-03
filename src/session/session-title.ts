@@ -1,4 +1,5 @@
 import { buildCloudSubcallRequest } from "../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../llm/provider/emit-call-args.js";
 import type {
   CompletionRequest,
   CompletionResult,
@@ -256,21 +257,12 @@ export const SESSION_TITLE_MAX_TOKENS = 512;
  * thinking model that ignores the tool and answers in prose lands in
  * `content`, and a fallover to a grammar link does too. Both are read,
  * because this is a nicety that must not depend on which link served
- * it.
+ * it. A call the model wrote out as prose is read too (`readEmitField`).
  */
 export function extractSessionTitleText(
   completion: Pick<CompletionResult, "content" | "toolCalls">,
 ): string {
-  const args = completion.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { title?: unknown };
-      if (typeof parsed.title === "string") return parsed.title;
-    } catch {
-      // Fall through to the prose answer.
-    }
-  }
-  return completion.content;
+  return readEmitField(completion, "emit_session_title", "title")?.text ?? completion.content;
 }
 
 export interface SessionTitleDeps {
