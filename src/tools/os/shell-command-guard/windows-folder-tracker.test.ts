@@ -67,6 +67,26 @@ describe("WindowsFolderTracker (ATO-2811)", () => {
   });
 
   it.each([
+    // Review of #2177: glued cmd targets, deep `..`, named targets, providers, trailing dots.
+    [String.raw`C:\Users\x\proj`, [String.raw`cd..\..`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\Users\x\proj`, [String.raw`cd\ `.trim()], BELOW_ROOT_SECRET_PATH],
+    [String.raw`C:\Users\x\proj`, ["chdir.."], RELATIVE_SECRET_PATH],
+    [String.raw`C:\Users\x\proj`, [String.raw`cd ..\..\..\..\..`], BELOW_ROOT_SECRET_PATH],
+    [String.raw`C:\Users\x\proj`, [String.raw`cd ..\..\..\Users\y`], RELATIVE_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`Set-Location -Path:C:\Users`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`Set-Location FileSystem::C:\Users`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`cd C:\Users.`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`cd "C:\Users "`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`pushd C:\Users`, String.raw`pushd C:\temp`, "popd"], NESTED_SECRET_PATH],
+    [String.raw`C:\project`, ["Pop-Location"], NESTED_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`Set-Location Registry::HKLM\x`], NESTED_SECRET_PATH],
+    [String.raw`C:\project`, [String.raw`cmd /c "cd..\..`], NESTED_SECRET_PATH],
+    [String.raw`C:\project`, ["cd"], NESTED_SECRET_PATH],
+  ])("review of #2177: %s then %j", (cwd, commands, expected) => {
+    expect(after(cwd, ...commands)).toBe(expected);
+  });
+
+  it.each([
     [String.raw`C:\project`, []],
     ["", []],
     ["", ["cd .."]],

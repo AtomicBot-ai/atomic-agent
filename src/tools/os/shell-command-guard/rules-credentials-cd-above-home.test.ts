@@ -97,6 +97,59 @@ describe("a relative key path after a cd above the home folder (ATO-2811)", () =
   });
 });
 
+describe("ATO-2811 review: cd forms the tracker missed", () => {
+  const cwd = String.raw`C:\Users\alice\proj`;
+
+  it.each([
+    // G1-2177-1: cmd takes a target glued to cd / chdir.
+    String.raw`cd..\.. & type alice\.ssh\id_rsa`,
+    String.raw`cd\ & type Users\alice\.ssh\id_rsa`,
+    String.raw`chdir.. & chdir.. & type alice\.ssh\id_rsa`,
+    String.raw`cd.. & cd.. & type alice\.ssh\id_rsa`,
+    String.raw`cmd /c "cd..\.. & type alice\.ssh\id_rsa"`,
+    // G1-2177-2: any number of `..` clamps at the drive root.
+    String.raw`cd ..\..\..\.. & type Users\alice\.ssh\id_rsa`,
+    String.raw`cd ..\..\..\..\..\..\.. & type Users\alice\.ssh\id_rsa`,
+    // G1-2177-3: named targets, providers, a location stack.
+    String.raw`Set-Location -Path:C:\Users; gc alice\.ssh\id_rsa`,
+    String.raw`Set-Location -LiteralPath:C:\Users; gc alice\.ssh\id_rsa`,
+    String.raw`Set-Location FileSystem::C:\Users; gc alice\.ssh\id_rsa`,
+    String.raw`Set-Location Microsoft.PowerShell.Core\FileSystem::C:\Users; gc alice\.ssh\id_rsa`,
+    String.raw`pushd C:\Users & pushd C:\temp & popd & type alice\.ssh\id_rsa`,
+    String.raw`Push-Location C:\Users; Push-Location C:\temp; Pop-Location; gc alice\.ssh\id_rsa`,
+    String.raw`Set-Location -StackName s; gc alice\.ssh\id_rsa`,
+    String.raw`Set-Location HKLM:\x; gc alice\.ssh\id_rsa`,
+    // G1-2177-4: dot segments, trailing dots and spaces.
+    String.raw`cd C:\Users; type alice\.\.ssh\id_rsa`,
+    String.raw`cd C:\Users; type alice\..\alice\.ssh\id_rsa`,
+    String.raw`cd C:\Users. & type alice\.ssh\id_rsa`,
+    String.raw`cd "C:\Users " & type alice\.ssh\id_rsa`,
+    String.raw`cd C:\Users; type alice\.ssh.\id_rsa`,
+  ])("asks at every level: %s", (line) => {
+    expect(windowsFinding(line, cwd), line).not.toBeNull();
+    expect(guardLine(line, cwd), line).toMatchObject({
+      action: "approval_required",
+      rule: "dangerous.read_credentials",
+      askEveryLevel: true,
+    });
+  });
+
+  it.each([
+    // `cd ..` inside a project, then an ordinary file.
+    String.raw`cd .. & type notes.txt`,
+    String.raw`cd..\.. & type README.md`,
+    String.raw`cd ..\..\..\.. & type Windows\win.ini`,
+    // A file named like a glued cd is no cd.
+    String.raw`type cd.txt & type x\.ssh\id_rsa`,
+    String.raw`Set-Location -Path:C:\work; gc x\.ssh\id_rsa`,
+    String.raw`cd C:\Users; type alice\.\notes.txt`,
+  ])("is not a credential read: %s", (line) => {
+    const work = String.raw`C:\work\proj\src`;
+    expect(windowsFinding(line, work), line).toBeNull();
+    expect(guardLine(line, work).rule, line).not.toBe("dangerous.read_credentials");
+  });
+});
+
 describe("the POSIX rule after a cd it cannot read (ATO-2811)", () => {
   it.each([
     "cd $D && cat x/.ssh/id_rsa",

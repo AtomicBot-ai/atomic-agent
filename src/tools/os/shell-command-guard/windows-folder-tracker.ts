@@ -5,6 +5,7 @@ import {
   NESTED_SECRET_PATH,
   RELATIVE_SECRET_PATH,
 } from "./windows-credential-paths.js";
+import { collapseSegments } from "./windows-path-segments.js";
 import { program, wordsOf } from "./windows-readers.js";
 
 /**
@@ -31,21 +32,49 @@ import { program, wordsOf } from "./windows-readers.js";
  * Folders are kept lowercased with `/` separators; `~` stands for every
  * spelling of the home folder, so `C:\Users\x\src` and `%USERPROFILE%\src`
  * are both `~/src` and a `cd ..` from there is the home folder.
+ *
+ * Review of ATO-2811 (#2177), following what cmd and Win32 do:
+ *  - cmd takes `cd..`, `cd..\..`, `cd\` and `chdir..` with no space;
+ *  - the home folder sits two levels below its drive root (`C:\Users\x`),
+ *    held as `~:/users/~`, so any number of `..` clamps at the root;
+ *  - segments read as Win32 reads them (`windows-path-segments.ts`):
+ *    `C:\Users.` and `"C:\Users "` are `C:\Users`;
+ *  - `-Path:X` / `-LiteralPath:X` and the `FileSystem::` provider are
+ *    read; a folder it cannot follow makes the folder unknown, failing
+ *    closed: `popd` / `Pop-Location` (a stack), another provider or a
+ *    named drive (`HKLM:`, `Env:`), `-StackName`, a `cd` with no target
+ *    (PowerShell's goes home).
  */
 
 export const CD: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
+const POP: ReadonlySet<string> = new Set(["popd", "pop-location"]);
+/**
+ * `cd..`, `cd..\x`, `cd\`, `chdir..`: cmd needs no space before a target
+ * that starts with `..`, `.\` or a separator (`cd.txt` is no `cd`). Followed
+ * as the command itself; anywhere else (`cmd /c "cd..\..`) the folder is
+ * unknown, failing closed.
+ */
+const GLUED_CD = /^@?(?:cd|chdir)(?=\.\.?(?:[/\\]|$)|[/\\])/;
 
 const HOME = "~";
+/** The drive the home folder is on; the home folder is `~:/users/~`. */
+const HOME_DRIVE = "~:";
 /** The tool gave no working folder: nothing is known to be above it. */
 const NOWHERE = "?";
 /** `cd /d X`, `Set-Location -Path X`: not the folder. */
 const CD_OPTION = /^(?:\/d|-[a-z]+)$/;
+/** `-Path:X`, `-LiteralPath:X`: group 1 the folder. */
+const NAMED_TARGET = /^-[a-z]+:(.+)$/;
+/** `FileSystem::C:\Users`, `Microsoft.PowerShell.Core\FileSystem::C:\Users`. */
+const FILESYSTEM_PROVIDER = /^(?:microsoft\.powershell\.core[/\\])?filesystem::/;
+/** Another provider (`Registry::`) or a named drive (`HKLM:`, `Env:`): not a folder it can follow. */
+const OTHER_PLACE = /::|^[a-z]{2,}:/;
 /** A variable, a glob, a subexpression, `cd -` / `cd +`: the folder cannot be read. */
 const UNREADABLE = /[%$*?!]|^[(@]|^[-+]$/;
 /** `C:\Users`, `/Users`, Git Bash `/c/Users`, WSL `/mnt/c/Users`. */
-const USERS_FOLDER = /^(?:[a-z]:|\/[a-z]|\/mnt\/[a-z])?\/users$/;
+const USERS_FOLDER = /^(?:[a-z]:|~:|\/[a-z]|\/mnt\/[a-z])?\/users$/;
 /** `C:\`, `/`, Git Bash `/c`, WSL `/mnt/c`. */
-const DRIVE_ROOT = /^(?:[a-z]:\/|\/[a-z]?|\/mnt\/[a-z])$/;
+const DRIVE_ROOT = /^(?:[a-z]:\/|~:\/|\/[a-z]?|\/mnt\/[a-z])$/;
 
 interface Rooted {
   root: string;
@@ -53,7 +82,7 @@ interface Rooted {
 }
 
 function rooted(path: string): Rooted | null {
-  const match = /^(~|\?|[a-z]:)(?=\/|$)/.exec(path);
+  const match = /^(~:|~|\?|[a-z]:)(?=\/|$)/.exec(path);
   if (match !== null) return { root: match[1]!, rest: path.slice(match[1]!.length) };
   return path.startsWith("/") ? { root: "", rest: path } : null;
 }
@@ -61,7 +90,8 @@ function rooted(path: string): Rooted | null {
 /** The folder `target` names from `from`; `null` when it cannot be read. */
 function resolveFolder(target: string, from: string | null): string | null {
   // `\\?\C:\Users` is `C:\Users`.
-  const bare = target.replace(/^[/\\]{2}[?.][/\\]+(?!unc[/\\])/, "");
+  const bare = target.replace(/^[/\\]{2}[?.][/\\]+(?!unc[/\\])/, "").replace(FILESYSTEM_PROVIDER, "");
+  if (OTHER_PLACE.test(bare)) return null;
   const path = bare.replace(HOME_LEAD, HOME).replace(/[/\\]+/g, "/");
   if (UNREADABLE.test(path)) return null;
   let place = rooted(path);
@@ -70,13 +100,11 @@ function resolveFolder(target: string, from: string | null): string | null {
     if (base === null) return null;
     place = { root: base.root, rest: `${base.rest}/${path}` };
   }
-  const segments: string[] = [];
-  for (const segment of place.rest.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment !== "..") segments.push(segment);
-    else if (segments.length > 0 && segments.at(-1) !== "..") segments.pop();
-    // Above the home folder: `~/..` holds the home folders, `~/../..` is the drive.
-    else if (place.root === HOME) segments.push("..");
+  if (place.root === HOME) place = { root: HOME_DRIVE, rest: `/users/${HOME}${place.rest}` };
+  const segments = collapseSegments(place.rest.split("/"), false);
+  // Back below `Users\<name>`: a home folder again, whoever's.
+  if (place.root === HOME_DRIVE && segments[0] === "users" && segments.length >= 2) {
+    return `${HOME}/${segments.slice(2).join("/")}`;
   }
   // `cd C:\; cd Users\x` ends in the home folder too.
   const folder = `${place.root}/${segments.join("/")}`.replace(HOME_LEAD, HOME);
@@ -92,13 +120,40 @@ export class WindowsFolderTracker {
     this.dir = (start.length === 0 ? null : resolveFolder(start, null)) ?? `${NOWHERE}/`;
   }
 
-  /** Read one command: a `cd` / `Set-Location` in it moves the folder. */
+  /** Read one command: a `cd` / `Set-Location` / `popd` in it moves the folder. */
   step(command: string): void {
     const words = wordsOf(command);
-    const at = words.findIndex((word) => CD.has(program(word)));
-    if (at === -1) return;
-    const target = words.slice(at + 1).find((word) => !CD_OPTION.test(word));
-    if (target !== undefined) this.dir = resolveFolder(target, this.dir);
+    for (const [at, word] of words.entries()) {
+      const glued = GLUED_CD.exec(word);
+      if (glued !== null && at > 0) {
+        this.dir = null;
+        return;
+      }
+      if (glued !== null) {
+        const rest = word.slice(glued[0].length);
+        this.dir = rest === "/d" ? this.moveTo(words.slice(at + 1)) : resolveFolder(rest, this.dir);
+        return;
+      }
+      if (POP.has(program(word))) {
+        this.dir = null;
+        return;
+      }
+      if (CD.has(program(word))) {
+        this.dir = this.moveTo(words.slice(at + 1));
+        return;
+      }
+    }
+  }
+
+  /** The folder a `cd` with `args` after it goes to; `null` when it cannot be followed. */
+  private moveTo(args: readonly string[]): string | null {
+    if (args.includes("-stackname")) return null;
+    for (const word of args) {
+      const named = NAMED_TARGET.exec(word);
+      if (named !== null) return resolveFolder(named[1]!, this.dir);
+      if (!CD_OPTION.test(word)) return resolveFolder(word, this.dir);
+    }
+    return null;
   }
 
   /**
@@ -109,8 +164,8 @@ export class WindowsFolderTracker {
     const dir = this.dir;
     if (dir === null) return NESTED_SECRET_PATH;
     if (dir === `${HOME}/`) return RELATIVE_SECRET_PATH;
-    if (dir === `${HOME}/..` || USERS_FOLDER.test(dir)) return BELOW_USERS_SECRET_PATH;
-    if (dir === `${HOME}/../..` || DRIVE_ROOT.test(dir)) return BELOW_ROOT_SECRET_PATH;
+    if (USERS_FOLDER.test(dir)) return BELOW_USERS_SECRET_PATH;
+    if (DRIVE_ROOT.test(dir)) return BELOW_ROOT_SECRET_PATH;
     return null;
   }
 }

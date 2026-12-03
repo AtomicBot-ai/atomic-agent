@@ -10,6 +10,7 @@ import {
 } from "./windows-credential-paths.js";
 import { COPIERS, copyOperands, homeFolderCopy } from "./windows-copy-operands.js";
 import { CD, WindowsFolderTracker } from "./windows-folder-tracker.js";
+import { collapseDotSegments } from "./windows-path-segments.js";
 import { ASSIGNMENT, PIPE_READERS, READERS, program, stageReads, stageRunsCode, wordsOf } from "./windows-readers.js";
 import { builtPathFinding, builtVariableFinding } from "./windows-built-paths.js";
 import { decodeCharCodes } from "./powershell-char-codes.js";
@@ -147,16 +148,18 @@ function pieceHits(command: string, words: readonly string[]): SecretHit[] {
   return hits;
 }
 
-/** `relative`: how a relative credential path reads from the command's folder, if it is a home path there. */
+/**
+ * `relative`: how a relative credential path reads from the command's
+ * folder, if it is a home path there. Paths are read as written and with
+ * dot segments collapsed (`alice\..\alice\.ssh`, `windows-path-segments.ts`).
+ */
 function secretHits(command: string, words: readonly string[], relative: RegExp | null): SecretHit[] {
-  return [
-    ...hitsOf(command, SECRET_PATH),
-    ...hitsOf(command, UNRESOLVED_SECRET_PATH),
-    ...hitsOf(command, USERS_SECRET_PATH),
-    ...hitsOf(command, SHORT_NAME_PATH),
-    ...(relative === null ? [] : hitsOf(command, relative)),
-    ...pieceHits(command, words),
-  ];
+  const patterns = [SECRET_PATH, UNRESOLVED_SECRET_PATH, USERS_SECRET_PATH, SHORT_NAME_PATH];
+  if (relative !== null) patterns.push(relative);
+  const collapsed = collapseDotSegments(command);
+  const texts = collapsed === command ? [command] : [command, collapsed];
+  const hits = texts.flatMap((text) => patterns.flatMap((pattern) => hitsOf(text, pattern)));
+  return [...hits, ...pieceHits(command, words)];
 }
 
 function hitFinding(hit: SecretHit, verb: string): ArgScanFinding | null {
