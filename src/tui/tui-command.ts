@@ -621,6 +621,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onLastTurnRollbackRequested: (expect) => orchestrator.rollbackLastTurn(expect),
         onMessageVersionsRequested: () => orchestrator.messageVersions(),
         onMessageVersionSwitchRequested: (request) => orchestrator.switchMessageVersion(request),
+        isMouseReportingOn: () => mouseTracking !== null,
         onQueueClearRequested: () => orchestrator.clearQueue(),
         onQueueMoveRequested: (from, to) => orchestrator.moveQueued(from, to),
         onMessageSteered: (text) => mentionSender.send(text, (sent) => orchestrator.steerMessage(sent)),

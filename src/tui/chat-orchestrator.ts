@@ -26,6 +26,7 @@ import { readSessionArchived } from "../session/session-archived.js";
 import { readSessionTrashed } from "../session/session-trashed.js";
 import { runSessionsTrash, type SessionsTrashRequest } from "./session-trash/session-trash-command.js";
 import { applyVersionSwitch } from "./message-versions/apply-version-switch.js";
+import { pickNewerSession } from "./message-versions/newer-session.js";
 import {
   listMessageVersions,
   type QuestionVersions,
@@ -1916,7 +1917,19 @@ export class ChatOrchestrator {
    * desktop reads from `GET /api/sessions/{id}/message-versions`).
    */
   messageVersions(): readonly QuestionVersions[] {
-    return this.session ? listMessageVersions(this.session) : [];
+    const session = this.versionsSession();
+    return session ? listMessageVersions(session) : [];
+  }
+
+  /**
+   * The open chat as the switchers see it: the TUI goes idle on
+   * `turn_finished`, before `runTurn` returns and `this.session` takes the
+   * result, so the store's later copy is read too (`pickNewerSession`).
+   */
+  private versionsSession(): SessionState | null {
+    const session = this.session;
+    if (!session) return null;
+    return pickNewerSession(session, this.runtime.sessionStore.load(session.id));
   }
 
   /**
@@ -1926,7 +1939,7 @@ export class ChatOrchestrator {
    * says why; when the chat changed under the switcher it is drawn again.
    */
   switchMessageVersion(request: SwitchVersionRequest): void {
-    const session = this.session;
+    const session = this.versionsSession();
     if (this.quitting || !session) return;
     const out = applyVersionSwitch(session, request, {
       store: this.runtime.sessionStore,

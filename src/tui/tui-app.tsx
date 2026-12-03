@@ -337,6 +337,11 @@ export interface TuiAppCallbacks {
   onMessageVersionsRequested?(): readonly QuestionVersions[];
   /** ATO-3924: a switcher arrow was clicked: put that version in the chat. */
   onMessageVersionSwitchRequested?(request: SwitchVersionRequest): void;
+  /**
+   * ATO-3924: whether the terminal reports clicks right now (`--no-mouse`
+   * and `/mouse off` say no). The switchers are drawn only when it does.
+   */
+  isMouseReportingOn?(): boolean;
   /** Drop every message parked behind the running turn (`/queue clear`). */
   onQueueClearRequested?(): void;
   /**

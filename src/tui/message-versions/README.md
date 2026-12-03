@@ -13,4 +13,4 @@ The terminal's "‹ 2/3 ›" switchers (ATO-3924), the ones the desktop draws (A
 
 ## Checks and limits
 
-`npx vitest run src/tui/message-versions src/tui/chat/chat-version-switcher.test.tsx`. Mouse only, as in the desktop; with `--no-mouse` no switcher is drawn. Ends are dimmed and inert, so the row never shifts.
+`npx vitest run src/tui/message-versions src/tui/chat/chat-version-switcher.test.tsx`. Mouse only, as in the desktop; while the terminal reports no clicks (`--no-mouse`, `/mouse off`) no switcher is drawn (`isMouseReportingOn`). The versions are read from the later of the orchestrator's copy and the stored one (`newer-session.ts`), because the TUI goes idle before `runTurn` hands the result back. Ends are dimmed and inert, so the row never shifts.
