@@ -21,6 +21,14 @@
  * is cleaned up (afterPowerPoint). A failed conversion is cached too, until
  * the panel's Reload asks to try again.
  *
+ * When no program can draw the deck (or every one failed), or on a Mac when
+ * the deck has charts and LibreOffice is missing, the app draws the slides
+ * itself (ATO-2517, slide-render-js.ts): Quick Look's page would leave the
+ * charts out, and its HTML cannot be split per slide to put them back, so
+ * the whole deck is drawn by the one renderer instead. That renderer only
+ * reads the deck, so a deck that links outside its file gets it too; its
+ * external parts are not resolved.
+ *
  * Pure but for the file system and the child process, both injectable: no
  * Electron import, so the unit suite loads it from `out/main` with a stub
  * `run` that writes what the real program would.
@@ -35,6 +43,7 @@ import { pathToFileURL } from "node:url";
 
 import { sniffImageMime } from "./image-data-url.js";
 import { looksZip, OFFICE_LIMITS, OFFICE_MAX_FILE_BYTES, openZip } from "./office-preview.js";
+import { pureJsSlides } from "./slide-render-js.js";
 import type { Platform } from "./platform.js";
 import {
   converterPlans, deckHasCharts, deckLinksOut, findSoffice, inlineAttachments, isAttachmentName, pickOutput, quickLookWidth,
@@ -84,10 +93,19 @@ function powerPointFor(platform: Platform, d: SlideRenderDeps): { powershell: st
   try { return d.exists(powershell) ? { powershell, app } : null; } catch { return null; }
 }
 
-/** Whether a deck previewed on this machine can be drawn at all (the panel asks for the pictures only then). */
-export function slidesRenderable(platform: Platform, deps: Partial<SlideRenderDeps> = {}): boolean {
+/** Whether this machine has a program that draws the slides (LibreOffice, Quick Look, PowerPoint). */
+export function slidesConverterFound(platform: Platform, deps: Partial<SlideRenderDeps> = {}): boolean {
   const d = { ...DEFAULT_DEPS, ...deps };
   return slidesRenderableWith(platform, sofficeFor(platform, d), d.exists, powerPointFor(platform, d) !== null);
+}
+
+/**
+ * Whether a deck previewed on this machine can be drawn at all (the panel
+ * asks for the pictures only then). Always: when no program can, the app's
+ * own pure-JS picture does (ATO-2517).
+ */
+export function slidesRenderable(_platform: Platform, _deps: Partial<SlideRenderDeps> = {}): boolean {
+  return true;
 }
 
 /** A file whose size is known and under `max`, read whole; null otherwise. */
@@ -151,10 +169,10 @@ async function isDeck(real: string): Promise<boolean> {
  * tell): then neither LibreOffice nor PowerPoint is asked. And whether it has
  * charts (Quick Look leaves them out).
  */
-async function deckFacts(real: string): Promise<{ linksOut: boolean; charts: boolean }> {
+async function deckFacts(real: string): Promise<{ linksOut: boolean; charts: boolean; bytes: Buffer | null }> {
   const bytes = await readCapped(real, OFFICE_MAX_FILE_BYTES);
   const zip = bytes ? openZip(bytes) : null;
-  return { linksOut: !bytes || deckLinksOut(zip, OFFICE_LIMITS.entries), charts: deckHasCharts(zip) };
+  return { linksOut: !bytes || deckLinksOut(zip, OFFICE_LIMITS.entries), charts: deckHasCharts(zip), bytes };
 }
 
 /**
@@ -177,13 +195,14 @@ export type SlideOutcome = SlideRender | "links-out" | null;
 async function convert(real: string, platform: Platform, d: SlideRenderDeps): Promise<SlideOutcome> {
   if (!(await isDeck(real))) return null;
   const facts = await deckFacts(real);
-  // Off a Mac nothing else can draw it: say why, so the panel does not promise that Reload helps.
-  if (facts.linksOut && platform !== "darwin") return "links-out";
+  const ownPicture = () => pureJsSlides(facts.bytes);   // ATO-2517: the app's own, when no program draws it
+  // Off a Mac no program may draw it: the app's own picture, else say why, so the panel does not promise that Reload helps.
+  if (facts.linksOut && platform !== "darwin") return ownPicture() ?? "links-out";
   const soffice = facts.linksOut ? null : sofficeFor(platform, d);
   const powerpoint = facts.linksOut ? null : powerPointFor(platform, d);
   const profile = join(d.tmp, "atomic-agent-soffice-profile");   // kept between runs: a fresh one costs LibreOffice seconds
   const outDir = await mkdtemp(join(d.tmp, "atomic-agent-slides-")).catch(() => null);
-  if (!outDir) return null;
+  if (!outDir) return ownPicture();
   try {
     const plans = converterPlans(platform, real, outDir, pathToFileURL(profile).href, soffice);
     // ATO-2517: PowerPoint after LibreOffice on Windows.
@@ -193,13 +212,18 @@ async function convert(real: string, platform: Platform, d: SlideRenderDeps): Pr
     const pp = powerpoint ? powerPointPlan(powerpoint.powershell, ppPaths) : null;
     if (pp) plans.push(pp);
     for (const plan of plans) {
+      // ATO-2517: Quick Look leaves charts out; the app's own picture draws them.
+      if (plan.kind === "quicklook" && facts.charts) {
+        const own = ownPicture();
+        if (own) return own;
+      }
       const got = await tryPlan(plan, outDir, d, facts.charts).catch(() => null);
       if (got) return got;
       if (plan === pp && powerpoint) await afterPowerPoint(powerpoint.powershell, ppPaths, d).catch(() => undefined);
       // The next converter gets an empty folder, so its output is not mistaken for the first one's.
       for (const n of await readdir(outDir).catch(() => [] as string[])) await rm(join(outDir, n), { recursive: true, force: true }).catch(() => undefined);
     }
-    return null;
+    return ownPicture();
   } finally {
     await rm(outDir, { recursive: true, force: true }).catch(() => undefined);
   }

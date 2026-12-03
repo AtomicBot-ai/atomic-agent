@@ -21,7 +21,9 @@
    because it links outside its file (`renderFailed: 'links-out'`), why.
    Once the pictures are there, "Show text" in the head brings the cards
    back (ofViewButton), and Quick Look's page says when it left the deck's
-   charts out.
+   charts out. A page the app drew itself (main's pure-JS renderer, when no
+   program on the machine can, or for a Mac deck with charts) says it is an
+   approximate rendering, and how many slides it shows when main cut it.
 
    Shared with the Node checks (test/office-preview.test.mjs): fpOfficeHtml,
    ofSlidesDoc, ofViewButton. Nothing here touches the DOM. */
@@ -65,10 +67,19 @@ function ofSlidesDoc(html, csp, zoom) {
   return s.slice(0, end) + head + s.slice(end);
 }
 
-/** ATO-2517: Quick Look's page leaves a deck's charts out; the pictures say so. */
+/**
+ * ATO-2517: what the pictures leave out, said above them: Quick Look's page
+ * drops a deck's charts; a page the app drew itself is approximate (and may
+ * stop at a cap: `shown` of `total`).
+ */
 function ofChartsNote(o) {
   const r = o && o.render;
-  return r && r.kind === 'html' && r.charts === true
+  if (!r || r.kind !== 'html') return '';
+  if (r.approximate === true) {
+    const cut = r.shown > 0 && r.total > r.shown ? ' Showing ' + r.shown + ' of ' + r.total + ' slides.' : '';
+    return ofNote('Approximate rendering: Atomic Agent drew these slides itself, so fonts, effects and some shapes may differ. Open the file to see them exactly.' + cut);
+  }
+  return r.charts === true
     ? ofNote('Charts are not drawn in this view. Open the file to see them, or install LibreOffice to draw them here.')
     : '';
 }

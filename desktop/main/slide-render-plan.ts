@@ -21,10 +21,12 @@
  * - PowerPoint on Windows (ATO-2517, slide-render-powerpoint.ts): its own
  *   "Save as PDF" through COM, when LibreOffice is missing or fails. Draws
  *   charts too.
- * - None of them (Linux without LibreOffice, Windows without either): the
- *   text cards stay, as before. No converter is bundled with the app: no
- *   maintained JavaScript renderer draws a deck's charts and layouts
- *   faithfully, and a half-drawn slide would read as the real one.
+ * - None of them (Linux without LibreOffice, Windows without either), or a
+ *   Mac deck with charts (Quick Look leaves them out): the app draws the
+ *   slides itself in pure JS (ATO-2517, pptx-deck.ts via slide-render-js.ts):
+ *   shapes, text, pictures, tables and charts rebuilt from the deck's XML.
+ *   It is approximate, so the panel says so ("approximate"); the text cards
+ *   stay only when that cannot read the deck either.
  *
  * Every output is capped (the PDF, the HTML, the pictures) so a crafted deck
  * cannot fill memory through the converter; over a cap, the cards stay.
@@ -84,7 +86,11 @@ export function findSoffice(candidates: readonly string[], exists: (p: string) =
 
 export const QLMANAGE = "/usr/bin/qlmanage";
 
-/** Whether this machine has a program that can draw the slides at all (`powerpoint`: PowerShell and PowerPoint both found, ATO-2517). */
+/**
+ * Whether this machine has a program that can draw the slides (`powerpoint`:
+ * PowerShell and PowerPoint both found, ATO-2517). The app's own pure-JS
+ * picture needs none, so slide-render.ts's slidesRenderable no longer asks this.
+ */
 export function slidesRenderableWith(platform: Platform, soffice: string | null, exists: (p: string) => boolean, powerpoint = false): boolean {
   if (soffice || (platform === "win32" && powerpoint)) return true;
   if (platform !== "darwin") return false;
@@ -188,10 +194,12 @@ export function deckHasCharts(zip: { entries: ReadonlyMap<string, unknown> } | n
 }
 
 /**
- * The slides as the panel gets them: a PDF's bytes, or Quick Look's page and
- * the width it was drawn for; `charts` when the deck has charts that page
- * leaves out, so the panel can say so (ATO-2517).
+ * The slides as the panel gets them: a PDF's bytes, or an HTML page and the
+ * width it was drawn for (Quick Look's, or the app's own). `charts` when
+ * Quick Look's page leaves the deck's charts out; `approximate` when the app
+ * drew the page itself, with `shown`/`total` when it stopped at a cap, so the
+ * panel can say so (ATO-2517).
  */
 export type SlideRender =
   | { kind: "pdf"; base64: string }
-  | { kind: "html"; html: string; width: number; charts?: boolean };
+  | { kind: "html"; html: string; width: number; charts?: boolean; approximate?: boolean; shown?: number; total?: number };
