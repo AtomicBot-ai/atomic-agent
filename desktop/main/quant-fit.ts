@@ -19,7 +19,9 @@
  * --json` (moe-fit.ts). With those facts (`withDedicatedGpu`) a
  * mixture-of-experts quant that overflows the card fits with its experts
  * partly in RAM, the agent's src/local-llm/catalog/moe-split-fit.ts rule
- * copied rule for rule.
+ * copied rule for rule. ATO-3939 (core #2206): on Apple silicon too, past
+ * the share of RAM Metal keeps for the GPU, when the whole model still
+ * fits RAM minus the headroom the launch leaves the system.
  */
 
 import { cpus, totalmem } from "node:os";
@@ -40,6 +42,12 @@ export interface QuantMachine {
    * on a Mac and when the agent did not say.
    */
   dedicatedGpuGb?: number;
+  /**
+   * ATO-3939: Apple silicon with an agent that may keep experts in RAM
+   * (`withDedicatedGpu`, core #2206). Absent off a Mac, with cpuMoe off,
+   * and when the agent did not say.
+   */
+  unifiedSplit?: true;
 }
 
 export interface QuantFit {
@@ -65,6 +73,13 @@ const GPU_WEIGHTS_SHARE = 0.85;
 /** gpu-memory-budget.ts MAC_UNIFIED_GPU_FRACTION. */
 const MAC_UNIFIED_GPU_FRACTION = 0.75;
 const UNIFIED_DECODE_EFFICIENCY = 0.6;
+/** quant-fit.ts CPU_DECODE_EFFICIENCY: the experts the CPU reads on a Mac split. */
+const CPU_DECODE_EFFICIENCY = 0.5;
+/** context-size.ts UNIFIED_MEMORY_HEADROOM_MIN_MIB (4 GiB) in decimal GB, and _SHARE. */
+const UNIFIED_HEADROOM_MIN_GB = (4 * 1024 ** 3) / 1e9;
+const UNIFIED_HEADROOM_SHARE = 0.25;
+/** moe-split-fit.ts UNIFIED_SPLIT_EXTRA_GB: cache and compute a Mac split keeps room for. */
+const UNIFIED_SPLIT_EXTRA_GB = 2;
 const MOE_ROUTING_EFFICIENCY = 0.6;
 export const PLEASANT_TOK_PER_SEC = 20;
 const MIN_AUTO_PICK_BITS = 4;
@@ -129,13 +144,25 @@ export function activeShareFromName(name: string): number {
 
 /** The agent's GPU facts on this machine, when it gave them and experts may go to RAM. */
 export function withDedicatedGpu(machine: QuantMachine, facts: MoeFitFacts | null): QuantMachine {
-  if (!facts || !facts.dedicatedGpu || facts.cpuMoe === "off" || facts.gpuBudgetGb === null) return machine;
-  if (machine.unifiedGbPerSec !== null) return machine;
+  if (!facts || facts.cpuMoe === "off") return machine;
+  // ATO-3939: a Mac's GPU share is known here (quantMachine); the agent's facts say experts may go to RAM.
+  if (machine.unifiedGbPerSec !== null) return machine.gpuBudgetGb !== null ? { ...machine, unifiedSplit: true } : machine;
+  if (!facts.dedicatedGpu || facts.gpuBudgetGb === null) return machine;
   return { ...machine, dedicatedGpuGb: facts.gpuBudgetGb };
 }
 
 /** moe-split-fit.ts moeSplitFor, rule for rule; `null`: no split. */
 export function moeSplitFor(weightsGb: number, activeShare: number, machine: QuantMachine): QuantFit | null {
+  if (machine.unifiedSplit && machine.gpuBudgetGb !== null) {
+    // Apple silicon: both parts sit in the same RAM, so the whole model must fit it.
+    if (!(activeShare > 0 && activeShare < 1)) return null;
+    const share = machine.gpuBudgetGb * GPU_WEIGHTS_SHARE;
+    if (!(share > 0) || !(weightsGb > share) || weightsGb * activeShare > share) return null;
+    const headroomGb = Math.max(UNIFIED_HEADROOM_MIN_GB, machine.ramGb * UNIFIED_HEADROOM_SHARE);
+    return weightsGb + UNIFIED_SPLIT_EXTRA_GB <= machine.ramGb - headroomGb
+      ? { tier: "fits", label: "Fits, experts in RAM", placement: "split" }
+      : null;
+  }
   const card = machine.dedicatedGpuGb;
   if (card === undefined || !(activeShare > 0 && activeShare < 1)) return null;
   const gpu = card * GPU_WEIGHTS_SHARE;
@@ -179,7 +206,13 @@ export function forecastDecodeSpeed(
 ): SpeedForecast | null {
   if (machine.unifiedGbPerSec === null || !(weightsGb > 0) || fit.placement === "disk") return null;
   const perTokenGb = activeShare < 1 ? (weightsGb * activeShare) / MOE_ROUTING_EFFICIENCY : weightsGb;
-  const tokPerSec = (machine.unifiedGbPerSec * UNIFIED_DECODE_EFFICIENCY) / perTokenGb;
+  // ATO-3939: with experts in RAM the part past the GPU's share is read by the CPU from the same pool.
+  const gpuFraction = fit.placement === "split" && machine.gpuBudgetGb !== null
+    ? Math.min(1, (machine.gpuBudgetGb * GPU_WEIGHTS_SHARE) / weightsGb)
+    : 1;
+  const secondsPerToken = (perTokenGb * gpuFraction) / (machine.unifiedGbPerSec * UNIFIED_DECODE_EFFICIENCY)
+    + (perTokenGb * (1 - gpuFraction)) / (machine.unifiedGbPerSec * CPU_DECODE_EFFICIENCY);
+  const tokPerSec = 1 / secondsPerToken;
   return { tokPerSec: Math.round(tokPerSec * 10) / 10, label: formatSpeedEstimate(tokPerSec) };
 }
 

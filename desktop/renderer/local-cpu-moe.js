@@ -35,7 +35,7 @@ function cmoeOptions(storedRaw, isMac) {
   if (typeof stored === 'number' && !nums.includes(stored)) { nums.push(stored); nums.sort((a, b) => a - b); }
   const out = [
     {value: 'auto', label: 'Auto', tip: isMac
-      ? 'On a Mac the GPU shares the memory, so Auto keeps the whole model together'
+      ? 'Moves some experts to system RAM only when the model is larger than the memory the GPU may use'
       : 'Moves some experts to system RAM only when the model does not fit the GPU'},
     {value: 'off', label: 'Off', tip: 'Never moves experts off the GPU'},
   ];
