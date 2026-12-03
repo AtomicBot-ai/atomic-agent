@@ -1,6 +1,9 @@
 import { defaultClaudeCommandsDir, listCommandCatalog, prepareCommand } from "../plugins/command-catalog.js";
 import { CommandShellRefused } from "../plugins/command-shell.js";
 import { createRegistryShellRunner } from "../plugins/command-shell-runner.js";
+import { resolveCommandTurnModel } from "../plugins/command-turn-model.js";
+import { getConfig } from "../config/index.js";
+import { resolveLlmConfig } from "../llm/provider/registry/index.js";
 import type { UserCommandOptions } from "../plugins/user-commands.js";
 import { createProjectCommandTrust } from "../skills/project-trust.js";
 import { openaiError } from "./openai-errors.js";
@@ -23,7 +26,11 @@ import {
  * hiddenProjectCommands, errors }`.
  *
  * `POST /api/commands/render` with `{ name, args?, sessionId? }` returns
- * `{ text, source, model? }`: the message to send as the person's own.
+ * `{ text, source, model?, turnModel?, modelRefused? }`: the message to
+ * send as the person's own. An own command's `model:` (ATO-2285) comes
+ * back resolved as `turnModel: { provider_id, provider_model }`, the
+ * fields to pass on `POST /v1/chat/completions` for that one turn, or as
+ * `modelRefused` (why it cannot be used; send on the current model).
  * `@path` stays as written (the frontend inlines files as for a typed
  * message). Shell lines run here, one `os.shell.run` each, asking through
  * the normal approval stream (`GET /api/events`) in that chat, or as
@@ -82,7 +89,14 @@ export function createRenderCommandHandler(): HttpHandler {
       workingDir: options.workingDir, signal: controller.signal });
     try {
       const prepared = await prepareCommand(options, body.name.trim().replace(/^\//, ""), body.args ?? "", { runShell });
-      sendJson(res, 200, prepared);
+      const pick = prepared.model === undefined
+        ? null
+        : resolveCommandTurnModel(prepared.model, resolveLlmConfig(getConfig()), ctx.runtime.providerRegistry.activeTextProviderId);
+      sendJson(res, 200, {
+        ...prepared,
+        ...(pick?.kind === "pinned" ? { turnModel: { provider_id: pick.providerId, provider_model: pick.model } } : {}),
+        ...(pick?.kind === "refused" ? { modelRefused: pick.reason } : {}),
+      });
     } catch (err) {
       if (err instanceof CommandShellRefused) {
         sendError(res, 409, openaiError(err.message, "invalid_request_error", null, "command_refused"));

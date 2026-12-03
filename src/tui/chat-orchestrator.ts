@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ProfileFact } from "../memory/profile-store.js";
+import { takeCommandTurnModel } from "../session/command-turn-models.js";
 import { nameGroundingMarker } from "../memory/profile-name-keys.js";
 import type { SkillCatalogEntry } from "../prompt/stable-prefix.js";
 import { formatSkillCatalogOmittedNote } from "../skills/index.js";
@@ -1630,6 +1631,8 @@ export class ChatOrchestrator {
     // session is not necessarily one this orchestrator started — a
     // scheduled task's or Telegram's turn is just as steerable.
     if (this.runtime.steer(session.id, text)) {
+      // A steered command message keeps the running turn's model.
+      takeCommandTurnModel(text);
       this.bus.emit({
         type: "runtime_info",
         line: "steering the running turn — the agent reads it at the next step",
@@ -2118,6 +2121,9 @@ export class ChatOrchestrator {
         ...(this.reasoningOverride === undefined
           ? {}
           : { reasoningOverride: this.reasoningOverride }),
+        // ATO-2285: an own command's `model:` runs this one turn on it,
+        // taken here so the same text typed later is not pinned.
+        ...(takeCommandTurnModel(text) ?? {}),
         signal: controller.signal,
         origin: "tui",
         // The operator is at the chat: a model that runs out of memory
