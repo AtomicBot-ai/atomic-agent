@@ -207,6 +207,21 @@ export function findProtectedPaths(
   roots: readonly string[],
   limits: ProtectedScanLimits = {},
 ): string[] {
+  return scanProtectedPaths(roots, limits).paths;
+}
+
+/** What a bounded search found, and whether the folder limit cut it short. */
+export interface ProtectedScan {
+  paths: string[];
+  /** False when folders were still waiting when `maxDirs` ran out. */
+  complete: boolean;
+}
+
+/** `findProtectedPaths`, saying whether it read every folder within `maxDepth`. */
+export function scanProtectedPaths(
+  roots: readonly string[],
+  limits: ProtectedScanLimits = {},
+): ProtectedScan {
   const maxDepth = limits.maxDepth ?? 3;
   let budget = limits.maxDirs ?? 3000;
   const out: string[] = [];
@@ -234,5 +249,5 @@ export function findProtectedPaths(
       if (depth < maxDepth) queue.push({ dir: path, depth: depth + 1 });
     }
   }
-  return [...new Set(out)];
+  return { paths: [...new Set(out)], complete: queue.length === 0 };
 }

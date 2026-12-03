@@ -19,19 +19,28 @@
  *
  * The search is `findProtectedPaths` with its limits (three levels
  * below each working folder, 3000 folders), and a second walk with the
- * same limits for folders shaped like a git folder. A protected name
- * that changed kind (a link replaced by a file: a mount goes on what a
- * link points to, so the link itself can be replaced) is reported too.
- * In a tree larger than the folder limit the two searches may not read
- * the same folders, so a path that was already there can be reported as
- * new; never the other way round.
+ * same limits for folders shaped like a git folder (`HEAD` with
+ * `objects` and `refs`, or `HEAD` with `commondir`, which git accepts
+ * too). A link to a folder is not walked into, but what it points to is
+ * looked at once: a link to a git folder outside the working folders
+ * (`ln -s /tmp/g tools`) is a git folder the user can `cd` into. A
+ * protected name that changed kind (a link replaced by a file: a mount
+ * goes on what a link points to, so the link itself can be replaced) is
+ * reported too.
+ *
+ * The limits mean a path can be missed: one deeper than three levels is
+ * never looked at, and in a tree larger than the folder limit a path the
+ * search did not reach is not reported. The folder limit running out is
+ * reported instead (`formatScanIncompleteNote`), so a miss of that kind
+ * is visible. The two searches may also not read the same folders then,
+ * so a path that was already there can be reported as new.
  */
 import { lstatSync, readdirSync, readlinkSync, type Dirent } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import {
-  findProtectedPaths,
   PROTECTED_DIR_NAMES,
+  scanProtectedPaths,
   type ProtectedScanLimits,
 } from "./sandbox-protected-paths.js";
 
@@ -47,7 +56,19 @@ export interface NewProtectedPath {
 export interface ProtectedSnapshot {
   names: ReadonlyMap<string, string>;
   gitDirs: ReadonlySet<string>;
+  /** False when a search ran out of its folder limit with folders left. */
+  complete?: boolean;
 }
+
+/** What appeared since a snapshot, and whether the search read every folder it should have. */
+export interface NewProtectedScan {
+  found: NewProtectedPath[];
+  complete: boolean;
+  /** The folder limit the search ran with. */
+  maxDirs: number;
+}
+
+const DEFAULT_MAX_DIRS = 3000;
 
 const SKIP_DIRS = new Set(["node_modules", ".hg", ".svn", ".git"]);
 
@@ -70,39 +91,61 @@ function entries(dir: string): Dirent[] {
   }
 }
 
+/** Whether a folder's entries make it a git folder: `HEAD` with `objects` and `refs`, or with `commondir`. */
+function isGitShaped(list: readonly Dirent[]): boolean {
+  const has = (name: string) => list.some((e) => e.name === name);
+  return has("HEAD") && (has("commondir") || (has("objects") && has("refs")));
+}
+
 /**
- * Folders that hold `HEAD`, `objects` and `refs`: a git folder whatever
- * its name. A `.git` is left to the protected names and not searched.
+ * Folders shaped like a git folder, whatever their name, and links to
+ * one (not walked into: what a link points to is read once). A `.git`
+ * is left to the protected names and not searched.
  */
 export function findGitShapedDirs(roots: readonly string[], limits: ProtectedScanLimits = {}): string[] {
+  return scanGitShapedDirs(roots, limits).dirs;
+}
+
+/** `findGitShapedDirs`, saying whether the folder limit cut it short. */
+export function scanGitShapedDirs(
+  roots: readonly string[],
+  limits: ProtectedScanLimits = {},
+): { dirs: string[]; complete: boolean } {
   const maxDepth = limits.maxDepth ?? 3;
-  let budget = limits.maxDirs ?? 3000;
+  let budget = limits.maxDirs ?? DEFAULT_MAX_DIRS;
   const out: string[] = [];
   const queue: { dir: string; depth: number }[] = roots.map((dir) => ({ dir, depth: 0 }));
   while (queue.length > 0 && budget > 0) {
     const { dir, depth } = queue.shift() as { dir: string; depth: number };
     budget -= 1;
     const list = entries(dir);
-    const has = (name: string) => list.some((e) => e.name === name);
-    if (has("HEAD") && has("objects") && has("refs")) {
+    if (isGitShaped(list)) {
       out.push(dir);
       continue;
     }
-    if (depth >= maxDepth) continue;
     for (const entry of list) {
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
-        queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const path = join(dir, entry.name);
+      // A link: what it points to is read (it follows the link), never
+      // walked into. A link to a file or to nothing reads as empty.
+      if (entry.isSymbolicLink() && budget > 0) {
+        budget -= 1;
+        if (isGitShaped(entries(path))) out.push(path);
+      } else if (entry.isDirectory() && depth < maxDepth) {
+        queue.push({ dir: path, depth: depth + 1 });
       }
     }
   }
-  return out;
+  return { dirs: out, complete: queue.length === 0 };
 }
 
 /** The protected paths and git-shaped folders under the working folders now. */
 export function snapshotProtected(roots: readonly string[], limits: ProtectedScanLimits = {}): ProtectedSnapshot {
   const names = new Map<string, string>();
-  for (const path of findProtectedPaths(roots, limits)) names.set(path, signature(path));
-  return { names, gitDirs: new Set(findGitShapedDirs(roots, limits)) };
+  const protectedScan = scanProtectedPaths(roots, limits);
+  for (const path of protectedScan.paths) names.set(path, signature(path));
+  const gitScan = scanGitShapedDirs(roots, limits);
+  return { names, gitDirs: new Set(gitScan.dirs), complete: protectedScan.complete && gitScan.complete };
 }
 
 /** What `after` holds that `before` did not, sorted by path. */
@@ -125,7 +168,21 @@ export function findNewProtected(
   roots: readonly string[],
   limits: ProtectedScanLimits = {},
 ): NewProtectedPath[] {
-  return diffProtected(before, snapshotProtected(roots, limits));
+  return scanNewProtected(before, roots, limits).found;
+}
+
+/** `findNewProtected`, saying whether the search after the command read every folder. */
+export function scanNewProtected(
+  before: ProtectedSnapshot,
+  roots: readonly string[],
+  limits: ProtectedScanLimits = {},
+): NewProtectedScan {
+  const after = snapshotProtected(roots, limits);
+  return {
+    found: diffProtected(before, after),
+    complete: after.complete !== false,
+    maxDirs: limits.maxDirs ?? DEFAULT_MAX_DIRS,
+  };
 }
 
 const HOOK_NAMES = new Set([".husky", ".githooks", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml"]);
@@ -134,7 +191,7 @@ const GIT_CONFIG_NAMES = new Set([".gitconfig", ".gitmodules"]);
 /** Why one found path is dangerous, in a few words. */
 function why(found: NewProtectedPath): string {
   if (found.kind === "git_dir") {
-    return "a git folder (HEAD, objects, refs): its config can name a program (core.fsmonitor, hooks) that the next git command there runs";
+    return "a git folder (HEAD with objects and refs, or with commondir), or a link to one: its config can name a program (core.fsmonitor, hooks) that the next git command there runs";
   }
   const name = basename(found.path);
   const under = basename(dirname(found.path));
@@ -170,4 +227,12 @@ export function formatNewProtectedWarning(found: readonly NewProtectedPath[]): s
     ...(more > 0 ? [`- and ${more} more`] : []),
     "These were not there (or were something else) before the command. Nothing was removed or renamed. If the command was meant to make them (`git init`, `git clone`, a project template), say so to the user. Otherwise treat them as planted: tell the user, and do not run git or open an editor there until the user has looked at them.",
   ].join("\n");
+}
+
+/**
+ * The line for a result when the folder limit ran out before the search
+ * after the command read every folder: a path past it was not checked.
+ */
+export function formatScanIncompleteNote(maxDirs: number): string {
+  return `Safe Mode note: the protected-path scan stopped after ${maxDirs} folders; paths deeper or later were not checked.`;
 }

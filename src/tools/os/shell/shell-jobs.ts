@@ -246,7 +246,7 @@ export class ShellJobRegistry {
     if (check === undefined || report === undefined) return;
     const run = () => {
       const left = check();
-      if (left === null) return;
+      if (left === null || left.paths.length === 0) return;
       try {
         report(record, left);
       } catch {

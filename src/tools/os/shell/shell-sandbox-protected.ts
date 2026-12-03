@@ -1,6 +1,7 @@
 import {
-  findNewProtected,
   formatNewProtectedWarning,
+  formatScanIncompleteNote,
+  scanNewProtected,
   snapshotProtected,
   type ProtectedSnapshot,
 } from "../../../sandbox/sandbox-new-protected.js";
@@ -12,8 +13,9 @@ import type { ProtectedScanLimits } from "../../../sandbox/sandbox-protected-pat
  * before the command starts, and every result of that command (its
  * exit, a detach, a later `wait` or `kill`) asks what is new since.
  * Each path is reported once, so a job that is waited on several times
- * does not repeat itself. See `sandbox-new-protected.ts` for what
- * counts.
+ * does not repeat itself. When the search ran out of its folder limit
+ * the result says so once, since a path past it was not checked. See
+ * `sandbox-new-protected.ts` for what counts.
  */
 
 /** What a result says about the paths a command left behind. */
@@ -22,6 +24,8 @@ export interface NewProtectedReport {
   warning: string;
   /** The paths, for `details.newProtectedPaths`. */
   paths: string[];
+  /** The search ran out of its folder limit: a path past it was not checked. */
+  incomplete?: boolean;
 }
 
 export type NewProtectedCheck = () => NewProtectedReport | null;
@@ -50,12 +54,18 @@ export function watchNewProtected(
     return undefined;
   }
   const reported = new Set<string>();
+  let saidIncomplete = false;
   return () => {
     try {
-      const found = findNewProtected(before, roots, limits).filter((f) => !reported.has(f.path));
+      const scan = scanNewProtected(before, roots, limits);
+      const found = scan.found.filter((f) => !reported.has(f.path));
       for (const f of found) reported.add(f.path);
-      const warning = formatNewProtectedWarning(found);
-      return warning === null ? null : { warning, paths: found.map((f) => f.path) };
+      const incomplete = !scan.complete && !saidIncomplete;
+      if (incomplete) saidIncomplete = true;
+      const lines = [formatNewProtectedWarning(found), incomplete ? formatScanIncompleteNote(scan.maxDirs) : null];
+      const warning = lines.filter((line): line is string => line !== null).join("\n");
+      if (warning === "") return null;
+      return { warning, paths: found.map((f) => f.path), ...(incomplete ? { incomplete: true } : {}) };
     } catch {
       return null;
     }

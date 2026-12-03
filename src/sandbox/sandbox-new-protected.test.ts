@@ -8,7 +8,9 @@ import {
   findGitShapedDirs,
   findNewProtected,
   formatNewProtectedWarning,
+  formatScanIncompleteNote,
   NEW_PROTECTED_LISTED,
+  scanNewProtected,
   snapshotProtected,
 } from "./sandbox-new-protected.js";
 
@@ -128,6 +130,52 @@ describe.skipIf(process.platform === "win32")("new protected paths after a comma
     expect(findNewProtected(before, [root], { maxDirs: 1 })).toEqual([{ path: at(".envrc"), kind: "new" }]);
   });
 
+  it("says the scan was incomplete when the folder limit runs out before a planted .git", () => {
+    // Review G1-2182-1: more folders than the limit, then `zz/.git` after them.
+    for (let i = 0; i < 12; i += 1) mk(`d${String(i).padStart(2, "0")}`);
+    const limits = { maxDirs: 5 };
+    const before = snapshotProtected([root], limits);
+    expect(before.complete).toBe(false);
+    mk("zz/.git/hooks");
+    put("zz/.git/hooks/pre-commit");
+    const scan = scanNewProtected(before, [root], limits);
+    const reported = scan.found.some((f) => f.path === at("zz/.git"));
+    expect(reported || !scan.complete).toBe(true);
+    expect(scan.complete).toBe(false);
+    expect(scan.maxDirs).toBe(5);
+    expect(formatScanIncompleteNote(scan.maxDirs)).toContain("stopped after 5 folders");
+    // Within the limit the same tree reads as complete.
+    expect(scanNewProtected(before, [root], { maxDirs: 100 }).complete).toBe(true);
+  });
+
+  it("reports a link to a git folder outside the working folders, without walking into it", () => {
+    // Review G1-2182-2a: `ln -s /tmp/g tools`, with /tmp/g git-shaped.
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-3028-out-")));
+    try {
+      mkdirSync(join(outside, "g/objects"), { recursive: true });
+      mkdirSync(join(outside, "g/refs"), { recursive: true });
+      writeFileSync(join(outside, "g/HEAD"), "ref: refs/heads/main\n");
+      // A git folder one level inside the link target is not looked for.
+      mkdirSync(join(outside, "deeper/inner/objects"), { recursive: true });
+      mkdirSync(join(outside, "deeper/inner/refs"), { recursive: true });
+      writeFileSync(join(outside, "deeper/inner/HEAD"), "x\n");
+      const before = snapshotProtected([root]);
+      symlinkSync(join(outside, "g"), at("tools"));
+      symlinkSync(join(outside, "deeper"), at("other"));
+      expect(findNewProtected(before, [root])).toEqual([{ path: at("tools"), kind: "git_dir" }]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("counts HEAD with commondir as a git folder (git accepts it)", () => {
+    const before = snapshotProtected([root]);
+    mk("sub");
+    put("sub/HEAD", "ref: refs/heads/main\n");
+    put("sub/commondir", "/somewhere/else.git\n");
+    expect(findNewProtected(before, [root])).toEqual([{ path: at("sub"), kind: "git_dir" }]);
+  });
+
   it("makes the working folder itself a finding when it becomes a git folder", () => {
     const before = snapshotProtected([root]);
     mk("objects");
@@ -157,7 +205,7 @@ describe("formatNewProtectedWarning", () => {
     expect(text).toContain("- /w/.zshrc: replaced by the command; a shell runs it");
     expect(text).toContain("- /w/.config/git: git reads it");
     expect(text).toContain("- /w/.config/fish: fish runs it");
-    expect(text).toContain("- /w/sub: a git folder (HEAD, objects, refs)");
+    expect(text).toContain("- /w/sub: a git folder (HEAD with objects and refs, or with commondir)");
     expect(text).toContain("core.fsmonitor");
     expect(text).toContain("Nothing was removed or renamed.");
   });

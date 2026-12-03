@@ -98,6 +98,25 @@ describe.skipIf(process.platform === "win32")("watchNewProtected", () => {
     expect(result.details.newProtectedPaths).toEqual([join(root, ".envrc")]);
   });
 
+  it("says once in the result that the scan stopped at the folder limit", () => {
+    // Review G1-2182-1: a tree past the limit gets an explicit note.
+    for (let i = 0; i < 8; i += 1) mkdirSync(join(root, `d${i}`));
+    const check = watchNewProtected([root], { platform: "linux", limits: { maxDirs: 3 } });
+    if (check === undefined) throw new Error("no check");
+    mkdirSync(join(root, "zz/.git/hooks"), { recursive: true });
+    const result = renderShellExit(facts("make", { newProtected: check }), EXIT, {
+      stdout: "done\n",
+      stderr: "",
+      truncated: false,
+    });
+    expect(result.summary).toContain(
+      "the protected-path scan stopped after 3 folders; paths deeper or later were not checked.",
+    );
+    expect(result.details.protectedScanIncomplete).toBe(true);
+    // Not repeated at the next result of the same command.
+    expect(check()).toBeNull();
+  });
+
   it("adds nothing to a result when nothing protected was made", () => {
     const check = watchNewProtected([root], { platform: "linux" });
     writeFileSync(join(root, "notes.txt"), "hi\n");
