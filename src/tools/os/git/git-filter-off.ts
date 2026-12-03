@@ -14,7 +14,20 @@
  *
  * Exception: the real Git LFS filter with its standard values stays on,
  * or every LFS repository would show every tracked file as changed. Any
- * other `lfs` value is a program the repo chose, and is turned off.
+ * other `lfs` value is a program the repo chose, and is turned off. So is
+ * the standard one when any scope sets an `lfs.extension.*` key: git-lfs
+ * runs an extension's `clean` / `smudge` program from inside its own
+ * filter (`[lfs "extension.x"] clean = ./evil.sh %f`), which the `filter.`
+ * pairs below cannot reach (review round 1, G1-2187-2).
+ *
+ * Submodules: `git status` and `git diff` look into a submodule's working
+ * tree by starting a child `git status` there, which reads the
+ * submodule's own config and so its own filters, out of reach of the
+ * pairs read here. withSubmodulesUnread() adds `--ignore-submodules=dirty`
+ * to those calls: a moved submodule commit is still reported (git reads
+ * the submodule's HEAD itself, starting nothing), its working tree is not
+ * compared (review round 1, G1-2187-1). The command line wins over a
+ * repo's `diff.ignoreSubmodules` and `.gitmodules` `ignore = none`.
  *
  * Passed as `-c` pairs. A filter name holding `=` cannot be written as
  * one (git splits `-c` at the first `=`), so such a config is refused
@@ -23,6 +36,22 @@
 
 /** Arguments (after the safe prefix) that list every config key and value. */
 export const FILTER_CONFIG_ARGS: readonly string[] = ["config", "-z", "--list"];
+
+/** Keeps git out of every submodule's working tree (see the header). */
+export const IGNORE_DIRTY_SUBMODULES = "--ignore-submodules=dirty";
+
+/** Subcommands that compare a submodule's working tree unless told not to. */
+const SUBMODULE_COMPARING: ReadonlySet<string> = new Set(["status", "diff"]);
+
+/**
+ * `args` (the subcommand first) with IGNORE_DIRTY_SUBMODULES right after a
+ * `status` or `diff` subcommand; any other call is returned unchanged.
+ */
+export function withSubmodulesUnread(args: readonly string[]): string[] {
+  const [sub, ...rest] = args;
+  if (sub === undefined || !SUBMODULE_COMPARING.has(sub)) return [...args];
+  return [sub, IGNORE_DIRTY_SUBMODULES, ...rest];
+}
 
 /** What `git lfs install` writes; only this exact set keeps `lfs` on. */
 const STANDARD_LFS: Readonly<Record<string, string>> = {
@@ -69,6 +98,11 @@ export function parseFilterConfig(listing: string): FilterEntry[] {
   return entries;
 }
 
+/** Any `lfs.extension.<name>.<var>` key in the listing (git-lfs reads them in every scope). */
+export function hasLfsExtension(listing: string): boolean {
+  return listing.split("\0").some((raw) => raw.toLowerCase().startsWith("lfs.extension."));
+}
+
 function isStandardLfs(entries: readonly FilterEntry[]): boolean {
   return entries.every((entry) => {
     const expected = STANDARD_LFS[entry.key];
@@ -85,8 +119,9 @@ export function filterOffFromConfig(listing: string): FilterOffResult {
     byName.set(entry.name, list);
   }
   const names: string[] = [];
+  const lfsExtension = hasLfsExtension(listing);
   for (const [name, entries] of byName) {
-    if (name === "lfs" && isStandardLfs(entries)) continue;
+    if (name === "lfs" && !lfsExtension && isStandardLfs(entries)) continue;
     if (name.includes("=")) {
       return {
         ok: false,

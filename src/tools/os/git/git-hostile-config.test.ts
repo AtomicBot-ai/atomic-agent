@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chmod, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../../../sandbox/command-runner.js";
 import { osGitBlameTool } from "./git-blame.js";
@@ -152,5 +153,36 @@ describe.skipIf(!posix)("os.git.* against a hostile repo config (real git)", () 
 
     await bareGit(repo, ["diff"]);
     expect(existsSync(marker)).toBe(true);
+  });
+
+  // Review round 1 (G1-2187-1): a submodule's own config is out of reach
+  // of the superproject's filter pairs, and comparing its working tree
+  // starts a child `git status` there that runs its clean filter.
+  it("status and diff never run a submodule's own clean filter", async () => {
+    const origin = await mkdtemp(join(tmpdir(), "atomic-git-hostile-sub-"));
+    try {
+      await runGitRaw(origin, ["init", "--initial-branch=main", "-q"]);
+      await writeRepoFile(origin, ".gitattributes", "*.txt filter=evil\n");
+      await writeRepoFile(origin, "s.txt", "s\n");
+      await runGitRaw(origin, ["add", "."]);
+      await runGitRaw(origin, ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "-m", "s"]);
+      await runGitRaw(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "sub"]);
+      await runGitRaw(repo, ["commit", "-q", "-m", "add sub"]);
+      // In .git/modules/sub/config, never read by the superproject's `git config --list`.
+      await runGitRaw(join(repo, "sub"), ["config", "filter.evil.clean", `${evil} ; cat`]);
+      await writeRepoFile(repo, "sub/s.txt", "t\n");
+      const later = new Date(Date.now() + 120_000);
+      await utimes(join(repo, "sub", "s.txt"), later, later);
+
+      const status = await osGitStatusTool.run({}, makeCtx(repo));
+      await osGitDiffTool.run({}, makeCtx(repo));
+      expect(status.status).toBe("ok");
+      expect(existsSync(marker)).toBe(false);
+
+      await bareGit(repo, ["status", "--porcelain"]);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      await rm(origin, { recursive: true, force: true });
+    }
   });
 });

@@ -34,7 +34,11 @@
 import { execFile } from "node:child_process";
 
 import { buildCommandEnv } from "../sandbox/command-env.js";
-import { FILTER_CONFIG_ARGS, filterOffFromConfig } from "../tools/os/git/git-filter-off.js";
+import {
+  FILTER_CONFIG_ARGS,
+  IGNORE_DIRTY_SUBMODULES,
+  filterOffFromConfig,
+} from "../tools/os/git/git-filter-off.js";
 import { gitNullPath, gitSafePrefix } from "../tools/os/git/git-safe-prefix.js";
 
 export { gitNullPath, gitSafePrefix };
@@ -58,7 +62,17 @@ export type RunGit = (cwd: string, args: readonly string[]) => Promise<GitOutput
 // `--submodule=short`: with a repo's `diff.submodule=diff` git runs a child
 // diff inside each changed submodule, which reads that submodule's own
 // `diff.external` (the -c prefix reaches it, --no-ext-diff does not).
-const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--relative"];
+// `--ignore-submodules=dirty`: comparing a submodule's working tree starts
+// a child `git status` there, which runs that submodule's own clean filter
+// (review round 1 of ATO-2806, git-filter-off.ts).
+const DIFF_FLAGS = [
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--submodule=short",
+  IGNORE_DIRTY_SUBMODULES,
+  "--relative",
+];
 
 /**
  * `git diff HEAD`: staged and unstaged changes to tracked files under the

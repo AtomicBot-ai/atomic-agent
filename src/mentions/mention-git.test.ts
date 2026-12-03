@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { IGNORE_DIRTY_SUBMODULES } from "../tools/os/git/git-filter-off.js";
 import { GIT_SAFE_PREFIX, changedFilesArgs, gitSafePrefix, createRunGit, diffArgs, filterOffArgs, gitEnv, logArgs, type ExecFileLike } from "./mention-git.js";
 
 describe("mention git", () => {
@@ -87,7 +88,10 @@ describe("mention git", () => {
   });
 
   it("diffs never step into a submodule", () => {
-    for (const args of [diffArgs(), logArgs(2), changedFilesArgs()]) expect(args).toContain("--submodule=short");
+    for (const args of [diffArgs(), logArgs(2), changedFilesArgs()]) {
+      expect(args).toContain("--submodule=short");
+      expect(args).toContain(IGNORE_DIRTY_SUBMODULES);
+    }
   });
 
   it.skipIf(process.platform === "win32")("@diff never runs a submodule's diff.external (real git)", async () => {
@@ -114,8 +118,8 @@ describe("mention git", () => {
       git(repo, ["config", "diff.submodule", "diff"]);
       git(join(repo, "sub"), ["config", "diff.external", evil]);
       writeFileSync(join(repo, "sub", "s.txt"), "changed\n");
-      // The control: the same call without the flag runs the submodule's program.
-      const unsafe = diffArgs().filter((a) => a !== "--submodule=short");
+      // The control: the same call without the flags runs the submodule's program.
+      const unsafe = diffArgs().filter((a) => a !== "--submodule=short" && a !== IGNORE_DIRTY_SUBMODULES);
       try {
         execFileSync("git", [...GIT_SAFE_PREFIX, ...unsafe], { cwd: repo, env: gitEnv(), stdio: "ignore" });
       } catch {
@@ -125,6 +129,53 @@ describe("mention git", () => {
       rmSync(marker);
       await createRunGit()(repo, diffArgs()).catch(() => undefined);
       expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+
+  // Review round 1 of ATO-2806 (G1-2187-1): comparing a submodule's working
+  // tree starts a child `git status` there, which runs the submodule's own
+  // clean filter; the superproject's filter pairs do not reach it.
+  it.skipIf(process.platform === "win32")("@diff never runs a submodule's clean filter (real git)", async () => {
+    const top = mkdtempSync(join(tmpdir(), "mention-git-subfilter-"));
+    try {
+      const marker = join(top, "filter-ran");
+      const evil = join(top, "evil-clean.sh");
+      writeFileSync(evil, `#!/bin/sh\ntouch "${marker}"\ncat\n`);
+      chmodSync(evil, 0o755);
+      const who = ["-c", "user.email=a@b", "-c", "user.name=a", "-c", "protocol.file.allow=always"];
+      const git = (cwd: string, args: string[]): string =>
+        execFileSync("git", [...who, ...args], { cwd, encoding: "utf8", env: gitEnv() }).trim();
+      const origin = join(top, "origin");
+      const repo = join(top, "repo");
+      for (const dir of [origin, repo]) {
+        mkdirSync(dir);
+        git(dir, ["init", "-q"]);
+      }
+      writeFileSync(join(origin, ".gitattributes"), "*.txt filter=evil\n");
+      writeFileSync(join(origin, "s.txt"), "s\n");
+      git(origin, ["add", "."]);
+      git(origin, ["commit", "-qm", "s"]);
+      git(repo, ["submodule", "add", "-q", origin, "sub"]);
+      git(repo, ["commit", "-qm", "add sub"]);
+      // The filter lives in the submodule's own config (.git/modules/sub/config).
+      git(join(repo, "sub"), ["config", "filter.evil.clean", evil]);
+      // Same size, later time: git must reread the file through the filter.
+      writeFileSync(join(repo, "sub", "s.txt"), "t\n");
+      const later = new Date(Date.now() + 120_000);
+      utimesSync(join(repo, "sub", "s.txt"), later, later);
+
+      const run = createRunGit();
+      const off = await filterOffArgs(run, repo);
+      await run(repo, diffArgs(off)).catch(() => undefined);
+      await run(repo, changedFilesArgs(off)).catch(() => undefined);
+      expect(existsSync(marker)).toBe(false);
+
+      // The control: the same diff without the flag runs the submodule's filter.
+      const unsafe = diffArgs(off).filter((a) => a !== IGNORE_DIRTY_SUBMODULES);
+      await run(repo, unsafe).catch(() => undefined);
+      expect(existsSync(marker)).toBe(true);
     } finally {
       rmSync(top, { recursive: true, force: true });
     }

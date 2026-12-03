@@ -6,7 +6,7 @@ import {
 } from "../../../sandbox/command-runner.js";
 import { buildCommandEnv } from "../../../sandbox/command-env.js";
 import { resolveUserPath } from "../expand-home.js";
-import { readFilterOff } from "./git-filter-off.js";
+import { readFilterOff, withSubmodulesUnread } from "./git-filter-off.js";
 import { assertGuestRepoInside, guestGitEnv } from "./git-guest-scope.js";
 import { gitSafePrefix } from "./git-safe-prefix.js";
 
@@ -47,7 +47,8 @@ export interface GitRunOptions {
    * repository's clean/smudge filters first and turn them off, the real
    * Git LFS filter excepted (ATO-3445, git-filter-off.ts). A config that
    * cannot be read or turned off fails the call instead of running git
-   * with the repository's filters on.
+   * with the repository's filters on. A `status` / `diff` call also gets
+   * `--ignore-submodules=dirty`, so no submodule's filters run either.
    */
   filtersOff?: boolean | undefined;
 }
@@ -98,12 +99,16 @@ export async function runGit(options: GitRunOptions): Promise<GitRunResult> {
       signal: options.signal,
     });
   let filterArgs: string[] = [];
+  let args: string[] = [...options.args];
   if (options.filtersOff === true) {
     const off = await readFilterOff(exec);
     if (!off.ok) throw new Error(`os.git: ${off.reason}`);
     filterArgs = off.args;
+    // A submodule's own filters are out of reach of the pairs above: git
+    // stays out of its working tree (review round 1, git-filter-off.ts).
+    args = withSubmodulesUnread(args);
   }
-  const result = await exec([...filterArgs, ...options.args]);
+  const result = await exec([...filterArgs, ...args]);
   // What operators see in messages: the fixed safety options are left out.
   return { ...result, args: ["--no-pager", ...options.args], repoRoot };
 }
