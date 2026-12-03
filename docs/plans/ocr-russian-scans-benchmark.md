@@ -62,9 +62,24 @@ Waiting for the second-Mac run. No numbers have been measured yet.
 Read from the published packages (npm and the tesseract.js sources, 28.11.2026). Nothing here was installed or built yet.
 
 - `tesseract.js@7.0.0` is Apache-2.0 and 1.4 MB unpacked. It depends on `tesseract.js-core@^7.0.0`, which is 45.3 MB unpacked: several builds of the same WebAssembly engine (SIMD, relaxed SIMD, LSTM-only and full), of which a run loads one. The other dependencies are small: `bmp-js`, `idb-keyval`, `is-url`, `node-fetch`, `regenerator-runtime`, `wasm-feature-detect`, `zlibjs`, and `opencollective-postinstall` (a postinstall script). In total, about 47 MB in `node_modules`. Trimming it to the LSTM wasm builds would cut most of the core.
-- In Node it runs in a `worker_threads` worker. It starts that worker from a script path inside its own package (`worker-script/node/index.js`) and loads the core with `require("tesseract.js-core/...")`. The single-file SEA binary cannot carry that, so the package has to sit beside the binary as a real folder, like `better-sqlite3` and `sqlite-vec` today (`external` in `scripts/bundle-sea.ts`). The engine already loads it through a variable specifier, as `sqlite-vec` does. Until it ships, a binary build answers "tesseract.js is not installed" and the fallback skips it.
+- In Node it runs in a `worker_threads` worker. It starts that worker from a script path inside its own package (`worker-script/node/index.js`) and loads the core with `require("tesseract.js-core/...")`. The single-file SEA binary cannot carry that, so the package has to sit beside the binary as a real folder, like `better-sqlite3` and `sqlite-vec` today (`external` in `scripts/bundle-sea.ts`). Until it ships, the engine looks for it where the pty and keyring bindings are found (see below) and, when it is not there, says so with the install line.
 - Language data is not in the package. By default tesseract.js downloads `<lang>.traineddata.gz` from jsDelivr on first use and caches it in the working folder. The engine turns both off: `langPath` points to a local folder, `cacheMethod: "none"`, and it refuses to run while a file is missing. [The data module](../../src/tools/os/media-text/tesseract-data.ts) downloads `4.0.0_best_int` only with explicit consent: `eng` is 2.95 MB and `rus` is 2.68 MB (`Content-Length` on 28.11.2026). The rule matches the whisper speech model in My files.
 - There is no download button in the app yet. Both the button and the dependency wait for this measurement.
+
+## Enabling tesseract.js by hand (until it ships)
+
+The release does not carry tesseract.js, so a scan that no local vision model can read is not read offline either. This is never silent: the scan is skipped in My files with `scan: OCR not available (...)` naming the missing piece and the fix, the agent log carries one warning per run with the number of unread scanned pages, and `atag doctor` prints an `ocr` line (a warning while `vision.indexFiles` is on). A PDF that is only partly scanned is indexed without its scanned pages and triggers the same warning.
+
+Where the agent looks ([tesseract-package.ts](../../src/tools/os/media-text/tesseract-package.ts)), with Node's usual lookup from that folder:
+
+- the single-file binary: `<folder of the atomic-agent binary>/node_modules/tesseract.js`;
+- an npm or source install: `<agent package>/node_modules/tesseract.js`.
+
+Steps:
+
+1. `npm install --prefix "<that folder>" tesseract.js@7.0.0` (the skip reason and `atag doctor` print the line with the folder filled in). It is picked up from the next file, without a restart.
+2. Put `rus.traineddata.gz` (2.68 MB) and `eng.traineddata.gz` (2.95 MB) in `<localModelsDataDir>/tesseract/4.0.0_best_int/` (by default `~/.atomic-agent/models/tesseract/4.0.0_best_int/`). They come from `https://cdn.jsdelivr.net/npm/@tesseract.js-data/rus/4.0.0_best_int/rus.traineddata.gz` and the same URL with `eng`. A file counts only at exactly that size. Fetching them yourself is the consent; the agent never downloads them while reading a file.
+3. `POST /api/files/retry` puts the skipped scans back in the queue; a restart with `vision.indexFiles` on does the same.
 
 ## Not covered yet
 

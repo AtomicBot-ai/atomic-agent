@@ -5,6 +5,7 @@ import { getUserConfigPath, loadConfig, resolveStateDir, type AtomicAgentConfig 
 import { readRawConfigTree, writeRawUserConfigFileSync } from "../config/config-paths.js";
 import { readSupportId } from "../analytics/index.js";
 import { runEngineChecks, type EngineProbes } from "./doctor-engine-checks.js";
+import { checkScanOcr } from "./doctor-ocr-check.js";
 import { findOnPath, runDoctorChecks, type DoctorContext, type DoctorFinding } from "./doctor-checks.js";
 
 /**
@@ -21,7 +22,8 @@ const HELP = [
   "Check this install for problems the agent can name, and fix the bounded ones.",
   "Checks config.json, its file mode, MCP commands, saved keys written as references",
   "(op://, bw://, vault://, cmd://), then the local engine",
-  "(installed, model on disk, memory, server, port) or the cloud key (one test token).",
+  "(installed, model on disk, memory, server, port) or the cloud key (one test token),",
+  "and whether offline OCR for scanned PDFs (tesseract.js, optional) is installed.",
   "",
   "Options:",
   "  --fix      Apply the fixes listed (config.json is backed up first)",
@@ -139,7 +141,7 @@ export async function doctorCommand(args: string[], deps: DoctorCommandDeps = {}
   if (deps.engine !== null && !findings.some((f) => f.check === "config" && f.status === "fail")) {
     try {
       const cfg = (deps.loadConfig ?? loadConfig)();
-      findings = [...findings, ...(await runEngineChecks(cfg, deps.engine ?? undefined))];
+      findings = [...findings, ...(await runEngineChecks(cfg, deps.engine ?? undefined)), checkScanOcr(cfg)];
     } catch (err) {
       findings = [...findings, { check: "engine", status: "warn", message: `could not read the engine state: ${err instanceof Error ? err.message : String(err)}` }];
     }
