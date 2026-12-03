@@ -83,9 +83,13 @@ describe("createAgentRuntime: a running turn keeps its primary (ATO-3920)", () =
           }
           return {
             content: JSON.stringify([{ tool: "reply", args: { text: "done" } }]),
-            timing: { promptTokens: 10, predictedTokens: 5 },
+            reasoningContent: "",
+            stop: true,
+            truncated: false,
+            timing: { promptMs: 1, predictedMs: 1, promptTokens: 10, predictedTokens: 5 },
+            cacheHitTokens: 0,
             slotId: 0,
-            cacheReused: false,
+            modelId: "mock",
           };
         },
       },
