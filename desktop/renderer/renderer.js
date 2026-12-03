@@ -8642,6 +8642,8 @@ function deleteRefused(id) {
   return true;
 }
 
+/* ATO-431 U-38: the line a stopped turn leaves, whichever way it was stopped (Esc, the Stop button, Cmd+., Run › Stop, /abort). */
+const STOPPED_LINE = 'Stopped. Everything so far is kept.';
 function abort() {
   clearTimeout(timer); clearInterval(ticker);
   if (!S.busy && !S.pending) return;
@@ -8670,7 +8672,7 @@ function abort() {
   if (cardStopped) stoppedCard(card);
   if (!card || cardStopped || (!asker && !notOurs)) dropPendingApproval();
   if (!stopping && notOurs) { render(); return; }
-  S.log.push({id:nid(), k:'system', sev:'stop', text:'Stopped. Everything so far is kept.'});
+  S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});
   render();
 }
 
@@ -13147,10 +13149,12 @@ if (BR) {
        approval card is on screen. */
     const stopping = a === 'stop' ? screenTurnId() : null;
     if (stopping) {
+      const wasBusy = S.busy || !!(S.pending && approvalTurnId(S.pending) === stopping);   // as abort(): an approval card holds the turn with S.busy off; a second Stop adds no second line
       BR.cancel(stopping); S.busy = false; clearInterval(ticker);
       // The card goes with the turn that asked, as in abort(): left up, its
       // buttons and the next message answered a request nobody holds.
       if (S.pending && approvalTurnId(S.pending) === stopping) { stoppedCard(S.pending); dropPendingApproval(); }
+      if (wasBusy) S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});   // ATO-431 U-38: as Esc's abort() says it
       render(); return;
     }
     if (a === 'agent:restart') { S.log.push({id:nid(), k:'system', text:'restarting the agent…'}); LLMP.tune.msg = null; BR.restart().then(applyStatus); return; }
@@ -13791,6 +13795,10 @@ function obFooter() {
  *  was a lowercase `atomic` over `setup · step 1 of 2` in grey 11px — the
  *  product's name was wrong and the step indicator was the smallest thing on
  *  a 1470px screen. */
+/** ATO-431 U-13: the model (and the engine) are on disk, so the download step only starts it. */
+function obNothingToDownload() {
+  return !!(DL.weights && DL.weights.state === 'done' && DL.runtime && DL.runtime.state === 'done');
+}
 function obHeadHTML() {
   /* Soft Tactile moved the lockup and the phase row onto the rail
      (obRailHTML); the step column's head is the screen's own title. The
@@ -13798,6 +13806,7 @@ function obHeadHTML() {
      (the wizard's `.ob-h`), so the step title is left off there rather than
      saying "Connect a cloud provider" over a screen that is no longer that. */
   const title = (OB.step === 'cloud' && OB_WIZ_ROUTE === 'custom' ? 'Choose what you already run'
+    : OB.step === 'local_download' && obNothingToDownload() ? 'Starting your model'   // ATO-431 U-13
     : OB_TITLES[OB.step]) || OB_SUBTITLES[OB.step] || '';
   const wizTitled = OB.step === 'cloud' && WIZ.phase !== 'pick_kind' && !!WIZ.row;
   return '<div class="ob-head">'
