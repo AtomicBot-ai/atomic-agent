@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { usageHelp } from "../session/usage-report-args.js";
+
 /**
  * ATO-2780: one spelling for key hints and usage lines in the terminal UI.
  *
@@ -16,7 +18,9 @@ import { describe, expect, it } from "vitest";
  * `atomic-agent tui` help, which is CLI text).
  *
  * This guard reads every TUI source file with its comments taken out and
- * fails on the old spellings, so a new hint cannot bring them back.
+ * fails on the old spellings, so a new hint cannot bring them back. Text
+ * the TUI prints from a shared module outside `src/tui` is not in those
+ * files, so each such text is checked as printed (`SHARED_TUI_TEXT`).
  */
 
 const TUI_ROOT = fileURLToPath(new URL(".", import.meta.url));
@@ -26,6 +30,11 @@ const FORBIDDEN: readonly { name: string; pattern: RegExp }[] = [
   { name: "Esc", pattern: /\bEsc\b/ },
   { name: "Ctrl+", pattern: /\bCtrl\+/ },
   { name: "Usage:", pattern: /\bUsage:/ },
+];
+
+/** TUI text built outside `src/tui`, as the TUI asks for it. */
+const SHARED_TUI_TEXT: readonly { name: string; text: () => string }[] = [
+  { name: "usageHelp(\"/usage\") (src/session/usage-report-args.ts)", text: () => usageHelp("/usage") },
 ];
 
 function sourceFiles(dir: string): string[] {
@@ -59,6 +68,20 @@ describe("TUI hint spelling (ATO-2780)", () => {
         .forEach((line, index) => {
           for (const { name, pattern } of FORBIDDEN) {
             if (pattern.test(line)) hits.push(`${rel}:${index + 1} uses "${name}": ${line.trim()}`);
+          }
+        });
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it("writes them in TUI text that shared modules build too", () => {
+    const hits: string[] = [];
+    for (const { name, text } of SHARED_TUI_TEXT) {
+      text()
+        .split("\n")
+        .forEach((line, index) => {
+          for (const forbidden of FORBIDDEN) {
+            if (forbidden.pattern.test(line)) hits.push(`${name}:${index + 1} uses "${forbidden.name}": ${line.trim()}`);
           }
         });
     }
