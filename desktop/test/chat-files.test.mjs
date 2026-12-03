@@ -214,3 +214,48 @@ test('an Office card with the agent\'s officeFile lists that path, whatever its 
   // Without it (an older agent) the clipped label names no file.
   assert.deepEqual(CF.chatFilesOf([{...log[0], officeFile: undefined}], {workingDir: '/w', home: '/Users/n', argsOf: argsOfClipped}), []);
 });
+
+// ATO-3944: the card said "Changed files (8)", the panel listed 4. A live write's args are the
+// stream label (JSON clipped to 120 chars); with `content` first the clipped label has no `path`.
+test('a write whose clipped label lost its path is listed from the turn\'s Changed files row', () => {
+  const CHF = require('../renderer/changed-files.js');
+  const label = JSON.stringify({content: 'import os\n' + 'x = 1\n'.repeat(40), path: 'scripts/collect.py'}).slice(0, 120);
+  const argsOfClipped = (m) => { try { return JSON.parse(m.args); } catch { return {}; } };
+  const reply = {k: 'assistant', text: 'Done.', changed: []};
+  for (const frame of [{diffstat: {path: '/w/scripts/collect.py', added: 41, removed: 0}}]) {
+    for (const f of CHF.changedFilesOfFrame(frame)) reply.changed = CHF.changedFilesAdd(reply.changed, f);
+  }
+  const log = [{k: 'tool', name: 'os.fs.write', ok: true, args: label, out: 'wrote'}, reply];
+  const deps = {workingDir: '/w', home: '/Users/n', argsOf: argsOfClipped};
+  assert.deepEqual(CF.chatFilesOf(log, deps).map((f) => [f.path, f.from]), [['/w/scripts/collect.py', 'agent']]);
+  // Without the card's row the clipped label names no file (the bug).
+  assert.deepEqual(CF.chatFilesOf([log[0], {...reply, changed: undefined}], deps), []);
+});
+
+test('every path on the Changed files card is in the panel list, newest first, once each', () => {
+  const CHF = require('../renderer/changed-files.js');
+  const frames = [
+    {diffstat: {path: '/w/collect2.py', added: 10, removed: 0}},
+    {diffstat: {path: '/w/aiml.py', added: 3, removed: 1}},
+    {diffstat: {path: '/w/aiml.py', added: 2, removed: 0}},
+    {diffstats: [{path: '/w/workers/a.py', added: 5, removed: 0}, {path: '/w/workers/b.py', added: 1, removed: 0}]},
+    {office_file: {path: '/w/report.docx', change: 'created'}},
+  ];
+  const reply = {k: 'assistant', text: 'All done.', changed: []};
+  for (const p of frames) {
+    for (const f of CHF.changedFilesOfFrame(p)) reply.changed = CHF.changedFilesAdd(reply.changed, f);
+    const o = CHF.changedFileOfOfficeFrame(p);
+    if (o) reply.changed = CHF.changedFilesAdd(reply.changed, o);
+  }
+  const log = [
+    {k: 'tool', name: 'os.fs.write', ok: true, args: '{"content":"…', out: 'wrote'},
+    {k: 'tool', name: 'os.fs.edit', ok: true, args: {path: 'aiml.py'}, out: 'edited'},
+    reply,
+  ];
+  const files = CF.chatFilesOf(log, {workingDir: '/w', home: '/Users/n', argsOf: (m) => (typeof m.args === 'object' ? m.args : {})});
+  const listed = files.map((f) => f.path);
+  for (const row of reply.changed) assert.ok(listed.includes(row.path), row.path + ' is on the card but not in the panel');
+  assert.equal(new Set(listed).size, listed.length);
+  // aiml.py came from its own card first and keeps that place (the oldest); the rest follow in card order, newest first.
+  assert.deepEqual(listed, ['/w/report.docx', '/w/workers/b.py', '/w/workers/a.py', '/w/collect2.py', '/w/aiml.py']);
+});
