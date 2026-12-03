@@ -78,3 +78,13 @@ test("wiring: away feeds the mark, the timeline routes, the bridge, Settings and
   const html = src("../renderer/index.html");
   for (const f of ["logbook-settings.js", "logbook-timeline.js"]) assert.ok(html.indexOf(`src="${f}"`) > 0 && html.indexOf(`src="${f}"`) < html.indexOf('src="renderer.js"'), f);
 });
+
+// ATO-3140: a name past 200 characters was cut and saved; the cut name matched no app, so it was still recorded.
+test("an app name longer than the runtime takes is refused, never cut", () => {
+  const long = "A".repeat(201);
+  assert.equal(P.MAX_APP_NAME, 200);
+  assert.equal(P.logbookSaveBody({ excludeApps: [long] }), "App names can be at most 200 characters.");
+  assert.equal(P.logbookSaveBody({ titleOnlyApps: ["Mail", long] }), "App names can be at most 200 characters.");
+  assert.deepEqual(P.logbookSaveBody({ excludeApps: ["A".repeat(200)] }), { excludeApps: ["A".repeat(200)] });
+  assert.deepEqual(P.cleanAppList([` ${long} `]), [long], "kept whole for the check to see");
+});

@@ -97,3 +97,10 @@ test("wiring: main keeps the mark, the toolbar draws the chip, the bridge has it
   assert.ok(html.indexOf('src="logbook-chip.js"') < html.indexOf('src="renderer.js"'), "loaded before renderer.js");
   assert.match(html, /href="css\/logbook\.css"/);
 });
+
+// ATO-3140: a refused value (400) shows the runtime's own sentence, not the generic line.
+test("a 400 shows the runtime's sentence when it sends one", () => {
+  assert.equal(M.logbookErrorText(400, { error: { message: "At most 50 excluded apps." } }), "At most 50 excluded apps.");
+  assert.match(M.logbookErrorText(400, null), /Check the values/);
+  assert.match(M.logbookErrorText(400, { error: { message: "  " } }), /Check the values/);
+});

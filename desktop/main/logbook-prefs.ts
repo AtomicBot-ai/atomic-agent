@@ -21,18 +21,24 @@ const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** The runtime keeps 50 apps per list (MAX_EXCLUDED_APPS in src/logbook/logbook-settings.ts) and refuses more. */
 export const MAX_APPS = 50;
+/** ATO-3140: the longest app name the runtime takes (it refuses a longer one, #2143). */
+export const MAX_APP_NAME = 200;
 
 function intIn(v: unknown, min: number, max: number): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : null;
 }
 
-/** One app per entry, trimmed, no empty ones or repeats. The length is checked by logbookSaveBody. */
+/**
+ * One app per entry, trimmed, no empty ones or repeats. The length is checked by logbookSaveBody.
+ * ATO-3140: a long name is kept whole, never cut: a cut name no longer matches the app, so it would
+ * be saved and the app still recorded. logbookSaveBody refuses it instead (MAX_APP_NAME).
+ */
 export function cleanAppList(v: unknown): string[] | null {
   if (!Array.isArray(v)) return null;
   const out: string[] = [];
   for (const item of v) {
     if (typeof item !== "string") return null;
-    const name = item.trim().slice(0, 200);
+    const name = item.trim();
     if (name && !out.some((o) => o.toLowerCase() === name.toLowerCase())) out.push(name);
   }
   return out;
@@ -62,6 +68,7 @@ export function logbookSaveBody(input: unknown): LogbookSaveBody | string {
     const list = cleanAppList(o[key]);
     if (!list) return "Apps are listed by name, one per line.";
     if (list.length > MAX_APPS) return `At most ${MAX_APPS} apps in one list.`;
+    if (list.some((name) => name.length > MAX_APP_NAME)) return `App names can be at most ${MAX_APP_NAME} characters.`;
     body[key] = list;
   }
   if (o.standupAt !== undefined) {

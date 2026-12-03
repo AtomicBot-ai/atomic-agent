@@ -129,10 +129,13 @@ export function logbookActionBody(action: unknown, minutes?: unknown): { action:
   return typeof minutes === "number" && Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440 ? { action, minutes } : null;
 }
 
-/** A failed call in plain words; the runtime's own sentence for a refused action. */
+/**
+ * A failed call in plain words; the runtime's own sentence for a refused action.
+ * ATO-3140: and for a refused value (400), e.g. "at most 50 apps": the generic line hid it.
+ */
 export function logbookErrorText(status: number, body: unknown): string {
   const err = body && typeof body === "object" ? (body as { error?: { message?: unknown; code?: unknown } }).error : undefined;
-  if (status === 409 && err && typeof err.message === "string") return err.message;
+  if ((status === 409 || status === 400) && err && typeof err.message === "string" && err.message.trim()) return err.message.trim().slice(0, 300);
   if (status === 404) return "This version of the agent has no logbook controls. Update Atomic Agent to use them.";
   if (status === 403) return "The logbook can be changed only on the computer it runs on.";
   if (status === 400) return "The agent did not take that. Check the values and try again.";
