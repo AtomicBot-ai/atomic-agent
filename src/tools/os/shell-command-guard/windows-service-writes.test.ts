@@ -19,6 +19,7 @@ describe("registry file imports and Windows services always ask (ATO-3449)", () 
     ["reg", ["IMPORT", "x.reg", "/reg:64"], "a registry file import (reg import)"],
     ["regedit", ["/s", "C:/tmp/x.reg"], "a silent registry file import (regedit /s)"],
     ["regedit", ["-S", "x.reg"], "a silent registry file import (regedit /s)"],
+    ["regedt32", ["/s", "x.reg"], "a silent registry file import (regedit /s)"],
     ["sc", ["create", "x", "binPath=", "C:/tmp/x.exe", "start=", "auto"], "a Windows service (sc create)"],
     ["sc", ["\\\\server", "create", "x", "binPath=", "C:/tmp/x.exe"], "a Windows service (sc create)"],
     ["sc", ["config", "x", "binPath=", "C:/tmp/y.exe"], "a Windows service (sc config)"],
@@ -48,6 +49,20 @@ describe("registry file imports and Windows services always ask (ATO-3449)", () 
     ["sc create x binPath= C:/tmp/x.exe start= auto", "posix"],
     ["New-Service -Name x -BinaryPathName C:/tmp/x.exe", "powershell"],
     ["cmd /c reg import C:/tmp/x.reg", "cmd"],
+    // Review round 1: a wrapper in front of the command does not hide it.
+    ["start /wait regedit /s C:/tmp/x.reg", "cmd"],
+    ["start /wait /b regedit /s C:/tmp/x.reg", "cmd"],
+    ['start "" regedit /s C:/tmp/x.reg', "cmd"],
+    ['start "title" regedit /s C:/tmp/x.reg', "cmd"],
+    ["call reg import C:/tmp/x.reg", "cmd"],
+    ["if exist x.reg reg import x.reg", "cmd"],
+    ["if not exist done.txt sc create x binPath= C:/tmp/x.exe", "cmd"],
+    ["start sc create x binPath= C:/tmp/x.exe", "cmd"],
+    ["regedt32 /s C:/tmp/x.reg", "cmd"],
+    ["Start-Process regedit -ArgumentList '/s','x.reg'", "powershell"],
+    ["Start-Process regedit -ArgumentList '/s C:/tmp/x.reg'", "powershell"],
+    ["saps -FilePath reg.exe -ArgumentList 'import x.reg' -Wait", "powershell"],
+    ["& reg.exe import x.reg", "powershell"],
   ] as const)("asks at every level: %s (%s)", (line, dialect) => {
     expect(check(line, dialect), line).toMatchObject(ASKS);
   });
@@ -65,6 +80,7 @@ describe("registry file imports and Windows services always ask (ATO-3449)", () 
     expect(serviceOrImportOnUnreadLine("New-Service -Name x -BinaryPathName `\n C:/tmp/x.exe")).toHaveLength(1);
     expect(serviceOrImportOnUnreadLine("sc \\\\server create x binPath= $(x)")).toHaveLength(1);
     expect(serviceOrImportOnUnreadLine("regedit /s $(x)")).toHaveLength(1);
+    expect(serviceOrImportOnUnreadLine("regedt32 /s $(x)")).toHaveLength(1);
     expect(serviceOrImportOnUnreadLine("reg export $(x) out.reg")).toEqual([]);
     expect(serviceOrImportOnUnreadLine("sc query $(x)")).toEqual([]);
   });

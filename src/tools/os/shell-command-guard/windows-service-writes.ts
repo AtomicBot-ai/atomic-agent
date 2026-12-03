@@ -9,7 +9,8 @@ import type { UserConfigWrites } from "./user-config-writes.js";
  *  - A whole registry file loaded at once: `reg import x.reg` and the
  *    silent `regedit /s x.reg` (`-s` too). What the file holds is not
  *    known before it runs, so it is treated like a line that cannot be
- *    read. `regedit x.reg` without `/s` shows Windows' own yes/no box and
+ *    read. `regedt32` hands its arguments to regedit and counts the
+ *    same. `regedit x.reg` without `/s` shows Windows' own yes/no box and
  *    `reg export` / `regedit /e` only read, so they are not counted.
  *  - A Windows service, which starts with the system: `sc create`,
  *    `sc config` (a new `binPath=` or start type), `sc failure` (a
@@ -26,14 +27,14 @@ const REGEDIT_SILENT = /^[/-]s$/i;
 
 /** A registry import or a service install by name, on a line that cannot be split into words. */
 const SERVICE_OR_IMPORT_TEXT =
-  /(?:^|[^a-z0-9_-])(?:reg(?:\.exe)?\s+import|regedit(?:\.exe)?\s(?:[\s\S]*\s)?[/-]s(?![a-z0-9_-])|sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:create|config|failure)|new-service)(?![a-z0-9_-])/;
+  /(?:^|[^a-z0-9_-])(?:reg(?:\.exe)?\s+import|reged(?:it|t32)(?:\.exe)?\s(?:[\s\S]*\s)?[/-]s(?![a-z0-9_-])|sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:create|config|failure)|new-service)(?![a-z0-9_-])/;
 
 const other = (what: string): UserConfigWrites => ({ files: [], other: [what] });
 
 /** What `name args` installs, as the card names it; `undefined` for any other command. */
 export function windowsServiceWrites(name: string, args: readonly ShellWord[]): UserConfigWrites | undefined {
   if (name === "reg" && args[0]?.text.toLowerCase() === "import") return other("a registry file import (reg import)");
-  if (name === "regedit" && args.some((arg) => REGEDIT_SILENT.test(arg.text))) {
+  if ((name === "regedit" || name === "regedt32") && args.some((arg) => REGEDIT_SILENT.test(arg.text))) {
     return other("a silent registry file import (regedit /s)");
   }
   if (name === "sc") {
