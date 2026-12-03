@@ -49,12 +49,14 @@ import { program, wordsOf } from "./windows-readers.js";
 export const CD: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
 const POP: ReadonlySet<string> = new Set(["popd", "pop-location"]);
 /**
- * `cd..`, `cd..\x`, `cd\`, `chdir..`: cmd needs no space before a target
- * that starts with `..`, `.\` or a separator (`cd.txt` is no `cd`). Followed
- * as the command itself; anywhere else (`cmd /c "cd..\..`) the folder is
- * unknown, failing closed.
+ * `cd..`, `cd..\x`, `cd\`, `chdir..`, `cd/d X`: cmd needs no space before a
+ * target that starts with `..`, `.\` or a separator (`cd.txt` is no `cd`).
+ * `pushd..` is read the same way (review round 2), failing closed: a
+ * glued `pushd` cmd does not take is harmless to follow. Followed as the
+ * command itself; anywhere else (`cmd /c "cd..\..`) the folder is unknown,
+ * failing closed.
  */
-const GLUED_CD = /^@?(?:cd|chdir)(?=\.\.?(?:[/\\]|$)|[/\\])/;
+const GLUED_CD = /^@?(?:cd|chdir|pushd)(?=\.\.?(?:[/\\]|$)|[/\\])/;
 
 const HOME = "~";
 /** The drive the home folder is on; the home folder is `~:/users/~`. */

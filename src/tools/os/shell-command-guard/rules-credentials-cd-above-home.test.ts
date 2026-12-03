@@ -107,6 +107,11 @@ describe("ATO-2811 review: cd forms the tracker missed", () => {
     String.raw`chdir.. & chdir.. & type alice\.ssh\id_rsa`,
     String.raw`cd.. & cd.. & type alice\.ssh\id_rsa`,
     String.raw`cmd /c "cd..\.. & type alice\.ssh\id_rsa"`,
+    // Review round 2 (N5): a switch glued to cd, and a glued pushd.
+    String.raw`cd/d C:\Users & type alice\.ssh\id_rsa`,
+    String.raw`chdir/d C:\Users & type alice\.ssh\id_rsa`,
+    String.raw`cd/D C:\Users & type alice\.ssh\id_rsa`,
+    String.raw`pushd..\.. & type alice\.ssh\id_rsa`,
     // G1-2177-2: any number of `..` clamps at the drive root.
     String.raw`cd ..\..\..\.. & type Users\alice\.ssh\id_rsa`,
     String.raw`cd ..\..\..\..\..\..\.. & type Users\alice\.ssh\id_rsa`,
@@ -138,6 +143,7 @@ describe("ATO-2811 review: cd forms the tracker missed", () => {
     // `cd ..` inside a project, then an ordinary file.
     String.raw`cd .. & type notes.txt`,
     String.raw`cd..\.. & type README.md`,
+    String.raw`cd/d C:\work & type x\.ssh\id_rsa`,
     String.raw`cd ..\..\..\.. & type Windows\win.ini`,
     // A file named like a glued cd is no cd.
     String.raw`type cd.txt & type x\.ssh\id_rsa`,

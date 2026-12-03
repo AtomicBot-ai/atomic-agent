@@ -82,6 +82,9 @@ describe("WindowsFolderTracker (ATO-2811)", () => {
     [String.raw`C:\project`, [String.raw`Set-Location Registry::HKLM\x`], NESTED_SECRET_PATH],
     [String.raw`C:\project`, [String.raw`cmd /c "cd..\..`], NESTED_SECRET_PATH],
     [String.raw`C:\project`, ["cd"], NESTED_SECRET_PATH],
+    // Review round 2 (N5).
+    [String.raw`C:\project`, [String.raw`cd/d C:\Users`], BELOW_USERS_SECRET_PATH],
+    [String.raw`C:\Users\x\proj`, ["pushd.."], RELATIVE_SECRET_PATH],
   ])("review of #2177: %s then %j", (cwd, commands, expected) => {
     expect(after(cwd, ...commands)).toBe(expected);
   });

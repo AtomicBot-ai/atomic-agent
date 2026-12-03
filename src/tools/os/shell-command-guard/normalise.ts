@@ -29,11 +29,12 @@ export function basenameCommand(cmd: string): string {
 const CODE_WORD = /[()[\]{}]|^\$[A-Za-z_][A-Za-z0-9_:]*=/;
 
 /**
- * cmd's `cd..`, `cd..\..`, `cd\` (ATO-2811 review): the target is glued to
- * the command, so cutting the word at its last `\` would leave `..` or
- * nothing and lose the `cd`. Kept whole for the folder tracker.
+ * cmd's `cd..`, `cd..\..`, `cd\`, `cd/d X` (ATO-2811 review, round 2): the
+ * target or switch is glued to the command, so cutting the word at its
+ * last `\` or `/` would leave `..`, `d` or nothing and lose the `cd`. Kept
+ * whole for the folder tracker. `pushd..` too, failing closed.
  */
-const GLUED_CD_WORD = /^(?:cd|chdir)(?:\.|\\)/i;
+const GLUED_CD_WORD = /^(?:cd|chdir|pushd)(?:\.|[\\/])/i;
 
 export function normaliseCommand(input: GuardInput): NormalisedCommand {
   const keepWhole = CODE_WORD.test(input.cmd) || GLUED_CD_WORD.test(input.cmd);
