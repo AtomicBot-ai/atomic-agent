@@ -1,11 +1,5 @@
 import { CHATGPT_FALLBACK_DEFAULT_MODEL } from "./chatgpt-default-model.js";
-import type {
-  CompletionRequest,
-  CompletionResult,
-  CompletionUsage,
-  OpenAiToolCall,
-  StreamChunk,
-} from "../completion-types.js";
+import type { CompletionRequest, CompletionResult, StreamChunk } from "../completion-types.js";
 import type {
   LlmProvider,
   ProviderCapabilities,
@@ -15,7 +9,6 @@ import type {
 } from "../llm-provider.js";
 import { VisionUnsupportedError } from "../llm-provider.js";
 import { OpenAiHttpError } from "../openai/openai-http.js";
-import { learnNamesForRequest, shieldVaultFor } from "../openai/openai-privacy-shield.js";
 import type { PrivacyVault } from "../../../privacy/index.js";
 import { openAiToolCallAdapter } from "../openai/openai-tool-call-adapter.js";
 import { parseRateLimitHeaders, type RateLimitWindow } from "../rate-limits.js";
@@ -25,22 +18,10 @@ import {
   CHATGPT_ORIGINATOR,
   chatgptAccountId,
 } from "./chatgpt-codex.js";
-import {
-  buildChatgptResponsesBody,
-  parseChatgptEvent,
-  readSseEvents,
-} from "./chatgpt-responses.js";
-import { errorWords } from "./chatgpt-error-words.js";
-import {
-  maskResponsesBody,
-  responsesInputAsMessages,
-  shieldResponsesStream,
-} from "./chatgpt-privacy-shield.js";
-import {
-  ChatgptSignInRequiredError,
-  OAuthFlowError,
-  SignInRequiredError,
-} from "./oauth-errors.js";
+import { chatgptHttpError, drainResponse, readChatgptTokens } from "./chatgpt-http-error.js";
+import { chatgptWireBody, shieldChatgptTurn } from "./chatgpt-shielded-stream.js";
+import { foldChatgptStream } from "./chatgpt-stream-fold.js";
+import { ChatgptSignInRequiredError } from "./oauth-errors.js";
 import type { OAuthTokens, TokenStore } from "./oauth-types.js";
 import type { TokenRefresher } from "./token-refresh.js";
 
@@ -74,7 +55,6 @@ export const CHATGPT_DEFAULT_MODEL = CHATGPT_FALLBACK_DEFAULT_MODEL;
  */
 const CHATGPT_CONTEXT_WINDOW = 272_000;
 const DEFAULT_TIMEOUT_MS = 600_000;
-const MAX_ERROR_BODY = 2_000;
 
 /** The fetch surface the provider needs; `globalThis.fetch` fits. */
 export type ResponsesFetch = (
@@ -146,21 +126,9 @@ export class SubscriptionOAuthProvider implements LlmProvider {
     }
   }
 
-  /**
-   * Privacy Shield (ATO-3034): one vault for the body and the reply, as
-   * `OpenAiProvider` does. Off, the body goes out byte for byte as before.
-   */
-  async *completeStream(
-    request: CompletionRequest,
-  ): AsyncGenerator<StreamChunk, CompletionResult, void> {
-    const vault = shieldVaultFor(request.sessionId, false);
-    if (vault === null) return yield* this.streamResponses(request, null);
-    await learnNamesForRequest(
-      vault,
-      () => responsesInputAsMessages(buildChatgptResponsesBody(request, { model: this.chatModelId }).input),
-      request.signal,
-    );
-    return yield* shieldResponsesStream(this.streamResponses(request, vault), vault);
+  /** Privacy Shield (ATO-3034) wraps the turn; see `chatgpt-shielded-stream.ts`. */
+  completeStream(request: CompletionRequest): AsyncGenerator<StreamChunk, CompletionResult, void> {
+    return shieldChatgptTurn(request, this.chatModelId, (vault) => this.streamResponses(request, vault));
   }
 
   private async *streamResponses(
@@ -168,9 +136,7 @@ export class SubscriptionOAuthProvider implements LlmProvider {
     vault: PrivacyVault | null,
   ): AsyncGenerator<StreamChunk, CompletionResult, void> {
     const started = this.now();
-    const built = buildChatgptResponsesBody(request, { model: this.chatModelId });
-    if (vault) maskResponsesBody(built, vault);
-    const body = JSON.stringify(built);
+    const body = chatgptWireBody(request, this.chatModelId, vault);
     const timeout = AbortSignal.timeout(request.requestTimeoutMs ?? this.timeoutMs);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     const response = await this.open(body, request.sessionId, signal);
@@ -179,106 +145,17 @@ export class SubscriptionOAuthProvider implements LlmProvider {
     if (!response.body) {
       throw new OpenAiHttpError("ChatGPT answered with an empty body", response.status, this.url, false, null, this.id);
     }
-
-    let content = "";
-    let reasoning = "";
-    let messageText = "";
-    const toolCalls: OpenAiToolCall[] = [];
-    let generationId: string | undefined;
-    let usage: CompletionUsage | undefined;
-    let modelId: string | null = this.chatModelId;
-    let incompleteReason: string | undefined;
-    let finished = false;
-
-    for await (const event of readSseEvents(response.body)) {
-      const step = parseChatgptEvent(event.data, this.now());
-      switch (step.kind) {
-        case "text":
-          content += step.delta;
-          yield { delta: step.delta, reasoningDelta: "", done: false };
-          break;
-        case "reasoning":
-          reasoning += step.delta;
-          yield { delta: "", reasoningDelta: step.delta, done: false };
-          break;
-        case "message_text":
-          messageText += step.text;
-          break;
-        case "tool_call":
-          toolCalls.push(step.call);
-          break;
-        case "created":
-          generationId = step.id;
-          break;
-        case "rate_limits":
-          if (step.windows.length > 0) this.rateLimits = step.windows;
-          break;
-        case "done":
-          finished = true;
-          incompleteReason = step.incompleteReason;
-          usage = step.usage;
-          if (step.model) modelId = step.model;
-          break;
-        case "failure":
-          throw new OpenAiHttpError(
-            `ChatGPT reported an error in its reply: ${step.failure.message}`,
-            step.failure.code === "rate_limit_exceeded" || step.failure.code === "usage_limit_reached" ? 429 : 500,
-            this.url,
-            false,
-            null,
-            this.id,
-            undefined,
-            {
-              streamError: step.failure.message,
-              ...(generationId ? { generationId } : {}),
-            },
-          );
-        case "ignore":
-          break;
-      }
-      if (finished) break;
-    }
-    if (!finished) {
-      throw new OpenAiHttpError(
-        "ChatGPT closed the stream before the reply was complete",
-        null,
-        this.url,
-        false,
-        null,
-        this.id,
-        undefined,
-        { streamError: "stream ended early", ...(generationId ? { generationId } : {}) },
-      );
-    }
-    // A reply sent whole, without deltas, still counts.
-    if (content.length === 0 && messageText.length > 0) {
-      content = messageText;
-      yield { delta: messageText, reasoningDelta: "", done: false };
-    }
-    const truncated = incompleteReason === "max_output_tokens";
-    yield { delta: "", reasoningDelta: "", done: true };
-    const elapsed = this.now() - started;
-    return {
-      content,
-      reasoningContent: reasoning,
-      stop: !truncated,
-      truncated,
-      timing: {
-        promptMs: 0,
-        predictedMs: elapsed,
-        promptTokens: usage?.promptTokens ?? 0,
-        predictedTokens: usage?.completionTokens ?? 0,
+    return yield* foldChatgptStream(response.body, {
+      providerId: this.id,
+      url: this.url,
+      modelId: this.chatModelId,
+      started,
+      now: this.now,
+      rateLimits: () => this.rateLimits,
+      setRateLimits: (windows) => {
+        this.rateLimits = windows;
       },
-      cacheHitTokens: usage?.cachedTokens ?? 0,
-      slotId: -1,
-      modelId,
-      ...(usage ? { usage } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      finishReason: truncated ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop",
-      sentMaxTokens: null,
-      ...(this.rateLimits.length > 0 ? { rateLimits: [...this.rateLimits] } : {}),
-      ...(generationId ? { generationId } : {}),
-    };
+    });
   }
 
   /**
@@ -295,12 +172,12 @@ export class SubscriptionOAuthProvider implements LlmProvider {
       const response = await this.post(body, tokens, sessionId, signal);
       if (response.ok) return response;
       if (response.status === 401 && attempt === 0) {
-        await drain(response);
+        await drainResponse(response);
         tokens = await this.tokens(() => this.refresher.refresh(signal));
         continue;
       }
       if (response.status === 401) {
-        await drain(response);
+        await drainResponse(response);
         throw new ChatgptSignInRequiredError("unauthorized_after_refresh");
       }
       throw await this.httpError(response);
@@ -343,52 +220,14 @@ export class SubscriptionOAuthProvider implements LlmProvider {
     }
   }
 
-  /** Token reads and refreshes, with sign-in failures given one remedy. */
-  private async tokens(read: () => Promise<OAuthTokens>): Promise<OAuthTokens> {
-    try {
-      return await read();
-    } catch (err) {
-      if (err instanceof SignInRequiredError) {
-        throw new ChatgptSignInRequiredError(err.reason, { cause: err });
-      }
-      // Codex treats a 401 from the token endpoint as a refused refresh
-      // token, whatever the body's `error` says (manager.rs
-      // `request_chatgpt_token_refresh`).
-      if (err instanceof OAuthFlowError && err.status === 401) {
-        throw new ChatgptSignInRequiredError("refresh_unauthorized", { cause: err });
-      }
-      if (err instanceof OAuthFlowError) {
-        throw new OpenAiHttpError(
-          `Could not renew the ChatGPT sign-in (${err.code})`,
-          err.status ?? null,
-          "https://auth.openai.com/oauth/token",
-          false,
-          null,
-          this.id,
-        );
-      }
-      throw err;
-    }
+  private tokens(read: () => Promise<OAuthTokens>): Promise<OAuthTokens> {
+    return readChatgptTokens(read, this.id);
   }
 
   private async httpError(response: Awaited<ReturnType<ResponsesFetch>>): Promise<OpenAiHttpError> {
-    let text = "";
-    try {
-      text = (await response.text()).slice(0, MAX_ERROR_BODY);
-    } catch {
-      text = "";
-    }
-    const retryAfter = Number(response.headers.get("retry-after"));
-    const limits = parseRateLimitHeaders(response.headers, this.now());
+    const { error, limits } = await chatgptHttpError(response, { url: this.url, providerId: this.id, now: this.now() });
     if (limits.length > 0) this.rateLimits = limits;
-    return new OpenAiHttpError(
-      `ChatGPT answered ${response.status}${text ? `: ${errorWords(text)}` : ""}`,
-      response.status,
-      this.url,
-      false,
-      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null,
-      this.id,
-    );
+    return error;
   }
 
   async describeImage(_request: VisionRequest): Promise<VisionResult> {
@@ -427,13 +266,5 @@ export class SubscriptionOAuthProvider implements LlmProvider {
 
   async listModels(): Promise<readonly string[]> {
     return [this.chatModelId];
-  }
-}
-
-async function drain(response: { text(): Promise<string> }): Promise<void> {
-  try {
-    await response.text();
-  } catch {
-    // nothing to release
   }
 }

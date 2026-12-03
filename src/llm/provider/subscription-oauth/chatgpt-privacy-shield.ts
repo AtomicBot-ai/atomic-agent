@@ -10,10 +10,13 @@ import type { PrivacyVault } from "../../../privacy/index.js";
  * same contract as `openai-privacy-shield.ts` for chat completions:
  *
  *  - Out: `maskResponsesBody` swaps personal data and keys for the
- *    session's placeholders in what the person and the tools wrote:
- *    message text parts, function-call arguments and function outputs in
- *    `input`. Not `instructions` (our system prompt), not the tool
- *    schemas, not ids, names, roles or types.
+ *    session's placeholders in `instructions` and in every message text
+ *    part, function-call argument and function output in `input`. The
+ *    system prompt is not only ours: it carries the user's `### persona`,
+ *    `working_dir` and the agent's mail address, and the OpenAI wire masks
+ *    the system message too (`maskOpenAiBody`). Placeholders are stable
+ *    per session, so the prompt cache still holds. Not the tool schemas,
+ *    not ids, names, roles or types. Nothing that goes out is unmasked.
  *  - Back: `shieldResponsesStream` puts the values back in the streamed
  *    text and reasoning, and in the final reply and tool-call arguments,
  *    before the runtime shows, stores or runs any of it.
@@ -21,13 +24,9 @@ import type { PrivacyVault } from "../../../privacy/index.js";
 
 type Item = Record<string, unknown>;
 
-/** Roles whose message text is the person's or a tool's, not ours. */
-const MASKED_ROLES: ReadonlySet<string> = new Set(["user", "assistant"]);
-
 function maskItem(item: Item, mask: (text: string) => string): Item {
   switch (item.type) {
     case "message": {
-      if (typeof item.role !== "string" || !MASKED_ROLES.has(item.role)) return item;
       if (!Array.isArray(item.content)) return item;
       const content = item.content.map((part: unknown) => {
         if (part === null || typeof part !== "object") return part;
@@ -46,17 +45,20 @@ function maskItem(item: Item, mask: (text: string) => string): Item {
 }
 
 /**
- * Mask `body.input` in place (the body is freshly built per send) and
- * count what this request masked (`vault.stats().lastRequest`).
+ * Mask `body.instructions` and `body.input` in place (the body is freshly
+ * built per send) with one vault, and count what this request masked
+ * (`vault.stats().lastRequest`).
  */
 export function maskResponsesBody(body: Record<string, unknown>, vault: PrivacyVault): void {
-  if (!Array.isArray(body.input)) return;
-  const input = body.input as unknown[];
   vault.beginRequest();
   try {
-    body.input = input.map((item) =>
-      item !== null && typeof item === "object" ? maskItem(item as Item, (t) => vault.mask(t)) : item,
-    );
+    const mask = (text: string): string => vault.mask(text);
+    if (typeof body.instructions === "string") body.instructions = mask(body.instructions);
+    if (Array.isArray(body.input)) {
+      body.input = (body.input as unknown[]).map((item) =>
+        item !== null && typeof item === "object" ? maskItem(item as Item, mask) : item,
+      );
+    }
   } finally {
     vault.endRequest();
   }

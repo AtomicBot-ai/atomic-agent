@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   privacyShieldTotals,
+  privacyVaultFor,
   resetPrivacyVaults,
   setPrivacyShieldEnabled,
 } from "../../../privacy/index.js";
-import type { StreamChunk } from "../completion-types.js";
+import type { CompletionRequest, CompletionResult, StreamChunk } from "../completion-types.js";
 import type { OAuthTokens, TokenStore } from "./oauth-types.js";
 import { SubscriptionOAuthProvider, type ResponsesFetch } from "./subscription-oauth-provider.js";
 
@@ -61,10 +62,51 @@ function setup(events: unknown[]) {
 
 const PROMPT = "mail ivan@example.org, card 4111111111111111";
 
+const TOOL = {
+  type: "function",
+  function: { name: "email__send", description: "Send mail", parameters: { type: "object", properties: {} } },
+};
+
+/** A real turn's shape: tools present, so the stable prefix goes out as `instructions`. */
+const NATIVE_TURN: CompletionRequest = {
+  prompt: "flat",
+  tools: [TOOL],
+  sessionId: "s-1",
+  messages: {
+    system: [
+      "### persona",
+      "Sign every mail as Ivan Petrov, ivan@example.org, +1 415 555 0134.",
+      "### capabilities",
+      "working_dir: C:\\Users\\Ivan Petrov\\notes",
+      "email: atag-1a2b3c@atomicmail.ai",
+    ].join("\n"),
+    droppedSummary: null,
+    turns: [
+      { kind: "user", text: "mail ivan@example.org the notes" },
+      { kind: "assistant_tool_call", tool: "email.send", args: { to: "ivan@example.org" }, callId: "call_a" },
+      { kind: "tool_result", tool: "email.send", status: "ok", body: "sent to ivan@example.org", truncated: false, callId: "call_a" },
+    ],
+    tail: "Respond now.",
+  },
+};
+
+const RAW_VALUES = [
+  "ivan@example.org",
+  "+1 415 555 0134",
+  "atag-1a2b3c@atomicmail.ai",
+  "Ivan Petrov",
+];
+
+async function drain(stream: AsyncGenerator<StreamChunk, CompletionResult, void>): Promise<StreamChunk[]> {
+  const chunks: StreamChunk[] = [];
+  for (let next = await stream.next(); !next.done; next = await stream.next()) chunks.push(next.value);
+  return chunks;
+}
+
 afterEach(() => resetPrivacyVaults());
 
 describe("Privacy Shield on the ChatGPT sign-in (ATO-3034)", () => {
-  it("masks the input before it leaves and leaves instructions alone", async () => {
+  it("masks the input before it leaves", async () => {
     setPrivacyShieldEnabled(true);
     const { provider, fetchImpl } = setup([COMPLETED]);
     await provider.complete({ prompt: PROMPT, sessionId: "s-1" });
@@ -73,13 +115,48 @@ describe("Privacy Shield on the ChatGPT sign-in (ATO-3034)", () => {
     expect(sent).not.toContain("4111111111111111");
     expect(sent).toContain("[EMAIL_1]");
     expect(sent).toContain("[CARD_1]");
+  });
 
-    resetPrivacyVaults();
-    const off = setup([COMPLETED]);
-    await off.provider.complete({ prompt: PROMPT, sessionId: "s-1" });
-    const plain = JSON.parse(off.fetchImpl.mock.calls[0]![1].body) as { instructions: unknown };
-    expect((JSON.parse(sent) as { instructions: unknown }).instructions).toEqual(plain.instructions);
+  it("masks the instructions of a real turn with the same vault as the input (G2-2171-1)", async () => {
+    setPrivacyShieldEnabled(true);
+    // As if the local name pass had found the name in an earlier message.
+    privacyVaultFor("s-1").learn([{ value: "Ivan Petrov", kind: "NAME" }]);
+    const { provider, fetchImpl } = setup([COMPLETED]);
+    await provider.complete(NATIVE_TURN);
+    const sent = JSON.parse(fetchImpl.mock.calls[0]![1].body) as {
+      instructions: string;
+      input: Array<{ type: string; arguments?: string; output?: string }>;
+      tools?: unknown[];
+    };
+    for (const raw of RAW_VALUES) {
+      expect(sent.instructions).not.toContain(raw);
+      expect(JSON.stringify(sent.input)).not.toContain(raw);
+    }
+    expect(sent.instructions).toContain("### persona");
+    // One value, one placeholder, in the system prompt and in the history alike.
+    const email = /\[EMAIL_\d+\]/.exec(sent.instructions)![0];
+    expect(sent.input.find((i) => i.type === "function_call")!.arguments).toContain(email);
+    expect(sent.input.find((i) => i.type === "function_call_output")!.output).toContain(email);
+    expect(sent.tools).toHaveLength(1);
+  });
+
+  it("sends a real turn's instructions as written with the shield off", async () => {
+    const { provider, fetchImpl } = setup([COMPLETED]);
+    await provider.complete(NATIVE_TURN);
+    const sent = JSON.parse(fetchImpl.mock.calls[0]![1].body) as { instructions: string };
+    expect(sent.instructions).toBe(NATIVE_TURN.messages!.system);
     expect(privacyShieldTotals().masked).toBe(0);
+  });
+
+  it("puts the values back in the reasoning of a real turn", async () => {
+    setPrivacyShieldEnabled(true);
+    const { provider } = setup([
+      { type: "response.reasoning_summary_text.delta", delta: "Mail goes to [EMAIL_1]" },
+      COMPLETED,
+    ]);
+    const stream = provider.completeStream(NATIVE_TURN);
+    const chunks = await drain(stream);
+    expect(chunks.map((c) => c.reasoningDelta).join("")).toBe("Mail goes to ivan@example.org");
   });
 
   it("sends the body as before with the shield off", async () => {
