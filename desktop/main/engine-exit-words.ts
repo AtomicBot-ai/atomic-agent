@@ -5,10 +5,14 @@
  * on its own (desktop/tsconfig.json, rootDir ".") and cannot import src/:
  * keep these patterns and their order in step with that file by hand.
  *
- * One deliberate difference: the agent's copy counts "unknown architecture"
- * and "unknown ggml type" as `model_file_corrupt`. Those mean a good file the
- * engine is too old for, so here they are `model_unsupported`. The agent's
- * copy needs the same split (a follow-up on main).
+ * The two copies classify alike: "unknown model architecture" and an
+ * unknown or invalid ggml type are `model_unsupported` (a good file the
+ * engine is too old for, ATO-2535 / #1940), never `model_file_corrupt`.
+ * The type check comes before the damage check: llama.cpp prints
+ * "tensor 'x' has invalid ggml type N" and then the generic "failed to read
+ * tensor info", which alone reads as damage (ATO-2786 / #2168). The
+ * architecture check stays after the damage check: that line also follows a
+ * truncated file's bounds error, and the bounds error is the cause.
  *
  * The text read here (a server log, a failed start's message) can hold paths
  * and model names: callers keep it and pass on the word only.
@@ -30,14 +34,18 @@ export const ENGINE_EXIT_PATTERNS: ReadonlyArray<readonly [EngineExitWord, RegEx
     "model_file_missing",
     /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|no such file or directory|model (?:file )?(?:not found|does not exist)/i,
   ],
+  /* A quant type the bundled engine does not know yet: a good file, never a
+     reason to delete or download it again. Before the damage check, since
+     "failed to read tensor info" follows this line (ATO-2786). */
+  ["model_unsupported", /unknown (?:tensor|ggml) type|invalid ggml type/i],
   [
     "model_file_corrupt",
     /invalid (?:gguf|magic)|not a gguf|failed to read (?:magic|header|key|tensor)|tensor [^\n]*(?:out of|not within) [^\n]*bounds|wrong number of tensors|corrupt/i,
   ],
   /* A good file the bundled engine is too old to read: llama.cpp says "unknown
-     model architecture" for a model newer than it. Not damage, so never a
-     reason to delete or download the file again. */
-  ["model_unsupported", /unknown (?:model )?architecture|unknown (?:tensor|ggml) type|invalid ggml type/i],
+     model architecture" for a model newer than it. After the damage check,
+     since a truncated file's bounds error can be followed by this line. */
+  ["model_unsupported", /unknown (?:model )?architecture/i],
   [
     "gpu_driver",
     /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)/i,
