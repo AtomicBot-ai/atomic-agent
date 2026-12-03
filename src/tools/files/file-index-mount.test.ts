@@ -18,7 +18,6 @@ let root: string;
 let docs: string;
 let index: FileIndex | null = null;
 const state = { mounted: true };
-
 const dev: StatDevice = async (path) =>
   state.mounted && (path === docs || path.startsWith(docs + sep)) ? 2 : 1;
 
@@ -74,5 +73,28 @@ describe("FileIndex with an unmounted drive (ATO-2477)", () => {
     await fileIndex.idle();
     expect(fileIndex.listFolders()[0]?.unavailable).toBeUndefined();
     expect(fileIndex.status().found).toBe(2);
+  });
+
+  it("walks a folder whose path stopped being a separate volume for good, once its known files read fine", async () => {
+    const fileIndex = open();
+    await fileIndex.addFolder(docs);
+    await fileIndex.idle();
+    expect(fileIndex.status()).toMatchObject({ found: 3, indexed: 3 });
+
+    // The data now lives on the system disk at the same path: never a
+    // mount point again, every known file still there, plus a new one.
+    state.mounted = false;
+    writeFileSync(join(docs, "d.md"), "# D\nThe new file after the move.");
+    fileIndex.start();
+    await fileIndex.idle();
+
+    expect(fileIndex.listFolders()[0]?.unavailable).toBeUndefined();
+    expect(fileIndex.status()).toMatchObject({ found: 4, indexed: 4 });
+
+    // The next pass stays available too: nothing stale is stored.
+    fileIndex.start();
+    await fileIndex.idle();
+    expect(fileIndex.listFolders()[0]?.unavailable).toBeUndefined();
+    expect(fileIndex.status().lastError).toBeUndefined();
   });
 });

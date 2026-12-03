@@ -1,6 +1,11 @@
+import { stat } from "node:fs/promises";
+
 import type Database from "better-sqlite3";
 
 import { findMountPoint, isUnmounted, statDevice, type StatDevice } from "./folder-mount.js";
+
+/** Indexed files checked before an unmounted-looking folder is walked. */
+const KNOWN_FILE_SAMPLE = 5;
 
 /**
  * Remembers the mount point of each added folder's volume
@@ -22,10 +27,41 @@ export class FolderMountGuard {
    */
   async unmounted(folder: string): Promise<boolean> {
     const stored = this.read(folder);
-    if (stored !== null) return isUnmounted(stored, this.dev);
+    if (stored !== null) {
+      if (!(await isUnmounted(stored, this.dev))) return false;
+      // Not a mount point any more. Either the drive is out (keep the
+      // index), or the path stopped being a separate volume for good:
+      // the data now sits on the system disk at the same place. Only the
+      // second keeps the files the index already knows, so a sample of
+      // them all being there re-derives the mount point and walks.
+      if (!(await this.knownFilesPresent(folder))) return true;
+      this.write(folder, await findMountPoint(folder, this.dev));
+      return false;
+    }
     const found = await findMountPoint(folder, this.dev);
     if (found !== null) this.write(folder, found);
     return false;
+  }
+
+  /**
+   * `true` when the folder holds files and a few of the ones the index
+   * knows are all still on disk. A stray file under an unmounted
+   * mountpoint does not pass this; the moved data does. Cheap: at most
+   * `KNOWN_FILE_SAMPLE` stats per pass.
+   */
+  private async knownFilesPresent(folder: string): Promise<boolean> {
+    const rows = this.db
+      .prepare(`SELECT path FROM files WHERE folder = ? ORDER BY id LIMIT ?`)
+      .all(folder, KNOWN_FILE_SAMPLE) as { path: string }[];
+    if (rows.length === 0) return false;
+    for (const row of rows) {
+      try {
+        await stat(row.path);
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   private read(folder: string): string | null {
@@ -35,7 +71,7 @@ export class FolderMountGuard {
     return row?.mountPoint ?? null;
   }
 
-  private write(folder: string, mountPoint: string): void {
+  private write(folder: string, mountPoint: string | null): void {
     this.db.prepare(`UPDATE folders SET mount_point = ? WHERE path = ?`).run(mountPoint, folder);
   }
 }
