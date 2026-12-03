@@ -28,6 +28,17 @@ function manyThreads(n: number) {
   }));
 }
 
+/**
+ * Stamp `rows` newest first in the order given. `spokenTo` reads the
+ * real clock, so rows built one after another land in the same
+ * millisecond on a fast machine (id tiebreak, `s-2` above `s-1`) and in
+ * two on a loaded one (`s-1`, built last, on top). Pinned dates make the
+ * listed order the store's order on every runner.
+ */
+function newestFirst<T extends { updatedAt: number }>(...rows: T[]): T[] {
+  return rows.map((row, i) => ({ ...row, updatedAt: rows.length - i }));
+}
+
 describe("rail session list", () => {
   it("hides sessions nobody has spoken to", () => {
     const stored = [spokenTo("s-old", "an older thread"), blank("s-blank")];
@@ -305,7 +316,10 @@ describe("rail session list — manual order", () => {
   });
 
   it("writes nothing for a move that changes nothing or names no row", () => {
-    const stored = [spokenTo("s-2", "second"), spokenTo("s-1", "first")];
+    const stored = newestFirst(
+      spokenTo("s-2", "second"),
+      spokenTo("s-1", "first"),
+    );
     const { orchestrator, written, actions } = harness(stored);
     orchestrator.refreshRecentSessions();
     const emitted = actions.length;
@@ -319,12 +333,12 @@ describe("rail session list — manual order", () => {
 
 describe("rail session list — pinned block", () => {
   it("keeps pinned threads on top whatever their recency, in the manual order", () => {
-    const stored = [
+    const stored = newestFirst(
       spokenTo("s-4", "newest"),
       spokenTo("s-3", "third"),
       spokenTo("s-2", "second"),
       spokenTo("s-1", "oldest"),
-    ];
+    );
     const { orchestrator, rail } = harness(stored, {
       order: ["s-1", "s-3"],
       pinned: ["s-3", "s-1"],
@@ -374,7 +388,10 @@ describe("rail session list — pinned block", () => {
   });
 
   it("shows nothing for a pinned id that no longer exists, and prunes it on the next write", () => {
-    const stored = [spokenTo("s-2", "second"), spokenTo("s-1", "first")];
+    const stored = newestFirst(
+      spokenTo("s-2", "second"),
+      spokenTo("s-1", "first"),
+    );
     const { orchestrator, rail, pins } = harness(stored, {
       order: [],
       pinned: ["s-gone"],
@@ -386,11 +403,11 @@ describe("rail session list — pinned block", () => {
   });
 
   it("togglePinned appends to the block, then releases to the top of the rest", () => {
-    const stored = [
+    const stored = newestFirst(
       spokenTo("s-3", "third"),
       spokenTo("s-2", "second"),
       spokenTo("s-1", "first"),
-    ];
+    );
     const { orchestrator, rail, written, pins } = harness(stored, {
       order: [],
       pinned: ["s-2"],
@@ -412,11 +429,11 @@ describe("rail session list — pinned block", () => {
   });
 
   it("a drop inside the block pins, a drop below it unpins", () => {
-    const stored = [
+    const stored = newestFirst(
       spokenTo("s-3", "third"),
       spokenTo("s-2", "second"),
       spokenTo("s-1", "first"),
-    ];
+    );
     const { orchestrator, rail, pins } = harness(stored, {
       order: [],
       pinned: ["s-1"],
@@ -434,7 +451,10 @@ describe("rail session list — pinned block", () => {
   });
 
   it("pinning writes the config only — the session store is not touched", () => {
-    const stored = [spokenTo("s-2", "second"), spokenTo("s-1", "first")];
+    const stored = newestFirst(
+      spokenTo("s-2", "second"),
+      spokenTo("s-1", "first"),
+    );
     const before = stored.map((s) => ({ ...s }));
     const { orchestrator, rail } = harness(stored);
     orchestrator.refreshRecentSessions();
