@@ -25,6 +25,10 @@
  * - inside a hidden folder that is not opened again it gets no mount
  *   (`ln -s ~/.aws/credentials .envrc` would show the file), and neither
  *   does a folder that holds a hidden one.
+ * - a writable folder itself, or one that holds one, gets no mount
+ *   either: `ln -s /tmp .vscode` would make the temp folder read-only
+ *   and `ln -s . .envrc` the whole working folder, for every later
+ *   command. The skip is reported in `notes` so the caller can say so.
  *
  * Not covered: the link itself. A mount goes on what a link points to,
  * never on the link, so a command can still replace a linked `.zshrc`
@@ -61,7 +65,9 @@ function resolved(path: string): string | null {
  *
  * `roots` are the working folders, `writable` every folder the command
  * can write (the working folders when omitted), `hidden` the denied
- * paths and `reopened` the folders bound back inside them.
+ * paths and `reopened` the folders bound back inside them. A protected
+ * path left unmounted because it resolves to a writable folder (or one
+ * that holds one) gets a line in `notes`, when given.
  */
 export function bwrapProtectedArgs(
   paths: readonly string[],
@@ -69,6 +75,7 @@ export function bwrapProtectedArgs(
   hidden: readonly string[],
   reopened: readonly string[],
   writable: readonly string[] = roots,
+  notes?: string[],
 ): string[] {
   // Each list by both spellings: as named and as resolved.
   const both = (dirs: readonly string[]) => [...new Set(dirs.flatMap((d) => [d, resolved(d) ?? d]))];
@@ -85,6 +92,12 @@ export function bwrapProtectedArgs(
     if (deny.some((dir) => isInside(at, dir)) && !isReopened) continue;
     // A folder that holds a hidden one: binding it would show it again.
     if (deny.some((dir) => dir !== at && isInside(dir, at))) continue;
+    // A writable folder, or one that holds one (`ln -s /tmp .vscode`,
+    // `ln -s . .envrc`): binding it would make that folder read-only.
+    if ([...work, ...open].some((dir) => isInside(dir, at))) {
+      notes?.push(`protected path ${path} left writable: it resolves to ${at}, which is or holds a writable folder`);
+      continue;
+    }
     keep.add(at);
   }
   const folders = new Set<string>();
