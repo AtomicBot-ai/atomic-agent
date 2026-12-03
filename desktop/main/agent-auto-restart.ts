@@ -23,6 +23,8 @@
  * reports; the unit test drives it with stand-in starts and a clock it moves.
  */
 
+import type { AgentExitFacts } from "./agent-exit-cause.js";
+
 /** The pause before each attempt, in order. Their count is the number of attempts. */
 export const AUTO_RESTART_DELAYS_MS: readonly number[] = [1_000, 5_000, 20_000];
 /** The attempts counted against the limit are the ones made in this window. */
@@ -53,8 +55,11 @@ export interface AutoRestartDeps {
   /** Starts the agent for attempt `attempt` (from 1) and answers the status it ended in. */
   start: (attempt: number) => Promise<{ state?: string } | null | undefined>;
   notify: (notice: AutoRestartNotice) => void;
-  /** ATO-1285: the last exit's cause in plain words, for the card shown when the attempts run out. */
-  cause?: () => string | null;
+  /**
+   * ATO-1285: the last exit's cause in plain words, for the card shown when the attempts run out.
+   * ATO-2765: handed the last exit seen, so a silent exit can still be named from its code.
+   */
+  cause?: (exit: AgentExitFacts | null) => string | null;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
@@ -70,6 +75,8 @@ export class AgentAutoRestart {
   private armed = true;
   /** An attempt's start is under way: an exit now is judged by `fire`, not counted again by `exited`. */
   private firing = false;
+  /** ATO-2765: the newest unexpected exit, for the give-up card's cause. */
+  private lastExit: AgentExitFacts | null = null;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => Timer;
   private readonly clearTimer: (timer: Timer) => void;
@@ -114,7 +121,9 @@ export class AgentAutoRestart {
    * own attempts is starting is that attempt's failure, which `fire` judges
    * from the status the start ends in, so it is not counted twice.
    */
-  exited(phase: string | undefined): "scheduled" | "gave_up" | "ignored" {
+  exited(phase: string | undefined, exit?: AgentExitFacts | null): "scheduled" | "gave_up" | "ignored" {
+    // ATO-2765: kept even when this exit is an attempt's own failure, which `fire` then judges.
+    if (exit) this.lastExit = exit;
     if (!this.armed || (phase !== "running" && phase !== "starting") || this.timer !== null) return "ignored";
     if (this.firing) return "ignored";
     return this.next();
@@ -149,7 +158,7 @@ export class AgentAutoRestart {
     const now = this.now();
     this.attempts = this.attempts.filter((at) => now - at < AUTO_RESTART_WINDOW_MS);
     if (this.attempts.length >= AUTO_RESTART_DELAYS_MS.length) {
-      const cause = this.deps.cause?.() ?? null;
+      const cause = this.deps.cause?.(this.lastExit) ?? null;
       this.deps.notify({ kind: "gave_up", attempts: this.attempts.length, ...(cause ? { cause } : {}) });
       return "gave_up";
     }

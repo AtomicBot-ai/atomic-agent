@@ -380,6 +380,7 @@ import { discoverLocalModels, registerDiscoveredModel } from "./local-models-fou
 import * as A from "./analytics/index.js";
 import { AgentMemoryTracker } from "./agent-memory-sample.js";
 import { appMemoryBytes } from "./app-memory.js";
+import { agentExitCauseLine, type AgentExitFacts } from "./agent-exit-cause.js";
 import { lastErrorCategory, lastErrorSentence, reportAgentExit, reportRendererError, wireProcessErrorReporting, wireWindowErrorReporting } from "./sentry/index.js";
 import { nextCloseWord, type AgentCloseWord } from "./sentry/agent-exit-context.js";
 // ATO-229: app updates, only ever on a click (main/updater.ts).
@@ -1410,14 +1411,17 @@ let agentLinesSinceStart = 0;
 /** ATO-2416: why the current agent said it was closing (serve's own INFO line), and whether the OS is ending the session. */
 let agentClosedBy: AgentCloseWord | null = null;
 let osEnding = false;
-/** ATO-1285: the current agent's last error in plain words, for the card shown once the automatic restarts ran out. */
-function agentExitCause(): string | null {
+/**
+ * ATO-1285: the current agent's last error in plain words, for the card shown once the automatic restarts ran out.
+ * ATO-2765: when its lines named nothing, the exit itself (agent-exit-cause.ts), so a silent exit is not a blank card.
+ */
+function agentExitCause(exit: AgentExitFacts | null): string | null {
   const n = Math.min(agentSaidSinceStart, AGENT_SAID.length);
-  if (n === 0) return null;
   const since = Date.now() - LAST_WORDS_MS;
-  const at = AGENT_SAID_AT.slice(-n);
-  const lines = AGENT_SAID.slice(-n).filter((_, i) => (at[i] ?? 0) >= since);
-  return lastErrorSentence(lastErrorCategory(lines));
+  const at = n > 0 ? AGENT_SAID_AT.slice(-n) : [];
+  const lines = n > 0 ? AGENT_SAID.slice(-n).filter((_, i) => (at[i] ?? 0) >= since) : [];
+  const fromLines = lines.length > 0 ? lastErrorSentence(lastErrorCategory(lines)) : null;
+  return agentExitCauseLine(fromLines, exit, lines.length);
 }
 /** ATO-1111: the running agent's last `[atomic-agent] memory …` sample, for the exit report. */
 const agentMemory = new AgentMemoryTracker();
