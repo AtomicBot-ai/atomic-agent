@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
+/** Physical RAM `totalmem()` reports; a test may change it. */
+const ram = vi.hoisted(() => ({ bytes: 32 * 1024 ** 3 }));
 vi.mock("node:child_process", () => ({
   spawn: spawnMock,
   execSync: vi.fn(),
@@ -14,7 +16,7 @@ vi.mock("node:child_process", () => ({
 }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, totalmem: () => 32 * 1024 ** 3 };
+  return { ...actual, totalmem: () => ram.bytes };
 });
 
 import { resolveLogFilePath, resolveModelFilePath, resolveServerBinPath } from "../backend-paths.js";
@@ -58,7 +60,9 @@ function stage(dataDir: string): void {
   writeFileSync(modelPath, encodeSyntheticGguf(moePairs()));
 }
 
-function card8gb(): void {
+const RTX_4060 = "  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7800 MiB free)";
+
+function card8gb(deviceLine: string = RTX_4060): void {
   execFileMock.mockImplementation(
     (
       _file: string,
@@ -67,7 +71,7 @@ function card8gb(): void {
       done: (err: Error | null, out: { stdout: string; stderr: string }) => void,
     ) => {
       done(null, {
-        stdout: ["Available devices:", "  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7800 MiB free)"].join("\n"),
+        stdout: ["Available devices:", deviceLine].join("\n"),
         stderr: "",
       });
     },
@@ -105,11 +109,14 @@ function arg(flag: string): string | undefined {
   return at < 0 ? undefined : args[at + 1];
 }
 
-async function startOn8gbCard(extra: Partial<DaemonStartOptions>): Promise<{ log: string }> {
+async function startOn8gbCard(
+  extra: Partial<DaemonStartOptions>,
+  deviceLine: string = RTX_4060,
+): Promise<{ log: string }> {
   const dataDir = mkdtempSync(`${tmpdir()}/atomic-daemon-cpu-moe-`);
   try {
     stage(dataDir);
-    card8gb();
+    card8gb(deviceLine);
     healthyServer();
     spawnMock.mockReturnValue(fakeChild(7001));
     await startDaemon({
@@ -131,6 +138,7 @@ describe("startDaemon: the MoE window refit (ATO-2455)", () => {
     vi.unstubAllGlobals();
     spawnMock.mockReset();
     execFileMock.mockReset();
+    ram.bytes = 32 * 1024 ** 3;
   });
 
   it("fits the auto window again with experts in RAM: 65,536 tokens and --n-cpu-moe", async () => {
@@ -151,5 +159,42 @@ describe("startDaemon: the MoE window refit (ATO-2455)", () => {
     const { log } = await startOn8gbCard({ cpuMoe: "auto", contextSize: 32_768 });
     expect(arg("--ctx-size")).toBe("32768");
     expect(log).not.toContain(REFIT_NOTE);
+  });
+});
+
+/**
+ * ATO-2455 part 2: Apple silicon. Metal keeps about 2/3 of a 32 GB Mac's
+ * RAM resident for the GPU (`recommendedMaxWorkingSetSize`, the free
+ * figure `--list-devices` reports), less than the model's 22.4 GB; the
+ * whole model and its cache still fit RAM minus the system's headroom.
+ */
+describe("startDaemon: experts on the CPU on unified memory (ATO-2455)", () => {
+  const M2_PRO_32GB = "  MTL0: Apple M2 Pro (21845 MiB, 21845 MiB free)";
+  const M3_MAX_64GB = "  MTL0: Apple M3 Max (49152 MiB, 49152 MiB free)";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    spawnMock.mockReset();
+    execFileMock.mockReset();
+    ram.bytes = 32 * 1024 ** 3;
+  });
+
+  it("adds --n-cpu-moe when the weights overflow the Metal working set but fit RAM", async () => {
+    const { log } = await startOn8gbCard({ cpuMoe: "auto" }, M2_PRO_32GB);
+    expect(Number(arg("--n-cpu-moe"))).toBeGreaterThan(0);
+    expect(log).toContain("GPU working set short");
+    expect(log).toContain(REFIT_NOTE);
+  });
+
+  it("adds no flag on a Mac whose working set holds the model", async () => {
+    ram.bytes = 64 * 1024 ** 3;
+    const { log } = await startOn8gbCard({ cpuMoe: "auto" }, M3_MAX_64GB);
+    expect(arg("--n-cpu-moe")).toBeUndefined();
+    expect(log).not.toContain(REFIT_NOTE);
+  });
+
+  it("adds no flag with cpuMoe off", async () => {
+    await startOn8gbCard({ cpuMoe: "off" }, M2_PRO_32GB);
+    expect(arg("--n-cpu-moe")).toBeUndefined();
   });
 });

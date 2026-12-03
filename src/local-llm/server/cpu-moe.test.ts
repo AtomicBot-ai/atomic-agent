@@ -101,6 +101,34 @@ describe("decideCpuMoeLayers", () => {
     expect(decideCpuMoeLayers({ ...base, deviceBudgetBytes: null }).layers).toBe(0);
   });
 
+  describe("on unified memory (Apple silicon, ATO-2455)", () => {
+    const mac = { ...base, device: "MTL0", sharesSystemMemory: true };
+
+    it("moves experts out of the Metal working set when RAM minus headroom still holds the model", () => {
+      // Weights overflow the working set by 6 GiB; +1 GiB cache +0.5 GiB margin → 8 layers of 1 GiB.
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 4 * GIB });
+      expect(d.layers).toBe(8);
+      expect(d.reason).toMatch(/first 8\/48 layers.*GPU working set short/);
+    });
+
+    it("adds nothing for a model that fits the working set", () => {
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: 2 * GIB, unifiedRoomBytes: 4 * GIB });
+      expect(d.layers).toBe(0);
+      expect(d.reason).toMatch(/fits the GPU/);
+    });
+
+    it("adds nothing when RAM minus headroom cannot hold the model and its cache", () => {
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 1 * GIB });
+      expect(d.layers).toBe(0);
+      expect(d.reason).toMatch(/does not fit system memory/);
+    });
+
+    it("adds nothing for a dense model, and keeps a pinned count", () => {
+      expect(decideCpuMoeLayers({ ...mac, shape: null, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 4 * GIB }).layers).toBe(0);
+      expect(decideCpuMoeLayers({ ...mac, preference: 16, deviceBudgetBytes: 2 * GIB }).layers).toBe(16);
+    });
+  });
+
   it("adds nothing on auto with RPC peers, but keeps a pinned count", () => {
     const auto = decideCpuMoeLayers({ ...base, rpcPeers: true, deviceBudgetBytes: -10 * GIB });
     expect(auto).toEqual({ layers: 0, reason: "cpu-moe: not used, RPC peers set" });
