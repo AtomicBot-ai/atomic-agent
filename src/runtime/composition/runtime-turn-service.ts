@@ -12,6 +12,7 @@ import type { ProviderRegistry } from "../../llm/provider/index.js";
 import { resolveLlmConfig } from "../../llm/provider/index.js";
 import type { ProviderFallbackChain } from "../../llm/fallback/index.js";
 import type { TurnPrimaryPins } from "../turn-primary-pins.js";
+import { pickTurnEndLlmStamp, readStoredLlmStamp } from "./turn-end-llm-stamp.js";
 import { INTERRUPTED_TURN_ENDING, type SessionStore } from "../../session/session-store.js";
 import { isIncognitoSession, readFusionWorkerMeta, SESSION_LLM_METADATA_KEY, SESSION_ROUTE_METADATA_KEY, readSessionRoute, resolveTurnRoute, SESSION_TITLE_METADATA_KEY, SESSION_TITLE_TIMEOUT_MS, generateSessionTitle, readSessionTitle, shouldNameSession, type SessionLlmStamp, type SessionState } from "../../session/index.js";
 import { renderRouteChangeNote } from "../../prompt/route-change-note.js";
@@ -644,6 +645,8 @@ export function createRuntimeTurnService(
           providerId: llmResolved.activeTextProvider,
           chatModel: llmEntry?.defaultChatModel ?? llmEntry?.model ?? null,
         };
+    // What the store holds now: a different stamp at the turn's end was written mid-turn (`/model`).
+    const storedStampAtStart = readStoredLlmStamp(sessionStore, session.id, session.metadata);
     // What this turn is served by, against what the session's previous
     // turn was: a switch of provider, model, run mode or fusion worker —
     // or a fallover still in force — is told to the model once, as
@@ -807,7 +810,8 @@ export function createRuntimeTurnService(
           ...(spend === undefined ? {} : { sessionUsage: spend }),
           metadata: {
             ...result.session.metadata,
-            [SESSION_LLM_METADATA_KEY]: llmStamp,
+            [SESSION_LLM_METADATA_KEY]: pickTurnEndLlmStamp({ turnStamp: llmStamp, storedAtStart: storedStampAtStart,
+              storedAtEnd: readStoredLlmStamp(sessionStore, session.id, undefined) }),
             [SESSION_ROUTE_METADATA_KEY]: turnRoute,
           },
         }, runOptions);
