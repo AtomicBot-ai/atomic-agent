@@ -1,7 +1,6 @@
 import type { NormalisedCommand } from "./guard-types.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import {
-  HOME_MENTION,
   HOME_VALUE,
   SECRET_PATH,
   SECRET_PIECE,
@@ -11,15 +10,10 @@ import {
 } from "./windows-credential-paths.js";
 import { COPIERS, copyOperands, homeFolderCopy } from "./windows-copy-operands.js";
 import { CD, WindowsFolderTracker } from "./windows-folder-tracker.js";
-import {
-  ASSIGNMENT,
-  PIPE_READERS,
-  READERS,
-  STRING_BUILD,
-  program,
-  stageReads,
-  wordsOf,
-} from "./windows-readers.js";
+import { ASSIGNMENT, PIPE_READERS, READERS, program, stageReads, stageRunsCode, wordsOf } from "./windows-readers.js";
+import { builtPathFinding, builtVariableFinding } from "./windows-built-paths.js";
+import { decodeCharCodes } from "./powershell-char-codes.js";
+import { expandLineVariables } from "./windows-line-variables.js";
 
 /**
  * `dangerous.read_credentials` for Windows paths and readers (ATO-2728).
@@ -44,7 +38,8 @@ import {
  * home path, and a `cd` to a folder above the home folder or to one the
  * guard cannot read makes a longer relative path one
  * (`windows-folder-tracker.ts`, ATO-2811); so does the home folder as a
- * value of its own next to a credential entry (`Join-Path $env:USERPROFILE .ssh\id_rsa`). cmd's `^`
+ * value of its own next to a credential entry (`Join-Path $env:USERPROFILE
+ * .ssh\id_rsa`). cmd's `^`
  * escape is dropped before reading. A copy whose only credential path is
  * the destination is a write, not a read. `cmdkey /list`, `vaultcmd
  * /listcreds`, `Get-StoredCredential`, the `PasswordVault` class and a
@@ -79,6 +74,12 @@ import {
  *   (`StreamReader`, `FileStream`, `.OpenText()`, `.OpenRead()`, `New-Object`);
  * - a credential path stored in a variable (`$p='~/.ssh/id_rsa'`, `set
  *   K=%USERPROFILE%\.ssh\id_rsa`) asks when the line reads anything.
+ *
+ * ATO-2809, the forms left after that: more ways to build a string and a
+ * credential name piece with no home folder (`windows-built-paths.ts`),
+ * text spelled as character codes (`powershell-char-codes.ts`), variables
+ * set on the line (`windows-line-variables.ts`), and a credential path in
+ * inline code after a `;` (`python -c "import os;open(...)"`).
  */
 
 const SECRET_CONFIDENCE = 0.9;
@@ -244,26 +245,37 @@ function failClosedFinding(command: string, relative: RegExp | null, verb: strin
   return anyHit(secretHits(command, wordsOf(command), relative), verb);
 }
 
-/** `cwd`: the tool's working folder; relative entries are read from it and from every `cd` after it. */
+/**
+ * `cwd`: the tool's working folder; relative entries are read from it and
+ * from every `cd` after it (ATO-2811). ATO-2809: read decoded, as written
+ * (decoding erases the `[char]` a built path shows) and with the line's
+ * variables filled in.
+ */
 export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): ArgScanFinding | null {
-  const folder = new WindowsFolderTracker(cwd);
-  let best: ArgScanFinding | null = null;
   // cmd drops `^` and PowerShell drops a backtick before the program sees
   // its arguments: `.s^sh` and `.s`sh` are `.ssh`. Quoted strings joined
   // by `+` are one string: `'~/.s'+'sh/id_rsa'` is `'~/.ssh/id_rsa'`.
-  const line = input.joinedLower.replace(/[\^`]/g, "").replace(/['"]\s*\+\s*['"]/g, "");
+  const unescaped = input.joinedLower.replace(/[\^`]/g, "");
+  const joinQuoted = (text: string): string => text.replace(/['"]\s*\+\s*['"]/g, "");
+  const line = joinQuoted(decodeCharCodes(unescaped));
+  const raw = joinQuoted(unescaped);
+  const filled = expandLineVariables(line);
+  const best = stronger(lineFinding(line, cwd), raw === line ? null : lineFinding(raw, cwd));
+  return stronger(best, filled === line ? null : lineFinding(filled, cwd));
+}
+
+/** One reading of the line; the folder is followed afresh from `cwd` each time. */
+function lineFinding(line: string, cwd: string): ArgScanFinding | null {
+  const folder = new WindowsFolderTracker(cwd);
   // A braced variable (`${HOME}`) is a path root, read by the patterns, not a block.
   const structured = STRUCTURE.test(line.replace(/\$\{[^{}\s]*\}/g, ""));
   const statements = statementsOf(line);
   const reads = lineReads(statements);
+  let best = builtVariableFinding(statements.map((stages) => stages.join("|")), reads);
+  // Inline code holds `;` and `|` of its own, so every piece of the line may be code.
+  const code = statements.flat().some(stageRunsCode);
   for (const stages of statements) {
-    if (reads && STRING_BUILD.test(stages.join("|")) && HOME_MENTION.test(stages.join("|"))) {
-      best = stronger(best, {
-        id: "dangerous.read_credentials",
-        reason: "reads a path built from strings next to the home folder; it may be a credential file",
-        confidence: SECRET_CONFIDENCE,
-      });
-    }
+    best = stronger(best, builtPathFinding(stages.join("|"), reads));
     for (const [index, stage] of stages.entries()) {
       const relative = folder.relativeSecrets();
       best = stronger(best, commandFinding(stage, relative));
@@ -271,6 +283,7 @@ export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): 
         best = stronger(best, failClosedFinding(stage, relative, "reads a credential path stored in a variable"));
       }
       if (structured) best = stronger(best, failClosedFinding(stage, relative, "reads a credential file in a block"));
+      if (code) best = stronger(best, failClosedFinding(stage, relative, "reads a credential file in inline code"));
       if (stages.slice(index + 1).some(readsInput)) {
         best = stronger(best, failClosedFinding(stage, relative, "pipes a credential path into a reader"));
       }
