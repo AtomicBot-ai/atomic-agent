@@ -12,7 +12,10 @@
  * the default branch (GitHub when a token exists, else
  * `refs/remotes/<remote>/HEAD`). Nothing here throws past the tool: a
  * fact that cannot be read lets the push through to the tool's own
- * checks, except the default branch while autofix is on, which refuses.
+ * checks, except the default branch while autofix is on, which refuses,
+ * and a push URL that is not a recognisable github.com address while
+ * autofix is on anywhere, which refuses for any name that could be the
+ * default branch.
  */
 
 import { compressToolResult, type CompressedToolResult } from "../../compressor/result-compressor.js";
@@ -20,10 +23,13 @@ import { isOfflineNetwork } from "../../llm/offline-network.js";
 import {
   AutofixStore,
   GithubApi,
+  autofixEnabledSlugs,
   decideAutofixDefaultBranchPush,
+  decideUnrecognisedRemotePush,
   enabledAutofixPrs,
   formatRepoSlug,
   parseGithubRemote,
+  pushRefspecNames,
   resolveGithubToken,
   type GithubRepoRef,
 } from "../../github/index.js";
@@ -50,6 +56,12 @@ export interface AutofixPushGuardOptions {
   isOffline?: () => boolean;
   /** Test seam; production runs git. */
   git?: GitProbe;
+  /**
+   * `git.remoteSync`, read per call. When it says off the guard steps
+   * aside and the tool refuses with its own remote-sync message, so no
+   * GitHub lookup is made for a repository that must stay local.
+   */
+  isRemoteSyncEnabled?: () => boolean;
 }
 
 const defaultGit: GitProbe = async ({ repo, ctx, args }) =>
@@ -83,11 +95,54 @@ export function guardAutofixDefaultBranchPush(
   return true;
 }
 
-function plainName(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  // `refs/heads/main` pushes main just the same.
-  const name = raw.trim().replace(/^refs\/heads\//, "");
-  return name.length > 0 && !name.startsWith("-") ? name : null;
+/** The remote argument as the tool reads it; null for a name the tool rejects itself. */
+function remoteName(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return "origin";
+  const name = raw.trim();
+  return name.startsWith("-") ? null : name;
+}
+
+/**
+ * Every branch the push writes (review round 1): `heads/main`,
+ * `refs/heads/main`, `main:main` and `HEAD:main` all write main, so
+ * all of them are normalised the way git reads them, and `HEAD` / `@`
+ * become the current branch. Null when nothing can be named (a
+ * detached HEAD with no explicit target, a malformed name), which the
+ * tool refuses itself.
+ */
+async function pushTargets(
+  raw: unknown,
+  git: GitProbe,
+  repo: string | undefined,
+  ctx: ToolContext,
+): Promise<string[] | null> {
+  const current = () => readLine(git, repo, ctx, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  if (raw === undefined || raw === null) {
+    const head = await current();
+    return head === null ? null : [head];
+  }
+  if (typeof raw !== "string" || raw.trim().startsWith("-")) return null;
+  const out: string[] = [];
+  for (const name of pushRefspecNames(raw)) {
+    const resolved = name === "HEAD" || name === "@" ? await current() : name;
+    if (resolved !== null && !out.includes(resolved)) out.push(resolved);
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** A URL fit to quote in a refusal: any `user:secret@` part removed. */
+function quotableUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+}
+
+async function readLines(git: GitProbe, repo: string | undefined, ctx: ToolContext, args: string[]): Promise<string[]> {
+  try {
+    const res = await git({ repo, ctx, args });
+    if (res.exitCode !== 0) return [];
+    return res.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+  } catch {
+    return [];
+  }
 }
 
 async function readLine(git: GitProbe, repo: string | undefined, ctx: ToolContext, args: string[]): Promise<string | null> {
@@ -119,6 +174,11 @@ async function readDefaultBranch(
       // Fall back to what the last fetch recorded.
     }
   }
+  return readRemoteHead(git, repo, ctx, remote);
+}
+
+/** The branch `refs/remotes/<remote>/HEAD` names, as the last fetch recorded it. */
+async function readRemoteHead(git: GitProbe, repo: string | undefined, ctx: ToolContext, remote: string): Promise<string | null> {
   const head = await readLine(git, repo, ctx, ["symbolic-ref", "--short", "-q", `refs/remotes/${remote}/HEAD`]);
   if (head === null) return null;
   return head.startsWith(`${remote}/`) ? head.slice(remote.length + 1) : head;
@@ -130,36 +190,57 @@ export async function checkAutofixPush(
   ctx: ToolContext,
   options: AutofixPushGuardOptions,
 ): Promise<CompressedToolResult | null> {
+  // With Remote sync off the tool refuses on its own and nothing about
+  // the repository may travel, the GitHub default-branch lookup
+  // included (review round 1), so the guard steps aside.
+  if (options.isRemoteSyncEnabled !== undefined && !options.isRemoteSyncEnabled()) return null;
   const git = options.git ?? defaultGit;
   const repo = typeof args.repo === "string" && args.repo.trim() ? args.repo : undefined;
-  // The same default as the tool: anything but a non-blank string means origin.
-  const remote = typeof args.remote === "string" && args.remote.trim() ? plainName(args.remote) : "origin";
+  const remote = remoteName(args.remote);
   // A malformed name is the tool's to reject, with its own message.
   if (remote === null) return null;
-  const url = await readLine(git, repo, ctx, ["remote", "get-url", "--push", remote]);
-  const ref = url === null ? null : parseGithubRemote(url);
-  if (ref === null) return null;
-  const slug = formatRepoSlug(ref);
-  let autofixPrs: number[];
+  let all: Awaited<ReturnType<AutofixStore["all"]>>;
   try {
-    autofixPrs = enabledAutofixPrs(await new AutofixStore(options.stateDir()).all(), slug);
+    all = await new AutofixStore(options.stateDir()).all();
   } catch {
     return null;
   }
-  if (autofixPrs.length === 0) return null;
-  const branch =
-    args.branch === undefined || args.branch === null
-      ? await readLine(git, repo, ctx, ["symbolic-ref", "--short", "-q", "HEAD"])
-      : plainName(args.branch);
-  // A detached HEAD or a bad name: the tool refuses that itself.
-  if (branch === null) return null;
-  const defaultBranch = await readDefaultBranch(ref, remote, repo, ctx, options, git);
-  const decision = decideAutofixDefaultBranchPush({ repoSlug: slug, branch, autofixPrs, defaultBranch });
-  if (decision.ok) return null;
+  const slugsOn = autofixEnabledSlugs(all);
+  if (slugsOn.length === 0) return null;
+  // `git push <remote>` writes to every push URL, so every one is checked
+  // (review round 1): a guarded repository behind the second URL counts.
+  const urls = await readLines(git, repo, ctx, ["remote", "get-url", "--push", "--all", remote]);
+  if (urls.length === 0) return null;
+  const branches = await pushTargets(args.branch, git, repo, ctx);
+  if (branches === null) return null;
+  for (const url of urls) {
+    const ref = parseGithubRemote(url);
+    if (ref === null) {
+      const remoteHead = await readRemoteHead(git, repo, ctx, remote);
+      const decision = decideUnrecognisedRemotePush({ url: quotableUrl(url), branches, autofixSlugs: slugsOn, remoteHead });
+      if (!decision.ok) return refusal(decision, { url: quotableUrl(url), remote, branches, remoteHead, autofixRepos: slugsOn });
+      continue;
+    }
+    const slug = formatRepoSlug(ref);
+    const autofixPrs = enabledAutofixPrs(all, slug);
+    if (autofixPrs.length === 0) continue;
+    const defaultBranch = await readDefaultBranch(ref, remote, repo, ctx, options, git);
+    for (const branch of branches) {
+      const decision = decideAutofixDefaultBranchPush({ repoSlug: slug, branch, autofixPrs, defaultBranch });
+      if (!decision.ok) return refusal(decision, { repo: slug, remote, branch, defaultBranch, autofixPrs });
+    }
+  }
+  return null;
+}
+
+function refusal(
+  decision: { refused: string; reason: string },
+  facts: Record<string, unknown>,
+): CompressedToolResult {
   return compressToolResult({
     tool: TOOL,
     status: "error",
     output: decision.reason,
-    details: { refused: decision.refused, repo: slug, remote, branch, defaultBranch, autofixPrs },
+    details: { refused: decision.refused, ...facts },
   });
 }

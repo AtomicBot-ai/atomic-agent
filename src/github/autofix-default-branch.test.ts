@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  autofixEnabledSlugs,
   decideAutofixDefaultBranchPush,
+  decideUnrecognisedRemotePush,
   enabledAutofixPrs,
+  pushRefspecNames,
 } from "./autofix-default-branch.js";
 import { enableAutofix, type AutofixState } from "./pr-autofix-guard.js";
 
@@ -59,5 +62,39 @@ describe("decideAutofixDefaultBranchPush", () => {
   it("fails closed when the default branch is unknown and autofix is on", () => {
     const d = decideAutofixDefaultBranchPush({ ...base, branch: "feat/x", defaultBranch: null });
     expect(d).toMatchObject({ ok: false, refused: "default_branch_unknown" });
+  });
+});
+
+describe("pushRefspecNames (review round 1)", () => {
+  it("reads both sides of a refspec the way git does", () => {
+    expect(pushRefspecNames("heads/main")).toEqual(["main"]);
+    expect(pushRefspecNames("refs/heads/main")).toEqual(["main"]);
+    expect(pushRefspecNames("refs/heads/heads/main")).toEqual(["main"]);
+    expect(pushRefspecNames("main:main")).toEqual(["main"]);
+    expect(pushRefspecNames("HEAD:main")).toEqual(["HEAD", "main"]);
+    expect(pushRefspecNames("+feat/x:refs/heads/main")).toEqual(["feat/x", "main"]);
+    expect(pushRefspecNames(":main")).toEqual(["main"]);
+    expect(pushRefspecNames("feat/heads/x")).toEqual(["feat/heads/x"]);
+  });
+});
+
+describe("decideUnrecognisedRemotePush (review round 1)", () => {
+  const base = { url: "git@gh-work:acme/widgets.git", autofixSlugs: ["acme/widgets"], remoteHead: "release" };
+
+  it("refuses a protected name, the remote's HEAD, or anything when the HEAD is unknown", () => {
+    expect(decideUnrecognisedRemotePush({ ...base, branches: ["main"] })).toMatchObject({ ok: false, refused: "unrecognised_remote" });
+    expect(decideUnrecognisedRemotePush({ ...base, branches: ["feat/x", "release"] })).toMatchObject({ ok: false });
+    expect(decideUnrecognisedRemotePush({ ...base, remoteHead: null, branches: ["feat/x"] })).toMatchObject({ ok: false });
+  });
+
+  it("lets a feature branch through, and everything through with autofix off everywhere", () => {
+    expect(decideUnrecognisedRemotePush({ ...base, branches: ["feat/x"] })).toEqual({ ok: true });
+    expect(decideUnrecognisedRemotePush({ ...base, autofixSlugs: [], remoteHead: null, branches: ["main"] })).toEqual({ ok: true });
+  });
+});
+
+describe("autofixEnabledSlugs", () => {
+  it("lists each repository with an enabled PR once", () => {
+    expect(autofixEnabledSlugs({ "acme/widgets#1": on, "acme/widgets#2": on, "acme/off#3": off, junk: on })).toEqual(["acme/widgets"]);
   });
 });

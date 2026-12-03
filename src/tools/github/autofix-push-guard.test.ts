@@ -53,7 +53,12 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
   const enable = (slug = "acme/widgets", n = 42) =>
     new AutofixStore(stateDir).set(autofixKey(slug, n), enableAutofix("feat/x", 3, new Date()));
 
-  function install(facts: Parameters<typeof fakeGit>[0], token: string | null, defaultBranch = "release") {
+  function install(
+    facts: Parameters<typeof fakeGit>[0],
+    token: string | null,
+    defaultBranch = "release",
+    isRemoteSyncEnabled?: () => boolean,
+  ) {
     const { registry, ran, push } = registryWithPush();
     const { git, seen } = fakeGit(facts);
     const apiCalls: string[] = [];
@@ -62,6 +67,7 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
       resolveToken: () => token,
       isOffline: () => false,
       git,
+      ...(isRemoteSyncEnabled ? { isRemoteSyncEnabled } : {}),
       apiFactory: () => ({
         getRepo: async (owner: string, repo: string) => {
           apiCalls.push(`${owner}/${repo}`);
@@ -96,7 +102,7 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
     const { ran, push, seen } = install({ url: "git@github.com:acme/widgets.git" }, "ghp_x");
     const res = await push().run({ remote: 5, branch: "refs/heads/release" }, makeCtx(tmpdir()));
     expect(res.details).toMatchObject({ refused: "default_branch", remote: "origin", branch: "release" });
-    expect(seen).toContainEqual(["remote", "get-url", "--push", "origin"]);
+    expect(seen).toContainEqual(["remote", "get-url", "--push", "--all", "origin"]);
     expect(ran).toEqual([]);
   });
 
@@ -108,7 +114,7 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
     );
     const res = await push().run({ remote: "upstream", branch: "release" }, makeCtx(tmpdir()));
     expect(res.details).toMatchObject({ refused: "default_branch", defaultBranch: "release", remote: "upstream" });
-    expect(seen).toContainEqual(["remote", "get-url", "--push", "upstream"]);
+    expect(seen).toContainEqual(["remote", "get-url", "--push", "--all", "upstream"]);
     expect(apiCalls).toEqual([]);
     expect(ran).toEqual([]);
   });
@@ -138,13 +144,82 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
     expect(apiCalls).toEqual([]);
   });
 
-  it("lets non-GitHub remotes and unreadable facts through to the tool's own checks", async () => {
+  it("lets a feature branch on a non-GitHub remote with a known HEAD, and unreadable facts, through", async () => {
     await enable();
-    const gitlab = install({ url: "https://gitlab.com/acme/widgets.git", head: "main" }, "ghp_x");
+    const gitlab = install({ url: "https://gitlab.com/acme/widgets.git", head: "feat/x", remoteHead: "origin/main" }, "ghp_x");
     expect((await gitlab.push().run({}, makeCtx(tmpdir()))).status).toBe("ok");
     const detached = install({ url: "git@github.com:acme/widgets.git" }, "ghp_x");
     expect((await detached.push().run({}, makeCtx(tmpdir()))).status).toBe("ok");
     expect(detached.ran).toHaveLength(1);
+  });
+
+  it("normalises the branch the way git does: heads/, refs/heads/, src:dst and HEAD:dst all write the default", async () => {
+    await enable();
+    for (const branch of ["heads/release", "refs/heads/release", "refs/heads/heads/release", "release:release", "HEAD:release", "feat/x:refs/heads/release", "+release"]) {
+      const { ran, push } = install({ url: "git@github.com:acme/widgets.git", head: "feat/x" }, "ghp_x");
+      const res = await push().run({ branch }, makeCtx(tmpdir()));
+      expect(res.details, branch).toMatchObject({ refused: "default_branch", branch: "release" });
+      expect(ran, branch).toEqual([]);
+    }
+  });
+
+  it("refuses heads/main and main:main as protected names, and HEAD when the current branch is the default", async () => {
+    await enable();
+    for (const branch of ["heads/main", "refs/heads/main", "main:main", "HEAD:main", "heads/master"]) {
+      const { ran, push } = install({ url: "git@github.com:acme/widgets.git", head: "feat/x" }, "ghp_x");
+      const res = await push().run({ branch }, makeCtx(tmpdir()));
+      expect(res.details, branch).toMatchObject({ refused: "protected_branch" });
+      expect(ran, branch).toEqual([]);
+    }
+    const onDefault = install({ url: "git@github.com:acme/widgets.git", head: "release" }, "ghp_x");
+    const res = await onDefault.push().run({ branch: "HEAD" }, makeCtx(tmpdir()));
+    expect(res.details).toMatchObject({ refused: "default_branch", branch: "release" });
+  });
+
+  it("checks every push URL: a guarded repository behind the second one refuses", async () => {
+    await enable();
+    const { ran, push, apiCalls } = install(
+      { url: "https://github.com/acme/mirror.git\nhttps://github.com/acme/widgets.git" },
+      "ghp_x",
+    );
+    const res = await push().run({ branch: "release" }, makeCtx(tmpdir()));
+    expect(res.details).toMatchObject({ refused: "default_branch", repo: "acme/widgets" });
+    expect(apiCalls).toEqual(["acme/widgets"]);
+    expect(ran).toEqual([]);
+  });
+
+  it("fails closed on a push URL it cannot place (an SSH host alias) for a name that could be the default", async () => {
+    await enable();
+    const alias = "git@gh-work:acme/widgets.git";
+    const protectedName = install({ url: alias, remoteHead: "origin/release" }, "ghp_x");
+    const res = await protectedName.push().run({ branch: "main" }, makeCtx(tmpdir()));
+    expect(res.details).toMatchObject({ refused: "unrecognised_remote", url: alias });
+    expect(protectedName.ran).toEqual([]);
+    const remoteHead = install({ url: alias, remoteHead: "origin/release" }, "ghp_x");
+    expect((await remoteHead.push().run({ branch: "release" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
+    const unknownHead = install({ url: alias }, "ghp_x");
+    expect((await unknownHead.push().run({ branch: "feat/x" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
+    const feature = install({ url: alias, remoteHead: "origin/release" }, "ghp_x");
+    expect((await feature.push().run({ branch: "feat/x" }, makeCtx(tmpdir()))).status).toBe("ok");
+    expect(feature.ran).toHaveLength(1);
+  });
+
+  it("never quotes URL credentials in the refusal", async () => {
+    await enable();
+    const { push } = install({ url: "https://user:s3cret@git.example.com/acme/widgets.git" }, "ghp_x");
+    const res = await push().run({ branch: "main" }, makeCtx(tmpdir()));
+    expect(res.details).toMatchObject({ refused: "unrecognised_remote", url: "https://git.example.com/acme/widgets.git" });
+    expect(JSON.stringify(res)).not.toContain("s3cret");
+  });
+
+  it("steps aside with Remote sync off: no git read, no GitHub lookup, the tool refuses on its own", async () => {
+    await enable();
+    const { ran, push, seen, apiCalls } = install({ url: "git@github.com:acme/widgets.git", head: "release" }, "ghp_x", "release", () => false);
+    const res = await push().run({}, makeCtx(tmpdir()));
+    expect(res.status).toBe("ok");
+    expect(ran).toHaveLength(1);
+    expect(seen).toEqual([]);
+    expect(apiCalls).toEqual([]);
   });
 
   it("wraps once and reports a registry without os.git.push", () => {

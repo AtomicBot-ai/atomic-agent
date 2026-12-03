@@ -335,7 +335,10 @@ export function registerRuntimeCoreTools(input: {
     stateDir: () => config.paths.stateDir,
   });
   // While autofix is on for a repo, os.git.push refuses its default branch (ATO-2516).
-  guardAutofixDefaultBranchPush(toolRegistry, { stateDir: () => config.paths.stateDir });
+  guardAutofixDefaultBranchPush(toolRegistry, {
+    stateDir: () => config.paths.stateDir,
+    isRemoteSyncEnabled: () => getConfig().git.remoteSync,
+  });
   // Skill scripts inherit the shell's filtered environment and its
   // passthrough list (ATO-877): one answer to "which keys reach a child".
   // Skill history (ATO-580): every `skill.view` / `skill.run_script` of a

@@ -71,11 +71,18 @@ export {
   recordAutofixPush,
 } from "./pr-autofix-guard.js";
 export type { AttemptDecision, AutofixState } from "./pr-autofix-guard.js";
-export { decideAutofixDefaultBranchPush, enabledAutofixPrs } from "./autofix-default-branch.js";
+export {
+  autofixEnabledSlugs,
+  decideAutofixDefaultBranchPush,
+  decideUnrecognisedRemotePush,
+  enabledAutofixPrs,
+  pushRefspecNames,
+} from "./autofix-default-branch.js";
 export type {
   DefaultBranchPushDecision,
   DefaultBranchPushInput,
   DefaultBranchRefusal,
+  UnrecognisedRemotePushInput,
 } from "./autofix-default-branch.js";
 export { replyToReviewComment } from "./github-review-reply.js";
 export type { ReviewReplyInput } from "./github-review-reply.js";

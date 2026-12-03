@@ -28,7 +28,11 @@ export interface DefaultBranchPushInput {
   defaultBranch: string | null;
 }
 
-export type DefaultBranchRefusal = "default_branch" | "protected_branch" | "default_branch_unknown";
+export type DefaultBranchRefusal =
+  | "default_branch"
+  | "protected_branch"
+  | "default_branch_unknown"
+  | "unrecognised_remote";
 
 export type DefaultBranchPushDecision =
   | { ok: true }
@@ -48,6 +52,73 @@ export function enabledAutofixPrs(
     }
   }
   return out.sort((a, b) => a - b);
+}
+
+/**
+ * The branch names one side of a push refspec writes, the way git
+ * reads them (review round 1 of ATO-2516): `heads/main` and
+ * `refs/heads/main` are `main`, a `+` force marker is dropped, and a
+ * `src:dst` refspec yields both sides. An empty side (`:main` deletes
+ * main) is skipped. `HEAD` / `@` are left as they are, for the caller
+ * to resolve to the current branch.
+ */
+export function pushRefspecNames(raw: string): string[] {
+  const out: string[] = [];
+  for (const side of raw.trim().split(":")) {
+    const name = side.trim().replace(/^\+/, "").replace(/^(refs\/)?(heads\/)+/, "");
+    if (name.length > 0 && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+export interface UnrecognisedRemotePushInput {
+  /** The push URL no GitHub slug could be read from, credentials already removed. */
+  url: string;
+  /** Every branch name the push writes. */
+  branches: readonly string[];
+  /** `owner/name` slugs with autofix enabled, any repository. */
+  autofixSlugs: readonly string[];
+  /** `refs/remotes/<remote>/HEAD`, or null when the last fetch recorded none. */
+  remoteHead: string | null;
+}
+
+/**
+ * A push URL the guard cannot place (an `~/.ssh/config` host alias such
+ * as `git@gh-work:o/r.git` reaches github.com just the same) while
+ * autofix is on somewhere: fail closed for the names that could be the
+ * repository's default branch (a protected name, the remote's HEAD, or
+ * any name when the remote's HEAD is unknown). A feature branch on a
+ * remote whose HEAD is known and different goes through.
+ */
+export function decideUnrecognisedRemotePush(
+  input: UnrecognisedRemotePushInput,
+): DefaultBranchPushDecision {
+  if (input.autofixSlugs.length === 0) return { ok: true };
+  const risky = input.branches.find(
+    (b) => AUTOFIX_PROTECTED_BRANCHES.has(b) || input.remoteHead === null || b === input.remoteHead,
+  );
+  if (risky === undefined) return { ok: true };
+  const why =
+    input.remoteHead === null
+      ? "and the remote has no recorded HEAD"
+      : risky === input.remoteHead
+        ? `and ${risky} is the remote's HEAD`
+        : `and ${risky} is a protected branch name`;
+  return {
+    ok: false,
+    refused: "unrecognised_remote",
+    reason: `refused: autofix is on (${input.autofixSlugs.join(", ")}) and the push URL ${input.url} is not a github.com address this guard can read (an SSH host alias from ~/.ssh/config, for one), ${why}, so it cannot be shown that this push does not write the default branch of a repository under autofix. Point the remote at its github.com URL (git@github.com:owner/repo.git or https://github.com/owner/repo.git), or ask the user to turn autofix off (github.pr.autofix "disable") before pushing here.`,
+  };
+}
+
+/** Every `owner/name` with at least one PR whose autofix is enabled, sorted. */
+export function autofixEnabledSlugs(all: Readonly<Record<string, AutofixState>>): string[] {
+  const out = new Set<string>();
+  for (const [key, state] of Object.entries(all)) {
+    const parsed = parseAutofixKey(key);
+    if (parsed && state?.enabled === true) out.add(parsed.slug);
+  }
+  return [...out].sort();
 }
 
 export function decideAutofixDefaultBranchPush(
