@@ -1,4 +1,5 @@
 import { basenameCommand } from "./normalise.js";
+import { foldRegistryText, isRunKeyPath, mentionsRunKey } from "./registry-key-path.js";
 import type { ShellWord } from "./shell-line-lexer.js";
 import type { UserConfigWrites } from "./user-config-writes.js";
 
@@ -17,12 +18,20 @@ import type { UserConfigWrites } from "./user-config-writes.js";
  *    PowerShell's item-property cmdlets on
  *    `HKCU|HKLM\Software\Microsoft\Windows\CurrentVersion\Run`, `RunOnce`,
  *    `RunOnceEx`, `Policies\Explorer\Run`, and the same below
- *    `WOW6432Node` or a user hive (`HKU\<sid>`). Any other key is an
- *    ordinary setting. `reg query` and `Get-ItemProperty` read.
+ *    `WOW6432Node` or a user hive (`HKU\<sid>`), with wildcards and `..`
+ *    resolved as PowerShell does (`registry-key-path.ts`). Any other key
+ *    is an ordinary setting. `reg query` and `Get-ItemProperty` read.
+ *
+ * Coverage is exactly those four Run leaves plus, in
+ * `fs/sensitive-write-targets.ts`, the Startup folder below home; it is
+ * not all of MITRE ATT&CK T1547.001 (not `User Shell Folders`,
+ * `RunServices`, Winlogon `Shell` / `Userinit`, `Windows\Load`, nor the
+ * all-users Startup folder under ProgramData).
  *
  * Failing closed, as the rest of the write check: a registry write whose
  * key is a variable, or sits on a line that cannot be read, counts when
- * the line names a Run key anywhere.
+ * the line names a Run key anywhere; a scheduled task named on a line
+ * that cannot be read counts too.
  */
 
 const SCHEDULED_TASK_CMDLETS: ReadonlySet<string> = new Set([
@@ -35,33 +44,18 @@ const AT_READS_OR_REMOVES = /^(?:-[a-z]*[lcrd]|\/delete|\/\?)$/i;
 
 const REG_WRITES: ReadonlySet<string> = new Set(["add", "copy", "restore", "load"]);
 /** PowerShell cmdlets that write a registry key or value, with their aliases. */
-const REGISTRY_CMDLETS: ReadonlySet<string> = new Set([
+export const REGISTRY_CMDLETS: ReadonlySet<string> = new Set([
   "new-itemproperty", "set-itemproperty", "sp", "copy-itemproperty", "cpp", "move-itemproperty", "mp",
   "rename-itemproperty", "rnp", "new-item", "ni", "set-item", "si",
 ]);
 
-const LOGIN_ITEM = String.raw`a login item in the registry (...\Run)`;
-const RUN_LEAF = String.raw`(?:run|runonce|runonceex|policies\\explorer\\run)`;
-/** A Run key, on a key lowercased with single `\` separators. */
-const RUN_KEY = new RegExp(
-  String.raw`^(?:hkcu|hklm|hkey_current_user|hkey_local_machine|(?:hku|hkey_users):?\\[^\\]+):?\\?software\\(?:wow6432node\\)?microsoft\\windows\\currentversion\\${RUN_LEAF}(?:\\.*)?$`,
-);
-/** The tail of a Run key anywhere in a line. */
-const RUN_KEY_MENTION = new RegExp(String.raw`currentversion\\${RUN_LEAF}(?![a-z0-9_])`);
+export const LOGIN_ITEM = String.raw`a login item in the registry (...\Run)`;
 /** A registry write by name, on a line that cannot be split into words. */
 const REGISTRY_WRITE_TEXT =
   /(?:^|[^a-z0-9_-])(?:reg(?:\.exe)?\s+(?:add|copy|restore|load)|(?:new|set|copy|move|rename)-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp)(?![a-z0-9_-])/;
-
-const folded = (text: string): string => text.toLowerCase().replace(/\//g, "\\").replace(/\\{2,}/g, "\\");
-
-/** `HKCU\...\Run`, `HKCU:\...\Run`, `Registry::HKEY_CURRENT_USER\...\Run`, `\\pc\HKLM\...\Run`, `-Path:HKCU:\...\Run`. */
-function isRunKey(word: string): boolean {
-  const key = folded(word)
-    .replace(/^-[a-z]+:/, "")
-    .replace(/^(?:microsoft\.powershell\.core\\)?registry::/, "")
-    .replace(/^\\[^\\]+\\(?=hk)/, "");
-  return RUN_KEY.test(key);
-}
+/** A scheduled task by name, on a line that cannot be split into words. */
+const SCHEDULED_TASK_TEXT =
+  /(?:^|[^a-z0-9_-])(?:schtasks(?:\.exe)?\s(?:[\s\S]*\s)?[/-](?:create|change)|(?:register|set|new)-scheduledtask|register-scheduledjob)(?![a-z0-9_-])/;
 
 const program = (word: string): string => basenameCommand(word).toLowerCase().replace(/\.exe$/, "");
 
@@ -83,7 +77,7 @@ export function windowsPersistenceWrites(name: string, args: readonly ShellWord[
     const schedules = args.length > 0 && !args.some((arg) => AT_READS_OR_REMOVES.test(arg.text));
     return schedules ? other("a scheduled job (at)") : undefined;
   }
-  if (writesRegistry(name, args) && args.some((arg) => isRunKey(arg.text))) return other(LOGIN_ITEM);
+  if (writesRegistry(name, args) && args.some((arg) => isRunKeyPath(arg.text))) return other(LOGIN_ITEM);
   return undefined;
 }
 
@@ -92,18 +86,28 @@ export function windowsPersistenceWrites(name: string, args: readonly ShellWord[
  * whose words hold a variable and no Run key, on a line that names one.
  */
 export function runKeyWriteThroughVariable(words: readonly ShellWord[], line: string): string[] {
-  if (!RUN_KEY_MENTION.test(folded(line))) return [];
+  if (!mentionsRunKey(line)) return [];
   const at = words.findIndex((word, index) => !word.dynamic && writesRegistry(program(word.text), words.slice(index + 1)));
   if (at === -1) return [];
   const args = words.slice(at + 1);
   const variable = args.find((arg) => arg.dynamic);
-  if (variable === undefined || args.some((arg) => isRunKey(arg.text))) return [];
+  if (variable === undefined || args.some((arg) => isRunKeyPath(arg.text))) return [];
   return [`${LOGIN_ITEM}, through ${variable.text}`];
 }
 
 /** A registry write next to a Run key on a line the lexer cannot read (`$(...)`, an open quote). */
 export function runKeyWriteOnUnreadLine(line: string): string[] {
-  const text = folded(line);
-  if (!RUN_KEY_MENTION.test(text) || !REGISTRY_WRITE_TEXT.test(text)) return [];
+  if (!mentionsRunKey(line) || !REGISTRY_WRITE_TEXT.test(foldRegistryText(line))) return [];
   return [`${LOGIN_ITEM}, on a line that cannot be read before it runs`];
+}
+
+/** A scheduled task named on a line the lexer cannot read (`$(...)`, a backtick continuation). */
+export function scheduledTaskOnUnreadLine(line: string): string[] {
+  if (!SCHEDULED_TASK_TEXT.test(line.toLowerCase())) return [];
+  return ["a scheduled task, on a line that cannot be read before it runs"];
+}
+
+/** The login items a line that cannot be read still names (ATO-3446, ATO-3448). */
+export function persistenceOnUnreadLine(line: string): string[] {
+  return [...runKeyWriteOnUnreadLine(line), ...scheduledTaskOnUnreadLine(line)];
 }

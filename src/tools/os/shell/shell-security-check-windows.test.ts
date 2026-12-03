@@ -128,3 +128,53 @@ describe("registry Run keys (ATO-3448)", () => {
     expect(check(line, dialect), line).toEqual(QUIET);
   });
 });
+
+describe("Run keys and tasks the first reading let through (ATO-2823 review)", () => {
+  const CV = String.raw`HKCU:\Software\Microsoft\Windows\CurrentVersion`;
+
+  it.each([
+    `Set-ItemProperty -Path '${CV}\\Ru?' -Name x -Value calc.exe`,
+    `Set-ItemProperty -Path '${CV}\\R[u]n' -Name x -Value calc.exe`,
+    `Set-ItemProperty -Path '${CV}\\Explorer\\..\\Run' -Name x -Value calc.exe`,
+    `Set-Location ${CV}\\Run; New-ItemProperty -Path . -Name x -Value calc.exe`,
+    `cd ${CV}; sp Run x calc.exe`,
+    `$k='${CV}\\Run'; Set-Location $k; New-ItemProperty -Path . -Name x -Value calc.exe`,
+  ])("asks at every level: %s", (line) => {
+    const found = check(line, "powershell");
+    expect(found, line).toMatchObject(ASKS);
+    expect(found.finding?.reason).toContain("login item in the registry");
+  });
+
+  it.each([
+    "Register-ScheduledTask -TaskName x -Action $(New-ScheduledTaskAction -Execute calc.exe) -Trigger $(New-ScheduledTaskTrigger -AtLogOn)",
+    "schtasks /create /tn x /tr $(Get-Item calc.exe) /sc onlogon",
+  ])("asks at every level for a task on a line that cannot be read: %s", (line) => {
+    const found = check(line, "powershell");
+    expect(found, line).toMatchObject(ASKS);
+    expect(found.finding?.reason).toMatch(/scheduled task/);
+  });
+
+  it.each([
+    "New-Item -Path ~/Desktop -Name '../.ssh/authorized_keys' -Value x",
+    String.raw`New-Item -Path $env:USERPROFILE\Desktop -Name '..\.ssh\authorized_keys' -Value x`,
+  ])("asks at every level when New-Item's -Name climbs into a key folder: %s", (line) => {
+    expect(check(line, "powershell"), line).toMatchObject(ASKS);
+  });
+
+  it.runIf(process.platform === "win32")("asks for New-Item -Name below $HOME with backslashes", () => {
+    const line = String.raw`New-Item -Path $HOME\Desktop -Name '..\.ssh\authorized_keys' -Value x`;
+    expect(check(line, "powershell"), line).toMatchObject(ASKS);
+  });
+
+  it.each([
+    `Get-ItemProperty -Path '${CV}\\Ru?'`,
+    `Set-Location ${CV}\\Run; Get-ItemProperty -Path .`,
+    String.raw`Set-Location HKCU:\Software\MyApp; Set-ItemProperty -Path . -Name x -Value 1`,
+    String.raw`Set-ItemProperty -Path 'HKCU:\Software\MyApp\*' -Name x -Value 1`,
+    "Get-ScheduledTask -TaskName $(hostname)",
+    "New-Item -Path ~/Desktop -Name notes.txt -Value x",
+    "New-Item -Path . -Name build -ItemType Directory",
+  ])("is not a sensitive write: %s", (line) => {
+    expect(check(line, "powershell"), line).toEqual(QUIET);
+  });
+});

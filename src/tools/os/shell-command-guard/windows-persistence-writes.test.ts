@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { userConfigWrites } from "./user-config-writes.js";
-import { runKeyWriteOnUnreadLine, runKeyWriteThroughVariable } from "./windows-persistence-writes.js";
+import {
+  runKeyWriteOnUnreadLine,
+  runKeyWriteThroughVariable,
+  scheduledTaskOnUnreadLine,
+} from "./windows-persistence-writes.js";
 
 const words = (texts: readonly string[]) => texts.map((text) => ({ text, dynamic: /^[$%]/.test(text) }));
 const other = (name: string, ...args: string[]) => userConfigWrites(name, words(args))?.other;
@@ -98,5 +102,35 @@ describe("registry Run keys (ATO-3448)", () => {
     expect(runKeyWriteOnUnreadLine(line)).toHaveLength(1);
     expect(runKeyWriteOnUnreadLine(String.raw`Get-ItemProperty $(Join-Path 'HKCU:\Software\Microsoft\Windows' 'CurrentVersion\Run')`)).toEqual([]);
     expect(runKeyWriteOnUnreadLine("Set-ItemProperty -Path $(pwd) -Name x -Value calc")).toEqual([]);
+  });
+});
+
+describe("Run keys PowerShell resolves, and unread scheduled tasks (ATO-2823 review)", () => {
+  const CV = String.raw`HKCU:\Software\Microsoft\Windows\CurrentVersion`;
+
+  it.each([`${CV}\\Ru?`, `${CV}\\R[u]n`, `${CV}\\*`, `${CV}\\Explorer\\..\\Run`])("set-itemproperty on %s is a login item", (key) => {
+    expect(other("set-itemproperty", "-Path", key, "-Name", "x", "-Value", "calc.exe")).toEqual([LOGIN_ITEM]);
+  });
+
+  it("reading such a key, or writing an unrelated one, is not", () => {
+    expect(userConfigWrites("get-itemproperty", words([`${CV}\\Ru?`]))).toBeUndefined();
+    expect(userConfigWrites("set-itemproperty", words([String.raw`HKCU:\Software\MyApp\*`, "x", "1"]))).toBeUndefined();
+    expect(userConfigWrites("set-itemproperty", words([`${CV}\\Run\\..\\Explorer`, "x", "1"]))).toBeUndefined();
+  });
+
+  it("a scheduled task named on a line that cannot be read counts", () => {
+    const line = "Register-ScheduledTask -TaskName x -Action $(New-ScheduledTaskAction -Execute calc.exe) -Trigger $(New-ScheduledTaskTrigger -AtLogOn)";
+    expect(scheduledTaskOnUnreadLine(line)).toHaveLength(1);
+    expect(scheduledTaskOnUnreadLine("schtasks /create /tn x /tr $(Get-Item calc.exe) /sc onlogon")).toHaveLength(1);
+    expect(scheduledTaskOnUnreadLine("schtasks.exe `\n  /Create /tn x /tr calc")).toHaveLength(1);
+    expect(scheduledTaskOnUnreadLine("Set-ScheduledTask -TaskName $(hostname) -Action $a")).toHaveLength(1);
+    expect(scheduledTaskOnUnreadLine("Register-ScheduledJob -Name x -ScriptBlock { $(calc) }")).toHaveLength(1);
+  });
+
+  it("a scheduled task reader or builder on such a line does not", () => {
+    expect(scheduledTaskOnUnreadLine("Get-ScheduledTask -TaskName $(hostname)")).toEqual([]);
+    expect(scheduledTaskOnUnreadLine("New-ScheduledTaskAction -Execute $(Get-Command calc).Source")).toEqual([]);
+    expect(scheduledTaskOnUnreadLine("schtasks /query /tn $(hostname)")).toEqual([]);
+    expect(scheduledTaskOnUnreadLine("echo $(date) schtasks-create")).toEqual([]);
   });
 });

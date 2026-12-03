@@ -41,6 +41,18 @@ describe("powershellItemTargets (ATO-3444)", () => {
     expect(targets("ni", "x", "-Value", "hi")).toEqual(["x"]);
   });
 
+  it("New-Item -Name is a file inside -Path, its `..` collapsed (ATO-2823 review)", () => {
+    expect(targets("new-item", "-Path", String.raw`C:\Users\me\Desktop`, "-Name", String.raw`..\.ssh\authorized_keys`, "-Value", "x")).toEqual([
+      String.raw`C:\Users\me\Desktop`,
+      String.raw`C:\Users\me\.ssh\authorized_keys`,
+    ]);
+    expect(targets("ni", "~/Desktop", "-Na:../.ssh/authorized_keys")).toEqual(["~/Desktop", "~/.ssh/authorized_keys"]);
+    expect(targets("new-item", "-Name", "notes.txt")).toEqual(["notes.txt"]);
+    expect(targets("new-item", "-Path", "build", "-Name", "../../x")).toEqual(["build", "../x"]);
+    // Copy-Item has no -Name to join.
+    expect(targets("copy-item", "-Name", "x", "a", "b")).toEqual(["b"]);
+  });
+
   it("keeps a word's dynamic mark on an inline value", () => {
     const found = powershellItemTargets("copy-item", [
       { text: "-Destination:$env:USERPROFILE\\.ssh\\id_rsa", dynamic: true },

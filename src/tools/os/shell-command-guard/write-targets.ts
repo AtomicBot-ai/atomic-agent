@@ -10,8 +10,9 @@ import {
 } from "./powershell-item-targets.js";
 import { POWERSHELL_WRITERS, powershellWriterTargets } from "./powershell-writer-targets.js";
 import { READ_ONLY_COMMANDS } from "./read-only-commands.js";
+import { RegistryLocation } from "./registry-location.js";
 import { userConfigWrites } from "./user-config-writes.js";
-import { runKeyWriteOnUnreadLine, runKeyWriteThroughVariable } from "./windows-persistence-writes.js";
+import { persistenceOnUnreadLine, runKeyWriteThroughVariable } from "./windows-persistence-writes.js";
 import {
   lexShellLine,
   type ShellDialect,
@@ -88,8 +89,8 @@ export function shellWriteAnalysis(
   const read = lineTargets(commandLine, cwd, dialect ?? (windows ? "cmd" : "posix"), windows, sink);
   if (read) return finish(sink);
   // A line that cannot be read names no files, but a registry write next
-  // to a Run key is still a login item (ATO-3448).
-  const other = runKeyWriteOnUnreadLine(commandLine);
+  // to a Run key, or a scheduled task, is still a login item (ATO-3448).
+  const other = persistenceOnUnreadLine(commandLine);
   return other.length === 0 ? null : { ...emptyAnalysis(), other };
 }
 
@@ -232,11 +233,12 @@ function lineTargets(
   const outer: (string | undefined)[] = [];
   let cwd = dir;
   let words: ShellWord[] = [];
+  const registry = new RegistryLocation(line);
   const flush = (): boolean => {
     if (words.length === 0) return true;
     const found = commandTargets(words, cwd, windows, sink);
-    // `$k='HKCU:\...\Run'; Set-ItemProperty $k x calc` (ATO-3448).
-    sink.other.push(...runKeyWriteThroughVariable(words, line));
+    // `$k='HKCU:\...\Run'; Set-ItemProperty $k x calc`; `cd HKCU:\...\Run; sp . x calc` (ATO-3448).
+    sink.other.push(...runKeyWriteThroughVariable(words, line), ...registry.observe(words));
     words = [];
     if (found === null) return false;
     cwd = found.dir;
