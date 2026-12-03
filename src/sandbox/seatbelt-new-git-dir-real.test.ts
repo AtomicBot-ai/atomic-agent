@@ -9,7 +9,8 @@ import { buildOsSandboxPolicy, wrapWithOsSandbox } from "./os-sandbox.js";
 
 /**
  * ATO-2471, review round 3, on the real macOS sandbox: the review's two
- * attacks, and the ordinary git commands that must keep working.
+ * attacks. What git itself may still do inside the sandbox is in
+ * `seatbelt-ref-move-real.test.ts` (ATO-2825).
  */
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -92,31 +93,14 @@ describe.skipIf(!real)("review round 3 on the real sandbox (macOS)", () => {
     );
     expect(existsSync(join(base, "note.txt"))).toBe(true);
     expect(existsSync(join(base, "src/HEAD"))).toBe(false);
-    // `.git/refs/x` is an ordinary ref folder and may move; its `HEAD`
-    // was refused, so what moves out is no git folder.
+    // `.git/refs/x` cannot be made (ATO-2825: the refs are read-only),
+    // so no folder holding a `HEAD` moves out.
     expect(existsSync(join(base, "moved/HEAD"))).toBe(false);
+    expect(existsSync(join(base, ".git/refs/x"))).toBe(false);
     expect(existsSync(join(base, "moved2"))).toBe(false);
     // Outside the sandbox `src` is no repo of its own, so no fsmonitor runs.
     git(join(base, "src"), "status");
     expect(existsSync(join(base, "src/PWN"))).toBe(false);
     expect(existsSync(join(base, "PWN"))).toBe(false);
-  });
-
-  it("keeps ordinary git working: branches, a single cherry-pick, stash, pack-refs", async () => {
-    ok(base, "init", "-q", ".");
-    ok(base, "commit", "-q", "--allow-empty", "-m", "a");
-    await runIn(
-      base,
-      [
-        "set -e",
-        "$G checkout -qb feature/x && echo b > b && $G add b && $G commit -qm b && $G checkout -q main",
-        "$G cherry-pick feature/x >/dev/null",
-        "$G branch -qD feature/x && $G branch feature",
-        "echo c >> b && $G stash -q && $G stash pop -q",
-        "$G pack-refs --all",
-      ].join("; "),
-    );
-    expect(ok(base, "log", "--format=%s", "main").split("\n").filter(Boolean)).toEqual(["b", "a"]);
-    expect(ok(base, "branch", "--format=%(refname:short)").split("\n").filter(Boolean)).toEqual(["feature", "main"]);
   });
 });

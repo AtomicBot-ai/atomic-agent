@@ -59,8 +59,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:pa
 
 import { findGitDirs, gitDataDirs, inDotGit } from "./git-dirs.js";
 import { gitHookTargets } from "./git-hooks-path.js";
+import { bwrapProtectedArgs } from "./bwrap-protected-args.js";
 import {
-  bwrapProtectedArgs,
   findProtectedPaths,
   seatbeltGitDirRules,
   seatbeltProtectedWriteRule,
@@ -645,7 +645,8 @@ function bwrapArgs(
   }
   // Git hooks and config, shell rc files, `.envrc` and editor configs
   // found in the working folders bound back read-only, after the
-  // writable and reopened binds so nothing re-opens them (ATO-2471).
+  // writable and reopened binds so nothing re-opens them (ATO-2471),
+  // each at its real path like every other mount here (ATO-3027).
   out.push(
     ...bwrapProtectedArgs(
       [
@@ -657,6 +658,7 @@ function bwrapArgs(
       policy.workRoots ?? [],
       policy.denyRead,
       policy.reopen.map((entry) => entry.path),
+      policy.writableRoots,
     ),
   );
   // The denied sockets (`SSH_AUTH_SOCK`, Docker) covered with `/dev/null`,

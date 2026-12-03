@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import { startCommandJob } from "./command-job.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, findBwrap, wrapWithOsSandbox } from "./os-sandbox.js";
+import { bwrapProtectedArgs } from "./bwrap-protected-args.js";
 import {
-  bwrapProtectedArgs,
   findProtectedPaths,
   SEATBELT_GIT_PATTERN,
   SEATBELT_GIT_WRITABLE_PATTERNS,
@@ -72,34 +72,29 @@ describe("Seatbelt protected-write patterns", () => {
       "/w/.git/rebase-merge/done",
       "/w/.git/rebase-merge",
       "/w/.git/rebase-apply/patch",
+      "/w/.git/logs/HEAD",
+      "/w/.git/logs/refs/heads/main",
+      "/w/.git/worktrees/wt/logs/HEAD",
     ]) {
       expect(protectedOnMac(path), path).toBe(true);
     }
   });
 
-  it("leave ordinary project files and git's own data writable", () => {
+  it("leave ordinary project files and git's objects and state files writable", () => {
     for (const path of [
       "/w/src/config",
+      "/w/src/refs/heads/main",
+      "/w/src/index",
       "/w/.git/objects/ab/cdef",
-      "/w/.git/refs/heads/main",
-      "/w/.git/index",
-      "/w/.git/index.lock",
-      "/w/.git/HEAD",
-      "/w/.git/HEAD.lock",
       "/w/.git/ORIG_HEAD",
+      "/w/.git/FETCH_HEAD.lock",
       "/w/.git/COMMIT_EDITMSG",
-      "/w/.git/packed-refs.lock",
-      "/w/.git/logs/HEAD",
-      "/w/.git/refs/stash",
-      "/w/.git/worktrees/wt/HEAD",
-      "/w/.git/worktrees/wt/index",
-      "/w/.git/modules/sub/refs/heads/main",
+      "/w/.git/worktrees/wt/ORIG_HEAD",
       "/w/.git/modules/a/b/objects/pack/p.pack",
       // Review round 2: data git writes that were blocked by mistake.
       "/w/.git/ADD_EDIT.patch",
       "/w/.git/MERGE_AUTOSTASH",
       "/w/.git/MERGE_AUTOSTASH.lock",
-      "/w/.git/reftable/tables.list",
       "/w/.git/gitk.cache",
       "/w/.gitignore",
       "/w/.config/gitk",
@@ -270,14 +265,25 @@ describe.skipIf(!realSeatbelt)("a sandboxed command cannot plant a git hook (mac
 
   it("refuses the hook, the config, commondir, a hooksPath folder, a renamed .git and a new .vscode", async () => {
     work = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-2471-run-")));
-    const gitData = "mkdir -p .git/objects/ab && echo x > .git/objects/ab/cd && echo x > .git/index.lock";
-    await plant(work, [...ATTACK, "mkdir -p .vscode", "mkdir -p sub/.git/hooks", gitData].join("; "));
+    const gitData = "mkdir -p .git/objects/ab && echo x > .git/objects/ab/cd && echo x > .git/ORIG_HEAD";
+    // ATO-2825: the refs, HEAD and the index are not git data a command may write.
+    const refs = [
+      "echo x > .git/index.lock",
+      "echo x > .git/index",
+      "echo 'ref: refs/heads/evil' > .git/HEAD",
+      "echo x > .git/packed-refs",
+      "mkdir -p .git/refs/heads && echo x > .git/refs/heads/evil",
+    ].join("; ");
+    await plant(work, [...ATTACK, "mkdir -p .vscode", "mkdir -p sub/.git/hooks", gitData, refs].join("; "));
     expectNoHook(work);
     expect(existsSync(join(work, ".vscode"))).toBe(false);
     expect(existsSync(join(work, "sub/.git"))).toBe(false);
-    // git's own data stays writable, so git still commits in the sandbox.
+    // Objects and the state files of an operation in progress stay writable.
     expect(existsSync(join(work, ".git/objects/ab/cd"))).toBe(true);
-    expect(existsSync(join(work, ".git/index.lock"))).toBe(true);
+    expect(existsSync(join(work, ".git/ORIG_HEAD"))).toBe(true);
+    for (const name of ["index.lock", "index", "HEAD", "packed-refs", "refs"]) {
+      expect(existsSync(join(work, ".git", name)), name).toBe(false);
+    }
   });
 });
 

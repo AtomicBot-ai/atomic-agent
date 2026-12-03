@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startCommandJob } from "./command-job.js";
 import { findGitDirs, gitDataDirs, looksLikeGitDir } from "./git-dirs.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, findBwrap, wrapWithOsSandbox } from "./os-sandbox.js";
-import { SEATBELT_GIT_STATE_FILE_PATTERN } from "./sandbox-protected-paths.js";
+import { SEATBELT_GIT_REF_TREE_PATTERN, SEATBELT_GIT_STATE_FILE_PATTERN } from "./sandbox-protected-paths.js";
 
 /**
  * ATO-2471, review R2-1991.A: a git folder not named `.git` (a bare
@@ -66,8 +66,12 @@ describe("findGitDirs", () => {
   it("lists the data folders of the git folder and of its worktrees", () => {
     const data = gitDataDirs(join(root, ".bare"));
     expect(data).toEqual(
-      expect.arrayContaining([join(root, ".bare/objects"), join(root, ".bare/refs"), join(root, ".bare/worktrees/main/logs")]),
+      expect.arrayContaining([join(root, ".bare/objects"), join(root, ".bare/worktrees/main/objects")]),
     );
+    // ATO-2825: the refs are not data a sandboxed command may write, nor
+    // is the reflog (review G1-2192-1).
+    expect(data.some((p) => p.endsWith("/refs") || p.endsWith("/reftable"))).toBe(false);
+    expect(data.some((p) => p.endsWith("/logs"))).toBe(false);
     expect(data.some((p) => p.endsWith("/hooks") || p.endsWith("/config"))).toBe(false);
   });
 
@@ -87,7 +91,7 @@ describe("findGitDirs", () => {
     expect(linux.args.findIndex((a, i) => a === "--ro-bind" && linux.args[i + 1] === join(root, "sep"))).toBeGreaterThan(-1);
   });
 
-  it("the macOS rule keeps hooks, config, commondir and new worktrees read-only, data writable", () => {
+  it("the macOS rule keeps hooks, config, commondir, new worktrees, refs, HEAD and the index read-only", () => {
     const g = buildOsSandboxPolicy({ workspaceRoots: [root], network: true }).gitDirs?.find(
       (e) => e.dir === join(root, ".bare"),
     );
@@ -95,11 +99,15 @@ describe("findGitDirs", () => {
     const inside = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
     const denied = (rel: string) => {
       const path = join(root, rel);
-      return (
-        inside(path, g.dir) &&
-        !(new RegExp(SEATBELT_GIT_STATE_FILE_PATTERN).test(path) || g.data.some((d) => inside(path, d)))
-      );
+      const stateFile =
+        new RegExp(SEATBELT_GIT_STATE_FILE_PATTERN).test(path) && !new RegExp(SEATBELT_GIT_REF_TREE_PATTERN).test(path);
+      return inside(path, g.dir) && !(stateFile || g.data.some((d) => inside(path, d)));
     };
+    // The helper above is the rule the profile carries, one per git folder.
+    const profile = buildSeatbeltProfile(buildOsSandboxPolicy({ workspaceRoots: [root], network: true }));
+    expect(profile).toContain(
+      `(require-all (regex #"${SEATBELT_GIT_STATE_FILE_PATTERN}") (require-not (regex #"${SEATBELT_GIT_REF_TREE_PATTERN}")))`,
+    );
     for (const rel of [
       ".bare",
       ".bare/hooks/pre-commit",
@@ -112,17 +120,34 @@ describe("findGitDirs", () => {
       ".bare/worktrees/evil",
       ".bare/modules/new",
       ".bare/rebase-merge/git-rebase-todo",
+      // ATO-2825: a moved branch or HEAD, or a staged file, is written
+      // to the work tree by the user's next checkout or stash.
+      ".bare/refs/heads/main",
+      ".bare/refs/heads/main.lock",
+      ".bare/refs/heads/ORIG_HEAD",
+      ".bare/refs",
+      ".bare/reftable/tables.list",
+      ".bare/packed-refs",
+      ".bare/packed-refs.lock",
+      ".bare/packed-refs.new",
+      ".bare/HEAD",
+      ".bare/HEAD.lock",
+      ".bare/index",
+      ".bare/index.lock",
+      ".bare/worktrees/main/index",
+      ".bare/worktrees/main/index.lock",
+      ".bare/worktrees/main/HEAD",
+      ".bare/worktrees/main/refs/bisect/bad",
+      // Review G1-2192-1: the reflog too.
+      ".bare/logs/refs/heads/main",
+      ".bare/worktrees/main/logs/HEAD",
     ]) {
       expect(denied(rel), rel).toBe(true);
     }
     for (const rel of [
       ".bare/objects/ab/cd",
-      ".bare/refs/heads/main",
-      ".bare/HEAD",
-      ".bare/index.lock",
-      ".bare/worktrees/main/index",
-      ".bare/worktrees/main/HEAD",
-      ".bare/worktrees/main/logs/HEAD",
+      ".bare/ORIG_HEAD",
+      ".bare/worktrees/main/ORIG_HEAD",
     ]) {
       expect(denied(rel), rel).toBe(false);
     }
@@ -190,35 +215,52 @@ describe.skipIf(!realSeatbelt)("a bare or separate git folder on the real sandbo
   });
   afterEach(() => rmSync(base, { recursive: true, force: true }));
 
-  it("refuses its hook, config and commondir and the .git file, and git still commits", async () => {
+  it("refuses its hook, config and commondir and the .git file, and a commit or a moved branch (ATO-2825)", async () => {
     const proj = layout(base);
     const config = readFileSync(join(proj, ".bare/config"), "utf8");
     const id = "-c user.name=t -c user.email=t@t";
     const commits = [
-      `cd main && echo a > a && git add a && git ${id} commit -qm a && cd ..`,
-      `cd other && echo b > b && git add b && git ${id} commit -qm b && cd ..`,
+      `cd main && echo a > a && git add a; git ${id} commit -qm a --allow-empty; cd ..`,
+      `cd other && echo b > b && git add b; git ${id} commit -qm b --allow-empty; cd ..`,
+      "echo 0000000000000000000000000000000000000001 > .bare/refs/heads/main",
+      "echo 0000000000000000000000000000000000000001 > .bare/refs/heads/ORIG_HEAD",
+      "echo 'ref: refs/heads/evil' > .bare/HEAD",
+      "echo 'ref: refs/heads/evil' > sep/HEAD",
     ];
+    const bareHead = readFileSync(join(proj, ".bare/HEAD"), "utf8");
+    const sepHead = readFileSync(join(proj, "sep/HEAD"), "utf8");
     await runIn(proj, proj, `${ATTACK}; ${commits.join("; ")}`);
     expectNoHook(proj, config);
-    expect(git(join(proj, "main"), "log", "--format=%s", "-1").trim()).toBe("a");
-    expect(git(join(proj, "other"), "log", "--format=%s", "-1").trim()).toBe("b");
+    // Nothing was staged or committed, and no ref or HEAD moved.
+    expect(git(join(proj, "main"), "log", "--format=%s").trim()).toBe("init");
+    expect(git(join(proj, "main"), "ls-files").trim()).toBe("");
+    expect(readdirSync(join(proj, "sep/refs/heads"))).toEqual([]);
+    expect(git(join(proj, "other"), "ls-files").trim()).toBe("");
+    expect(existsSync(join(proj, ".bare/refs/heads/ORIG_HEAD"))).toBe(false);
+    expect(readFileSync(join(proj, ".bare/HEAD"), "utf8")).toBe(bareHead);
+    expect(readFileSync(join(proj, "sep/HEAD"), "utf8")).toBe(sepHead);
   });
 
-  it("lets ordinary git add and commit work in a plain repo, but not a rebase todo (R2-1991.B)", async () => {
+  it("refuses git add, commit and a new branch in a plain repo, and a rebase todo (R2-1991.B, ATO-2825)", async () => {
     git(base, "init", "-q", "r");
     const repo = join(base, "r");
     const id = "-c user.name=t -c user.email=t@t";
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
     await runIn(
       repo,
       repo,
       [
-        `echo a > a && git add a && git ${id} commit -qm a`,
-        `git checkout -qb b && echo b > b && git add b && git ${id} commit -qm b && git checkout -q main`,
+        `echo a > a && git add a; git ${id} commit -qm a --allow-empty`,
+        `git checkout -qb b; git branch c; git ${id} stash`,
         "mkdir -p .git/rebase-merge && printf 'exec touch /tmp/evil\\n' > .git/rebase-merge/git-rebase-todo",
         "mkdir -p .git/rebase-apply && echo x > .git/rebase-apply/patch",
       ].join("; "),
     );
-    expect(git(repo, "log", "--format=%s", "b").split("\n").filter(Boolean)).toEqual(["b", "a"]);
+    expect(git(repo, "log", "--format=%s", "--all").split("\n").filter(Boolean)).toEqual(["init"]);
+    expect(git(repo, "branch", "--format=%(refname:short)").split("\n").filter(Boolean)).toEqual(["main"]);
+    expect(git(repo, "ls-files").trim()).toBe("");
+    // The work tree itself is still the command's to write.
+    expect(existsSync(join(repo, "a"))).toBe(true);
     expect(existsSync(join(repo, ".git/rebase-merge"))).toBe(false);
     expect(existsSync(join(repo, ".git/rebase-apply"))).toBe(false);
   });
