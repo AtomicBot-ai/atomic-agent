@@ -27,8 +27,8 @@ const GIT_SAFE_PREFIX: readonly string[] = gitSafeArgs();
 /** One file's state, as the tree shows it (VS Code's letters). */
 export type GitMark = "M" | "A" | "D" | "R" | "U" | "C";
 
-/** Runs git; `input`, when given, is written to its stdin. */
-export type Git = (cwd: string, args: readonly string[], input?: string) => Promise<{ code: number; out: string }>;
+/** Runs git; `input`, when given, is written to its stdin. `cut`: git wrote past the output cap and `out` is its start. */
+export type Git = (cwd: string, args: readonly string[], input?: string) => Promise<{ code: number; out: string; cut?: boolean }>;
 
 function gitEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -46,7 +46,7 @@ export const runGitCode: Git = (cwd, args, input) =>
         const code = (error as { code?: unknown } | null)?.code;
         if (!error) return done({ code: 0, out: String(stdout) });
         if (typeof code === "number") return done({ code, out: String(stdout) });
-        if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return done({ code: 0, out: String(stdout) });
+        if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return done({ code: 0, out: String(stdout), cut: true });
         fail(error);
       },
     );
@@ -137,7 +137,11 @@ export function parseStatus(out: string, prefix: string): Map<string, GitMark> {
  */
 export async function gitStatus(git: Git, cwd: string, prefix: string, under = "."): Promise<Map<string, GitMark>> {
   try {
-    const off = await filterOffArgs(cwd, (dir) => git(dir, FILTER_CONFIG_ARGS));
+    // A cut listing could stop before a filter's lines (a padded config): read as a failure.
+    const off = await filterOffArgs(cwd, async (dir) => {
+      const r = await git(dir, FILTER_CONFIG_ARGS);
+      return r.cut ? null : r;
+    });
     if (!off.ok) return new Map();
     const r = await git(cwd, [...off.args, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", under]);
     return r.code === 0 ? parseStatus(r.out, prefix) : new Map();

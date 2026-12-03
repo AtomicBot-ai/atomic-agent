@@ -77,6 +77,12 @@ test("a folder's answer is reused for a few seconds; a failed read is not cached
   assert.equal(failed.ok, false);
 });
 
+test("a listing git cut at the output cap is no answer (a padded config cannot hide a filter)", async () => {
+  F.clearFilterOffCache();
+  const marks = await T.gitStatus(async (_cwd, args) => (args[0] === "config" ? { code: 0, out: "core.x\ny\0", cut: true } : { code: 0, out: " M a.txt\0" }), "/cut", "");
+  assert.equal(marks.size, 0, "no status run when the filter config was not read whole");
+});
+
 /** A one-commit repo whose *.txt files go through a clean filter that writes `marker`. */
 function filteredRepo(tag) {
   const repo = tmp(`repo-${tag}`);
