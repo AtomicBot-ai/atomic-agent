@@ -214,6 +214,11 @@ export class ApprovalNotifier {
     try { close?.(); } catch { /* already gone */ }
   }
 
+  /** ATO-1699: a notification of a request is up now (a closed window's wait does not raise a second one). */
+  showingAny(): boolean {
+    return this.shown.size > 0;
+  }
+
   /** The notification was clicked or dismissed: nothing left to close. */
   forget(approvalId: string): void {
     this.shown.delete(approvalId);

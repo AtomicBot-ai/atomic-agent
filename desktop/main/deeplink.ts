@@ -769,10 +769,17 @@ export function createDeeplinkQueue(deps: Pick<DeeplinkDeps, "showWindow" | "not
 /**
  * The OS wiring, called at the top of main.ts (macOS sends `open-url` before
  * `ready` on a cold start). On a disabled run nothing is registered and no
- * link is handled. On an enabled run the app takes the single-instance lock:
- * a second launch that carries a link (Windows, Linux) hands it to the
- * first through `second-instance` and exits; a second launch without one
- * keeps today's behaviour.
+ * link is handled. On an enabled run the app takes the single-instance lock
+ * and a second launch always exits: one that carries a link (Windows, Linux)
+ * hands it to the first through `second-instance`; one without a link (the
+ * Start menu, the launcher, the dock icon) brings the first one's window up.
+ * ATO-1699: a closed window can leave the app waiting in the tray for its
+ * chats to finish (close-while-working.ts); a second launch then used to
+ * start a second app and a second agent on the same state, so it now reopens
+ * the first one's window instead, which also drops the pending quit
+ * (openWindowAgain). Precedent: Electron's own single-instance pattern, as
+ * Slack, VS Code and Claude Desktop focus the running window. Disabled runs
+ * (dev, smoke, a state dir from the environment) stay free to run side by side.
  */
 export function wireDeeplinks(app: DeeplinkApp, deps: DeeplinkDeps): DeeplinkController {
   const q = createDeeplinkQueue(deps);
@@ -784,7 +791,7 @@ export function wireDeeplinks(app: DeeplinkApp, deps: DeeplinkDeps): DeeplinkCon
   }
   const firstLink = deeplinkFromArgv(deps.argv);
   const primary = app.requestSingleInstanceLock();
-  if (!primary && firstLink) {
+  if (!primary) {
     app.exit(0);
     return q;
   }
@@ -792,6 +799,7 @@ export function wireDeeplinks(app: DeeplinkApp, deps: DeeplinkDeps): DeeplinkCon
   app.onSecondInstance((argv) => {
     const link = deeplinkFromArgv(argv);
     if (link) q.handle(link);
+    else if (deps.ready()) deps.showWindow();   // ATO-1699: a plain relaunch is the way back to the window
   });
   if (firstLink) q.handle(firstLink);
   return q;
