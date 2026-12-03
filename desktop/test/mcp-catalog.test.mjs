@@ -171,7 +171,7 @@ test('ATO-3916: an address or command in the search offers to add it, a catalog 
   assert.match(S.mcpCatalogOfferHTML('{"mcpServers":{"x1":{"url":"https://x.example/mcp"}}}', {esc}), /mcp:custom:search/);
   for (const plain of ['notion', 'web search', 'brave', 'npx', '']) assert.equal(S.mcpCatalogOfferHTML(plain, {esc}), '', plain + ' stays a search');
 
-  const exa = S.mcpCatalogOfferHTML('https://mcp.exa.ai/mcp?exaApiKey=k', {esc});
+  const exa = S.mcpCatalogOfferHTML('https://mcp.exa.ai/mcp', {esc});
   assert.match(exa, /data-act="mcp:catalog:exa"/, 'a catalog address opens the catalog form');
   assert.doesNotMatch(exa, /mcp:custom:search/);
   assert.equal(S.mcpCatalogMatch({name: 'pw', transport: {kind: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@1.2.0']}}).id, 'playwright');
@@ -182,4 +182,28 @@ test('ATO-3916: an address or command in the search offers to add it, a catalog 
   const index = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   const at = index.indexOf('<script src="mcp-catalog-search.js">');
   assert.ok(at > index.indexOf('<script src="mcp-catalog.js">') && at < index.indexOf('<script src="renderer.js">'));
+});
+
+test('ATO-3916 review: a paste the catalog form would cut down opens the custom step instead', () => {
+  const S = require('../renderer/mcp-catalog-search.js');
+  // GitHub's own README config: same name as the catalog id, but a docker command with an env token.
+  const dockerJson = '{"mcpServers":{"github":{"command":"docker","args":["run","-i","--rm","-e","GITHUB_PERSONAL_ACCESS_TOKEN","ghcr.io/github/github-mcp-server"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"ghp_x"}}}}';
+  const json = S.mcpCatalogOfferHTML(dockerJson, {esc});
+  assert.match(json, /data-act="mcp:custom:search"/, 'the docker config keeps its command and token');
+  assert.doesNotMatch(json, /mcp:catalog:github/);
+  assert.match(json, /Add github/);
+
+  const bare = S.mcpCatalogOfferHTML('docker run -i --rm ghcr.io/github/github-mcp-server', {esc});
+  assert.match(bare, /data-act="mcp:custom:search"/, 'a local command is not the hosted GitHub server');
+  assert.doesNotMatch(bare, /mcp:catalog:github/);
+
+  const exaKey = S.mcpCatalogOfferHTML('https://mcp.exa.ai/mcp?exaApiKey=k', {esc});
+  assert.match(exaKey, /data-act="mcp:custom:search"/, 'the key in the query string is kept');
+  assert.doesNotMatch(exaKey, /mcp:catalog:exa/);
+
+  // The loose match still names the entry, for logos (ATO-3917).
+  assert.equal(S.mcpCatalogMatch({name: 'github', transport: {kind: 'stdio', command: 'docker', args: ['run', 'ghcr.io/github/github-mcp-server']}}).id, 'github');
+  // A paste that is the catalog's own config, placeholder and all, still gets the catalog card.
+  assert.match(S.mcpCatalogOfferHTML('{"mcpServers":{"github":{"url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer <your GitHub token>"}}}}', {esc}), /mcp:catalog:github/);
+  assert.match(S.mcpCatalogOfferHTML('npx -y @playwright/mcp@latest', {esc}), /mcp:catalog:playwright/);
 });

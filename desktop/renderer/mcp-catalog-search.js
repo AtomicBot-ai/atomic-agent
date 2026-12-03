@@ -5,7 +5,8 @@
    server matches" and the user had to find "Add a custom server" and paste
    it again. Now the search shows one card above the results:
    - the catalog's own card when the address, package or name is a catalog
-     server (mcpCatalogMatch), so a pasted GitHub or Exa address still gets
+     server and the catalog form would not drop anything pasted
+     (mcpCatalogOfferMatch), so a plain GitHub or Exa address still gets
      the short catalog form;
    - otherwise "Add <host or name>", which opens the custom step with the
      text already in the box (renderer.js mcpAct `custom:search`). The box's
@@ -70,13 +71,33 @@ function mcpCatalogMatch(server) {
   return (name && list.find((e) => e.id === name)) || null;
 }
 
+/* The catalog entry whose short form can stand in for the pasted server, or
+   null. The catalog form only knows the catalog's own config, so it must not
+   take a paste it would cut down: a different transport (GitHub's docker
+   command is not GitHub's hosted address, even under the name `github`), an
+   address with a query string (`?exaApiKey=…`), or an env or header value.
+   Those open the custom step with the text kept. mcpCatalogMatch stays the
+   loose match for logos (ATO-3917), where nothing is lost. */
+function mcpCatalogOfferMatch(server) {
+  const hit = mcpCatalogMatch(server);
+  if (!hit) return null;
+  const t = server.transport && typeof server.transport === 'object' ? server.transport : server;
+  const remote = typeof t.url === 'string' && t.url !== '';
+  const local = typeof t.command === 'string' && t.command !== '';
+  if ((remote || local) && remote !== Boolean(hit.server && hit.server.url)) return null;
+  if (remote) { try { if (new URL(t.url).search) return null; } catch (e) { return null; } }
+  const real = (o) => o && typeof o === 'object' && Object.values(o).some((v) => !/^<[^>]*>$/.test(String(v).trim()) && !/<your [^>]*>/i.test(String(v)));
+  if (real(server.env) || real(t.env) || real(t.headers)) return null;
+  return hit;
+}
+
 const MCP_SEARCH_KIND_WORDS = {url:'Remote server at this address', command:'Command that runs on this computer', json:'Server config (JSON)'};
 
 /* The card above the results, or '' for a plain search. h: {esc, mark?, home?}. */
 function mcpCatalogOfferHTML(q, h) {
   const res = mcpSearchAsServer(q, h.home);
   if (!res) return '';
-  const hit = res.ok ? mcpCatalogMatch(res.server) : null;
+  const hit = res.ok ? mcpCatalogOfferMatch(res.server) : null;
   if (hit) return mcpSearchDeps().mcpCatalogCardHTML(hit, h);
   const host = res.kind === 'url' ? mcpServerHost({url:String(q).trim()}) : '';
   const label = host || (res.ok && res.server.name) || 'this server';
@@ -87,5 +108,5 @@ function mcpCatalogOfferHTML(q, h) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {mcpSearchAsServer, mcpServerPackage, mcpCatalogMatch, mcpCatalogOfferHTML};
+  module.exports = {mcpSearchAsServer, mcpServerPackage, mcpCatalogMatch, mcpCatalogOfferMatch, mcpCatalogOfferHTML};
 }
