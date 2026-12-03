@@ -12,7 +12,7 @@ import {
 } from "./windows-credential-paths.js";
 import { COPIERS, copyOperands, homeFolderCopy } from "./windows-copy-operands.js";
 import { ASSIGNMENT, PIPE_READERS, READERS, program, stageReads, stageRunsCode, wordsOf } from "./windows-readers.js";
-import { builtPathFinding } from "./windows-built-paths.js";
+import { builtPathFinding, builtVariableFinding } from "./windows-built-paths.js";
 import { decodeCharCodes } from "./powershell-char-codes.js";
 import { expandLineVariables } from "./windows-line-variables.js";
 
@@ -255,26 +255,30 @@ function inHomeAfter(command: string, inHome: boolean): boolean {
 
 /**
  * `cwd`: the tool's working folder; the home folder makes relative entries
- * home paths. ATO-2809: text spelled as character codes is decoded first,
- * and the line is read a second time with the variables it sets filled in.
+ * home paths. ATO-2809: read decoded, as written (decoding erases the
+ * `[char]` a built path shows) and with the line's variables filled in.
  */
 export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): ArgScanFinding | null {
   // cmd drops `^` and PowerShell drops a backtick before the program sees
   // its arguments: `.s^sh` and `.s`sh` are `.ssh`. Quoted strings joined
   // by `+` are one string: `'~/.s'+'sh/id_rsa'` is `'~/.ssh/id_rsa'`.
-  const line = decodeCharCodes(input.joinedLower.replace(/[\^`]/g, "")).replace(/['"]\s*\+\s*['"]/g, "");
+  const unescaped = input.joinedLower.replace(/[\^`]/g, "");
+  const joinQuoted = (text: string): string => text.replace(/['"]\s*\+\s*['"]/g, "");
+  const line = joinQuoted(decodeCharCodes(unescaped));
+  const raw = joinQuoted(unescaped);
   const filled = expandLineVariables(line);
   const inHome = HOME_ONLY.test(cwd.toLowerCase());
-  return stronger(lineFinding(line, inHome), filled === line ? null : lineFinding(filled, inHome));
+  const best = stronger(lineFinding(line, inHome), raw === line ? null : lineFinding(raw, inHome));
+  return stronger(best, filled === line ? null : lineFinding(filled, inHome));
 }
 
 function lineFinding(line: string, cwdIsHome: boolean): ArgScanFinding | null {
   let inHome = cwdIsHome;
-  let best: ArgScanFinding | null = null;
   // A braced variable (`${HOME}`) is a path root, read by the patterns, not a block.
   const structured = STRUCTURE.test(line.replace(/\$\{[^{}\s]*\}/g, ""));
   const statements = statementsOf(line);
   const reads = lineReads(statements);
+  let best = builtVariableFinding(statements.map((stages) => stages.join("|")), reads);
   // Inline code holds `;` and `|` of its own, so every piece of the line may be code.
   const code = statements.flat().some(stageRunsCode);
   for (const stages of statements) {

@@ -1,3 +1,5 @@
+import { POWERSHELL_TARGET, powershellUse } from "./powershell-variable-names.js";
+
 /**
  * Variables set on a PowerShell or cmd line, filled in where the line
  * uses them (ATO-2809): `$d='.ssh'; gc $HOME\$d\id_rsa` reads
@@ -13,13 +15,14 @@
  * 'x'`), the text up to `&`, `|` or the closing quote for cmd (`set K=x`,
  * `set "K=x"`). `set /p` and `set /a` are not a path value. A use is
  * `$name`, `${name}`, `%name%` or `!name!`; the name being assigned
- * stays as written. Values may use earlier variables, so the line is
- * filled in a few times over, never growing past `MAX_LENGTH`.
+ * stays as written. A PowerShell scope prefix or braces are the same
+ * variable (`${d}='.ssh'`, `$script:d='.ssh'`, see
+ * `powershell-variable-names.ts`). Values may use earlier variables, so
+ * the line is filled in a few times over, never growing past `MAX_LENGTH`.
  */
 
-const NAME = String.raw`(?:env:)?[a-z_][a-z_0-9]*`;
 const POWERSHELL_SET = new RegExp(
-  String.raw`(?:^|[\s"'(;{\]])\$(${NAME})\s*=(?!=)\s*(?:'([^']*)'|"([^"]*)"|([^\s;|&)'"]+))`,
+  String.raw`(?:^|[\s"'(;{\]])${POWERSHELL_TARGET}\s*(?:'([^']*)'|"([^"]*)"|([^\s;|&)'"]+))`,
   "g",
 );
 const CMD_SET = /(?:^|[\s"'(;&])set\s+"?([a-z_][a-z_0-9]*)=([^"&|\n]*)/g;
@@ -38,13 +41,9 @@ interface Variable {
 function variablesOf(line: string): Variable[] {
   const variables: Variable[] = [];
   for (const match of line.matchAll(POWERSHELL_SET)) {
-    const name = escapeRegex(match[1]!);
-    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    const value = match[3] ?? match[4] ?? match[5] ?? "";
     if (value.length === 0 || value.length > MAX_VALUE) continue;
-    variables.push({
-      use: new RegExp(String.raw`\$(?:\{${name}\}|${name}(?![a-z_0-9:]))(?!\s*=(?!=))`, "g"),
-      value,
-    });
+    variables.push({ use: powershellUse(match[1] ?? match[2]!), value });
   }
   for (const match of line.matchAll(CMD_SET)) {
     const value = match[2]!.trim();

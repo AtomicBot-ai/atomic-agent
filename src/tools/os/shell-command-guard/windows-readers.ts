@@ -42,11 +42,11 @@ const DOTNET_READ =
 export const STRING_BUILD =
   /['"]\s*\+|\+\s*['"]|['"]\s*-f\s|-replace\b|-join\b|\[char\]|\[char\[\]\]|\[string\]::(?:concat|join|format)\b|\[regex\]::replace\b|(?:['"]|(?:^|[^a-z0-9_\]])\(\s*['"][^'"]*['"]\s*\)|\$[a-z][a-z_0-9:]*|[/\\][^\s'"(),;|&]*)\.(?:insert|substring|replace|remove|trim(?:start|end)?)\s*\(/;
 /**
- * A variable set to a value: `$p = ...`, `[string]$p = ...`, `set K=...`,
+ * A variable set to a value: `$p = ...`, `${p} = ...`, `[string]$p = ...`, `set K=...`,
  * `set "K=..."`, `Set-Variable` / `New-Variable` and their `sv` / `nv`.
  */
 export const ASSIGNMENT =
-  /(?:^|[\s"'(;{\]])(?:\$[a-z_][a-z_0-9:]*\s*=(?!=)|set\s+"?[a-z_][a-z_0-9]*=)|\b(?:set|new)-variable\b|(?:^|[\s(;&{|])[sn]v\s/;
+  /(?:^|[\s"'(;{\]])(?:\$[a-z_][a-z_0-9:]*\s*=(?!=)|\$\{[^{}\s]*\}\s*=(?!=)|set\s+"?[a-z_][a-z_0-9]*=)|\b(?:set|new)-variable\b|(?:^|[\s(;&{|])[sn]v\s/;
 /** A PowerShell provider variable is the file's content: `${C:\Users\x\.ssh\id_rsa}`. */
 const PROVIDER_READ = /\$\{[^{}\s]*[/\\][^{}]*\}/;
 

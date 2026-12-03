@@ -174,3 +174,49 @@ describe("ATO-2809 / ATO-3136: the other ways PowerShell builds a path", () => {
     expect(guardLine(line).rule, line).not.toBe("dangerous.read_credentials");
   });
 });
+
+describe("ATO-2809 review: built paths across statements, decoded codes, scoped names", () => {
+  const home = String.raw`C:\Users\alice\proj`;
+
+  it.each([
+    // G1-2190-1: decoding erased the `[char]` that showed the build (asked on main).
+    String.raw`gc "$HOME\.s$([char]115)h\id_rsa"`,
+    // G1-2190-2: built in one statement, used in the next.
+    String.raw`$p='{0}{1}' -f '.s','sh'; gc "$HOME\$p\id_rsa"`,
+    String.raw`$p=-join('.s','sh'); gc "$HOME\$p\id_rsa"`,
+    String.raw`$p=[string]::Concat('.s','sh'); gc "$HOME\$p\id_rsa"`,
+    String.raw`$p='.sXh'.Replace('X','s'); gc "$HOME\$p\id_rsa"`,
+    // G1-2190-3: braced and scoped assignments are filled in.
+    String.raw`${d}='.ssh'; gc $HOME\${d}\id_rsa`,
+    String.raw`$script:d='.ssh'; gc $HOME\$d\id_rsa`,
+    String.raw`$global:d='.ssh'; gc $HOME\$d\id_rsa`,
+    String.raw`$local:d='.ssh'; gc $HOME\$d\id_rsa`,
+    String.raw`$private:d='.ssh'; gc $HOME\$d\id_rsa`,
+    String.raw`${script:d}='.ssh'; gc $HOME\$d\id_rsa`,
+  ])("asks at every level, as a credential read: %s", (line) => {
+    const verdict = guardLine(line, home);
+    expect(verdict, line).toMatchObject({
+      action: "approval_required",
+      rule: "dangerous.read_credentials",
+      askEveryLevel: true,
+    });
+    expect(verdict.reason, line).toMatch(/^reads /);
+    const [cmd, ...rest] = line.split(/\s+/).filter((word) => word.length > 0);
+    const input = normaliseCommand({ cmd: cmd!, rawArgs: rest, cwd: home });
+    expect(matchWindowsCredentialRead(input, home), line).not.toBeNull();
+  });
+
+  it.each([
+    // A built value the line never uses again, next to the home folder.
+    "$p = 'x' -f 1; gc ~/notes.txt",
+    // A built value used later, with no home folder and no credential piece.
+    "$p = 'a.txt'.Replace('a','b'); gc ./$p",
+    // Built and used next to the home folder, but nothing reads.
+    "$p = '{0}.log' -f $d; Write-Output \"$HOME\\$p\"",
+    // A scoped variable that holds no credential path.
+    "$script:d='notes'; gc $HOME\\$d\\todo.txt",
+  ])("is not a credential read: %s", (line) => {
+    expect(windowsFinding(line), line).toBeNull();
+    expect(guardLine(line, home).rule, line).not.toBe("dangerous.read_credentials");
+  });
+});

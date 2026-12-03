@@ -9,6 +9,10 @@ describe("expandLineVariables (ATO-2809)", () => {
     ["$d=.aws; gc ~/${d}/credentials", "$d=.aws; gc ~/.aws/credentials"],
     ["[string]$d='.ssh'; gc ~/$d/id_rsa", "[string]$d='.ssh'; gc ~/.ssh/id_rsa"],
     ["$env:k='~/.ssh/id_rsa'; gc $env:k", "$env:k='~/.ssh/id_rsa'; gc ~/.ssh/id_rsa"],
+    // Braced and scoped assignments (ATO-2809 review).
+    ["${d}='.ssh'; gc ~/${d}/id_rsa", "${d}='.ssh'; gc ~/.ssh/id_rsa"],
+    ["$script:d='.ssh'; gc ~/$d/id_rsa", "$script:d='.ssh'; gc ~/.ssh/id_rsa"],
+    ["${global:d}='.ssh'; gc ~/$script:d/id_rsa", "${global:d}='.ssh'; gc ~/.ssh/id_rsa"],
     // Two halves, one path.
     [`$a='~/.s'; $b='sh/id_rsa'; gc "$a$b"`, `$a='~/.s'; $b='sh/id_rsa'; gc "~/.ssh/id_rsa"`],
     // A value that uses an earlier variable.

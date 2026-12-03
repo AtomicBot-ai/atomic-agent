@@ -2,6 +2,7 @@ import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import { HOME_MENTION } from "./windows-credential-paths.js";
 import { STRING_BUILD } from "./windows-readers.js";
+import { powershellAssignment, powershellUse } from "./powershell-variable-names.js";
 
 /**
  * A path put together from strings on a line that reads something
@@ -22,6 +23,11 @@ import { STRING_BUILD } from "./windows-readers.js";
  * common a word to be one, and `.ssh` next to public files only
  * (`*.pub`, `known_hosts`, `authorized_keys`) is not a finding.
  * Every pattern reads lowercased text.
+ *
+ * The build and the read may be two statements (ATO-2809 review):
+ * `$p='{0}{1}' -f '.s','sh'; gc "$HOME\$p\id_rsa"`. When a statement
+ * stores a built string in a variable that a later statement uses, the
+ * home and piece checks read the whole line (`builtVariableFinding`).
  */
 
 const SECRET_CONFIDENCE = 0.9;
@@ -71,6 +77,30 @@ export function builtPathFinding(statement: string, reads: boolean): ArgScanFind
       reason: "reads a path built from strings that names a credential entry; it may be a credential file",
       confidence: SECRET_CONFIDENCE,
     };
+  }
+  return null;
+}
+
+/**
+ * `statements`: the line's statements, lowercased; `reads`: the line reads
+ * something. A built string stored in a variable the line uses later asks
+ * when the line, not only the statement, names the home folder or a piece.
+ */
+export function builtVariableFinding(statements: readonly string[], reads: boolean): ArgScanFinding | null {
+  if (!reads) return null;
+  const line = statements.join(";");
+  for (const [index, statement] of statements.entries()) {
+    const assignment = powershellAssignment(statement);
+    if (assignment === null || !STRING_BUILD.test(assignment.value)) continue;
+    const later = statements.slice(index + 1).join(";");
+    if (!powershellUse(assignment.name).test(later)) continue;
+    if (HOME_MENTION.test(line) || namesSecretPiece(line)) {
+      return {
+        id: "dangerous.read_credentials",
+        reason: "reads a path built from strings in a variable the line uses; it may be a credential file",
+        confidence: SECRET_CONFIDENCE,
+      };
+    }
   }
   return null;
 }
