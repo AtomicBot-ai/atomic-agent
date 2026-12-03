@@ -83,31 +83,64 @@ export interface UnrecognisedRemotePushInput {
 }
 
 /**
+ * Could this push URL reach github.com even though no GitHub slug
+ * could be read from it (review round 2)? Only a host alias can: an
+ * `~/.ssh/config` entry such as `git@gh-work:o/r.git` or
+ * `ssh://gh-work/o/r.git` (a host with no dot), or a github.com host
+ * whose path the slug parser did not accept. A URL naming any other
+ * dotted host (`https://gitlab.com/...`, `git@git.example.com:o/r`) is
+ * known not to be GitHub, since `git remote get-url` has already
+ * applied `insteadOf`; a local path or `file://` URL is not a remote
+ * host at all.
+ */
+export function couldBeGithubRemoteUrl(url: string): boolean {
+  const trimmed = url.trim();
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
+  let host: string | undefined;
+  if (scheme) {
+    if (scheme[1]!.toLowerCase() === "file") return false;
+    const rest = trimmed.slice(scheme[0].length).replace(/^[^@/]*@/, "");
+    // A bracketed IPv6 literal is an address, never an alias.
+    if (rest.startsWith("[")) return false;
+    host = /^[^/:]*/.exec(rest)?.[0];
+  } else {
+    // scp-like `[user@]host:path`; a Windows drive (`C:\x`) is a path.
+    const scp = /^(?:[^@/:]+@)?([^/:\\]+):/.exec(trimmed);
+    if (!scp || /^[a-z]$/i.test(scp[1]!)) return false;
+    host = scp[1];
+  }
+  if (!host) return false;
+  const name = host.toLowerCase();
+  return name === "github.com" || name.endsWith(".github.com") || !name.includes(".");
+}
+
+/**
  * A push URL the guard cannot place (an `~/.ssh/config` host alias such
  * as `git@gh-work:o/r.git` reaches github.com just the same) while
  * autofix is on somewhere: fail closed for the names that could be the
- * repository's default branch (a protected name, the remote's HEAD, or
- * any name when the remote's HEAD is unknown). A feature branch on a
- * remote whose HEAD is known and different goes through.
+ * repository's default branch (a protected name, or the remote's HEAD).
+ * A URL of another host (`couldBeGithubRemoteUrl` false) is not
+ * GitHub and goes through, and so does a feature branch. With no
+ * recorded remote HEAD (usual right after `git remote add`) only the
+ * protected names are refused, not every branch (review round 2).
  */
 export function decideUnrecognisedRemotePush(
   input: UnrecognisedRemotePushInput,
 ): DefaultBranchPushDecision {
   if (input.autofixSlugs.length === 0) return { ok: true };
+  if (!couldBeGithubRemoteUrl(input.url)) return { ok: true };
   const risky = input.branches.find(
-    (b) => AUTOFIX_PROTECTED_BRANCHES.has(b) || input.remoteHead === null || b === input.remoteHead,
+    (b) => AUTOFIX_PROTECTED_BRANCHES.has(b) || (input.remoteHead !== null && b === input.remoteHead),
   );
   if (risky === undefined) return { ok: true };
   const why =
-    input.remoteHead === null
-      ? "and the remote has no recorded HEAD"
-      : risky === input.remoteHead
-        ? `and ${risky} is the remote's HEAD`
-        : `and ${risky} is a protected branch name`;
+    risky === input.remoteHead
+      ? `and ${risky} is the remote's HEAD`
+      : `and ${risky} is a protected branch name`;
   return {
     ok: false,
     refused: "unrecognised_remote",
-    reason: `refused: autofix is on (${input.autofixSlugs.join(", ")}) and the push URL ${input.url} is not a github.com address this guard can read (an SSH host alias from ~/.ssh/config, for one), ${why}, so it cannot be shown that this push does not write the default branch of a repository under autofix. Point the remote at its github.com URL (git@github.com:owner/repo.git or https://github.com/owner/repo.git), or ask the user to turn autofix off (github.pr.autofix "disable") before pushing here.`,
+    reason: `refused: autofix is on (${input.autofixSlugs.join(", ")}) and the push URL ${input.url} looks like a host alias this guard cannot place (an SSH host alias from ~/.ssh/config, for one), ${why}, so it cannot be shown that this push does not write the default branch of a repository under autofix. Point the remote at its github.com URL (git@github.com:owner/repo.git or https://github.com/owner/repo.git), or ask the user to turn autofix off (github.pr.autofix "disable") before pushing here.`,
   };
 }
 

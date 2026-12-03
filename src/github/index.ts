@@ -73,6 +73,7 @@ export {
 export type { AttemptDecision, AutofixState } from "./pr-autofix-guard.js";
 export {
   autofixEnabledSlugs,
+  couldBeGithubRemoteUrl,
   decideAutofixDefaultBranchPush,
   decideUnrecognisedRemotePush,
   enabledAutofixPrs,

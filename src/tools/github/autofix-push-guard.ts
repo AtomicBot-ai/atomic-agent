@@ -13,9 +13,10 @@
  * `refs/remotes/<remote>/HEAD`). Nothing here throws past the tool: a
  * fact that cannot be read lets the push through to the tool's own
  * checks, except the default branch while autofix is on, which refuses,
- * and a push URL that is not a recognisable github.com address while
- * autofix is on anywhere, which refuses for any name that could be the
- * default branch.
+ * and a push URL that could reach github.com through a host alias
+ * (`git@gh-work:o/r.git`) while autofix is on anywhere, which refuses
+ * for a protected name or the remote's HEAD. A URL of another host
+ * (gitlab.com, a self-hosted server) is not GitHub and goes through.
  */
 
 import { compressToolResult, type CompressedToolResult } from "../../compressor/result-compressor.js";

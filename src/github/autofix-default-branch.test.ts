@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   autofixEnabledSlugs,
+  couldBeGithubRemoteUrl,
   decideAutofixDefaultBranchPush,
   decideUnrecognisedRemotePush,
   enabledAutofixPrs,
@@ -81,10 +82,20 @@ describe("pushRefspecNames (review round 1)", () => {
 describe("decideUnrecognisedRemotePush (review round 1)", () => {
   const base = { url: "git@gh-work:acme/widgets.git", autofixSlugs: ["acme/widgets"], remoteHead: "release" };
 
-  it("refuses a protected name, the remote's HEAD, or anything when the HEAD is unknown", () => {
+  it("refuses a protected name or the remote's HEAD on a host alias", () => {
     expect(decideUnrecognisedRemotePush({ ...base, branches: ["main"] })).toMatchObject({ ok: false, refused: "unrecognised_remote" });
     expect(decideUnrecognisedRemotePush({ ...base, branches: ["feat/x", "release"] })).toMatchObject({ ok: false });
-    expect(decideUnrecognisedRemotePush({ ...base, remoteHead: null, branches: ["feat/x"] })).toMatchObject({ ok: false });
+    expect(decideUnrecognisedRemotePush({ ...base, remoteHead: null, branches: ["master"] })).toMatchObject({ ok: false });
+  });
+
+  it("with no recorded HEAD refuses only the protected names, not every branch (review round 2)", () => {
+    expect(decideUnrecognisedRemotePush({ ...base, remoteHead: null, branches: ["feat/x"] })).toEqual({ ok: true });
+  });
+
+  it("lets a URL of another host through, main included (review round 2)", () => {
+    for (const url of ["https://gitlab.com/acme/widgets.git", "git@git.example.com:acme/widgets.git", "ssh://git@10.0.0.5/acme/widgets.git"]) {
+      expect(decideUnrecognisedRemotePush({ ...base, url, remoteHead: null, branches: ["main"] }), url).toEqual({ ok: true });
+    }
   });
 
   it("lets a feature branch through, and everything through with autofix off everywhere", () => {
@@ -96,5 +107,16 @@ describe("decideUnrecognisedRemotePush (review round 1)", () => {
 describe("autofixEnabledSlugs", () => {
   it("lists each repository with an enabled PR once", () => {
     expect(autofixEnabledSlugs({ "acme/widgets#1": on, "acme/widgets#2": on, "acme/off#3": off, junk: on })).toEqual(["acme/widgets"]);
+  });
+});
+
+describe("couldBeGithubRemoteUrl (review round 2)", () => {
+  it("is true only for host aliases and github.com hosts", () => {
+    for (const url of ["git@gh-work:acme/w.git", "gh-work:acme/w.git", "ssh://git@gh-work/acme/w.git", "https://user:x@gh-work/acme/w.git", "https://github.com/acme/w/extra", "git@ssh.github.com:acme/w"]) {
+      expect(couldBeGithubRemoteUrl(url), url).toBe(true);
+    }
+    for (const url of ["https://gitlab.com/acme/w.git", "git@git.example.com:acme/w.git", "ssh://git@[::1]/acme/w.git", "file:///srv/repo.git", "/srv/repo.git", "../repo", "C:\\repos\\w", ""]) {
+      expect(couldBeGithubRemoteUrl(url), url).toBe(false);
+    }
   });
 });

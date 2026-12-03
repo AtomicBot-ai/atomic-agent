@@ -144,10 +144,16 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
     expect(apiCalls).toEqual([]);
   });
 
-  it("lets a feature branch on a non-GitHub remote with a known HEAD, and unreadable facts, through", async () => {
+  it("lets non-GitHub remotes and unreadable facts through to the tool's own checks", async () => {
     await enable();
-    const gitlab = install({ url: "https://gitlab.com/acme/widgets.git", head: "feat/x", remoteHead: "origin/main" }, "ghp_x");
-    expect((await gitlab.push().run({}, makeCtx(tmpdir()))).status).toBe("ok");
+    // Review round 2: main / master to another host is not GitHub, even with no recorded HEAD.
+    for (const url of ["https://gitlab.com/acme/widgets.git", "git@git.example.com:acme/widgets.git", "ssh://git@gitea.internal.example/acme/widgets.git"]) {
+      const other = install({ url, head: "main" }, "ghp_x");
+      const res = await other.push().run({}, makeCtx(tmpdir()));
+      expect(res.status, url).toBe("ok");
+      expect(other.ran, url).toHaveLength(1);
+      expect((await other.push().run({ branch: "master" }, makeCtx(tmpdir()))).status, url).toBe("ok");
+    }
     const detached = install({ url: "git@github.com:acme/widgets.git" }, "ghp_x");
     expect((await detached.push().run({}, makeCtx(tmpdir()))).status).toBe("ok");
     expect(detached.ran).toHaveLength(1);
@@ -197,8 +203,15 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
     expect(protectedName.ran).toEqual([]);
     const remoteHead = install({ url: alias, remoteHead: "origin/release" }, "ghp_x");
     expect((await remoteHead.push().run({ branch: "release" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
+    // No recorded HEAD (right after `git remote add`): the protected names still refuse,
+    // a feature branch does not (review round 2).
     const unknownHead = install({ url: alias }, "ghp_x");
-    expect((await unknownHead.push().run({ branch: "feat/x" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
+    expect((await unknownHead.push().run({ branch: "master" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
+    const unknownFeature = install({ url: alias }, "ghp_x");
+    expect((await unknownFeature.push().run({ branch: "feat/x" }, makeCtx(tmpdir()))).status).toBe("ok");
+    expect(unknownFeature.ran).toHaveLength(1);
+    const sshAlias = install({ url: "ssh://git@gh-work/acme/widgets.git" }, "ghp_x");
+    expect((await sshAlias.push().run({ branch: "main" }, makeCtx(tmpdir()))).details).toMatchObject({ refused: "unrecognised_remote" });
     const feature = install({ url: alias, remoteHead: "origin/release" }, "ghp_x");
     expect((await feature.push().run({ branch: "feat/x" }, makeCtx(tmpdir()))).status).toBe("ok");
     expect(feature.ran).toHaveLength(1);
@@ -206,9 +219,9 @@ describe("os.git.push while PR autofix is on (ATO-2516)", () => {
 
   it("never quotes URL credentials in the refusal", async () => {
     await enable();
-    const { push } = install({ url: "https://user:s3cret@git.example.com/acme/widgets.git" }, "ghp_x");
+    const { push } = install({ url: "https://user:s3cret@gh-work/acme/widgets.git" }, "ghp_x");
     const res = await push().run({ branch: "main" }, makeCtx(tmpdir()));
-    expect(res.details).toMatchObject({ refused: "unrecognised_remote", url: "https://git.example.com/acme/widgets.git" });
+    expect(res.details).toMatchObject({ refused: "unrecognised_remote", url: "https://gh-work/acme/widgets.git" });
     expect(JSON.stringify(res)).not.toContain("s3cret");
   });
 
