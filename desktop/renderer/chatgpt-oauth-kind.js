@@ -25,19 +25,24 @@ const CHATGPT_KIND_UNSUPPORTED = 'This version of the agent cannot sign in with 
 /**
  * The step's body: checking, not supported, remote, signing in, adding, or
  * the button. `st` is CHATGPT_OAUTH; `compact` the composer popover's sizes;
- * `warnCls` the screen's warning class; `adding` the wizard's verifying phase.
+ * `warnCls` the screen's warning class; `adding` the wizard's verifying phase;
+ * `wizError` is WIZ.error, the wizard's own line (an activation that failed
+ * after a good sign-in: "not activated while a turn is running", "could not
+ * activate it: ..."), drawn under the body as the Codex row draws it.
  */
-function chatgptKindBodyHTML(st, esc, compact, warnCls, adding) {
+function chatgptKindBodyHTML(st, esc, compact, warnCls, adding, wizError) {
   if (adding) return '<div class="ob-help" role="status"><span class="tk-spin"></span>Adding ChatGPT…</div>';
-  if (!st || st.supported === null) return '<div class="ob-help" role="status"><span class="tk-spin"></span>Checking the ChatGPT sign-in…</div>';
-  if (st.supported !== true) return '<div class="ob-help ' + warnCls + '">' + esc(CHATGPT_KIND_UNSUPPORTED) + '</div>';
-  if (st.remote) return chatgptOauthRemoteHTML(esc);   // ATO-2512: the command to run on that computer
+  const wizErr = wizError ? '<div class="ob-err" role="alert">' + esc(wizError) + '</div>' : '';
+  if (!st || st.supported === null) return '<div class="ob-help" role="status"><span class="tk-spin"></span>Checking the ChatGPT sign-in…</div>' + wizErr;
+  if (st.supported !== true) return '<div class="ob-help ' + warnCls + '">' + esc(CHATGPT_KIND_UNSUPPORTED) + '</div>' + wizErr;
+  if (st.remote) return chatgptOauthRemoteHTML(esc) + wizErr;   // ATO-2512: the command to run on that computer
   if (st.running) return chatgptOauthBlockHTML(st, esc, compact, null);   // the wait line, reopen, Cancel
   return '<div class="ob-help">' + esc(CHATGPT_KIND_LEAD)
     + ' <span class="tk-chip tk-chip--sm tk-chip--amber">Experimental</span></div>'
     + '<div class="ob-help wiz-chatgpt-oauth"><button class="btn btn-p' + (compact ? ' xs' : '') + '" data-act="wiz:chatgptOauth">'
     + esc(CHATGPT_OAUTH_BUTTON) + '</button></div>'
-    + (st.error ? '<div class="ob-err">' + esc(st.error) + '</div>' : '');
+    + (st.error ? '<div class="ob-err">' + esc(st.error) + '</div>' : '')
+    + wizErr;
 }
 
 if (typeof module !== 'undefined') {

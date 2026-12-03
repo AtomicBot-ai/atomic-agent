@@ -16463,7 +16463,7 @@ function obWizardHTML() {
   if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
     chatgptOauthAskSupported(BR, render);
     return '<div class="ob-wiz"><div class="ob-kicker">Subscription</div><div class="ob-h">' + wizKindMark(k) + esc(wizKindName(k)) + '</div>'
-      + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, false, 'is-warn', verifying)
+      + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, false, 'is-warn', verifying, WIZ.error)
       + '<div class="ob-foot"><button class="btn btn-g" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>' + ic('chevL') + 'Back</button><span class="grow"></span></div></div>';
   }
   if (k.subscriptionCli) {
@@ -22747,7 +22747,7 @@ function wizardHTML() {
   }
   if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
     chatgptOauthAskSupported(BR, render);
-    return selShell(wizKindName(k), '<div class="selbody selwiz">' + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, true, 'tk-help--warn', verifying) + '</div>',
+    return selShell(wizKindName(k), '<div class="selbody selwiz">' + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, true, 'tk-help--warn', verifying, WIZ.error) + '</div>',
       '<button class="btn btn-g xs" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>Back</button><span class="grow"></span>', lead);
   }
   if (k.subscriptionCli) {

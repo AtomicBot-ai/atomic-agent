@@ -77,7 +77,19 @@ test('every other state of the step: checking, not supported, remote, signing in
 
 test('renderer.js: Enter starts the sign-in, both wizard screens draw the step, index.html loads it after the sign-in step', () => {
   assert.match(slice('async function wizNextStep()', 'Read the fields only'), /if \(k\.oauthService\) return wizChatgptOauthStart\(k\);/);
-  assert.equal((renderer.match(/chatgptKindBodyHTML\(CHATGPT_OAUTH, esc, (?:false|true), '(?:is-warn|tk-help--warn)', verifying\)/g) || []).length, 2);
+  assert.equal((renderer.match(/chatgptKindBodyHTML\(CHATGPT_OAUTH, esc, (?:false|true), '(?:is-warn|tk-help--warn)', verifying, WIZ\.error\)/g) || []).length, 2,
+    'both screens pass WIZ.error, so an activation that failed after the sign-in is not silent (review F1)');
   assert.ok(html.indexOf('chatgpt-oauth-step.js') < html.indexOf('chatgpt-oauth-kind.js'));
   assert.ok(html.indexOf('chatgpt-oauth-kind.js') < html.indexOf('renderer.js'));
+});
+
+test('an activation that failed after a good sign-in is drawn, as the Codex row draws WIZ.error (review F1)', () => {
+  const turn = 'saved and verified, but not activated while a turn is running';
+  const body = K.chatgptKindBodyHTML(fresh(), esc, false, 'is-warn', false, turn);
+  assert.match(body, /class="ob-err" role="alert">saved and verified, but not activated while a turn is running</);
+  assert.match(body, /data-act="wiz:chatgptOauth"/, 'the sign-in stays offered beside the line');
+  assert.match(K.chatgptKindBodyHTML(fresh(), esc, true, 'tk-help--warn', false, 'saved, but could not activate it: boom'), /saved, but could not activate it: boom/);
+  assert.match(K.chatgptKindBodyHTML(fresh({remote: true}), esc, false, 'is-warn', false, turn), /not activated while a turn is running/);
+  assert.doesNotMatch(K.chatgptKindBodyHTML(fresh(), esc, false, 'is-warn', false, null), /role="alert"/);
+  assert.doesNotMatch(K.chatgptKindBodyHTML(fresh(), esc, false, 'is-warn', true, turn), /not activated/, 'not while adding again');
 });
