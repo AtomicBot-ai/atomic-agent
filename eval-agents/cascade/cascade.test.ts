@@ -1,9 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { parseUserConfigFile } from "../../src/config/config-schema.js";
 import { weakAnswerReason, type WeakAnswerSignal } from "../../src/runtime/composition/local-first-weak-answer.js";
 import { buildArmConfig, CLOUD_PROVIDER_ID, LOCAL_PROVIDER_ID, parseArms } from "./arms.mjs";
-import { buildCascadePlan, cascadeRow, cascadeTasks } from "./run.mjs";
+import { buildCascadePlan, cascadeRow, cascadeTasks, readRunSpend } from "./run.mjs";
 import { classifySwitch, foldRunStream, WEAK_ANSWER_REASONS } from "./run-stream.mjs";
 import { renderMarkdown, summarize } from "./summary.mjs";
 
@@ -138,6 +141,26 @@ describe("cascade bench summary", () => {
     );
     const r = cascadeRow({ arm: "cascade", task: "h1", repeat: 1, verdict: { pass: false, reason: "x" }, res: { durationMs: 4600, exitCode: 1, timedOut: false }, stream });
     expect(r).toMatchObject({ escalated: true, escalationKind: "provider-error", cloudUsd: 0.5, unpricedCalls: 1, wallSec: 5, pass: false });
+  });
+
+  it("counts the title and reflection side calls in cloudUsd (review round 1)", () => {
+    const stream = foldRunStream(JSON.stringify({ type: "result", usage: { costUsd: 0, pricedCalls: 0 } }));
+    const base = { arm: "cascade", task: "h1", repeat: 1, verdict: { pass: true }, res: { durationMs: 1000, exitCode: 0, timedOut: false }, stream };
+    // Solved locally, but the title and reflection went to the cloud.
+    const r = cascadeRow({ ...base, spend: { usd: 0.003, pricedCalls: 2, unpricedCalls: 0 } });
+    expect(r).toMatchObject({ cloudUsd: 0.003, sessionUsd: 0, sideCallsUsd: 0.003, pricedCalls: 2 });
+    expect(cascadeRow(base)).toMatchObject({ cloudUsd: 0, sideCallsUsd: 0 });
+  });
+
+  it("reads the run's whole spend from the state dir's daily total", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cascade-spend-"));
+    try {
+      expect(readRunSpend(dir)).toBeNull();
+      writeFileSync(join(dir, "daily-spend.json"), JSON.stringify({ day: "2026-12-03", usd: 0.01, pricedCalls: 3, unpricedCalls: 1 }));
+      expect(readRunSpend(dir)).toEqual({ usd: 0.01, pricedCalls: 3, unpricedCalls: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("aggregates pass rate, escalation reasons, USD and wall time per arm", () => {

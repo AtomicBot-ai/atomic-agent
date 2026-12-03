@@ -109,9 +109,35 @@ function runStream({ command, workDir, stateDir, prompt, maxSteps, timeoutMs }) 
   });
 }
 
-/** Fold one finished run into the row the summary reads. Pure. */
-export function cascadeRow({ arm, task, repeat, verdict, res, stream }) {
+/**
+ * The run's whole cloud spend from the fresh state dir's
+ * `daily-spend.json` (review round 1): every priced completion lands
+ * there, the session title and reflection calls too, which `result.usage`
+ * leaves out because they are billed under `title:<id>` / `reflection:<id>`.
+ * `null` when the run wrote none (no cloud call, or a local-only arm).
+ */
+export function readRunSpend(stateDir) {
+  try {
+    const raw = JSON.parse(readFileSync(join(stateDir, "daily-spend.json"), "utf8"));
+    const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+    return { usd: n(raw.usd), pricedCalls: n(raw.pricedCalls), unpricedCalls: n(raw.unpricedCalls) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fold one finished run into the row the summary reads. Pure.
+ * `cloudUsd` is the whole run's cloud spend: the main session's ledger
+ * (`result.usage`) or, when larger, the state dir's daily total that
+ * also holds the title and reflection side calls (`spend`). A run that
+ * crosses the daily reset hour restarts that total, hence the larger of
+ * the two.
+ */
+export function cascadeRow({ arm, task, repeat, verdict, res, stream, spend = null }) {
   const result = stream.result;
+  const sessionUsd = result?.costUsd ?? 0;
+  const cloudUsd = Math.max(sessionUsd, spend?.usd ?? 0);
   return {
     arm,
     task,
@@ -124,9 +150,11 @@ export function cascadeRow({ arm, task, repeat, verdict, res, stream }) {
     escalationReason: stream.escalation?.reason ?? null,
     escalationStep: stream.escalation?.step ?? null,
     switches: stream.switches.length,
-    cloudUsd: result?.costUsd ?? 0,
-    pricedCalls: result?.pricedCalls ?? 0,
-    unpricedCalls: result?.unpricedCalls ?? 0,
+    cloudUsd,
+    sessionUsd,
+    sideCallsUsd: Math.max(0, cloudUsd - sessionUsd),
+    pricedCalls: Math.max(result?.pricedCalls ?? 0, spend?.pricedCalls ?? 0),
+    unpricedCalls: Math.max(result?.unpricedCalls ?? 0, spend?.unpricedCalls ?? 0),
     localCalls: result?.localCalls ?? 0,
     wallSec: Math.round(res.durationMs / 1000),
     exitCode: res.exitCode,
@@ -169,7 +197,7 @@ async function runOne({ arm, task, repeat, plan, opts, command, outDir, keep }) 
       verdict = { pass: false, reason: `checker crashed: ${String(err).slice(0, 80)}` };
     }
   }
-  const row = cascadeRow({ arm, task: task.id, repeat, verdict, res, stream });
+  const row = cascadeRow({ arm, task: task.id, repeat, verdict, res, stream, spend: readRunSpend(stateDir) });
   writeFileSync(join(runDir, "result.json"), `${JSON.stringify(row, null, 2)}\n`);
   if (keep === "all" || (keep === "fail" && !row.pass)) cpSync(workDir, join(runDir, "workspace"), { recursive: true });
   rmSync(scratch, { recursive: true, force: true });
