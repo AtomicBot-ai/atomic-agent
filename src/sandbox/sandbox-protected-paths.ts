@@ -28,9 +28,10 @@
  *   ATO-3027), each `.git` whole (git commands that write
  *   the repo fail inside the sandbox there, as in Codex), and the
  *   folders above each one are made mount points so they cannot be
- *   renamed away. A protected path that does not exist yet is not
- *   covered on Linux (bwrap would have to create it on the user's disk
- *   as a mount point).
+ *   renamed away. A protected path that does not exist yet cannot be
+ *   refused on Linux (bwrap would have to create it on the user's disk
+ *   as a mount point); it is reported after the command instead
+ *   (`sandbox-new-protected.ts`, ATO-3028).
  * - Both: the folder `core.hooksPath` names and the files the git
  *   config includes (`git-hooks-path.ts`) are protected too, and so is
  *   a git folder with another name (a `.git` file's `gitdir:`, its
