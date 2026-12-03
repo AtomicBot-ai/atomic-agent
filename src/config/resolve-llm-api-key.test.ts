@@ -66,6 +66,37 @@ describe("resolveLlmProviderApiKey for a server on another computer (ATO-1066)",
     ).toBe("lan-key");
   });
 
+  it("keeps sending OPENAI_COMPAT_API_KEY to a Tailscale peer, never the OpenAI key (ATO-3439)", () => {
+    // Entries saved before Tailscale counted as the home network sent the
+    // compat variable to it; a keyed vLLM behind Tailscale must not start
+    // answering 401.
+    const saved = {
+      OPENAI_COMPAT_API_KEY: process.env.OPENAI_COMPAT_API_KEY,
+      ATOMIC_AGENT_OPENAI_API_KEY: process.env.ATOMIC_AGENT_OPENAI_API_KEY,
+    };
+    delete process.env.OPENAI_COMPAT_API_KEY;
+    delete process.env.ATOMIC_AGENT_OPENAI_API_KEY;
+    onTestFinished(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value !== undefined) process.env[name] = value;
+      }
+    });
+    vi.stubEnv("OPENAI_API_KEY", "sk-real-openai");
+    for (const baseUrl of ["http://100.101.102.103:8080", "http://linux-box.tail1234.ts.net:8080"]) {
+      const entry = { id: "x", kind: "openai-compatible" as const, baseUrl };
+      expect(resolveLlmProviderApiKey(entry), baseUrl).toBeUndefined();
+      vi.stubEnv("OPENAI_COMPAT_API_KEY", "k");
+      expect(resolveLlmProviderApiKey(entry), baseUrl).toBe("k");
+      vi.unstubAllEnvs();
+      vi.stubEnv("OPENAI_API_KEY", "sk-real-openai");
+    }
+    // A LAN address keeps the ATO-1066 rule.
+    vi.stubEnv("OPENAI_COMPAT_API_KEY", "k");
+    expect(
+      resolveLlmProviderApiKey({ id: "lan", kind: "openai-compatible", baseUrl: "http://192.168.1.20:8080" }),
+    ).toBeUndefined();
+  });
+
   it("keeps the shared fallback for a cloud endpoint", () => {
     vi.stubEnv("OPENAI_COMPAT_API_KEY", "sk-test");
     expect(
