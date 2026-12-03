@@ -381,6 +381,8 @@ import * as A from "./analytics/index.js";
 import { AgentMemoryTracker } from "./agent-memory-sample.js";
 import { appMemoryBytes } from "./app-memory.js";
 import { agentExitCauseLine, type AgentExitFacts } from "./agent-exit-cause.js";
+import { invalidConfigFieldOf, invalidConfigSentence, type InvalidConfigField } from "./config-repair.js";
+import { wireConfigRepairIpc } from "./config-repair-ipc.js";
 import { lastErrorCategory, lastErrorSentence, reportAgentExit, reportRendererError, wireProcessErrorReporting, wireWindowErrorReporting } from "./sentry/index.js";
 import { nextCloseWord, type AgentCloseWord } from "./sentry/agent-exit-context.js";
 // ATO-229: app updates, only ever on a click (main/updater.ts).
@@ -1420,8 +1422,15 @@ function agentExitCause(exit: AgentExitFacts | null): string | null {
   const since = Date.now() - LAST_WORDS_MS;
   const at = n > 0 ? AGENT_SAID_AT.slice(-n) : [];
   const lines = n > 0 ? AGENT_SAID.slice(-n).filter((_, i) => (at[i] ?? 0) >= since) : [];
-  const fromLines = lines.length > 0 ? lastErrorSentence(lastErrorCategory(lines)) : null;
+  // ATO-2769: a refused setting names its field, so the card can say which one and offer to repair it.
+  const bad = agentInvalidConfig();
+  const fromLines = bad ? invalidConfigSentence(bad) : lines.length > 0 ? lastErrorSentence(lastErrorCategory(lines)) : null;
   return agentExitCauseLine(fromLines, exit, lines.length);
+}
+/** ATO-2769: the settings field the current agent refused, from its own lines since it started, or null. */
+function agentInvalidConfig(): InvalidConfigField | null {
+  const n = Math.min(agentSaidSinceStart, AGENT_SAID.length);
+  return n > 0 ? invalidConfigFieldOf(AGENT_SAID.slice(-n)) : null;
 }
 /** ATO-1111: the running agent's last `[atomic-agent] memory …` sample, for the exit report. */
 const agentMemory = new AgentMemoryTracker();
@@ -1607,6 +1616,13 @@ function wireIpc(client: AgentClient): void {
     A.agentRestarting(A.restartTriggerFromWindow(reason));
     await client.stop();
     return client.start();
+  });
+  // ATO-2769: the give-up card's Open settings / Repair, for a settings file the agent refused (config-repair-ipc.ts).
+  wireConfigRepairIpc({
+    configPath: () => join(DESKTOP_STATE_DIR, "config.json"),
+    lastInvalidField: agentInvalidConfig,
+    restart: async () => { A.agentRestarting("manual"); await client.stop(); return client.start(); },
+    say: sayDesktop,
   });
 
   const resource = <T>(name: string, fn: () => Promise<T>) => {
@@ -4289,6 +4305,7 @@ function wireIpc(client: AgentClient): void {
     },
     armed: !SMOKE,
     cause: agentExitCause,
+    configField: () => agentInvalidConfig()?.field ?? null,
   });
   client.on("chat", (event) => send("agent:chat", event));
   client.on("chat", (event) => turnNotifier.observe(event));

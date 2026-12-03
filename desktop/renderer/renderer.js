@@ -10429,7 +10429,9 @@ function autoRestartApply(n) {
     /* ATO-1285: the cause, when the agent's last lines named one (main's lastErrorSentence),
        and Collect logs beside Restart agent, so a crash at start-up has a way out other than relaunching. */
     const cause = typeof n.cause === 'string' && n.cause ? ' ' + esc(n.cause) : '';
-    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', text: esc(AGENT_GAVE_UP_LINE) + cause});
+    /* ATO-2769: a setting the agent refused gets Repair settings and Open settings (main/config-repair-ipc.ts). */
+    const cfgField = typeof n.configField === 'string' ? n.configField : '';
+    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', cfgField, text: esc(AGENT_GAVE_UP_LINE) + cause});
   } else return;
   render();
 }
@@ -13154,6 +13156,14 @@ if (BR) {
       render(); return;
     }
     if (a === 'agent:restart') { S.log.push({id:nid(), k:'system', text:'restarting the agent…'}); LLMP.tune.msg = null; BR.restart().then(applyStatus); return; }
+    if (a === 'agent:openConfig') { BR.openConfig(); return; }   // ATO-2769
+    if (a.startsWith('agent:repairConfig:')) {   // ATO-2769: the field is the one the agent refused; main checks it again
+      BR.repairConfig(a.slice('agent:repairConfig:'.length)).then((r) => {
+        S.log.push({id:nid(), k:'system', text: r && r.ok ? esc('Removed the invalid setting and kept the previous file as ' + r.backup + '.') : esc('Could not repair the settings file (' + ((r && r.reason) || 'error') + '). Open it to fix it by hand.')});
+        if (r && r.ok && r.status) applyStatus(r.status); else render();
+      });
+      return;
+    }
     if (a === 'workspace' || a === 'workspace:choose') {
       /* ATO-729: a new folder restarts the agent, which would end a running
          turn. The chip, Settings › Change… and the menu all land here, so the
@@ -23842,7 +23852,9 @@ function sysRowHTML(m, times) {
     // ATO-767: the automatic restarts ran out; a full-size button, the same restart as the menu's.
     + (m.act === 'restart-agent' ? ' <button class="btn btn-p sysact agent-restart-btn" data-act="agent:restart">Restart agent</button>'
       // ATO-1285: the support report (agent.log tail, settings with keys taken out), the same as Help › Save report for support.
-      + ' <button class="btn btn-s sysact agent-logs-btn" data-act="dump">Collect logs</button>' : '')
+      + ' <button class="btn btn-s sysact agent-logs-btn" data-act="dump">Collect logs</button>'
+      + (m.cfgField ? ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '" title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>'
+        + ' <button class="btn btn-s sysact" data-act="agent:openConfig">Open settings file</button>' : '') : '')
     + '</span></div></div>';
   // Fusion's first-switch intro is a block of its own (the tree mark, then paragraphs).
   if (m.fusionIntro) return '<div class="sysrow sys-block"><span></span><span class="sys-tx">' + m.text + rep + '</span></div>';
