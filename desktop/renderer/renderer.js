@@ -13149,11 +13149,12 @@ if (BR) {
        approval card is on screen. */
     const stopping = a === 'stop' ? screenTurnId() : null;
     if (stopping) {
+      const wasBusy = S.busy;   // a second Stop while the turn unwinds adds no second line
       BR.cancel(stopping); S.busy = false; clearInterval(ticker);
       // The card goes with the turn that asked, as in abort(): left up, its
       // buttons and the next message answered a request nobody holds.
       if (S.pending && approvalTurnId(S.pending) === stopping) { stoppedCard(S.pending); dropPendingApproval(); }
-      S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});   // ATO-431 U-38: as Esc's abort() says it
+      if (wasBusy) S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});   // ATO-431 U-38: as Esc's abort() says it
       render(); return;
     }
     if (a === 'agent:restart') { S.log.push({id:nid(), k:'system', text:'restarting the agent…'}); LLMP.tune.msg = null; BR.restart().then(applyStatus); return; }

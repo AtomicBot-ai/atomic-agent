@@ -30,6 +30,20 @@ test("U-38: the Stop button's path pushes the same stopped line as Esc's abort()
   const at = src.indexOf("  act = function (a) {");
   const stop = src.slice(at, src.indexOf("if (a === 'agent:restart')", at));
   assert.match(stop, /BR\.cancel\(stopping\)/);
-  assert.match(stop, /S\.log\.push\(\{id:nid\(\), k:'system', sev:'stop', text:STOPPED_LINE\}\)/);
+  assert.match(stop, /if \(wasBusy\) S\.log\.push\(\{id:nid\(\), k:'system', sev:'stop', text:STOPPED_LINE\}\)/);
   assert.match(fnText("abort"), /text:STOPPED_LINE/);
+});
+
+test("U-38: Stop pressed twice while the turn unwinds leaves one Stopped line", () => {
+  const at = src.indexOf("    const stopping = a === 'stop' ? screenTurnId() : null;");
+  const body = src.slice(at, src.indexOf("    if (a === 'agent:restart')", at));
+  const c = vm.createContext({
+    S: { busy: true, pending: null, log: [] }, BR: { cancel() {} }, ticker: 0, clearInterval() {},
+    screenTurnId: () => "t1", approvalTurnId: () => null, stoppedCard() {}, dropPendingApproval() {},
+    nid: () => 1, render() {}, STOPPED_LINE: "Stopped.",
+  });
+  vm.runInContext(`function stop(a) {\n${body}\n}`, c);
+  c.stop("stop");
+  c.stop("stop");
+  assert.equal(c.S.log.filter((m) => m.sev === "stop").length, 1);
 });
