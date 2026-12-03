@@ -566,7 +566,7 @@ export function ProvidersWizard(props: {
       // ATO-1066: a model on another computer is this row too.
       hint: endpointHint
         ? `${endpointHint} · Enter to continue · Esc back`
-        : "Enter to continue · Esc back · another computer: its address, e.g. 192.168.1.20:8080",
+        : "Enter to continue · Esc back · another computer: its address, e.g. 192.168.1.20:8080 or box.tailnet.ts.net:8080",
       error: w.error,
     });
   }
