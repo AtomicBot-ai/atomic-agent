@@ -7,8 +7,8 @@ import { PlaywrightBackend, type PlaywrightBackendOptions } from "./playwright-b
 // ATO-2795, review round 1: the switch in PlaywrightBackend.renderHtml
 // that sends os.web.fetch's browser step behind the guard proxy. The
 // pinned read itself is covered in render-html-pinned.test.ts; these fail
-// if the backend stops calling it (or calls it while the user's own
-// proxy is set).
+// if the backend stops calling it. ATO-3672: with the user's own proxy set
+// the read still goes behind the guard, which is handed that proxy.
 
 class FakePage {
   closed = false;
@@ -94,6 +94,7 @@ class FakeBrowser {
 function backendWith(options: Partial<PlaywrightBackendOptions> = {}) {
   const browser = new FakeBrowser();
   const proxyEvents: string[] = [];
+  const upstreams: unknown[] = [];
   const backend = new PlaywrightBackend({
     userDataDir: "/unused",
     channel: "chrome",
@@ -101,8 +102,9 @@ function backendWith(options: Partial<PlaywrightBackendOptions> = {}) {
     launchTimeoutMs: 1_000,
     cdpUrl: "http://127.0.0.1:9222",
     connectOverCdp: async () => browser as unknown as Browser,
-    startGuardProxy: async () => {
+    startGuardProxy: async (upstream) => {
       proxyEvents.push("start");
+      upstreams.push(upstream);
       return {
         url: "http://127.0.0.1:41234",
         close: async () => {
@@ -112,7 +114,7 @@ function backendWith(options: Partial<PlaywrightBackendOptions> = {}) {
     },
     ...options,
   });
-  return { backend, browser, proxyEvents };
+  return { backend, browser, proxyEvents, upstreams };
 }
 
 const INPUT = { url: "https://site.example/", timeoutMs: 5_000 };
@@ -136,14 +138,22 @@ describe("PlaywrightBackend.renderHtml (ATO-2795)", () => {
     expect(browser.main.all).toHaveLength(0);
   });
 
-  it("keeps the read in the shared context while the user's own proxy is set", async () => {
-    setAgentProxy(agentProxyFrom({ url: "http://10.0.0.2:3128", noProxy: [] }));
-    const { backend, browser, proxyEvents } = backendWith();
+  it("with the user's own proxy set, still reads behind the guard and hands it that proxy (ATO-3672)", async () => {
+    const userProxy = agentProxyFrom({ url: "http://10.0.0.2:3128", noProxy: [] });
+    setAgentProxy(userProxy);
+    const { backend, browser, proxyEvents, upstreams } = backendWith();
     await backend.renderHtml(INPUT);
-    expect(proxyEvents).toEqual([]);
-    expect(browser.extra).toHaveLength(0);
-    expect(browser.main.all).toHaveLength(1);
-    expect(browser.main.all[0]!.closed).toBe(true);
+    expect(proxyEvents).toEqual(["start", "close"]);
+    expect(upstreams).toEqual([userProxy]);
+    expect(browser.extra).toHaveLength(1);
+    // Never a tab of the shared context, proxy or not.
+    expect(browser.main.all).toHaveLength(0);
+  });
+
+  it("without the user's proxy the guard gets no upstream", async () => {
+    const { backend, upstreams } = backendWith();
+    await backend.renderHtml(INPUT);
+    expect(upstreams).toEqual([null]);
   });
 
   it("pinRenderReads: false goes back to the shared tab", async () => {

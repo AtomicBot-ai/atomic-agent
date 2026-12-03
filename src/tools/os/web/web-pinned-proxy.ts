@@ -2,7 +2,9 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
+import type { AgentProxy } from "../../../llm/agent-proxy.js";
 import { assertHostAllowed, SsrfBlockedError, type HostLookup } from "./web-fetch-ssrf-guard.js";
+import { bypassesUpstream, dialThroughUpstream } from "./web-upstream-proxy.js";
 
 /**
  * A guard proxy for the agent's browser step (ATO-2795, ATO-3670). The
@@ -19,6 +21,12 @@ import { assertHostAllowed, SsrfBlockedError, type HostLookup } from "./web-fetc
  * checked addresses, never to the name, walking the list when one does
  * not answer. A private or local target gets 403 and no socket. No range
  * logic of its own: only `web-fetch-ssrf-guard.ts`.
+ *
+ * With the user's own proxy (ATO-87, ATO-3672) the checked address is
+ * reached through that proxy with `CONNECT <ip>:<port>`, never with the
+ * name (`web-upstream-proxy.ts`), so the user's proxy cannot resolve the
+ * name again on its side. A host on the proxy's `noProxy` list is dialled
+ * directly, as everywhere else.
  */
 
 /** Opens a TCP connection to an already-checked address. Injectable for tests. */
@@ -27,6 +35,10 @@ export type PinnedConnect = (address: string, port: number) => Socket;
 export interface PinnedProxyOptions {
   lookup?: HostLookup;
   connect?: PinnedConnect;
+  /** The user's own proxy (ATO-87): checked addresses are tunnelled through it. */
+  upstream?: AgentProxy | null;
+  /** Test seam: a tunnel through `upstream` to a checked address. */
+  dialUpstream?: (upstream: AgentProxy, address: string, port: number) => Promise<Socket>;
   /** Why a connection was refused (never the request body). */
   onRefused?: (host: string, reason: string) => void;
 }
@@ -78,7 +90,29 @@ function connectFirst(addresses: readonly string[], port: number, connect: Pinne
 async function dialChecked(host: string, port: number, options: PinnedProxyOptions): Promise<Socket> {
   const url = new URL(`http://${host}:${port}/`);
   const addresses = await assertHostAllowed(url, options.lookup ? { lookup: options.lookup } : {});
+  const upstream = options.upstream ?? null;
+  if (upstream !== null && !bypassesUpstream(host, upstream.noProxy)) {
+    return tunnelFirst(addresses, port, upstream, options.dialUpstream ?? dialThroughUpstream);
+  }
   return connectFirst(addresses, port, options.connect ?? defaultConnect);
+}
+
+/** The first of `addresses` the user's proxy opens a tunnel to, in order. */
+async function tunnelFirst(
+  addresses: readonly string[],
+  port: number,
+  upstream: AgentProxy,
+  dial: (upstream: AgentProxy, address: string, port: number) => Promise<Socket>,
+): Promise<Socket> {
+  let last: Error = new Error("no address to connect to");
+  for (const address of addresses) {
+    try {
+      return await dial(upstream, address, port);
+    } catch (err) {
+      last = err as Error;
+    }
+  }
+  throw last;
 }
 
 function refuse(options: PinnedProxyOptions, host: string, err: unknown): string {
