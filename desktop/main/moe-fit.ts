@@ -10,9 +10,10 @@
  * not change while the app runs. A change of `localModels.managed.cpuMoe`
  * forgets it (`forgetMoeFitFacts`), so the next list reads it again.
  *
- * Never on a Mac: one memory for both, the agent never moves experts
- * there. An agent without ATO-2455 answers without the fields, and the
- * rows keep their RAM-only verdict.
+ * On a Mac too since core #2206 (ATO-3939): the agent lists the models
+ * past the GPU's share of RAM that RAM still holds. An agent without
+ * ATO-2455 answers without the fields, and the rows keep their RAM-only
+ * verdict.
  */
 
 export interface ExpertsInRamFit {
@@ -80,13 +81,9 @@ let generation = 0;
 /**
  * The facts read so far, or null; the first call starts the read in the
  * background (`fetch` is agent-cli.ts modelsRecommend) and returns null,
- * so no list waits on a device probe. Nothing on a Mac.
+ * so no list waits on a device probe. A Mac reads it too (ATO-3939).
  */
-export function moeFitFactsNow(
-  fetch: () => Promise<string | null>,
-  platform: NodeJS.Platform = process.platform,
-): MoeFitFacts | null {
-  if (platform === "darwin") return null;
+export function moeFitFactsNow(fetch: () => Promise<string | null>): MoeFitFacts | null {
   if (!read && !pending) {
     const gen = generation;
     pending = fetch()

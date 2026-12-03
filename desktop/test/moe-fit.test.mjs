@@ -38,11 +38,9 @@ test('marks only the rows the agent names, and none with cpuMoe off', () => {
   assert.equal(withExpertsInRam(list, null), list);
 });
 
-test('reads once in the background, never on a Mac, again after a forget', async () => {
+test('reads once in the background, a Mac too (ATO-3939), again after a forget', async () => {
   let asked = 0;
   const fetch = async () => { asked += 1; return AGENT; };
-  assert.equal(moeFitFactsNow(fetch, 'darwin'), null);
-  assert.equal(asked, 0);
   forgetMoeFitFacts();
   assert.equal(moeFitFactsNow(fetch, 'win32'), null); // the first call only starts the read
   await new Promise((r) => setTimeout(r, 0));
