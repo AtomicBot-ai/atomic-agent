@@ -96,7 +96,7 @@ test('renderer: the box shows the catalog, a chip fills it, a submit checks plac
   const helper = index.indexOf('<script src="mcp-catalog.js">');
   assert.ok(helper > 0 && helper < index.indexOf('<script src="renderer.js">'));
   const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
-  assert.ok(src.includes('mcpCatalogCardsHTML(m.q'));
+  assert.ok(src.includes('mcpCatalogGridHTML(m.q'));
   assert.ok(src.includes('mcpCatalogFormHTML(entry, m'));
   assert.ok(src.includes("if (verb === 'catalog')"));
   assert.ok(src.includes('mcpCatalogUnfilled(json)'));
@@ -152,4 +152,34 @@ test('ATO-3915: an empty search is one full-width line, and "Add a custom server
   const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
   const modal = src.slice(src.indexOf('function mcpAddModalHTML()'), src.indexOf('function mcpCatalogMark('));
   assert.equal(modal.split('data-act="mcp:custom"').length - 1, 1, 'one custom button in the add box');
+});
+
+test('ATO-3916: an address or command in the search offers to add it, a catalog address shows its card', () => {
+  const S = require('../renderer/mcp-catalog-search.js');
+  const url = 'https://mcp.aimlapi.com/mcp';
+  const parsed = S.mcpSearchAsServer(url, '');
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.server.transport.url, url);
+  const offer = S.mcpCatalogOfferHTML(url, {esc});
+  assert.match(offer, /data-act="mcp:custom:search"/);
+  assert.match(offer, /Add mcp\.aimlapi\.com/);
+  const cards = C.mcpCatalogCardsHTML(url, {esc, offer});
+  assert.ok(cards.startsWith(offer), 'the offer comes first');
+  assert.doesNotMatch(cards, /No server matches/, 'an address is not reported as a failed search');
+
+  assert.match(S.mcpCatalogOfferHTML('npx -y @acme/mcp-server-widgets', {esc}), /Add widgets/);
+  assert.match(S.mcpCatalogOfferHTML('{"mcpServers":{"x1":{"url":"https://x.example/mcp"}}}', {esc}), /mcp:custom:search/);
+  for (const plain of ['notion', 'web search', 'brave', 'npx', '']) assert.equal(S.mcpCatalogOfferHTML(plain, {esc}), '', plain + ' stays a search');
+
+  const exa = S.mcpCatalogOfferHTML('https://mcp.exa.ai/mcp?exaApiKey=k', {esc});
+  assert.match(exa, /data-act="mcp:catalog:exa"/, 'a catalog address opens the catalog form');
+  assert.doesNotMatch(exa, /mcp:custom:search/);
+  assert.equal(S.mcpCatalogMatch({name: 'pw', transport: {kind: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@1.2.0']}}).id, 'playwright');
+  assert.equal(S.mcpCatalogMatch({name: 'aiml', transport: {kind: 'streamable_http', url}}), null);
+
+  const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("json: arg === 'search' ? String(MCP.addModal.q || '').trim() : ''"), 'the card opens the custom step with the text in the box');
+  const index = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
+  const at = index.indexOf('<script src="mcp-catalog-search.js">');
+  assert.ok(at > index.indexOf('<script src="mcp-catalog.js">') && at < index.indexOf('<script src="renderer.js">'));
 });

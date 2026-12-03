@@ -918,6 +918,10 @@ Honestly degraded, and labelled as such in the UI:
   server's config and names the `<your ...>` values to replace
   ([mcp-catalog.js](renderer/mcp-catalog.js), a copy of
   `src/mcp/mcp-catalog-data.ts` checked by its test, ATO-1131).
+  An address, a command or JSON typed into the catalog search shows one card
+  above the results: the catalog's own card when it is a catalog server, else
+  "Add <host>", which opens the custom step with the text already in the box
+  ([mcp-catalog-search.js](renderer/mcp-catalog-search.js), ATO-3916).
 - **LLM** is the TUI's four panes. Local rows come from `atag models list`
   minus the ids `models list-embeddings` lists (the chat route never picks an
   embedding model, and which models those are is a fact the CLI publishes —
