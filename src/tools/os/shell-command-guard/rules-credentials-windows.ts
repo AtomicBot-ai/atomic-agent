@@ -1,7 +1,6 @@
 import type { NormalisedCommand } from "./guard-types.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import {
-  HOME_MENTION,
   HOME_ONLY,
   HOME_VALUE,
   RELATIVE_SECRET_PATH,
@@ -12,15 +11,10 @@ import {
   USERS_SECRET_PATH,
 } from "./windows-credential-paths.js";
 import { COPIERS, copyOperands, homeFolderCopy } from "./windows-copy-operands.js";
-import {
-  ASSIGNMENT,
-  PIPE_READERS,
-  READERS,
-  STRING_BUILD,
-  program,
-  stageReads,
-  wordsOf,
-} from "./windows-readers.js";
+import { ASSIGNMENT, PIPE_READERS, READERS, program, stageReads, stageRunsCode, wordsOf } from "./windows-readers.js";
+import { builtPathFinding } from "./windows-built-paths.js";
+import { decodeCharCodes } from "./powershell-char-codes.js";
+import { expandLineVariables } from "./windows-line-variables.js";
 
 /**
  * `dangerous.read_credentials` for Windows paths and readers (ATO-2728).
@@ -78,6 +72,12 @@ import {
  *   (`StreamReader`, `FileStream`, `.OpenText()`, `.OpenRead()`, `New-Object`);
  * - a credential path stored in a variable (`$p='~/.ssh/id_rsa'`, `set
  *   K=%USERPROFILE%\.ssh\id_rsa`) asks when the line reads anything.
+ *
+ * ATO-2809, the forms left after that: more ways to build a string and a
+ * credential name piece with no home folder (`windows-built-paths.ts`),
+ * text spelled as character codes (`powershell-char-codes.ts`), variables
+ * set on the line (`windows-line-variables.ts`), and a credential path in
+ * inline code after a `;` (`python -c "import os;open(...)"`).
  */
 
 const SECRET_CONFIDENCE = 0.9;
@@ -253,32 +253,39 @@ function inHomeAfter(command: string, inHome: boolean): boolean {
   return target === undefined ? inHome : HOME_ONLY.test(target);
 }
 
-/** `cwd`: the tool's working folder; the home folder makes relative entries home paths. */
+/**
+ * `cwd`: the tool's working folder; the home folder makes relative entries
+ * home paths. ATO-2809: text spelled as character codes is decoded first,
+ * and the line is read a second time with the variables it sets filled in.
+ */
 export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): ArgScanFinding | null {
-  let inHome = HOME_ONLY.test(cwd.toLowerCase());
-  let best: ArgScanFinding | null = null;
   // cmd drops `^` and PowerShell drops a backtick before the program sees
   // its arguments: `.s^sh` and `.s`sh` are `.ssh`. Quoted strings joined
   // by `+` are one string: `'~/.s'+'sh/id_rsa'` is `'~/.ssh/id_rsa'`.
-  const line = input.joinedLower.replace(/[\^`]/g, "").replace(/['"]\s*\+\s*['"]/g, "");
+  const line = decodeCharCodes(input.joinedLower.replace(/[\^`]/g, "")).replace(/['"]\s*\+\s*['"]/g, "");
+  const filled = expandLineVariables(line);
+  const inHome = HOME_ONLY.test(cwd.toLowerCase());
+  return stronger(lineFinding(line, inHome), filled === line ? null : lineFinding(filled, inHome));
+}
+
+function lineFinding(line: string, cwdIsHome: boolean): ArgScanFinding | null {
+  let inHome = cwdIsHome;
+  let best: ArgScanFinding | null = null;
   // A braced variable (`${HOME}`) is a path root, read by the patterns, not a block.
   const structured = STRUCTURE.test(line.replace(/\$\{[^{}\s]*\}/g, ""));
   const statements = statementsOf(line);
   const reads = lineReads(statements);
+  // Inline code holds `;` and `|` of its own, so every piece of the line may be code.
+  const code = statements.flat().some(stageRunsCode);
   for (const stages of statements) {
-    if (reads && STRING_BUILD.test(stages.join("|")) && HOME_MENTION.test(stages.join("|"))) {
-      best = stronger(best, {
-        id: "dangerous.read_credentials",
-        reason: "reads a path built from strings next to the home folder; it may be a credential file",
-        confidence: SECRET_CONFIDENCE,
-      });
-    }
+    best = stronger(best, builtPathFinding(stages.join("|"), reads));
     for (const [index, stage] of stages.entries()) {
       best = stronger(best, commandFinding(stage, inHome));
       if (reads && ASSIGNMENT.test(stage)) {
         best = stronger(best, failClosedFinding(stage, inHome, "reads a credential path stored in a variable"));
       }
       if (structured) best = stronger(best, failClosedFinding(stage, inHome, "reads a credential file in a block"));
+      if (code) best = stronger(best, failClosedFinding(stage, inHome, "reads a credential file in inline code"));
       if (stages.slice(index + 1).some(readsInput)) {
         best = stronger(best, failClosedFinding(stage, inHome, "pipes a credential path into a reader"));
       }
