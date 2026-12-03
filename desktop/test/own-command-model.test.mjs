@@ -59,3 +59,18 @@ test('the window sends it, preload passes it and main lets it win for that turn'
   assert.deepEqual(validPick({providerId: 'openrouter', model: 'gpt-5-mini'}), {providerId: 'openrouter', model: 'gpt-5-mini'});
   assert.equal(validPick({providerId: 'x\n', model: ''}), null);
 });
+
+test('a ready attachment chip keeps the command\'s model: the pick follows the composed text', async () => {
+  const own = createOwnCommands({read: async () => ({}),
+    render: async () => ({ok: true, data: {text: 'Summarise the diff', source: 'profile',
+      turnModel: {provider_id: 'openrouter', provider_model: 'gpt-5-mini'}}})});
+  await own.run('fast', '', 's1');
+  const composed = 'Summarise the diff\n\n[attachments]\n- /tmp/a.png (image/png, 1 KB)';
+  own.rekeyTurnModel('Summarise the diff', composed);
+  assert.deepEqual(own.turnModelFor(composed), {providerId: 'openrouter', model: 'gpt-5-mini'});
+  assert.equal(own.turnModelFor('Summarise the diff'), null);
+  own.rekeyTurnModel('Never rendered', 'x');
+  assert.equal(own.turnModelFor('x'), null);
+  const renderer = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  assert.match(renderer, /const text = withFiles \? attComposeMessage\(typed\) : typed;\n  if \(typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined'\) OWNCMD\.rekeyTurnModel\(typed, text\);/);
+});

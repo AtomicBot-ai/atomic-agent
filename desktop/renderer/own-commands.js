@@ -67,6 +67,14 @@ function createOwnCommands(api) {
     if (turnModels.size > 64) turnModels.delete(turnModels.keys().next().value);
   }
   function turnModelFor(text) { return turnModels.get(text) || null; }
+  /* The composer may add an `[attachments]` block to the rendered text before
+     the turn starts; the pick follows the text it was made for. */
+  function rekeyTurnModel(from, to) {
+    const pick = turnModels.get(from);
+    if (!pick || from === to) return;
+    turnModels.delete(from);
+    rememberTurnModel(to, pick);
+  }
   async function refresh(key, sessionId) {
     const mine = ++serial;
     let res = null;
@@ -107,7 +115,7 @@ function createOwnCommands(api) {
       return {ok: false, refused: !!(res && res.code === 'command_refused'), why: (res && res.error) || 'No answer from the agent'};
     } finally { st.running = null; }
   }
-  return {state: st, refresh, slashRows, hint, row, run, turnModelFor};
+  return {state: st, refresh, slashRows, hint, row, run, turnModelFor, rekeyTurnModel};
 }
 
 if (typeof module !== 'undefined') module.exports = {ownCommandSlashRows, ownCommandResolve, ownCommandTurnModel, ownCommandsHiddenHint, createOwnCommands};

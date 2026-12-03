@@ -8339,6 +8339,7 @@ function submit(preparedSkillText, opts) {
   const withFiles = !rawSlash && !(opts && opts.plain);
   if (withFiles && attPreparing()) { toast('Attachments are still being prepared', 'Send once every chip is ready. Your message stays in the box', 'bad'); return; }
   const text = withFiles ? attComposeMessage(typed) : typed;
+  if (typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined') OWNCMD.rekeyTurnModel(typed, text);   // ATO-2285: an attachment chip keeps the command's model
   if (!text) return;
   // Lane B — backend switch: a turn is waiting on the local gate's disk
   // snapshot; the draft stays where it is until that one has been decided.
