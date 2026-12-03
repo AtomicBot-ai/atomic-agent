@@ -195,7 +195,8 @@ import { STARTER_MODEL_ID, starterStillWanted, starterVerdict } from "./starter-
 import { localPickTakenLive, parseRecommendJson, parseUpgradeDeclined, upgradeDownloadLabel, upgradeStillWanted, upgradeVerdict, type UpgradeModel } from "./upgrade-model.js";
 import { cleanRemoteUrl, readRemoteAgent, writeRemoteAgent, type KeyBox } from "./remote-agent.js";
 import { createBinCache, envPath, fsIsExecutable, withSkillBins } from "./skill-bins.js";
-import { quitsOnLastWindow, readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { CloseWhileWorking, lastWindowAction } from "./close-while-working.js";
 import { blockerWanted, KEEP_AWAKE_MODES, KEEP_AWAKE_POLL_MS, KeepAwakeBlocker, readKeepAwakeMode, workRunning, writeKeepAwakeMode, type KeepAwakeMode } from "./keep-awake.js";
 import {
   activateProvider,
@@ -1538,6 +1539,7 @@ function wireIpc(client: AgentClient): void {
     if (ev.kind === "done" || ev.kind === "aborted" || (ev.kind === "error" && !p)) {
       liveTurns.delete(rec.turnId);
       appUpdater()?.turnsChanged();   // ATO-229: a Restart that waits for this turn
+      closeWhileWorking.turnsChanged();   // ATO-1699: the last one's end quits a closed app
       void syncKeepAwake();   // ATO-592: and drops it after the last one
     }
   });
@@ -11715,6 +11717,7 @@ void app.whenReady().then(async () => {
 
 /** The window again, once it was closed: the Dock (activate), the tray icon (ATO-598). */
 function openWindowAgain(): void {
+  closeWhileWorking.cancel();   // ATO-1699: back in the window, the pending quit is dropped
   if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore();
     win.show();
@@ -11803,6 +11806,36 @@ function watchKeepAwake(): void {
   });
 }
 
+/* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
+   the executable's icon is the fallback. getFileIcon on Linux often answers
+   a blank image, and a blank tray icon cannot be clicked. */
+async function trayIcon(): Promise<ReturnType<typeof nativeImage.createEmpty>> {
+  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
+  return bundled && existsSync(bundled)
+    ? nativeImage.createFromPath(bundled)
+    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+}
+
+/* ATO-1699: the window closed with chats still working and Keep Running off:
+   the app waits in the tray for them, then quits (close-while-working.ts). */
+const closeWhileWorking = new CloseWhileWorking({
+  makeTray: async () => {
+    const icon = await trayIcon();
+    if (icon.isEmpty()) return null;
+    const t = new Tray(icon.resize({ width: 16, height: 16 }));
+    t.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Atomic Agent", click: () => openWindowAgain() },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]));
+    if (process.platform !== "darwin") t.on("click", () => openWindowAgain());
+    return t;
+  },
+  working: () => workingChatCount(liveTurnRecords()),
+  windowOpen: () => !!win && !win.isDestroyed(),
+  quit: () => app.quit(),
+});
+
 /** The tray icon while Keep Running is on, none while it is off. */
 async function syncTray(): Promise<void> {
   const userData = app.getPath("userData");
@@ -11812,13 +11845,7 @@ async function syncTray(): Promise<void> {
     return;
   }
   if (tray) return;
-  /* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
-     the executable's icon is the fallback. getFileIcon on Linux often answers
-     a blank image, and a blank tray icon cannot be clicked. */
-  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
-  const icon = bundled && existsSync(bundled)
-    ? nativeImage.createFromPath(bundled)
-    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+  const icon = await trayIcon();
   // Turned off, or made by another call, while the icon was read.
   if (tray || !readBackgroundPrefs(userData).keepRunning) return;
   // No image to show: no tray, so window-all-closed quits as before rather than leave an app nobody can reach.
@@ -11843,7 +11870,15 @@ app.on("window-all-closed", () => {
   fileTranscriber.kill();
   // ATO-598: unless Keep Running is on, closing the last window quits off macOS;
   // and with no tray icon to come back through, it quits anyway.
-  if (quitsOnLastWindow(process.platform, readBackgroundPrefs(app.getPath("userData"))) || (process.platform !== "darwin" && !tray)) app.quit();
+  // ATO-1699: unless chats are still working: the app waits in the tray for them, then quits.
+  const action = lastWindowAction({
+    platform: process.platform,
+    prefs: readBackgroundPrefs(app.getPath("userData")),
+    keepRunningTray: tray !== null,
+    working: workingChatCount(liveTurnRecords()),
+  });
+  if (action === "quit") app.quit();
+  else if (action === "finish-then-quit") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
@@ -11894,7 +11929,8 @@ app.on("before-quit", (event) => {
      and its Quit is a choice like the Dock's: asked there too. */
   const windowUp = !!win && !win.isDestroyed();
   const installing = appUpdater()?.state().phase === "installing";
-  const inTray = tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning;
+  // ATO-1699: so is the Quit of the icon a closed window left while its chats finish.
+  const inTray = (tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning) || closeWhileWorking.active();
   if (!SMOKE && !FIRST_RUN_PROBE && !quitShutdown && !queuedQuitAsked && !installing && (windowUp || process.platform === "darwin" || inTray)) {
     /* ATO-1696: a turn still running asks too (in the chat on screen or one
        left in the background); one dialog when there are both. */
@@ -11928,6 +11964,7 @@ app.on("before-quit", (event) => {
       queuedQuitAsked = true;
     }
   }
+  closeWhileWorking.cancel();   // ATO-1699: the quit goes; the waiting icon goes with it
   // Item 2 (voice input): BEFORE the guard below. `if (!agent) return` skips
   // everything after it whenever the agent is not running, which is exactly
   // the degraded state in which someone is most likely to be poking at the
