@@ -83,6 +83,11 @@ export interface PluginMonitorEntry {
   description: string;
   /** Case-insensitive line pattern (our addition); absent means every non-blank line. */
   until?: string;
+  /**
+   * From `"when": "on-skill-invoke:<skill>"`: the monitor starts the first
+   * time this skill is invoked in a chat. Absent means `"always"`.
+   */
+  skill?: string;
 }
 
 export interface PluginBundle {

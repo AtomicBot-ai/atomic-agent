@@ -48,7 +48,7 @@ export type { LoadedPlugin, LoadedPlugins, PluginSkillDir } from "./plugin-runti
 export { loadPluginMcpServers, expandVars, expandUserKeys, uniqueName } from "./plugin-mcp.js";
 export { userKeyRefs } from "./plugin-keys.js";
 export type { PluginMcpServers } from "./plugin-mcp.js";
-export { listPluginMonitors } from "./plugin-monitors.js";
+export { listPluginMonitors, monitorSkillMatches } from "./plugin-monitors.js";
 export type { PluginMonitorList, StartablePluginMonitor } from "./plugin-monitors.js";
 export { parseMonitorEntries, readMonitorEntries } from "./plugin-monitor-entries.js";
 export { listPluginSubagents, parseSubagentFile } from "./plugin-subagents.js";

@@ -16,6 +16,9 @@ const MAX_MONITORS = 16;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_COMMAND_CHARS = 4096;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** A skill name, bare (`review`) or namespaced (`my-plugin:review`). */
+const SKILL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const ON_SKILL_INVOKE = "on-skill-invoke:";
 const KNOWN_KEYS = new Set(["name", "command", "description", "when", "until"]);
 
 export interface MonitorEntriesRead {
@@ -74,11 +77,11 @@ export function parseMonitorEntries(list: readonly unknown[], notes: string[]): 
     const description = typeof entry.description === "string" ? entry.description.trim() : "";
     if (!description) { skip("needs a `description`"); continue; }
     const when = entry.when === undefined ? "always" : entry.when;
-    if (typeof when === "string" && when.startsWith("on-skill-invoke:")) {
-      skip(`it starts when a skill runs (${when}), which is not supported yet`);
-      continue;
-    }
-    if (when !== "always") { skip("`when` must be \"always\" or \"on-skill-invoke:<skill>\""); continue; }
+    let skill: string | undefined;
+    if (typeof when === "string" && when.startsWith(ON_SKILL_INVOKE)) {
+      skill = when.slice(ON_SKILL_INVOKE.length).trim();
+      if (!SKILL_RE.test(skill)) { skip("`on-skill-invoke:` must name a skill"); continue; }
+    } else if (when !== "always") { skip("`when` must be \"always\" or \"on-skill-invoke:<skill>\""); continue; }
     let until: string | undefined;
     if (entry.until !== undefined) {
       if (typeof entry.until !== "string" || !entry.until.trim()) { skip("`until` must be a non-empty pattern"); continue; }
@@ -87,7 +90,7 @@ export function parseMonitorEntries(list: readonly unknown[], notes: string[]): 
     }
     if (out.length >= MAX_MONITORS) { skip(`a plugin declares at most ${MAX_MONITORS} monitors`); continue; }
     seen.add(name);
-    out.push({ name, command, description, ...(until !== undefined ? { until } : {}) });
+    out.push({ name, command, description, ...(until !== undefined ? { until } : {}), ...(skill !== undefined ? { skill } : {}) });
   }
   return out;
 }

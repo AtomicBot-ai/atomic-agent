@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { bundleRunsCode, readPluginBundle } from "./plugin-bundle.js";
 import { installPluginFromDir, setPluginCodeAllowed, setPluginPartEnabled } from "./plugin-install.js";
 import { parseMonitorEntries } from "./plugin-monitor-entries.js";
-import { listPluginMonitors } from "./plugin-monitors.js";
+import { listPluginMonitors, monitorSkillMatches } from "./plugin-monitors.js";
 import { buildPluginOverview, formatPluginCounts, pluginCodeParts } from "./plugin-overview.js";
 import { codeConsentIdOf, describePermissionDiff, describePluginCode, diffPluginPermissions, pluginPermissionSnapshot } from "./plugin-permissions.js";
 import { resetPluginCache } from "./plugin-runtime.js";
@@ -60,7 +60,7 @@ describe("plugin monitors", () => {
     const out = parseMonitorEntries([
       ok,
       { ...ok, name: "extra", matcher: "x" },
-      { ...ok, name: "skill", when: "on-skill-invoke:deploy" },
+      { ...ok, name: "noskill", when: "on-skill-invoke: " },
       { name: "nodesc", command: "x" },
       { ...ok, name: "badpattern", until: "(" },
       { ...ok, name: "secret", command: "run ${user_config.token}" },
@@ -70,13 +70,43 @@ describe("plugin monitors", () => {
     expect(out).toEqual([ok]);
     expect(notes).toEqual([
       'Skipped monitor "extra": unknown key "matcher".',
-      'Skipped monitor "skill": it starts when a skill runs (on-skill-invoke:deploy), which is not supported yet.',
+      'Skipped monitor "noskill": `on-skill-invoke:` must name a skill.',
       'Skipped monitor "nodesc": needs a `description`.',
       'Skipped monitor "badpattern": `until` is not a valid pattern.',
       'Skipped monitor "secret": a monitor command cannot use ${user_config.*}.',
       'Skipped monitor "ok": the name is used twice.',
       "Skipped monitor #8: not an object.",
     ]);
+  });
+
+  it("keeps an on-skill-invoke entry with its skill (ATO-3921)", () => {
+    const notes: string[] = [];
+    const out = parseMonitorEntries([
+      { name: "deploy", command: "watch.sh", description: "Fine", when: "on-skill-invoke:deploy" },
+      { name: "ns", command: "watch.sh", description: "Fine", when: "on-skill-invoke:demo:review" },
+      { name: "plain", command: "watch.sh", description: "Fine", when: "always" },
+    ], notes);
+    expect(notes).toEqual([]);
+    expect(out).toEqual([
+      { name: "deploy", command: "watch.sh", description: "Fine", skill: "deploy" },
+      { name: "ns", command: "watch.sh", description: "Fine", skill: "demo:review" },
+      { name: "plain", command: "watch.sh", description: "Fine" },
+    ]);
+  });
+
+  it("carries the skill to a startable monitor and matches it bare or namespaced (ATO-3921)", () => {
+    const watched = { ...DEPLOY, when: "on-skill-invoke:deploy" };
+    installPluginFromDir(stateDir, writeClaudePlugin(join(base, "src"), { manifest: { experimental: { monitors: [watched] } } }), { acceptCode: true });
+    const [monitor] = listPluginMonitors(stateDir).monitors;
+    expect(monitor).toMatchObject({ key: "demo/deploy-status", skill: "deploy" });
+    expect(monitorSkillMatches(monitor!, "deploy")).toBe(true);
+    expect(monitorSkillMatches(monitor!, "demo:deploy")).toBe(true);
+    expect(monitorSkillMatches(monitor!, "Demo:Deploy")).toBe(true);
+    expect(monitorSkillMatches(monitor!, "other:deploy")).toBe(false);
+    expect(monitorSkillMatches(monitor!, "review")).toBe(false);
+    expect(monitorSkillMatches({ plugin: "demo" }, "deploy")).toBe(false);
+    const snap = pluginPermissionSnapshot(readPluginBundle(installedPluginDir(stateDir, "demo")));
+    expect(describePluginCode(snap)).toContain("monitor deploy-status, runs in the background from the first time a chat uses skill deploy:");
   });
 
   it("refuses a monitors path outside the plugin", () => {

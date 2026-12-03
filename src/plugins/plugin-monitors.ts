@@ -22,6 +22,8 @@ export interface StartablePluginMonitor {
   /** The command line with the plugin path variables filled in. */
   command: string;
   until?: string;
+  /** Starts the first time this skill is invoked in a chat; absent starts with the first message. */
+  skill?: string;
 }
 
 export interface PluginMonitorList {
@@ -49,8 +51,23 @@ export function listPluginMonitors(stateDir: string, loaded: LoadedPlugins = loa
         description: monitor.description,
         command,
         ...(monitor.until !== undefined ? { until: monitor.until } : {}),
+        ...(monitor.skill !== undefined ? { skill: monitor.skill } : {}),
       });
     }
   }
   return { monitors, skipped };
+}
+
+/**
+ * Whether invoking `invoked` triggers a monitor declared with
+ * `on-skill-invoke:<skill>` (ATO-3921). A plugin's skills are registered as
+ * `<plugin>:<skill>` (or bare `<plugin>` for a plugin that is one skill),
+ * so the declared name matches as written or with the plugin prefix.
+ * Case is ignored.
+ */
+export function monitorSkillMatches(monitor: { plugin: string; skill?: string }, invoked: string): boolean {
+  if (monitor.skill === undefined) return false;
+  const want = monitor.skill.toLowerCase();
+  const got = invoked.toLowerCase();
+  return got === want || got === `${monitor.plugin.toLowerCase()}:${want}`;
 }
