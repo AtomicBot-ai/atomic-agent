@@ -1,5 +1,6 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
+import type { Duplex } from "node:stream";
 
 import { assertHostAllowed, SsrfBlockedError, type HostLookup } from "./web-fetch-ssrf-guard.js";
 
@@ -164,7 +165,7 @@ export async function startPinnedProxy(options: PinnedProxyOptions = {}): Promis
     void forwardHttp(req, res, options, track);
   });
   server.on("connection", track);
-  server.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
+  server.on("connect", (req: IncomingMessage, client: Duplex, head: Buffer) => {
     const target = parseAuthority(req.url ?? "");
     if (!target) {
       client.end("HTTP/1.1 400 Bad Request\r\n\r\n");
