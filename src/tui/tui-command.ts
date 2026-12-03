@@ -619,6 +619,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
         listMentionFiles: () => mentionFiles.list(runtime.capabilities.workingDir),
         expandFileMentions: (text) => mentionSender.expand(text),
         onLastTurnRollbackRequested: (expect) => orchestrator.rollbackLastTurn(expect),
+        onMessageVersionsRequested: () => orchestrator.messageVersions(),
+        onMessageVersionSwitchRequested: (request) => orchestrator.switchMessageVersion(request),
         onQueueClearRequested: () => orchestrator.clearQueue(),
         onQueueMoveRequested: (from, to) => orchestrator.moveQueued(from, to),
         onMessageSteered: (text) => mentionSender.send(text, (sent) => orchestrator.steerMessage(sent)),
