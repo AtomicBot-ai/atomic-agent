@@ -129,6 +129,13 @@ test('renderItems: calls of one tool with thoughts between them are one group li
   assert.equal(wired(log, null, true).renderItems(), '<row u><row a><row ra><row b><row rb><row c>');
 });
 
+test('renderItems: an opened run of four calls with thoughts between stays open, its tail does not regroup', () => {
+  const log = [user('u'), sh('a'), reason('ra'), sh('b'), reason('rb'), sh('c'), reason('rc'), sh('d')];
+  assert.equal(wired(log).renderItems(), '<row u><group a,b,c,d>');
+  const c = wired(log); c.OPEN_GROUPS.add('a');
+  assert.equal(c.renderItems(), '<row u><row a><row ra><row b><row rb><row c><row rc><row d>');
+});
+
 test('renderItems: a running turn is one line plus the step still going', () => {
   const log = [user('u'), reason('ra'), call('a', 'os.fs.read'), reason('rb'), sh('b'), reason('rc'), call('c', 'os.web.search', null), reply('r')];
   const S0 = {turnId: 't', streamId: 'r'};

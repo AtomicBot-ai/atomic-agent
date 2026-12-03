@@ -23570,7 +23570,7 @@ function renderItems() {
     }
     if (m.k === 'tool') {
       const {end: j, tools: run} = toolRunOf(items, i, bridge, (x) => hidden.has(x));
-      if (run.length >= 3 && !OPEN_GROUPS.has(m.id)) {
+      if (run.length >= 3 && !OPEN_GROUPS.has(m.id) && !openRuns.has(m.id)) {   // an opened run's tail does not regroup
         html += groupCard(run);
         const host = exaHost ? run.find((c) => c.id === exaHost) : null;
         if (host) html += exaKeyTurnHTML(host);
