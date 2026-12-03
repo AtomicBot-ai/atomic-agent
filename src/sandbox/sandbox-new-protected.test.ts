@@ -10,6 +10,7 @@ import {
   formatNewProtectedWarning,
   formatScanIncompleteNote,
   NEW_PROTECTED_LISTED,
+  scanGitShapedDirs,
   scanNewProtected,
   snapshotProtected,
 } from "./sandbox-new-protected.js";
@@ -166,6 +167,43 @@ describe.skipIf(process.platform === "win32")("new protected paths after a comma
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("reports a link to a folder that holds a .git or another protected name (review round 2, N3a)", () => {
+    // `git init -q /tmp/x; git -C /tmp/x config core.fsmonitor ...; ln -s /tmp/x tools`.
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-3028-out-")));
+    try {
+      mkdirSync(join(outside, "x/.git"), { recursive: true });
+      writeFileSync(join(outside, "x/.git/HEAD"), "ref: refs/heads/main\n");
+      mkdirSync(join(outside, "y"), { recursive: true });
+      writeFileSync(join(outside, "y/.envrc"), "x\n");
+      mkdirSync(join(outside, "z/.config/git"), { recursive: true });
+      mkdirSync(join(outside, "plain"), { recursive: true });
+      writeFileSync(join(outside, "plain/readme.md"), "x\n");
+      const before = snapshotProtected([root]);
+      symlinkSync(join(outside, "x"), at("tools"));
+      symlinkSync(join(outside, "y"), at("env"));
+      symlinkSync(join(outside, "z"), at("home"));
+      symlinkSync(join(outside, "plain"), at("docs"));
+      const found = findNewProtected(before, [root]);
+      expect(found).toEqual([
+        { path: at("env"), kind: "linked" },
+        { path: at("home"), kind: "linked" },
+        { path: at("tools"), kind: "linked" },
+      ]);
+      expect(formatNewProtectedWarning(found)).toContain("a link to a folder that holds a .git");
+      // A link that was already there before the command is not new.
+      expect(findNewProtected(snapshotProtected([root]), [root])).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("is incomplete when links are left unread for want of budget (review round 2, N3b)", () => {
+    mk("flat");
+    for (let i = 0; i < 5; i++) symlinkSync("nowhere", at(`flat/l${i}`));
+    expect(scanGitShapedDirs([at("flat")], { maxDirs: 3 }).complete).toBe(false);
+    expect(scanGitShapedDirs([at("flat")], { maxDirs: 100 }).complete).toBe(true);
   });
 
   it("counts HEAD with commondir as a git folder (git accepts it)", () => {

@@ -23,7 +23,10 @@
  * `objects` and `refs`, or `HEAD` with `commondir`, which git accepts
  * too). A link to a folder is not walked into, but what it points to is
  * looked at once: a link to a git folder outside the working folders
- * (`ln -s /tmp/g tools`) is a git folder the user can `cd` into. A
+ * (`ln -s /tmp/g tools`) is a git folder the user can `cd` into, and a
+ * link to a folder that holds a `.git` or another protected name
+ * (`ln -s /tmp/repo tools`, review round 2) is a repository or project
+ * the user can `cd` into or open just the same. A
  * protected name that changed kind (a link replaced by a file: a mount
  * goes on what a link points to, so the link itself can be replaced) is
  * reported too.
@@ -32,7 +35,8 @@
  * never looked at, and in a tree larger than the folder limit a path the
  * search did not reach is not reported. The folder limit running out is
  * reported instead (`formatScanIncompleteNote`), so a miss of that kind
- * is visible. The two searches may also not read the same folders then,
+ * is visible; a link left unread for want of budget counts as running
+ * out too. The two searches may also not read the same folders then,
  * so a path that was already there can be reported as new.
  */
 import { lstatSync, readdirSync, readlinkSync, type Dirent } from "node:fs";
@@ -40,12 +44,18 @@ import { basename, dirname, join } from "node:path";
 
 import {
   PROTECTED_DIR_NAMES,
+  PROTECTED_FILE_NAMES,
+  PROTECTED_XDG_DIRS,
   scanProtectedPaths,
   type ProtectedScanLimits,
 } from "./sandbox-protected-paths.js";
 
-/** `new`: a protected name; `git_dir`: a git-shaped folder; `replaced`: a protected name that changed kind. */
-export type NewProtectedKind = "new" | "git_dir" | "replaced";
+/**
+ * `new`: a protected name; `git_dir`: a git-shaped folder or a link to one;
+ * `linked`: a link to a folder that holds a protected name; `replaced`: a
+ * protected name that changed kind.
+ */
+export type NewProtectedKind = "new" | "git_dir" | "linked" | "replaced";
 
 export interface NewProtectedPath {
   path: string;
@@ -56,6 +66,8 @@ export interface NewProtectedPath {
 export interface ProtectedSnapshot {
   names: ReadonlyMap<string, string>;
   gitDirs: ReadonlySet<string>;
+  /** Links to a folder that holds a `.git` or another protected name. */
+  linkedProtected?: ReadonlySet<string>;
   /** False when a search ran out of its folder limit with folders left. */
   complete?: boolean;
 }
@@ -97,6 +109,16 @@ function isGitShaped(list: readonly Dirent[]): boolean {
   return has("HEAD") && (has("commondir") || (has("objects") && has("refs")));
 }
 
+/** Whether a folder's entries hold a `.git` or another protected name (`.config/git` included). */
+function holdsProtected(dir: string, list: readonly Dirent[]): boolean {
+  const named = list.some(
+    (e) => e.name === ".git" || PROTECTED_FILE_NAMES.includes(e.name) || PROTECTED_DIR_NAMES.includes(e.name),
+  );
+  if (named) return true;
+  if (!list.some((e) => e.name === ".config")) return false;
+  return entries(join(dir, ".config")).some((e) => PROTECTED_XDG_DIRS.includes(e.name));
+}
+
 /**
  * Folders shaped like a git folder, whatever their name, and links to
  * one (not walked into: what a link points to is read once). A `.git`
@@ -110,10 +132,12 @@ export function findGitShapedDirs(roots: readonly string[], limits: ProtectedSca
 export function scanGitShapedDirs(
   roots: readonly string[],
   limits: ProtectedScanLimits = {},
-): { dirs: string[]; complete: boolean } {
+): { dirs: string[]; linked: string[]; complete: boolean } {
   const maxDepth = limits.maxDepth ?? 3;
   let budget = limits.maxDirs ?? DEFAULT_MAX_DIRS;
   const out: string[] = [];
+  const linked: string[] = [];
+  let linkLeftUnread = false;
   const queue: { dir: string; depth: number }[] = roots.map((dir) => ({ dir, depth: 0 }));
   while (queue.length > 0 && budget > 0) {
     const { dir, depth } = queue.shift() as { dir: string; depth: number };
@@ -127,16 +151,23 @@ export function scanGitShapedDirs(
       if (SKIP_DIRS.has(entry.name)) continue;
       const path = join(dir, entry.name);
       // A link: what it points to is read (it follows the link), never
-      // walked into. A link to a file or to nothing reads as empty.
-      if (entry.isSymbolicLink() && budget > 0) {
+      // walked into. A link to a file or to nothing reads as empty. One
+      // left unread when the budget is spent makes the scan incomplete.
+      if (entry.isSymbolicLink()) {
+        if (budget <= 0) {
+          linkLeftUnread = true;
+          continue;
+        }
         budget -= 1;
-        if (isGitShaped(entries(path))) out.push(path);
+        const target = entries(path);
+        if (isGitShaped(target)) out.push(path);
+        else if (holdsProtected(path, target)) linked.push(path);
       } else if (entry.isDirectory() && depth < maxDepth) {
         queue.push({ dir: path, depth: depth + 1 });
       }
     }
   }
-  return { dirs: out, complete: queue.length === 0 };
+  return { dirs: out, linked, complete: queue.length === 0 && !linkLeftUnread };
 }
 
 /** The protected paths and git-shaped folders under the working folders now. */
@@ -145,7 +176,12 @@ export function snapshotProtected(roots: readonly string[], limits: ProtectedSca
   const protectedScan = scanProtectedPaths(roots, limits);
   for (const path of protectedScan.paths) names.set(path, signature(path));
   const gitScan = scanGitShapedDirs(roots, limits);
-  return { names, gitDirs: new Set(gitScan.dirs), complete: protectedScan.complete && gitScan.complete };
+  return {
+    names,
+    gitDirs: new Set(gitScan.dirs),
+    linkedProtected: new Set(gitScan.linked),
+    complete: protectedScan.complete && gitScan.complete,
+  };
 }
 
 /** What `after` holds that `before` did not, sorted by path. */
@@ -158,6 +194,9 @@ export function diffProtected(before: ProtectedSnapshot, after: ProtectedSnapsho
   }
   for (const path of after.gitDirs) {
     if (!before.gitDirs.has(path)) out.push({ path, kind: "git_dir" });
+  }
+  for (const path of after.linkedProtected ?? []) {
+    if (!(before.linkedProtected?.has(path) ?? false)) out.push({ path, kind: "linked" });
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
@@ -192,6 +231,9 @@ const GIT_CONFIG_NAMES = new Set([".gitconfig", ".gitmodules"]);
 function why(found: NewProtectedPath): string {
   if (found.kind === "git_dir") {
     return "a git folder (HEAD with objects and refs, or with commondir), or a link to one: its config can name a program (core.fsmonitor, hooks) that the next git command there runs";
+  }
+  if (found.kind === "linked") {
+    return "a link to a folder that holds a .git or another protected name: git, direnv or the editor runs what it names when the user works there";
   }
   const name = basename(found.path);
   const under = basename(dirname(found.path));
