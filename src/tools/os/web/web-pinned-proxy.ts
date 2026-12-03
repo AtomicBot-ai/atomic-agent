@@ -166,6 +166,15 @@ export async function startPinnedProxy(options: PinnedProxyOptions = {}): Promis
   });
   server.on("connection", track);
   server.on("connect", (req: IncomingMessage, client: Duplex, head: Buffer) => {
+    // Node's server drops its own error listener from the socket before
+    // emitting `connect`; a browser that resets the connection while the
+    // dial is pending would otherwise raise an uncaught error and take
+    // the agent down with it.
+    let upstreamSocket: Socket | null = null;
+    client.on("error", () => {
+      upstreamSocket?.destroy();
+      client.destroy();
+    });
     const target = parseAuthority(req.url ?? "");
     if (!target) {
       client.end("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -175,12 +184,16 @@ export async function startPinnedProxy(options: PinnedProxyOptions = {}): Promis
     dialChecked(target.host, target.port, options).then(
       (upstream) => {
         track(upstream);
+        if (client.destroyed) {
+          upstream.destroy();
+          return;
+        }
+        upstreamSocket = upstream;
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head.length > 0) upstream.write(head);
         upstream.pipe(client);
         client.pipe(upstream);
         upstream.on("error", () => client.destroy());
-        client.on("error", () => upstream.destroy());
       },
       (err: unknown) => {
         refuse(options, host, err);

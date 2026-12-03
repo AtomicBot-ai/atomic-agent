@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest, type Server } from "node:http";
-import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
+import { connect as netConnect, Socket as SocketCtor, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { HostLookup } from "./web-fetch-ssrf-guard.js";
@@ -158,6 +158,38 @@ describe("startPinnedProxy (ATO-2795)", () => {
         again.once("error", reject);
       }),
     ).rejects.toThrow();
+  });
+
+  it("survives a browser that resets the connection while the dial is pending", async () => {
+    let dialing!: () => void;
+    const dialStarted = new Promise<void>((r) => (dialing = r));
+    const proxy = await startPinnedProxy({
+      lookup: async () => [{ address: PUBLIC, family: 4 }],
+      // A socket that never connects: the dial stays pending.
+      connect: (): Socket => {
+        dialing();
+        return new SocketCtor();
+      },
+    });
+    open.push(proxy);
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+    try {
+      const { port } = new URL(proxy.url);
+      const client = netConnect({ host: "127.0.0.1", port: Number(port) });
+      client.on("error", () => undefined);
+      await new Promise<void>((r) => client.once("connect", () => r()));
+      client.write(`CONNECT site.example:443 HTTP/1.1\r\nHost: site.example:443\r\n\r\n`);
+      await dialStarted;
+      client.resetAndDestroy();
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+    expect(uncaught).toEqual([]);
   });
 
   it("parses CONNECT authorities", () => {
