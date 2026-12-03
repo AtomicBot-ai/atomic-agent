@@ -7723,7 +7723,7 @@ function act(a) {
   if (a === 'wiz:chatgptOauth') { wizChatgptOauthStart(WIZ.row); return; }   // ATO-1747
   if (a === 'wiz:chatgptOauthCancel') { chatgptOauthCancel(BR, true); render(); return; }
   if (a === 'wiz:chatgptOauthReopen') { chatgptOauthRestart(BR, render); return; }   // ATO-2739
-  if (a === 'wiz:back') { WIZ.phase = WIZ.phase === 'pick_model' ? 'configure' : WIZ.phase === 'configure' ? 'pick_kind' : null; WIZ.error = null; WIZ.uncheckedFor = null; WIZ.acceptUnchecked = false; WIZ.forId = null; render(); return; }
+  if (a === 'wiz:back') { wizBack(WIZ); render(); return; }   // ATO-3938: the edited entry survives Back from the model step (wiz-back.js)
   if (a === 'wiz:next') { wizNext(); return; }
   /* The second of the two buttons an unchecked key offers. It is the
      same path as Next, with the user's decision carried into it, so nothing
