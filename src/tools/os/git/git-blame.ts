@@ -42,7 +42,9 @@ export const osGitBlameTool: ToolDefinition = {
       throw new Error("os.git.blame: endLine must be >= startLine");
     }
 
-    const args: string[] = ["blame", "--porcelain"];
+    // `--no-textconv`: blame would otherwise run the file through a
+    // textconv program the repo's `.gitattributes` names (ATO-3443).
+    const args: string[] = ["blame", "--porcelain", "--no-textconv"];
     if (startLine !== undefined || endLine !== undefined) {
       const lo = startLine ?? 1;
       const hi = endLine ?? startLine ?? lo;

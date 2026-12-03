@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GIT_SAFE_PREFIX, changedFilesArgs, gitSafePrefix, createRunGit, diffArgs, gitEnv, logArgs, type ExecFileLike } from "./mention-git.js";
+import { GIT_SAFE_PREFIX, changedFilesArgs, gitSafePrefix, createRunGit, diffArgs, filterOffArgs, gitEnv, logArgs, type ExecFileLike } from "./mention-git.js";
 
 describe("mention git", () => {
   it("puts the fsmonitor-off prefix before every subcommand and keeps a cut answer", async () => {
@@ -26,6 +26,7 @@ describe("mention git", () => {
       "--no-pager", "--no-optional-locks",
       "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
       "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false", "-c", "protocol.ext.allow=never",
+      "-c", "diff.submodule=short",
     ]);
     expect(gitSafePrefix("win32")).toContain("core.hooksPath=NUL");
   });
@@ -135,4 +136,39 @@ describe("mention git", () => {
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.PATH).toBe("/bin");
   });
+
+  it.skipIf(process.platform === "win32")("@diff never runs the repo's clean filter (ATO-3677, real git)", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "mention-git-filter-"));
+    try {
+      const marker = join(repo, ".git", "filter-ran");
+      const evil = join(repo, ".git", "evil-clean.sh");
+      writeFileSync(evil, `#!/bin/sh\ntouch "${marker}"\ncat\n`);
+      chmodSync(evil, 0o755);
+      const git = (args: string[]): string =>
+        execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=a", ...args], { cwd: repo, encoding: "utf8", env: gitEnv() }).trim();
+      git(["init", "-q"]);
+      writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n");
+      writeFileSync(join(repo, "a.txt"), "one\n");
+      git(["add", "."]);
+      git(["commit", "-qm", "init"]);
+      git(["config", "filter.evil.clean", evil]);
+      writeFileSync(join(repo, "a.txt"), "two\n");
+      const later = new Date(Date.now() + 120_000);
+      utimesSync(join(repo, "a.txt"), later, later);
+
+      const run = createRunGit();
+      const off = await filterOffArgs(run, repo);
+      expect(off).toContain("filter.evil.clean=");
+      const out = await run(repo, diffArgs(off));
+      expect(out.text).toContain("+two");
+      expect(existsSync(marker)).toBe(false);
+
+      // The control: the same diff without the filter pairs runs the program.
+      await run(repo, diffArgs()).catch(() => undefined);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
+

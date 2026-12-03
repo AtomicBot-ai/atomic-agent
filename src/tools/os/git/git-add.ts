@@ -63,7 +63,8 @@ export function buildOsGitAddTool(
         ctx.signal,
       );
 
-      const result = await runGit({ ...probe, args: gitArgs });
+      // An approved write: the repo's hooks run as in the operator's own terminal (ATO-3447).
+      const result = await runGit({ ...probe, args: gitArgs, allowRepoHooks: true });
       if (result.exitCode !== 0) {
         return buildGitErrorResult(TOOL, describeGitFailure(result), {
           repoRoot: toplevel.root,
@@ -73,6 +74,7 @@ export function buildOsGitAddTool(
       const status = await runGit({
         ...probe,
         args: ["status", "--porcelain=v1", "-z"],
+        filtersOff: true,
       });
       if (status.exitCode !== 0) {
         return buildGitErrorResult(TOOL, describeGitFailure(status), {
