@@ -383,6 +383,7 @@ import { appMemoryBytes } from "./app-memory.js";
 import { agentExitCauseLine, type AgentExitFacts } from "./agent-exit-cause.js";
 import { invalidConfigFieldOf, invalidConfigSentence, type InvalidConfigField } from "./config-repair.js";
 import { wireConfigRepairIpc } from "./config-repair-ipc.js";
+import { ConfigRefusalTracker } from "./config-refusal.js";
 import { lastErrorCategory, lastErrorSentence, reportAgentExit, reportRendererError, wireProcessErrorReporting, wireWindowErrorReporting } from "./sentry/index.js";
 import { nextCloseWord, type AgentCloseWord } from "./sentry/agent-exit-context.js";
 // ATO-229: app updates, only ever on a click (main/updater.ts).
@@ -1432,6 +1433,8 @@ function agentInvalidConfig(): InvalidConfigField | null {
   const n = Math.min(agentSaidSinceStart, AGENT_SAID.length);
   return n > 0 ? invalidConfigFieldOf(AGENT_SAID.slice(-n)) : null;
 }
+/** ATO-2769: the value each refused setting held when the agent refused it, so Repair removes only that. */
+const configRefusals = new ConfigRefusalTracker(() => join(DESKTOP_STATE_DIR, "config.json"));
 /** ATO-1111: the running agent's last `[atomic-agent] memory …` sample, for the exit report. */
 const agentMemory = new AgentMemoryTracker();
 
@@ -1621,6 +1624,7 @@ function wireIpc(client: AgentClient): void {
   wireConfigRepairIpc({
     configPath: () => join(DESKTOP_STATE_DIR, "config.json"),
     lastInvalidField: agentInvalidConfig,
+    refusals: configRefusals,
     restart: async () => { A.agentRestarting("manual"); await client.stop(); return client.start(); },
     say: sayDesktop,
   });
@@ -4405,6 +4409,7 @@ function wireIpc(client: AgentClient): void {
       AGENT_SAID_AT.push(Date.now());
       if (AGENT_SAID.length > 40) { AGENT_SAID.shift(); AGENT_SAID_AT.shift(); }
       agentSaidSinceStart += 1;
+      configRefusals.observe(line);
     }
     appendAgentLog(`${new Date().toISOString()} ${agentLogTag(event.stream, event.level)} ${line}`);
   });

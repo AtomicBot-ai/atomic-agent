@@ -13158,10 +13158,14 @@ if (BR) {
     if (a === 'agent:restart') { S.log.push({id:nid(), k:'system', text:'restarting the agent…'}); LLMP.tune.msg = null; BR.restart().then(applyStatus); return; }
     if (a === 'agent:openConfig') { BR.openConfig(); return; }   // ATO-2769
     if (a.startsWith('agent:repairConfig:')) {   // ATO-2769: the field is the one the agent refused; main checks it again
+      if (S.cfgRepairing) return;   // one repair at a time: a second click waits for the first answer
+      S.cfgRepairing = true; document.querySelectorAll('.agent-cfgfix-btn').forEach((b) => { b.disabled = true; });
       BR.repairConfig(a.slice('agent:repairConfig:'.length)).then((r) => {
-        S.log.push({id:nid(), k:'system', text: r && r.ok ? esc('Removed the invalid setting and kept the previous file as ' + r.backup + '.') : esc('Could not repair the settings file (' + ((r && r.reason) || 'error') + '). Open it to fix it by hand.')});
+        S.cfgRepairing = false;
+        if (r && r.reason === 'busy') { render(); return; }
+        S.log.push({id:nid(), k:'system', text: r && r.ok ? esc('Removed the invalid setting and kept the previous file as ' + r.backup + '.') : r && r.reason === 'changed' ? esc('The settings file changed since the error; nothing was removed. Restart to re-check.') : esc('Could not repair the settings file (' + ((r && r.reason) || 'error') + '). Open it to fix it by hand.')});
         if (r && r.ok && r.status) applyStatus(r.status); else render();
-      });
+      }).catch(() => { S.cfgRepairing = false; render(); });
       return;
     }
     if (a === 'workspace' || a === 'workspace:choose') {
@@ -23853,7 +23857,7 @@ function sysRowHTML(m, times) {
     + (m.act === 'restart-agent' ? ' <button class="btn btn-p sysact agent-restart-btn" data-act="agent:restart">Restart agent</button>'
       // ATO-1285: the support report (agent.log tail, settings with keys taken out), the same as Help › Save report for support.
       + ' <button class="btn btn-s sysact agent-logs-btn" data-act="dump">Collect logs</button>'
-      + (m.cfgField ? ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '" title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>'
+      + (m.cfgField ? ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '"' + (S.cfgRepairing ? ' disabled' : '') + ' title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>'
         + ' <button class="btn btn-s sysact" data-act="agent:openConfig">Open settings file</button>' : '') : '')
     + '</span></div></div>';
   // Fusion's first-switch intro is a block of its own (the tree mark, then paragraphs).

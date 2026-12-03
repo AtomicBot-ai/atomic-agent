@@ -24,7 +24,7 @@
  * category, sentry/exit-reason.ts).
  */
 
-import { copyFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { constants as FS, copyFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 /** What the agent said was wrong with its settings. */
 export interface InvalidConfigField {
@@ -61,29 +61,55 @@ export function configPathSegments(field: string): Array<string | number> | null
   return out.length > 0 ? out : null;
 }
 
+/** Where `field` points in `tree`: the holder and the last key, or null when the path does not lead there. */
+function locateConfigPath(tree: unknown, field: string): { node: unknown; last: string | number } | null {
+  const path = configPathSegments(field);
+  if (!path || typeof tree !== "object" || tree === null) return null;
+  let node: unknown = tree;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = path[i]!;
+    if (typeof node !== "object" || node === null) return null;
+    node = (node as Record<string | number, unknown>)[key];
+  }
+  return { node, last: path[path.length - 1]! };
+}
+
+function isArrayIndex(node: unknown, last: string | number): node is unknown[] {
+  return Array.isArray(node) && typeof last === "number" && last < node.length;
+}
+
+function isObjectKey(node: unknown, last: string | number): node is Record<string, unknown> {
+  return typeof node === "object" && node !== null && !Array.isArray(node) && typeof last === "string"
+    && Object.prototype.hasOwnProperty.call(node, last);
+}
+
+/**
+ * The value at `field` as JSON text, or null when there is none. Kept when
+ * the agent first refuses the file, so a later Repair can tell whether the
+ * value it would remove is still the one that was refused.
+ */
+export function configValueSnapshot(tree: unknown, field: string): string | null {
+  const at = locateConfigPath(tree, field);
+  if (!at) return null;
+  if (isArrayIndex(at.node, at.last)) return JSON.stringify(at.node[at.last as number]) ?? null;
+  if (isObjectKey(at.node, at.last)) return JSON.stringify(at.node[at.last as string]) ?? null;
+  return null;
+}
+
 /**
  * Removes the value at `field` from `tree` in place: an object key is
  * deleted, an array element spliced out. False when the path does not lead
  * to a value (nothing to remove), so the caller never writes an unchanged file.
  */
 export function removeConfigPath(tree: unknown, field: string): boolean {
-  const path = configPathSegments(field);
-  if (!path || typeof tree !== "object" || tree === null) return false;
-  let node: unknown = tree;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = path[i]!;
-    if (typeof node !== "object" || node === null) return false;
-    node = (node as Record<string | number, unknown>)[key];
-  }
-  const last = path[path.length - 1]!;
-  if (Array.isArray(node) && typeof last === "number") {
-    if (last >= node.length) return false;
-    node.splice(last, 1);
+  const at = locateConfigPath(tree, field);
+  if (!at) return false;
+  if (isArrayIndex(at.node, at.last)) {
+    at.node.splice(at.last as number, 1);
     return true;
   }
-  if (typeof node === "object" && node !== null && !Array.isArray(node) && typeof last === "string") {
-    if (!Object.prototype.hasOwnProperty.call(node, last)) return false;
-    delete (node as Record<string, unknown>)[last];
+  if (isObjectKey(at.node, at.last)) {
+    delete at.node[at.last as string];
     return true;
   }
   return false;
@@ -96,12 +122,38 @@ export function brokenCopyPath(configPath: string, at: Date): string {
   return `${configPath}.broken-${stamp}`;
 }
 
+/**
+ * Copies config.json beside itself without ever overwriting an earlier copy:
+ * a second repair in the same second gets `-2`, then `-3`, and so on.
+ */
+export function keepBrokenCopy(configPath: string, at: Date): string {
+  const base = brokenCopyPath(configPath, at);
+  for (let n = 1; n < 1000; n++) {
+    const target = n === 1 ? base : `${base}-${n}`;
+    try {
+      copyFileSync(configPath, target, FS.COPYFILE_EXCL);
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+    }
+  }
+  throw new Error("no free name for the copy");
+}
+
 export type RepairResult =
   | { ok: true; backup: string }
-  | { ok: false; reason: "unreadable" | "not_json" | "no_such_value" | "write_failed" };
+  | { ok: false; reason: "unreadable" | "not_json" | "no_such_value" | "changed" | "write_failed" };
 
-/** Keeps a dated copy of config.json, then removes the value at `field` from it. */
-export function repairConfigFile(configPath: string, field: string, at: Date = new Date()): RepairResult {
+/**
+ * Keeps a dated copy of config.json, then removes the value at `field` from it.
+ *
+ * `expected` is the value's JSON text when the agent refused the file
+ * (`configValueSnapshot`, null when there was no value). When given and the
+ * file now holds something else at that path (the person fixed it by hand,
+ * or an earlier repair already removed it and the next entry moved up),
+ * nothing is touched and the result is `changed`.
+ */
+export function repairConfigFile(configPath: string, field: string, at: Date = new Date(), expected?: string | null): RepairResult {
   let raw: string;
   try {
     raw = readFileSync(configPath, "utf8");
@@ -114,10 +166,11 @@ export function repairConfigFile(configPath: string, field: string, at: Date = n
   } catch {
     return { ok: false, reason: "not_json" };
   }
+  if (expected !== undefined && configValueSnapshot(tree, field) !== expected) return { ok: false, reason: "changed" };
   if (!removeConfigPath(tree, field)) return { ok: false, reason: "no_such_value" };
-  const backup = brokenCopyPath(configPath, at);
+  let backup: string;
   try {
-    copyFileSync(configPath, backup);
+    backup = keepBrokenCopy(configPath, at);
     const tmp = `${configPath}.repair-tmp`;
     writeFileSync(tmp, `${JSON.stringify(tree, null, 2)}\n`, { mode: 0o600 });
     renameSync(tmp, configPath);
