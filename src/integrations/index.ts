@@ -18,6 +18,7 @@ export {
   readFieldValue,
   writeFieldValue,
 } from "./integration-secrets.js";
+export type { WriteFieldOptions, WrittenField } from "./integration-secrets.js";
 export { findIntegration, listIntegrations } from "./integration-registry.js";
 export { composioIntegration } from "./composio-integration.js";
 export { telegramIntegration } from "./telegram-integration.js";

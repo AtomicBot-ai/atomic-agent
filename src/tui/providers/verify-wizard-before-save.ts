@@ -22,7 +22,16 @@ import type { ProvidersWizardState } from "./providers-wizard-state.js";
 import { readWizardKeyReference, type WizardSecretRefDeps } from "./wizard-secret-ref.js";
 
 export type WizardVerifyGate =
-  | { readonly proceed: true; readonly warning: string | null }
+  | {
+      readonly proceed: true;
+      readonly warning: string | null;
+      /**
+       * The value a key typed as a reference names, read once here. The
+       * caller hands it to `saveProviderWizardToConfig` so the save does
+       * not read the reference again (ATO-3133).
+       */
+      readonly resolvedKey?: string;
+    }
   | { readonly proceed: false; readonly error: string };
 
 export async function verifyWizardBeforeSave(
@@ -32,8 +41,8 @@ export async function verifyWizardBeforeSave(
   // ATO-2530: a key typed as a reference (`op://…`) is read first, for
   // every service including keyless ones, so a locked 1Password stops the
   // save with a plain sentence instead of a reference saved that the next
-  // start cannot read. The read value is cached for this process, so the
-  // save that follows does not ask 1Password again.
+  // start cannot read. The value read here travels on the gate as
+  // `resolvedKey`, so the save that follows does not ask 1Password again.
   const typed = wizard.apiKeyBuffer.trim();
   const read = await readWizardKeyReference(
     typed,
@@ -41,11 +50,12 @@ export async function verifyWizardBeforeSave(
     opts.secretRefs,
   );
   if (read && !read.ok) return { proceed: false, error: read.error };
+  const resolved = read && read.ok ? { resolvedKey: read.value } : {};
 
   const found = verifyTargetForWizard(wizard);
   // Nothing to check: a keyless local server, or a service that saves
   // without a key on purpose. Both keep the behaviour they had before.
-  if (!found) return { proceed: true, warning: null };
+  if (!found) return { proceed: true, warning: null, ...resolved };
   // The service is asked with the value, never the reference.
   const target =
     read && read.ok && found.apiKey === typed ? { ...found, apiKey: read.value } : found;
@@ -64,5 +74,6 @@ export async function verifyWizardBeforeSave(
   return {
     proceed: true,
     warning: result.status === "ok" ? null : sentence,
+    ...resolved,
   };
 }

@@ -1,3 +1,4 @@
+import type { SecretRefSource } from "../../config/saved-secret-refs.js";
 import type { IntegrationStatusLevel } from "../../integrations/index.js";
 
 /**
@@ -63,6 +64,8 @@ export interface IntegrationsPanelState {
   editBuffer: string;
   /** True while a save / clear is in flight. */
   busy: boolean;
+  /** The secret manager a busy save is reading a reference from (ATO-3135). */
+  waitingOn: SecretRefSource | null;
   message: string | null;
   lastError: string | null;
 }
@@ -75,6 +78,7 @@ export function createInitialIntegrationsPanelState(): IntegrationsPanelState {
     selectedField: 0,
     editBuffer: "",
     busy: false,
+    waitingOn: null,
     message: null,
     lastError: null,
   };

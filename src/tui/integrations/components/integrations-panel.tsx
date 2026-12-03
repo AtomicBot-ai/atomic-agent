@@ -9,6 +9,7 @@ import type {
 } from "../integrations-panel-state.js";
 import type { IntegrationStatusLevel } from "../../../integrations/index.js";
 import { maskSecret } from "../../../integrations/integration-secrets.js";
+import { describeSecretRefWait } from "../secret-ref-wait-line.js";
 
 export interface IntegrationsPanelProps {
   panel: IntegrationsPanelState;
@@ -70,7 +71,12 @@ function Header({ panel }: { panel: IntegrationsPanelState }): ReactElement {
         {"  "}
         {configured}/{panel.rows.length} configured
       </Text>
-      {panel.busy ? <Text color={theme.colors.muted}>{"  "}…</Text> : null}
+      {panel.busy ? (
+        <Text color={theme.colors.muted}>
+          {"  "}
+          {panel.waitingOn === null ? "…" : describeSecretRefWait(panel.waitingOn)}
+        </Text>
+      ) : null}
     </Box>
   );
 }

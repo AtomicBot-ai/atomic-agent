@@ -45,8 +45,19 @@ export function networkComputerKeyEnvVar(providerId: string): string {
   return `ATOMIC_AGENT_KEY_${providerId.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
 }
 
+export interface SaveProviderWizardOptions {
+  /**
+   * The value a key typed as a reference (`op://…`) names, as the key
+   * gate already read it (`verifyWizardBeforeSave`). Passed through so
+   * the save does not ask 1Password, and Touch ID, a second time
+   * (ATO-3133).
+   */
+  resolvedKey?: string;
+}
+
 export function saveProviderWizardToConfig(
   wizard: ProvidersWizardState,
+  options: SaveProviderWizardOptions = {},
 ): BuiltWizardProvider {
   const kind = wizard.kind;
   if (!kind) {
@@ -123,6 +134,7 @@ export function saveProviderWizardToConfig(
       kind,
       wizard.apiKeyBuffer,
       preset?.envVar ?? networkKeyEnvVar,
+      options.resolvedKey,
     );
     if (networkKeyEnvVar) entry = { ...entry, apiKeyEnvVar: networkKeyEnvVar };
   } else if (existing?.apiKey) {

@@ -82,11 +82,12 @@ function reducePanel(
     case "integrations_edit_cancelled":
       return { ...panel, mode: "detail", editBuffer: "" };
     case "integrations_action_started":
-      return { ...panel, busy: true };
+      return { ...panel, busy: true, waitingOn: action.waitingOn ?? null };
     case "integrations_action_settled":
       return {
         ...panel,
         busy: false,
+        waitingOn: null,
         mode: panel.mode === "edit" ? "detail" : panel.mode,
         editBuffer: "",
         message: action.message ?? null,

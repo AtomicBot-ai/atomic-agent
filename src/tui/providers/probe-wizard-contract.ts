@@ -92,6 +92,7 @@ export async function probeWizardContract(
     typed,
     envHintForWizard(wizard) || "API_KEY",
     opts.secretRefs,
+    { fresh: false },
   );
   if (read && !read.ok) {
     return { proven: false, warning: read.error, summary: read.error, skipped: "no_api_key", result: null };

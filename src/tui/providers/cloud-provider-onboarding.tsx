@@ -96,7 +96,10 @@ export function CloudProviderOnboarding(props: {
           signal: abort.signal,
         });
         if (!checkStillWanted(abort)) return;
-        saveProviderWizardToConfig(nextWizard);
+        saveProviderWizardToConfig(
+          nextWizard,
+          gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+        );
         const notes = [gate.warning, contract.warning].filter(
           (note): note is string => Boolean(note),
         );
