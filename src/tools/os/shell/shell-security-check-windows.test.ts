@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { basename } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { GuardVerdict } from "../shell-command-guard/index.js";
 import type { ShellDialect } from "../shell-command-guard/shell-line-lexer.js";
@@ -139,6 +141,9 @@ describe("Run keys and tasks the first reading let through (ATO-2823 review)", (
     `Set-Location ${CV}\\Run; New-ItemProperty -Path . -Name x -Value calc.exe`,
     `cd ${CV}; sp Run x calc.exe`,
     `$k='${CV}\\Run'; Set-Location $k; New-ItemProperty -Path . -Name x -Value calc.exe`,
+    // Review round 2 (N1): a move to a variable from the file system is a move to an unknown place.
+    `$k='${CV}'; cd $k; sp Run x calc.exe`,
+    `$k='${CV}'; Set-Location $k; New-ItemProperty -Path Run -Name x -Value calc.exe`,
   ])("asks at every level: %s", (line) => {
     const found = check(line, "powershell");
     expect(found, line).toMatchObject(ASKS);
@@ -158,6 +163,11 @@ describe("Run keys and tasks the first reading let through (ATO-2823 review)", (
     "New-Item -Path ~/Desktop -Name '../.ssh/authorized_keys' -Value x",
     String.raw`New-Item -Path $env:USERPROFILE\Desktop -Name '..\.ssh\authorized_keys' -Value x`,
   ])("asks at every level when New-Item's -Name climbs into a key folder: %s", (line) => {
+    expect(check(line, "powershell"), line).toMatchObject(ASKS);
+  });
+
+  it("asks when New-Item's -Name climbs above ~ and back into the home folder (review round 2, N2)", () => {
+    const line = `New-Item -Path ~ -Name '../${basename(homedir())}/.ssh/authorized_keys' -Value x`;
     expect(check(line, "powershell"), line).toMatchObject(ASKS);
   });
 

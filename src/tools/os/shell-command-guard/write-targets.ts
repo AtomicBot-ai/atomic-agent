@@ -12,6 +12,7 @@ import { POWERSHELL_WRITERS, powershellWriterTargets } from "./powershell-writer
 import { READ_ONLY_COMMANDS } from "./read-only-commands.js";
 import { RegistryLocation } from "./registry-location.js";
 import { userConfigWrites } from "./user-config-writes.js";
+import { unwrapWindowsCommand } from "./windows-command-wrappers.js";
 import { persistenceOnUnreadLine, runKeyWriteThroughVariable } from "./windows-persistence-writes.js";
 import {
   lexShellLine,
@@ -305,11 +306,20 @@ const WINDOWS_MODELED: ReadonlySet<string> = new Set([
  * its own (its `cd` stays inside it); `null` when that line cannot be.
  */
 function commandTargets(
-  words: readonly ShellWord[],
+  allWords: readonly ShellWord[],
   dir: string | undefined,
   windows: boolean,
   sink: WriteAnalysis,
 ): { dir: string | undefined } | null {
+  // `start /wait regedit /s x.reg`, `call reg import x`, `if exist x sc create …`.
+  let words = allWords;
+  const unwrapped = windows ? unwrapWindowsCommand(words) : null;
+  if (unwrapped !== null) {
+    words = unwrapped.words;
+    for (const alt of unwrapped.alternates) {
+      sink.other.push(...(userConfigWrites(commandName(alt[0]!.text), alt.slice(1))?.other ?? []));
+    }
+  }
   let i = 0;
   while (i < words.length) {
     const word = words[i]!.text;

@@ -49,6 +49,16 @@ describe("powershellItemTargets (ATO-3444)", () => {
     expect(targets("ni", "~/Desktop", "-Na:../.ssh/authorized_keys")).toEqual(["~/Desktop", "~/.ssh/authorized_keys"]);
     expect(targets("new-item", "-Name", "notes.txt")).toEqual(["notes.txt"]);
     expect(targets("new-item", "-Path", "build", "-Name", "../../x")).toEqual(["build", "../x"]);
+    // Review round 2 (N2): `~` and a variable have a parent, so a `..` above them stays.
+    expect(targets("new-item", "-Path", "~", "-Name", "../x")).toEqual(["~", "~/../x"]);
+    expect(targets("new-item", "-Path", "~", "-Name", "../alice/.ssh/authorized_keys")).toEqual(["~", "~/../alice/.ssh/authorized_keys"]);
+    expect(targets("new-item", "-Path", String.raw`$env:USERPROFILE`, "-Name", String.raw`..\..\x`)).toEqual([
+      String.raw`$env:USERPROFILE`,
+      String.raw`$env:USERPROFILE/..\..\x`,
+    ]);
+    // A root or a drive has no parent: the `..` is dropped.
+    expect(targets("new-item", "-Path", "C:\\", "-Name", "..\\x")).toEqual(["C:\\", "C:\\x"]);
+    expect(targets("new-item", "-Path", "/", "-Name", "../x")).toEqual(["/", "/x"]);
     // Copy-Item has no -Name to join.
     expect(targets("copy-item", "-Name", "x", "a", "b")).toEqual(["b"]);
   });
