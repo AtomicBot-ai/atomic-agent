@@ -455,6 +455,7 @@ export class OpenAiProvider implements LlmProvider {
         vault,
         () => this.buildBody(request, false, this.shapeFor(request)).messages,
         request.signal,
+        request.sessionId,
       );
     }
     const post = (body: Record<string, unknown>) =>
@@ -873,6 +874,7 @@ export class OpenAiProvider implements LlmProvider {
         vault,
         () => this.buildBody(activeRequest, true, shape).messages,
         request.signal,
+        request.sessionId,
       );
     }
     let body = this.buildBody(activeRequest, true, shape, vault);
