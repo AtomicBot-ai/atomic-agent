@@ -36,7 +36,10 @@ describe("cost-ceiling stop names the cap that fired (ATO-2802)", () => {
   it("names the local-first day cap and does not promise a fresh budget", () => {
     const text = stopped("llm.fallback.localFirstMaxDayUsd");
     expect(text).toContain("raise `llm.fallback.localFirstMaxDayUsd` to keep using the cloud today.");
-    expect(text).toContain("on the local model");
+    // Not a promise of the local model: a turn routed `too-long` or
+    // `cooling-down` runs in the cloud (G3-2175-2).
+    expect(text).toContain("the next turn stays local where it fits");
+    expect(text).not.toContain("on the local model");
     expect(text).not.toContain("fresh budget");
     expect(text).not.toContain("agent.task.maxCostUsd");
   });

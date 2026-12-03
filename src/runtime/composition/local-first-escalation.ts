@@ -115,8 +115,10 @@ export function localFirstTurnPolicy(input: {
   const dayCap = fallback.localFirstMaxDayUsd;
   const left = dayCap === undefined ? undefined : dayCap - (input.todayUsd ?? 0);
   const candidates: Array<{ usd: number | undefined; setting: LocalFirstCostSetting }> = [
-    { usd: fallback.localFirstMaxTurnUsd, setting: "llm.fallback.localFirstMaxTurnUsd" },
+    // The day cap is listed first: on a tie it names the stop, because a
+    // spent day is not fresh on the next turn while a per-turn cap is.
     { usd: left, setting: "llm.fallback.localFirstMaxDayUsd" },
+    { usd: fallback.localFirstMaxTurnUsd, setting: "llm.fallback.localFirstMaxTurnUsd" },
     {
       usd: input.taskMaxCostUsd !== undefined && input.taskMaxCostUsd > 0 ? input.taskMaxCostUsd : undefined,
       setting: "agent.task.maxCostUsd",
@@ -128,7 +130,7 @@ export function localFirstTurnPolicy(input: {
   const escalate = fallback.localFirstEscalate !== false && (left === undefined || left > 0);
   if (caps.length === 0) return { escalate };
   // The smallest cap is the one that will stop the turn; on a tie the
-  // first listed (the per-turn cap) names it.
+  // first listed names it (the day cap, then the per-turn cap).
   const binding = caps.reduce((min, c) => (c.usd < min.usd ? c : min));
   return {
     escalate,

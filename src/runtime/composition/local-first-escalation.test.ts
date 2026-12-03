@@ -97,6 +97,15 @@ describe("localFirstTurnPolicy (ATO-2434)", () => {
     expect(
       localFirstTurnPolicy({ fallback: { localFirstMaxTurnUsd: 1 }, todayUsd: 0, taskMaxCostUsd: 1 }).maxCostSetting,
     ).toBe("llm.fallback.localFirstMaxTurnUsd");
+    // A tie between the per-turn cap and what is left of the day goes to
+    // the day cap: the day is spent, so the next turn has no fresh budget.
+    expect(
+      localFirstTurnPolicy({
+        fallback: { localFirstMaxTurnUsd: 1, localFirstMaxDayUsd: 1 },
+        todayUsd: 0,
+        taskMaxCostUsd: 0,
+      }).maxCostSetting,
+    ).toBe("llm.fallback.localFirstMaxDayUsd");
   });
 
   it("a spent day keeps weak answers local and stops the turn at its first priced step", () => {

@@ -71,12 +71,13 @@ const LOCAL_FIRST_DAY_SETTING = "llm.fallback.localFirstMaxDayUsd";
  * What a `cost_ceiling` stop tells the person to do, naming the setting
  * that actually stopped the turn (ATO-2802). Only the task budget has a
  * per-task flag. A spent local-first day budget is not fresh on the next
- * turn: that turn stays on the local model until tomorrow.
+ * turn. Nor is the local model promised: a turn routed `too-long` or
+ * `cooling-down` runs in the cloud without the day cap.
  */
 function costCeilingAdvice(setting: string | undefined): string {
   const kept = "Here is where I got to. The work so far is kept in this session.";
   if (setting === LOCAL_FIRST_DAY_SETTING) {
-    return `${kept} Say \`continue\` to pick up from here on the local model, or raise \`${setting}\` to keep using the cloud today.`;
+    return `${kept} Say \`continue\` to pick up from here (the next turn stays local where it fits), or raise \`${setting}\` to keep using the cloud today.`;
   }
   const raise =
     setting === undefined || setting === TASK_COST_SETTING
