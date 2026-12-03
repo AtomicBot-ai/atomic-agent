@@ -36,7 +36,7 @@ export interface UserCommand {
   source: UserCommandSource;
   description: string;
   argumentHint?: string;
-  /** Frontmatter `model`; carried for the frontends, the turn still runs on the current model. */
+  /** Frontmatter `model`: the model of the turn the command starts (ATO-2285, `command-turn-model.ts`). */
   model?: string;
   /** The body has shell lines, which run (and ask) only when it is invoked. */
   runsShell?: boolean;

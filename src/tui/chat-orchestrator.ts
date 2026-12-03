@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ProfileFact } from "../memory/profile-store.js";
+import { commandTurnModelOf } from "../session/command-turn-models.js";
 import { nameGroundingMarker } from "../memory/profile-name-keys.js";
 import type { SkillCatalogEntry } from "../prompt/stable-prefix.js";
 import { formatSkillCatalogOmittedNote } from "../skills/index.js";
@@ -2118,6 +2119,8 @@ export class ChatOrchestrator {
         ...(this.reasoningOverride === undefined
           ? {}
           : { reasoningOverride: this.reasoningOverride }),
+        // ATO-2285: an own command's `model:` runs this one turn on it.
+        ...(commandTurnModelOf(text) ?? {}),
         signal: controller.signal,
         origin: "tui",
         // The operator is at the chat: a model that runs out of memory

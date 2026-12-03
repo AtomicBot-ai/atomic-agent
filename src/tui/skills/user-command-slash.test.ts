@@ -6,6 +6,7 @@ import { pluginSlashCommands, resolveSlashCommand } from "../commands/slash-comm
 import { dispatchSlashCommand } from "../commands/slash-command-handler.js";
 import { MENTION_BLOCK_OPEN } from "../../mentions/mention-block.js";
 import type { AgentRuntime } from "../../runtime/bootstrap.js";
+import { commandTurnModelOf } from "../../session/command-turn-models.js";
 import { SkillsOrchestrator } from "./skills-orchestrator.js";
 import type { PluginCommandRow } from "./skills-panel-state.js";
 
@@ -116,6 +117,26 @@ describe("SkillsOrchestrator.preparePluginCommand for own commands", () => {
     const lines = emitted.filter(a => a.type === "system_message").map(a => a.text);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("help.md skipped: same name as built-in /help, rename the file");
+  });
+
+  // ATO-2285: a model the command cannot use is named, and the message runs on the current one.
+  it("says why a command's model cannot be used and keeps the current model", () => {
+    const emitted: Array<{ type?: string; text?: string; variant?: string }> = [];
+    const runtime = {
+      config: { paths: { stateDir, userConfigFile: join(stateDir, "config.json") }, skills: { projectTrust: [] } },
+      capabilities: { workingDir },
+      providerRegistry: { activeTextProviderId: "local-llama" },
+    } as unknown as AgentRuntime;
+    const watched = new SkillsOrchestrator(runtime, {
+      subscribe: () => () => {},
+      emit: (action: unknown) => emitted.push(action as { type?: string; text?: string; variant?: string }),
+    });
+    put(join(stateDir, "commands", "fact-check.md"), "---\nmodel: qwen-3.5-4b\n---\nFact-check: $ARGUMENTS\n");
+    const text = watched.preparePluginCommand("fact-check", "the moon") as string;
+    expect(text).toBe("Fact-check: the moon");
+    expect(commandTurnModelOf(text)).toBeUndefined();
+    const warning = emitted.find(a => a.type === "system_message" && a.variant === "warn");
+    expect(warning?.text).toContain("/fact-check asks for model \"qwen-3.5-4b\", which cannot be used");
   });
 
   it("does not run a project command in a folder that is not trusted", () => {
