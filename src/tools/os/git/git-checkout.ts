@@ -77,8 +77,7 @@ export function buildOsGitCheckoutTool(
         workingDir: ctx.workingDir,
         args,
         signal: ctx.signal,
-        // Approved write: post-checkout runs as in the operator's terminal (ATO-3447).
-        allowRepoHooks: true,
+        // No repository hooks (ATO-3447): a cloned repo's post-checkout does not run.
       });
       // A failed checkout is the case `git-error-result.ts` exists for:
       // "a write verb fails for reasons the model must reason about and

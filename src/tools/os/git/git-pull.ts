@@ -77,8 +77,7 @@ export function buildOsGitPullTool(
         args,
         signal: ctx.signal,
         timeoutMs: NETWORK_TIMEOUT_MS,
-        // Approved write: the repo's hooks run as in the operator's terminal (ATO-3447).
-        allowRepoHooks: true,
+        // No repository hooks (ATO-3447): post-merge / post-rewrite do not run.
       });
       if (result.exitCode !== 0) {
         return gitFailureResult(TOOL, result, { remote, branch, rebase, repoRoot });

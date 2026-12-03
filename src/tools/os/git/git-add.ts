@@ -63,8 +63,8 @@ export function buildOsGitAddTool(
         ctx.signal,
       );
 
-      // An approved write: the repo's hooks run as in the operator's own terminal (ATO-3447).
-      const result = await runGit({ ...probe, args: gitArgs, allowRepoHooks: true });
+      // No repository hooks (ATO-3447), like every call that is not a push or a clone.
+      const result = await runGit({ ...probe, args: gitArgs });
       if (result.exitCode !== 0) {
         return buildGitErrorResult(TOOL, describeGitFailure(result), {
           repoRoot: toplevel.root,

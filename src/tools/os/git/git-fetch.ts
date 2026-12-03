@@ -68,8 +68,7 @@ export function buildOsGitFetchTool(
         args,
         signal: ctx.signal,
         timeoutMs: NETWORK_TIMEOUT_MS,
-        // Approved write: the repo's hooks run as in the operator's terminal (ATO-3447).
-        allowRepoHooks: true,
+        // No repository hooks (ATO-3447), as for pull.
       });
       if (result.exitCode !== 0) {
         return gitFailureResult(TOOL, result, { remote, all, prune, repoRoot });

@@ -107,7 +107,9 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
         env: invocation.env,
         signal: ctx.signal,
         timeoutMs: 120_000,
-        // Approved write: pre-push runs as in the operator's terminal (ATO-3447).
+        // Approved push: pre-push still runs. Git LFS uploads its objects
+        // from that hook; without it the push would land LFS pointers with
+        // no content behind them (ATO-3447 left push as it was).
         allowRepoHooks: true,
       });
       if (result.exitCode !== 0) {
