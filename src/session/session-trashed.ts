@@ -1,5 +1,6 @@
 import type { SessionState } from "./session-state.js";
 import {
+  coerceTrashPlace,
   readTrashPlace,
   isEmptyTrashPlace,
   withTrashPlaceMetadata,
@@ -84,6 +85,24 @@ export interface StoredTrashed {
   chatTrashed: boolean;
   /** When the flag was last set or cleared, `null` when never. */
   chatTrashedSetAt: number | null;
+  /**
+   * Where the chat sat when it went to Trash (ATO-3925), as stored.
+   * Absent when the caller did not read it; then `next`'s place stays.
+   */
+  chatTrashedPlace?: TrashPlace;
+}
+
+/**
+ * The stored `trashedPlace` as `json_extract` hands it back (JSON text
+ * for an object), `{}` for anything else.
+ */
+export function parseStoredTrashPlace(raw: unknown): TrashPlace {
+  if (typeof raw !== "string") return coerceTrashPlace(raw);
+  try {
+    return coerceTrashPlace(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -91,6 +110,10 @@ export interface StoredTrashed {
  * replace them: a copy with no stamp, or one older than the stored stamp,
  * was read before the last move to or out of Trash. `setSessionTrashed`'s
  * own write carries the newest stamp and goes through as it is.
+ *
+ * The place the chat went in with (ATO-3925) travels with the flag: a
+ * stale copy saved after the move would otherwise drop it, and a restore
+ * would bring the chat back unfiled.
  */
 export function withStoredTrashed(
   next: SessionState,
@@ -99,8 +122,8 @@ export function withStoredTrashed(
   if (stored === undefined || stored.chatTrashedSetAt === null) return next;
   const nextAt = readSessionTrashedSetAt(next.metadata);
   if (nextAt !== null && nextAt >= stored.chatTrashedSetAt) return next;
-  return {
-    ...next,
-    metadata: withTrashedMetadata(next.metadata, stored.chatTrashed, stored.chatTrashedSetAt),
-  };
+  const flagged = withTrashedMetadata(next.metadata, stored.chatTrashed, stored.chatTrashedSetAt);
+  if (stored.chatTrashedPlace === undefined) return { ...next, metadata: flagged };
+  const place = stored.chatTrashed ? stored.chatTrashedPlace : null;
+  return { ...next, metadata: withTrashPlaceMetadata(flagged, place) };
 }

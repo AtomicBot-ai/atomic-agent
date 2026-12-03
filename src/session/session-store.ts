@@ -21,6 +21,7 @@ import {
   SESSION_TRASHED_SET_AT_KEY,
   withSessionTrashed,
   withStoredTrashed,
+  parseStoredTrashPlace,
   type StoredTrashed,
 } from "./session-trashed.js";
 import {
@@ -30,7 +31,7 @@ import {
   type TrashedRow,
   type TrashedSessionSummary,
 } from "./session-trash-list.js";
-import type { TrashPlace } from "./session-trash-place.js";
+import { SESSION_TRASH_PLACE_METADATA_KEY, type TrashPlace } from "./session-trash-place.js";
 import { LIVE_SESSION_STATUSES } from "./session-retention.js";
 import type { SessionSummary } from "./session-summary.js";
 import {
@@ -495,7 +496,8 @@ export class SessionStore {
               json_extract(payload, '$.metadata.${SESSION_ARCHIVED_METADATA_KEY}') AS chatArchived,
               json_extract(payload, '$.metadata.${SESSION_ARCHIVED_SET_AT_KEY}') AS chatArchivedSetAt,
               json_extract(payload, '$.metadata.${SESSION_TRASHED_METADATA_KEY}') AS chatTrashed,
-              json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt
+              json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt,
+              json_extract(payload, '$.metadata.${SESSION_TRASH_PLACE_METADATA_KEY}') AS chatTrashedPlace
        FROM sessions WHERE id = ?`,
     );
     this.selectStoredBareStmt = this.db.prepare(
@@ -953,6 +955,7 @@ export class SessionStore {
           chatArchivedSetAt?: unknown;
           chatTrashed?: unknown;
           chatTrashedSetAt?: unknown;
+          chatTrashedPlace?: unknown;
         }
       | undefined;
     try {
@@ -993,6 +996,8 @@ export class SessionStore {
         Number.isFinite(row.chatTrashedSetAt)
           ? row.chatTrashedSetAt
           : null,
+      // ATO-3925: the place travels with the flag (bare fallback: no payload read).
+      ...("chatTrashedPlace" in row ? { chatTrashedPlace: parseStoredTrashPlace(row.chatTrashedPlace) } : {}),
     };
   }
 
