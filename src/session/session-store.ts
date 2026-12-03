@@ -30,6 +30,7 @@ import {
   type TrashedRow,
   type TrashedSessionSummary,
 } from "./session-trash-list.js";
+import type { TrashPlace } from "./session-trash-place.js";
 import { LIVE_SESSION_STATUSES } from "./session-retention.js";
 import type { SessionSummary } from "./session-summary.js";
 import {
@@ -1072,16 +1073,18 @@ export class SessionStore {
    * ATO-2332: move a stored session to the desktop's Trash (`trashed: true`)
    * or out of it (`session-trashed.ts`); search leaves a chat in Trash out.
    * Returns the saved state, or `null` when there is no such session.
-   * `updatedAt` is left as it was, as for archive.
+   * `updatedAt` is left as it was, as for archive. ATO-3925: `place` is
+   * where the chat sat, kept on a move to Trash (`session-trash-place.ts`).
    */
   setSessionTrashed(
     id: string,
     trashed: boolean,
     now: number = Date.now(),
+    place?: TrashPlace,
   ): SessionState | null {
     const current = this.load(id);
     if (current === null) return null;
-    const next = withSessionTrashed(current, trashed, now);
+    const next = withSessionTrashed(current, trashed, now, place);
     this.save(next);
     return next;
   }

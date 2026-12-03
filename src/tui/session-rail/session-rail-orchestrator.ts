@@ -11,6 +11,7 @@ import {
 import {
   arrangeSessionRail,
   computeDroppedLayout,
+  pinSessionInLayout,
   togglePinned,
   type SessionRailLayout,
 } from "./session-rail-pin.js";
@@ -122,6 +123,13 @@ export class SessionRailOrchestrator {
     );
     if (!next) return;
     this.store.write(next);
+    this.refresh();
+  }
+
+  /** Pin `sessionId` if it is not pinned yet (ATO-3925: a restore from Trash), then re-emit. */
+  pinSession(sessionId: string): void {
+    const next = pinSessionInLayout(this.store.read(), sessionId);
+    if (next) this.store.write(next);
     this.refresh();
   }
 

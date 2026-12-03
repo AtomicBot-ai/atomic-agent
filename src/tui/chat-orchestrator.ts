@@ -1809,11 +1809,17 @@ export class ChatOrchestrator {
     this.bus.emit({ type: "rewind_picker_opened", points });
   }
 
-  /** `/sessions --deleted | --restore` (ATO-2474): a restored chat goes back on the rail. */
+  /**
+   * `/sessions --deleted | --restore` (ATO-2474): a restored chat goes back
+   * on the rail, pinned again when it was pinned (ATO-3925; its folder and
+   * archive flag are put back by `runSessionsTrash`).
+   */
   sessionsTrash(request: SessionsTrashRequest): void {
-    const out = runSessionsTrash(this.runtime.sessionStore, request);
+    const out = runSessionsTrash(this.runtime.sessionStore, request, this.runtime.config.paths.stateDir);
     this.bus.emit({ type: "system_message", text: out.text });
-    if (out.restoredId !== undefined) this.refreshRecentSessions();
+    if (out.restoredId === undefined) return;
+    if (out.restoredPlace?.pinned === true) this.sessionRail.pinSession(out.restoredId);
+    else this.refreshRecentSessions();
   }
 
   /**
