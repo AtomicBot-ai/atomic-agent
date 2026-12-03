@@ -55,7 +55,7 @@ const REGEX_ONLY = "only emails, phone numbers, cards and keys are hidden";
  */
 export function namesHintLine(names: NamesPanelState, shieldOn: boolean): string {
   if (names.state === "provider-not-shielded") {
-    return "The current chat model (a ChatGPT sign-in or a Claude Code or Codex CLI) is not covered by Privacy Shield, so nothing is hidden from it.";
+    return "The current chat model (a Claude Code or Codex CLI) is not covered by Privacy Shield, so nothing is hidden from it.";
   }
   if (names.state === "ready" && names.model) {
     const lead = shieldOn ? "" : "Works when Privacy Shield is on. ";

@@ -15,6 +15,8 @@ import type {
 } from "../llm-provider.js";
 import { VisionUnsupportedError } from "../llm-provider.js";
 import { OpenAiHttpError } from "../openai/openai-http.js";
+import { learnNamesForRequest, shieldVaultFor } from "../openai/openai-privacy-shield.js";
+import type { PrivacyVault } from "../../../privacy/index.js";
 import { openAiToolCallAdapter } from "../openai/openai-tool-call-adapter.js";
 import { parseRateLimitHeaders, type RateLimitWindow } from "../rate-limits.js";
 import {
@@ -28,6 +30,12 @@ import {
   parseChatgptEvent,
   readSseEvents,
 } from "./chatgpt-responses.js";
+import { errorWords } from "./chatgpt-error-words.js";
+import {
+  maskResponsesBody,
+  responsesInputAsMessages,
+  shieldResponsesStream,
+} from "./chatgpt-privacy-shield.js";
 import {
   ChatgptSignInRequiredError,
   OAuthFlowError,
@@ -138,13 +146,31 @@ export class SubscriptionOAuthProvider implements LlmProvider {
     }
   }
 
+  /**
+   * Privacy Shield (ATO-3034): one vault for the body and the reply, as
+   * `OpenAiProvider` does. Off, the body goes out byte for byte as before.
+   */
   async *completeStream(
     request: CompletionRequest,
   ): AsyncGenerator<StreamChunk, CompletionResult, void> {
-    const started = this.now();
-    const body = JSON.stringify(
-      buildChatgptResponsesBody(request, { model: this.chatModelId }),
+    const vault = shieldVaultFor(request.sessionId, false);
+    if (vault === null) return yield* this.streamResponses(request, null);
+    await learnNamesForRequest(
+      vault,
+      () => responsesInputAsMessages(buildChatgptResponsesBody(request, { model: this.chatModelId }).input),
+      request.signal,
     );
+    return yield* shieldResponsesStream(this.streamResponses(request, vault), vault);
+  }
+
+  private async *streamResponses(
+    request: CompletionRequest,
+    vault: PrivacyVault | null,
+  ): AsyncGenerator<StreamChunk, CompletionResult, void> {
+    const started = this.now();
+    const built = buildChatgptResponsesBody(request, { model: this.chatModelId });
+    if (vault) maskResponsesBody(built, vault);
+    const body = JSON.stringify(built);
     const timeout = AbortSignal.timeout(request.requestTimeoutMs ?? this.timeoutMs);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     const response = await this.open(body, request.sessionId, signal);
@@ -402,19 +428,6 @@ export class SubscriptionOAuthProvider implements LlmProvider {
   async listModels(): Promise<readonly string[]> {
     return [this.chatModelId];
   }
-}
-
-/** The backend's `detail` / `error.message`, else the raw text, on one line. */
-function errorWords(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as { detail?: unknown; error?: { message?: unknown } | unknown };
-    if (typeof parsed.detail === "string") return parsed.detail.slice(0, 300);
-    const message = (parsed.error as { message?: unknown } | undefined)?.message;
-    if (typeof message === "string") return message.slice(0, 300);
-  } catch {
-    // not JSON
-  }
-  return text.replace(/\s+/g, " ").slice(0, 300);
 }
 
 async function drain(response: { text(): Promise<string> }): Promise<void> {

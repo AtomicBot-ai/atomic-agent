@@ -59,8 +59,8 @@ describe("privacyNamesStatus (ATO-2527)", () => {
     });
   });
 
-  it("does not promise masking when the chat runs on a ChatGPT sign-in or a vendor CLI", () => {
-    for (const kind of ["subscription-oauth", "subscription-cli"]) {
+  it("does not promise masking when the chat runs on a vendor CLI", () => {
+    for (const kind of ["subscription-cli"]) {
       const llm = {
         ...withLocal,
         activeTextProvider: "sub",
@@ -73,6 +73,18 @@ describe("privacyNamesStatus (ATO-2527)", () => {
       });
       expect(privacyNamesStatus(withNames(false, llm)).state).toBe("off");
     }
+  });
+
+  it("treats a ChatGPT sign-in as covered: its Responses body is masked (ATO-3034)", () => {
+    const llm = {
+      ...withLocal,
+      activeTextProvider: "sub",
+      providers: [
+        ...(withLocal as unknown as { providers: unknown[] }).providers,
+        { id: "sub", kind: "subscription-oauth", subscriptionOauth: { service: "chatgpt" } },
+      ],
+    } as unknown as AtomicAgentConfig["llm"];
+    expect(privacyNamesStatus(withNames(true, llm)).state).toBe("ready");
   });
 
   it("treats a Copilot sign-in as covered: it is an OpenAI-compatible client (ATO-3029)", () => {
