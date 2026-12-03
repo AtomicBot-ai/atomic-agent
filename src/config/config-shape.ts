@@ -185,6 +185,8 @@ const LLM_FUSION_KEYS: Record<keyof UserLlmFusionConfig, true> = {
   roles: true,
   roleModels: true,
   mixLocalModels: true,
+  autoPlace: true,
+  autoPlaceProvider: true,
   outcomeJournal: true,
   isolation: true,
   taskTree: true,

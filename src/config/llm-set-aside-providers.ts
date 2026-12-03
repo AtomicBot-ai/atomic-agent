@@ -96,6 +96,7 @@ export function withoutSetAsideProviderRefs(
     if (named(next.workerProvider)) { delete next.workerProvider; delete next.workerModel; }
     if (named(next.escalationProvider)) delete next.escalationProvider;
     if (named(next.judgeProvider)) delete next.judgeProvider;
+    if (named(next.autoPlaceProvider)) delete next.autoPlaceProvider;
     if (next.roles !== null && typeof next.roles === "object" && !Array.isArray(next.roles)) {
       const gone = Object.entries(next.roles).filter(([, id]) => named(id)).map(([role]) => role);
       const roles = Object.entries(next.roles).filter(([, id]) => !named(id));
