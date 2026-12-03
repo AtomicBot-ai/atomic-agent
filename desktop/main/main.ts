@@ -1514,6 +1514,7 @@ const SWITCH_BUSY_CHECK_MS = 5_000;
 function wireIpc(client: AgentClient): void {
   // Analytics: chat_turn_ui, one per turn (analytics/chat-turns.ts).
   const chatTurns = new A.ChatTurnTracker((summary) => { A.turnEnded(); A.track("chat_turn_ui", { ...summary }); });
+  chatTurnsNow = chatTurns;   // ATO-1699: the closed window's wait asks which chats wait for an answer
   /* B01 QA, ATO-198: the turns main is streaming, for a page that loads
      while they run (the window closed with ⌘W and opened again from the
      Dock, a reload, a renderer brought back after a crash). The page that
@@ -2010,6 +2011,7 @@ function wireIpc(client: AgentClient): void {
 
   // ATO-2755: a notification (and the phone push) when a chat waits for your OK (approval-notify-ipc.ts).
   const approvalNote = wireApprovalNotify(client, { mainWindow: () => win, showMainWindow: openWindowAgain, quiet: SMOKE || FIRST_RUN_PROBE });
+  approvalNoteNow = approvalNote;   // ATO-1699: the closed window's ask is skipped while one of these is up
   /* ATO-2391: the desktop pet answers through this same function when no window card takes its click. */
   const approveFromUi = async (payload: unknown) => {
     const { approvalId, decision, reason } = payload as {
@@ -4333,7 +4335,7 @@ function wireIpc(client: AgentClient): void {
   client.on("mcpElicitationClosed", (event) => send("agent:mcpElicitationClosed", event));
   // Analytics and error reporting: counts, enums and exit codes only.
   client.on("chat", (event) => chatTurns.observe(event));
-  client.on("approval", (event) => chatTurns.approval(event));
+  client.on("approval", (event) => { chatTurns.approval(event); closeWhileWorking.turnsChanged(); });   // ATO-1699: a closed window's wait says so at once
   client.on("status", (status: { state?: string }) => A.agentStatus(status));
   client.on("start-failed", (detail) => A.agentStartFailed(detail));
   client.on("orphan-reaped", () => A.noteOrphanReaped());
@@ -11816,6 +11818,13 @@ async function trayIcon(): Promise<ReturnType<typeof nativeImage.createEmpty>> {
     : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
 }
 
+/* ATO-1699 review round 1: the chats parked on an approval card and the
+   approval notifier, set by wireIpc; Electron drops a click handler of a
+   notification nobody holds. */
+let chatTurnsNow: { waitingOnAnswer(): number } | null = null;
+let approvalNoteNow: { showingAny(): boolean } | null = null;
+const heldWaitNotes = new Set<Notification>();
+
 /* ATO-1699: the window closed with chats still working and Keep Running off:
    the app waits in the tray for them, then quits (close-while-working.ts). */
 const closeWhileWorking = new CloseWhileWorking({
@@ -11833,12 +11842,27 @@ const closeWhileWorking = new CloseWhileWorking({
   },
   working: () => workingChatCount(liveTurnRecords()),
   // The turns this window does not stream (a scheduled task, a Telegram or Discord reply), as the quit's question counts them.
+  // No answer at all is null, "unknown", not 0: a loaded agent is the one whose /health is slow (review round 1).
   background: async () => {
     const client = agent;
-    if (!client || client.isRemote || client.status.state !== "connected") return 0;
-    const work = backgroundQuitWork(workingChatCount(liveTurnRecords()),
-      await sampleAgentBusy({ tasks: () => client.runningTaskCount(), health: () => client.turnsHealth() }));
+    if (!client || client.isRemote) return 0;   // no local agent, or one this quit does not stop
+    if (client.status.state !== "connected") return null;
+    const sample = await sampleAgentBusy({ tasks: () => client.runningTaskCount(), health: () => client.turnsHealth() });
+    if (sample.tasks === null && sample.busyTurns === null && !sample.origins) return null;
+    const work = backgroundQuitWork(workingChatCount(liveTurnRecords()), sample);
     return work.tasks + work.background;
+  },
+  agentAlive: () => !!agent && (agent.status.state === "connected" || agent.status.state === "starting"),
+  // A chat parked on an approval card: nobody can answer it with the window closed.
+  waitingForYou: () => chatTurnsNow?.waitingOnAnswer() ?? 0,
+  askForAnswer: () => {
+    if (SMOKE || FIRST_RUN_PROBE || approvalNoteNow?.showingAny()) return;   // ATO-2755 already raised one for this request
+    if (!Notification.isSupported()) { openWindowAgain(); return; }
+    const n = new Notification({ title: "Atomic Agent is waiting for your answer", body: "A chat needs your OK before it can finish. Click to open it." });
+    heldWaitNotes.add(n);
+    n.on("click", () => { heldWaitNotes.delete(n); openWindowAgain(); });
+    n.on("close", () => { heldWaitNotes.delete(n); });
+    n.show();
   },
   windowOpen: () => !!win && !win.isDestroyed(),
   quit: () => app.quit(),

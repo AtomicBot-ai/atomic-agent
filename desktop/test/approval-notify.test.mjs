@@ -228,3 +228,12 @@ test("page: the open card ids it lists for main", () => {
   assert.ok(src("../preload/preload.ts").includes('ipcRenderer.send("approvalNotify:pending", ids)'));
   assert.ok(src("../main/approval-notify-ipc.ts").includes('ipcMain.on("approvalNotify:pending"'));
 });
+
+test("showingAny: true while a notification is up, false once it was answered (ATO-1699)", async () => {
+  const { n } = harness();
+  assert.equal(n.showingAny(), false);
+  assert.equal(await n.fromPage(card()), true);
+  assert.equal(n.showingAny(), true);
+  n.answered("ap_1");
+  assert.equal(n.showingAny(), false);
+});

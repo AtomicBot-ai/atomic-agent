@@ -574,3 +574,19 @@ test("app_opened carries whether the mac app runs from Applications (ATO-370)", 
   assert.deepEqual(V.validateEvent("app_opened", { launch_kind: "cold", in_applications: false }, "main").props,
     { launch_kind: "cold", in_applications: false });
 });
+
+test("waitingOnAnswer counts the open turns parked on an approval card (ATO-1699)", () => {
+  const t = new T.ChatTurnTracker(() => {});
+  assert.equal(t.waitingOnAnswer(), 0);
+  for (const id of ["w1", "w2"]) {
+    t.begin(id);
+    t.observe({ turnId: id, kind: "session_id", payload: { session_id: id } });
+  }
+  t.approval({ sessionId: "w1", approvalId: "w1-a" });
+  assert.equal(t.waitingOnAnswer(), 1);
+  t.approvalAnswered({ approvalId: "w1-a", decision: "allow-once" });
+  assert.equal(t.waitingOnAnswer(), 0);
+  t.approval({ sessionId: "w2", approvalId: "w2-a" });
+  t.observe({ turnId: "w2", kind: "aborted", by: "user" });
+  assert.equal(t.waitingOnAnswer(), 0, "a turn that ended waits for nobody");
+});
