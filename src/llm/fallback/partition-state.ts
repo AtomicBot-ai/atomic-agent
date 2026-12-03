@@ -76,6 +76,13 @@ export interface PartitionState {
    */
   turnPrimaryId: string | null;
   /**
+   * The active provider this partition's running turn started on
+   * (`freezeTurnPrimary`, ATO-3920): the chain is resolved with it as
+   * the primary until the turn ends, so a switch of the active provider
+   * mid-turn lands on the next turn. Null = the live active provider.
+   */
+  frozenPrimaryId: string | null;
+  /**
    * Turn heads that failed and rest before they head a turn again
    * (`turn-head-cooldown.ts`, ATO-2435). Survives `clearOverride`.
    */
@@ -99,6 +106,7 @@ export function freshPartition(): PartitionState {
     fallbackServed: false,
     servingId: null,
     turnPrimaryId: null,
+    frozenPrimaryId: null,
     headCooldowns: new Map(),
     headEscalated: false,
   };

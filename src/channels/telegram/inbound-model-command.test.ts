@@ -345,24 +345,23 @@ describe("/model over Telegram", () => {
     expect(getConfig().llm?.activeTextProvider).toBe("local-llama");
   });
 
-  it("refuses while this chat has a turn in progress", async () => {
+  // ATO-3920: a running turn keeps the provider and model it started
+  // on, so /model switches at once and says the turn finishes as begun.
+  it("switches while this chat has a turn in progress", async () => {
     fake.busy.add(session.id);
     await say("/model openai-compat");
     expect(sent[0]).toBe(
-      "This chat has a turn in progress; try /model again when it finishes.",
+      "Now on `openai-compat` · `gpt-x`. Takes effect on the next message. The turn already running in this chat finishes on the previous model.",
     );
-    expect(getConfig().llm?.activeTextProvider).toBe("local-llama");
+    expect(getConfig().llm?.activeTextProvider).toBe("openai-compat");
   });
 
-  it("refuses while ANOTHER session has a turn in progress", async () => {
-    // The active provider is global and re-resolved per inference
-    // attempt, so a switch now would land on another session's very
-    // next step — not its next turn.
+  it("switches while ANOTHER session has a turn in progress", async () => {
     fake.busy.add("s-other");
     await say("/model openai-compat");
-    expect(sent[0]).toContain("A turn is in progress on 1 other session.");
-    expect(sent[0]).toContain("at their next step");
-    expect(getConfig().llm?.activeTextProvider).toBe("local-llama");
+    expect(sent[0]).toContain("Takes effect on the next message.");
+    expect(sent[0]).toContain("1 turn already running finishes on the previous model.");
+    expect(getConfig().llm?.activeTextProvider).toBe("openai-compat");
   });
 
   describe("an embedding-only openai-compatible provider (ATO-386)", () => {

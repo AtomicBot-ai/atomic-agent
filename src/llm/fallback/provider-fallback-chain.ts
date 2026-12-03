@@ -49,8 +49,12 @@ export interface ProviderPick {
 }
 
 export interface FallbackChainOptions {
-  /** Live resolver — re-read each turn so config hot-swaps take effect. */
-  resolve: () => ResolvedFallbackChain;
+  /**
+   * Live resolver — re-read each turn so config hot-swaps take effect.
+   * `primary`, when given, stands in for the active provider as the
+   * chain's head (a running turn's frozen primary, ATO-3920).
+   */
+  resolve: (primary?: string) => ResolvedFallbackChain;
   /** Injectable clock; defaults to `Date.now`. */
   now?: () => number;
   /** One-shot state-change notices (switch away / switch back). */
@@ -79,7 +83,7 @@ const DEFAULT_PARTITION = "";
  *   3. `recordSuccess(id, wasProbe)` when a provider answers.
  */
 export class ProviderFallbackChain {
-  private readonly resolve: () => ResolvedFallbackChain;
+  private readonly resolve: (primary?: string) => ResolvedFallbackChain;
   private readonly now: () => number;
   private readonly noticeSink?: (notice: ProviderSwitchNotice) => void;
   private readonly logger?: FallbackLogger;
@@ -280,6 +284,21 @@ export class ProviderFallbackChain {
   }
 
   /**
+   * Freeze `partitionKey`'s primary to `providerId` for the turn about to
+   * run; null unfreezes it (ATO-3920). The chain is then resolved as if
+   * `providerId` were the active provider, whatever the active provider
+   * becomes before the turn ends, so the turn keeps the primary it
+   * started on while its fallback links still answer for it. Unlike
+   * `setTurnPrimary` this moves nothing: between turns the frozen id is
+   * the live active one, so the override and breakers carry on as they
+   * always did across a switch.
+   */
+  freezeTurnPrimary(partitionKey: string, providerId: string | null): void {
+    if (providerId === null && !this.partitions.has(partitionKey)) return;
+    this.partition(partitionKey).frozenPrimaryId = providerId;
+  }
+
+  /**
    * Whether `providerId` failed as `partitionKey`'s turn head recently and
    * still rests (`turn-head-cooldown.ts`, ATO-2435): the local-first
    * cascade does not put it first then.
@@ -381,9 +400,12 @@ export class ProviderFallbackChain {
     }
   }
 
-  /** The live chain as `p` runs it: its turn head first, when one is set. */
+  /**
+   * The live chain as `p` runs it: resolved around its frozen primary,
+   * its turn head first when one is set.
+   */
   private chainFor(p: PartitionState): readonly string[] {
-    const { chain } = this.resolve();
+    const { chain } = this.resolve(p.frozenPrimaryId ?? undefined);
     const head = p.turnPrimaryId;
     if (head === null) return chain;
     return [head, ...chain.filter((id) => id !== head)];

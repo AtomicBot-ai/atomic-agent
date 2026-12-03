@@ -138,11 +138,10 @@ async function runModelCommandInner(
   const target = resolveTarget(args, config, resolved, chat.code);
   if (!target.ok) return target.message;
 
-  // Same shape as `/switch`: the arguments are validated first so a
-  // typo is answered as a typo, and only a command that would actually
-  // change something is refused for being mid-turn.
-  const busy = busyRefusal(chat);
-  if (busy) return busy;
+  // Never refused mid-turn (ATO-3920): a running turn keeps the
+  // provider and model it started on, so the switch lands on the next
+  // message. Counted before the switch for the reply below.
+  const running = chat.runtime.turnController.busySessionIds();
 
   const modeBefore = currentRunMode(config, resolved).effective;
   // Same legs, order and rollback as the desktop's `POST /api/llm/active`
@@ -196,7 +195,7 @@ async function runModelCommandInner(
   // is the *most* likely message to carry a pathological one.
   const reply = `Now on ${chat.code(target.providerId)} · ${chat.code(
     shown === null ? "provider default" : clipName(shown),
-  )}. Takes effect on the next message.`;
+  )}. Takes effect on the next message.${runningTurnsNote(running, chat.sessionId)}`;
   const note = runModeChangeNote(
     modeBefore,
     currentRunMode(after, afterResolved),
@@ -261,37 +260,19 @@ function runModeChangeNote(
 }
 
 /**
- * The refusal for a turn that is already running, or `null` when
- * nothing is.
- *
- * This deliberately gates on **every** busy session, not just the
- * issuing chat's. `llm.activeTextProvider` is one global setting and
- * `bootstrap`'s `resolveActiveLlmSlice` re-resolves it *per inference
- * attempt* ("Re-read on every inference so TUI `setActive` hot-swap
- * takes effect"), returning the transport and tool-call adapter with
- * it. So a switch while any other session is mid-turn does not wait for
- * that session's next turn — it lands on its very next step, changing
- * the model and possibly the tool transport (native_tools <-> grammar)
- * underneath a turn already in flight. Concurrent sessions are the
- * normal case here: Telegram is per-chat, Discord per-channel, and the
- * TUI, the HTTP route and the scheduler all submit through the same
- * `turnController`.
- *
- * The cost is that a long scheduled task blocks `/model`; the message
- * names the count so the operator knows to wait or `/cancel`.
+ * What a switch leaves running turns on, or "" when none runs. Every
+ * turn in flight finishes on the provider and model it started with
+ * (`TurnPrimaryPins`, ATO-3920); the switch applies to the next message,
+ * this chat's included.
  */
-function busyRefusal(chat: ModelCommandChat): string | null {
-  const busy = chat.runtime.turnController.busySessionIds();
-  if (busy.length === 0) return null;
-  const own = chat.sessionId !== null && busy.includes(chat.sessionId);
-  if (own && busy.length === 1) {
-    return "This chat has a turn in progress; try /model again when it finishes.";
+function runningTurnsNote(running: readonly string[], sessionId: string | null): string {
+  if (running.length === 0) return "";
+  const own = sessionId !== null && running.includes(sessionId);
+  if (own && running.length === 1) {
+    return " The turn already running in this chat finishes on the previous model.";
   }
-  const others = busy.filter((id) => id !== chat.sessionId).length;
-  const where = own
-    ? `this chat and ${others} other session${others === 1 ? "" : "s"}`
-    : `${others} other session${others === 1 ? "" : "s"}`;
-  return `A turn is in progress on ${where}. The provider is shared, so switching now would change what those turns run on at their next step — try /model again when they finish, or /cancel.`;
+  const n = running.length;
+  return ` ${n} turn${n === 1 ? "" : "s"} already running finish${n === 1 ? "es" : ""} on the previous model.`;
 }
 
 type ResolvedTarget =

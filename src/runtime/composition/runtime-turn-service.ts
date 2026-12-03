@@ -11,6 +11,7 @@ import type { SlotManager } from "../../llm/slot-manager.js";
 import type { ProviderRegistry } from "../../llm/provider/index.js";
 import { resolveLlmConfig } from "../../llm/provider/index.js";
 import type { ProviderFallbackChain } from "../../llm/fallback/index.js";
+import type { TurnPrimaryPins } from "../turn-primary-pins.js";
 import { INTERRUPTED_TURN_ENDING, type SessionStore } from "../../session/session-store.js";
 import { isIncognitoSession, readFusionWorkerMeta, SESSION_LLM_METADATA_KEY, SESSION_ROUTE_METADATA_KEY, readSessionRoute, resolveTurnRoute, SESSION_TITLE_METADATA_KEY, SESSION_TITLE_TIMEOUT_MS, generateSessionTitle, readSessionTitle, shouldNameSession, type SessionLlmStamp, type SessionState } from "../../session/index.js";
 import { renderRouteChangeNote } from "../../prompt/route-change-note.js";
@@ -113,6 +114,11 @@ export interface RuntimeTurnDependencies {
     resolveActiveModelName: RuntimeProviders["resolveActiveModelName"];
     fallbackChain: Pick<ProviderFallbackChain, "standingOverrideFor" | "setTurnPrimary">
       & Partial<Pick<ProviderFallbackChain, "turnHeadCoolingDown">>;
+    /**
+     * Pins each unpinned turn to the provider and model it started on
+     * (ATO-3920). Omitted (tests, embedders): turns follow the live one.
+     */
+    turnPrimaryPins?: Pick<TurnPrimaryPins, "begin">;
     /**
      * The window a local link builds its prompt against, for the
      * local-first size check (ATO-2537); null when not known yet.
@@ -690,11 +696,21 @@ export function createRuntimeTurnService(
       // Registered before the mark and ended after the turn's end is
       // written, so `shutdown` waiting on it waits for the row to be right.
       const inFlight = turnsInFlight.begin(runOptions.signal);
+      let endPrimaryPin: (() => void) | undefined;
       // The turn's progress marker: written with the mark, then with the
       // transcript after every completed step (ATO-1109).
       const progress = turnProgressFor(userMessage, runOptions, Date.now());
       markTurnRunning(session.id, progress.initial);
       try {
+        // ATO-3920: the turn keeps the provider and model it started on
+        // (the stamp above); a switch mid-turn applies to the next one.
+        // A pinned turn's own pin already decides every request.
+        endPrimaryPin = runOptions.providerId === undefined
+          ? deps.inference.turnPrimaryPins?.begin(session.id, {
+              providerId: llmStamp.providerId,
+              chatModel: llmStamp.chatModel,
+            })
+          : undefined;
         turnModelModes.set(session.id, modelModePolicy);
         // Recorded for `fusion.delegate`, which quotes it to the workers.
         const turnRequest = pickOriginalRequest({
@@ -844,6 +860,7 @@ export function createRuntimeTurnService(
         throw err;
       } finally {
         inFlight.end();
+        endPrimaryPin?.();
         turnModelModes.delete(session.id);
         // The turn is over, however it ended: the shell jobs it started
         // and did not `keep` are stopped here — the one choke point

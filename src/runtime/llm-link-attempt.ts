@@ -29,9 +29,15 @@ export interface LinkAttemptDeps {
   /**
    * `model`: the pinned link's per-turn chat model (ATO-1148,
    * `LlmStreamParams.model`); the slice then carries that model's copy
-   * of the provider, which may have to be built first.
+   * of the provider, which may have to be built first. `sessionId`: the
+   * request's partition, so a link can serve the model the session's
+   * running turn started on (ATO-3920, `TurnPrimaryPins`).
    */
-  resolveSlice: (providerId: string, model?: string) => ResolvedLinkSlice | Promise<ResolvedLinkSlice>;
+  resolveSlice: (
+    providerId: string,
+    model?: string,
+    sessionId?: string,
+  ) => ResolvedLinkSlice | Promise<ResolvedLinkSlice>;
   prepareLink?: (providerId: string) => Promise<void>;
 }
 
@@ -143,7 +149,7 @@ export async function completeOnLink(
   providerId: string,
 ): Promise<{ result: CompletionResult; transport: ToolCallTransport }> {
   await deps.prepareLink?.(providerId);
-  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId));
+  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId), params.sessionId);
   params = prepareParams(params, providerId, transport, contextWindow);
   const base = {
     prompt: promptFor(params, transport),
@@ -185,7 +191,7 @@ export async function openStreamOnLink(
   transport: ToolCallTransport;
 }> {
   await deps.prepareLink?.(providerId);
-  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId));
+  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId), params.sessionId);
   params = prepareParams(params, providerId, transport, contextWindow);
   const base = {
     prompt: promptFor(params, transport),
