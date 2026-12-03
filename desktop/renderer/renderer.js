@@ -19441,6 +19441,7 @@ async function swxExecute(label, want, run, refuse, current) {
      so a confirm that happened before the click cannot satisfy it. */
   const gen0 = AGENT_GEN;
   const seq = ++SWX.seq;
+  if (!(want && want.route === false)) SWX.routeSeq = (SWX.routeSeq || 0) + 1;   // ATO-3919: only a route switch outdates a parked provider
   SWX.route = null;
   SWX.since = t0;
   SWX.label = label;
@@ -23475,7 +23476,11 @@ async function wizActivate(k, id, model, unverified) {
   let parked = false;
   const sel = await swxRun('switching…', {providerId: id, model},
     () => model ? SWXBR.selectCloudModel(id, model) : SWXBR.activateProvider(id),
-    () => { parked = wizParkActivate(k, id, model); });
+    // A scheduled task or Telegram reply that outlived the hold (`elsewhere`) is not a turn this window ends: say not switched.
+    (held) => {
+      if (held && held.elsewhere) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); }
+      else parked = wizParkActivate(k, id, model);
+    });
   if (parked) return;
   if (sel && sel.superseded) return;
   if (sel && sel.cancelled) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, not activated: the switch was cancelled'; render(); refreshLiveConfig(); return; }

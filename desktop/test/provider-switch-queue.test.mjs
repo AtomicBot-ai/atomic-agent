@@ -44,17 +44,44 @@ test('parked while a turn runs, run through swxRun when it ends, toast on landin
 
   Q.provQueueSwitch({id: 'aimlapi', model: '', name: 'AI/ML API'});
   toasts.length = 0;
-  globalThis.SWX.seq++;   // the person picked another model meanwhile
+  globalThis.SWX.seq++;   // the person picked another model meanwhile: swxExecute bumps both counters
+  globalThis.SWX.routeSeq = (globalThis.SWX.routeSeq || 0) + 1;
   await Q.provQueueFlush();
   assert.equal(runs.length, 1, 'a newer choice wins');
   assert.equal(Q.PROV_QUEUE.pick, null);
+  assert.equal(toasts.length, 1, 'the dropped switch is said, not silent');
+  assert.equal(toasts[0].t, 'Not switched to AI/ML API');
+});
+
+test('review G5-2170-1: a coding-mode change mid-turn keeps the parked provider', async () => {
+  const toasts = [], runs = [];
+  let turn = {here: true, title: ''};
+  Object.assign(globalThis, {
+    SWX: {seq: 3, routeSeq: 2, pending: 0},
+    restartStopsTurn: () => turn,
+    toast: (t, s, kind) => toasts.push({t, s, kind}),
+    render: () => {}, bswReport: () => {},
+    SWXBR: {selectCloudModel: (id, model) => ({ok: true, providerId: id, model}), activateProvider: (id) => ({ok: true, providerId: id})},
+    swxRun: async (label, want, run) => { runs.push(want); return run(); },
+  });
+  Q.PROV_QUEUE.pick = null;
+  Q.provQueueSwitch({id: 'aimlapi', model: 'gpt-x', name: 'AI/ML API'});
+  toasts.length = 0;
+  globalThis.SWX.seq++;   // setCodingMode -> swxRun(..., {mode, route:false}): seq moves, routeSeq does not
+  turn = null;
+  await Q.provQueueFlush();
+  assert.deepEqual(runs, [{providerId: 'aimlapi', model: 'gpt-x'}], 'the parked provider still switches on');
+  assert.equal(toasts.shift().t, 'Switched to AI/ML API');
 });
 
 test('renderer: the wizard parks instead of refusing, render asks for the flush, index.html loads it first', () => {
   const r = src('../renderer/renderer.js');
   const act = r.slice(r.indexOf('async function wizActivate('), r.indexOf("bswReport(sel, model ? 'Selected chat model '"));
   assert.match(act, /if \(restartStopsTurn\(\)\) \{ wizParkActivate\(k, id, model\); return; \}/);
-  assert.match(act, /\(\) => \{ parked = wizParkActivate\(k, id, model\); \}\);\n\s+if \(parked\) return;/);
+  assert.match(act, /if \(held && held\.elsewhere\) \{ WIZ\.phase = 'configure'; WIZ\.error = 'saved and verified, but not activated while a turn is running'; render\(\); \}\n\s+else parked = wizParkActivate\(k, id, model\);\n\s+\}\);\n\s+if \(parked\) return;/,
+    'review G5-2170-2: parks only for a turn this window ends, a scheduled task that outlived the hold keeps the old message');
+  const exec = r.slice(r.indexOf('async function swxExecute('), r.indexOf('async function swxExecute(') + 2000);
+  assert.match(exec, /const seq = \+\+SWX\.seq;\n\s+if \(!\(want && want\.route === false\)\) SWX\.routeSeq = \(SWX\.routeSeq \|\| 0\) \+ 1;/, 'review G5-2170-1: only a route switch moves routeSeq');
   const park = r.slice(r.indexOf('function wizParkActivate('), r.indexOf('async function wizActivate('));
   assert.match(park, /if \(OB\.open \|\| typeof provQueueSwitch !== 'function'\)/, 'setup keeps its own rule');
   assert.match(park, /provQueueSwitch\(\{id, model, name: wizService\(k\)\}\)/);
