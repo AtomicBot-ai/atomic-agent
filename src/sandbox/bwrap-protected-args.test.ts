@@ -93,6 +93,36 @@ describe.skipIf(process.platform === "win32")("bwrapProtectedArgs mounts at the 
     expect(args).toEqual(["--ro-bind", join(tmp, "hooks"), join(tmp, "hooks")]);
   });
 
+  it("gives no mount to a link to a writable folder (ln -s /tmp .vscode) and says so", () => {
+    // Review G1-2173-1: `--ro-bind /tmp /tmp` after the writable binds
+    // would leave every later command with a read-only temp folder.
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    symlinkSync(tmp, join(root, ".vscode"));
+    const notes: string[] = [];
+    const args = bwrapProtectedArgs([join(root, ".vscode")], [root], [], [], [root, tmp], notes);
+    expect(mounts(args, "--ro-bind")).not.toContain(tmp);
+    expect(args).toEqual([]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(join(root, ".vscode"));
+  });
+
+  it("gives no mount to a link to the working folder itself (ln -s . .envrc)", () => {
+    symlinkSync(".", join(root, ".envrc"));
+    const notes: string[] = [];
+    const args = bwrapProtectedArgs([join(root, ".envrc")], [root], [], [], [root], notes);
+    expect(mounts(args, "--ro-bind")).not.toContain(root);
+    expect(args).toEqual([]);
+    expect(notes).toHaveLength(1);
+  });
+
+  it("gives no mount to a link to a folder that holds the working folder", () => {
+    // `base` is writable and holds `root`: `ln -s .. .idea` would make both read-only.
+    symlinkSync("..", join(root, ".idea"));
+    const args = bwrapProtectedArgs([join(root, ".idea")], [root], [], [], [base, root]);
+    expect(mounts(args, "--ro-bind")).toEqual([]);
+  });
+
   it("gives no mount to a link into a hidden folder", () => {
     // `ln -s ../.aws/credentials .envrc` would bind the file back in.
     const secret = join(base, ".aws");
