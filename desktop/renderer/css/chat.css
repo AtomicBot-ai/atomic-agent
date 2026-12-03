@@ -545,7 +545,7 @@
 .planrun.warn{background:color-mix(in srgb, var(--amber) 20%, transparent);color:var(--amber-text)}
 .planrun.warn:hover{background:color-mix(in srgb, var(--amber) 30%, transparent);color:var(--amber-text)}
 .planrun.bad{background:var(--critical-wash);color:var(--critical-text)}
-.planrun.bad:hover{background:color-mix(in srgb, var(--critical) 18%, transparent);color:var(--critical)}
+.planrun.bad:hover{background:var(--critical-wash-2);color:var(--critical-text)}
 .planbar [data-plan]::after{min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;
   margin-left:2px;border-radius:var(--r-kbd);box-shadow:inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
   font:400 var(--fs-micro)/1 var(--font-mono);opacity:.85}
