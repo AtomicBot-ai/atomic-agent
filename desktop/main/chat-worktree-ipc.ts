@@ -28,6 +28,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { FILTER_CONFIG_ARGS, filterOffArgs } from "./git-filter-off.js";
 import { gitSafeArgs } from "./git-safe-args.js";
 import { addWorktree, dirInWorktree, dirtyReason, isInside, parseWorktreePorcelain, type GitExec } from "./chat-worktree-git.js";
 
@@ -121,7 +122,10 @@ export class ChatWorktrees {
       if ("error" in moved && moved.error) return { ok: false, error: `Its chat could not be moved back to the project's folder (${moved.error}), so the worktree was kept.` };
       if (moved.supported === false) return { ok: false, error: "Its chat could not be moved back to the project's folder: the agent is not reachable or is too old for that. The worktree was kept." };
     }
-    const removed = await this.deps.git(["worktree", "remove", row.path], folder);
+    // worktree remove runs `git status` inside the worktree to see what would be lost; the -c pairs reach that child.
+    const off = await this.filtersOff(row.path);
+    if (!off) return { ok: false, error: "git could not read the worktree's config, so it was kept." };
+    const removed = await this.deps.git([...off, "worktree", "remove", row.path], folder);
     if (!removed || removed.code !== 0) {
       const why = (removed?.stderr || "").trim().split("\n").at(-1) || "unknown error";
       return { ok: false, error: who
@@ -138,9 +142,20 @@ export class ChatWorktrees {
 
   private async dirty(path: string): Promise<string | null> {
     if (!existsSync(path)) return null;
-    const st = await this.deps.git(["status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching"], path);
+    const off = await this.filtersOff(path);
+    if (!off) return "git could not read it.";
+    const st = await this.deps.git([...off, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching"], path);
     if (!st || st.code !== 0) return "git could not read it.";
     return dirtyReason(st.stdout);
+  }
+
+  /** `-c` pairs turning off the folder's clean/smudge filters (git-filter-off.ts, ATO-3674); null when they cannot be. */
+  private async filtersOff(path: string): Promise<string[] | null> {
+    const off = await filterOffArgs(path, async (dir) => {
+      const r = await this.deps.git([...FILTER_CONFIG_ARGS], dir);
+      return r ? { code: r.code, out: r.stdout } : null;
+    });
+    return off.ok ? off.args : null;
   }
 
   /** The agent's own `<path>.json` marker (src/session/session-worktree.ts). */
