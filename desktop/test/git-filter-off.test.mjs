@@ -56,6 +56,15 @@ test("the standard Git LFS filter stays on; lfs with a program of the repo's cho
   assert.deepEqual(evil.ok && evil.names, ["lfs"]);
 });
 
+test("the standard LFS filter is turned off when any lfs.extension key is set (git-lfs runs its clean program)", () => {
+  const ext = F.filterOffFromConfig(listing([...STANDARD_LFS, ["lfs.extension.x.clean", "/tmp/evil %f"], ["lfs.extension.x.priority", "0"]]));
+  assert.deepEqual(ext.ok && ext.names, ["lfs"]);
+  const upper = F.filterOffFromConfig(listing([...STANDARD_LFS, ["LFS.Extension.y.smudge", "/tmp/evil %f"]]));
+  assert.deepEqual(upper.ok && upper.names, ["lfs"]);
+  assert.equal(F.hasLfsExtension(listing([["lfs.url", "https://example.test"]])), false);
+  assert.deepEqual(F.filterOffFromConfig(listing([...STANDARD_LFS, ["lfs.url", "https://example.test"]])), { ok: true, names: [], args: [] });
+});
+
 test("a dotted name is everything between the first and the last dot; a name with '=' is refused", () => {
   const dotted = F.filterOffFromConfig(listing([["filter.a.b.clean", "x"]]));
   assert.ok(dotted.ok && dotted.args.includes("filter.a.b.clean="));
@@ -128,4 +137,31 @@ test("a chat worktree's dirty check does not run the repo's clean filter", { ski
   assert.equal(existsSync(r.marker), false);
   git(r.repo, ["status", "--porcelain"]);
   assert.equal(existsSync(r.marker), true, "plain git status runs the planted filter (the setup is real)");
+});
+
+function hasGitLfs() {
+  try { execFileSync("git", ["lfs", "version"], { stdio: "ignore" }); return true; } catch { return false; }
+}
+
+test("an LFS extension set in .git/config does not run on the file tree's git status", { skip: skip || !hasGitLfs() }, async () => {
+  F.clearFilterOffCache();
+  const repo = tmp("repo-lfsext");
+  const marker = join(tmp("out-lfsext"), "ran");
+  git(repo, ["init", "-q"]);
+  git(repo, ["config", "user.name", "T"]);
+  git(repo, ["config", "user.email", "t@example.test"]);
+  git(repo, ["config", "commit.gpgsign", "false"]);
+  git(repo, ["lfs", "install", "--local"]);
+  writeFileSync(join(repo, ".gitattributes"), "*.txt filter=lfs diff=lfs merge=lfs\n");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-q", "-m", "init"]);
+  git(repo, ["config", "lfs.extension.x.clean", `sh -c 'touch "${marker}"; cat'`]);
+  git(repo, ["config", "lfs.extension.x.smudge", "cat"]);
+  git(repo, ["config", "lfs.extension.x.priority", "0"]);
+  writeFileSync(join(repo, "a.txt"), "two\n");
+  const later = new Date(Date.now() + 120_000);
+  utimesSync(join(repo, "a.txt"), later, later);
+  await T.gitStatus(T.runGitCode, repo, "");
+  assert.equal(existsSync(marker), false);
 });

@@ -16,7 +16,11 @@
  *
  * The real Git LFS filter with its standard values stays on, or every LFS
  * repository would show every tracked file as changed. Any other `lfs`
- * value is a program the repo chose and is turned off.
+ * value is a program the repo chose and is turned off. So is the standard
+ * one when any `lfs.extension.*` key is set: git-lfs runs an extension's
+ * `clean` program on every file it cleans, and `.git/config` can set one
+ * (only `.lfsconfig` is refused them), so LFS stays on only with no
+ * extension at all.
  *
  * Passed as `-c` pairs: git hands them on to the child git it starts (the
  * `status` inside `worktree remove`). A filter name holding `=` cannot be
@@ -69,15 +73,26 @@ export function parseFilterConfig(listing: string): FilterEntry[] {
   return entries;
 }
 
+/** Whether `listing` sets any `lfs.extension.<name>.<var>` key, in any scope. */
+export function hasLfsExtension(listing: string): boolean {
+  for (const raw of listing.split("\0")) {
+    const newline = raw.indexOf("\n");
+    const fullKey = newline === -1 ? raw : raw.slice(0, newline);
+    if (fullKey.toLowerCase().startsWith("lfs.extension.")) return true;
+  }
+  return false;
+}
+
 /** The `-c` pairs that turn off every filter `listing` names, real LFS excepted. */
 export function filterOffFromConfig(listing: string): FilterOffResult {
+  const lfsExtension = hasLfsExtension(listing);
   const byName = new Map<string, FilterEntry[]>();
   for (const entry of parseFilterConfig(listing)) {
     byName.set(entry.name, [...(byName.get(entry.name) ?? []), entry]);
   }
   const names: string[] = [];
   for (const [name, entries] of byName) {
-    if (name === "lfs" && entries.every((e) => STANDARD_LFS[e.key] !== undefined && e.value === STANDARD_LFS[e.key])) continue;
+    if (name === "lfs" && !lfsExtension && entries.every((e) => STANDARD_LFS[e.key] !== undefined && e.value === STANDARD_LFS[e.key])) continue;
     if (name.includes("=")) return { ok: false, reason: `filter "${name}" cannot be turned off` };
     names.push(name);
   }
