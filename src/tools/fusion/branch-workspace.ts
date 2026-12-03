@@ -40,8 +40,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { runCommand, type CommandResult } from "../../sandbox/command-runner.js";
-import { buildCommandEnv } from "../../sandbox/command-env.js";
+import { runCommand } from "../../sandbox/command-runner.js";
+import {
+  defaultGitExec,
+  gitSnapshot,
+  ok,
+  type GitExec,
+  type GitSnapshot,
+} from "./branch-git-snapshot.js";
 import {
   copyTreeWithExclusions,
   measureTree,
@@ -81,12 +87,6 @@ export interface BranchSet {
   cleanup(): Promise<void>;
 }
 
-/** Runs git; resolves `null` when git is not there to run. */
-export type GitExec = (
-  args: readonly string[],
-  cwd: string,
-) => Promise<CommandResult | null>;
-
 export interface CreateBranchSetOptions {
   tmpRoot?: string;
   platform?: NodeJS.Platform;
@@ -94,49 +94,6 @@ export interface CreateBranchSetOptions {
   git?: GitExec;
   /** Test seam: a tree over this many bytes is not copied. */
   maxCopyBytes?: number;
-}
-
-const GIT_TIMEOUT_MS = 120_000;
-const GIT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
-
-/**
- * Git with no pager, no prompt, no hooks and none of the agent's keys
- * in its environment (the same rules as `runGit`).
- */
-export const defaultGitExec: GitExec = async (args, cwd) => {
-  try {
-    return await runCommand(
-      "git",
-      ["--no-pager", "-c", "core.hooksPath=/dev/null", ...args],
-      {
-        cwd,
-        env: {
-          ...buildCommandEnv(process.env),
-          GIT_PAGER: "",
-          GIT_TERMINAL_PROMPT: "0",
-          LC_ALL: "C",
-        },
-        timeoutMs: GIT_TIMEOUT_MS,
-        maxOutputBytes: GIT_MAX_OUTPUT_BYTES,
-      },
-    );
-  } catch {
-    return null;
-  }
-};
-
-function ok(result: CommandResult | null): result is CommandResult {
-  return (
-    result !== null &&
-    result.exitCode === 0 &&
-    !result.timedOut &&
-    !result.truncated
-  );
-}
-
-/** `NUL`-separated git output as a list, empty entries dropped. */
-function zList(stdout: string): string[] {
-  return stdout.split("\0").filter((entry) => entry.length > 0);
 }
 
 /** `t0-build_parser`: index first so two ids that sanitise alike stay apart. */
@@ -192,52 +149,6 @@ async function copyFileKeepingMode(from: string, to: string): Promise<void> {
   if (mode & 0o111) await chmod(to, mode);
 }
 
-/** What a git snapshot needs: the commit, and what lives outside it. */
-interface GitSnapshot {
-  top: string;
-  /** The working directory relative to the repo's top. */
-  rel: string;
-  commit: string;
-  untracked: string[];
-  /** Ignored entries; a trailing `/` marks a directory. */
-  ignored: string[];
-}
-
-async function gitSnapshot(
-  realDir: string,
-  git: GitExec,
-): Promise<GitSnapshot | null> {
-  const topResult = await git(["rev-parse", "--show-toplevel"], realDir);
-  if (!ok(topResult)) return null;
-  const top = await realpath(topResult.stdout.trim()).catch(() => null);
-  if (top === null) return null;
-  const rel = relative(top, realDir);
-  if (rel.startsWith("..")) return null;
-  const head = await git(["rev-parse", "--verify", "-q", "HEAD"], realDir);
-  if (!ok(head)) return null;
-  // A commit object of the tracked files' current state; the working
-  // tree, the index and the stash list are left exactly as they were.
-  const stash = await git(["stash", "create"], realDir);
-  if (!ok(stash)) return null;
-  const commit = stash.stdout.trim() || head.stdout.trim();
-  const untracked = await git(
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    realDir,
-  );
-  const ignored = await git(
-    ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-    realDir,
-  );
-  if (!ok(untracked) || !ok(ignored)) return null;
-  return {
-    top,
-    rel,
-    commit,
-    untracked: zList(untracked.stdout),
-    ignored: zList(ignored.stdout),
-  };
-}
-
 /** One worktree of the snapshot at `root`, with what git does not carry copied or linked in. */
 async function addWorktree(
   snapshot: GitSnapshot,
@@ -246,7 +157,7 @@ async function addWorktree(
   git: GitExec,
 ): Promise<string> {
   const added = await git(
-    ["worktree", "add", "--detach", "--quiet", root, snapshot.commit],
+    [...snapshot.filterOff, "worktree", "add", "--detach", "--quiet", root, snapshot.commit],
     snapshot.top,
   );
   // Read before `ok` narrows: its false branch types a failed run as null.
