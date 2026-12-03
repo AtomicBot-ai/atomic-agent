@@ -22124,13 +22124,15 @@ if (typeof window !== 'undefined') {
 function sessionTurnsToLog(turns) {
   const log = [];
   const named = [];   // ATO-408: the files the replies deliver, looked at again below
+  const cards = [];   // ATO-3037 / ATO-3038: stored canvas / ui rows waiting for their reply (history-cards.js)
   (Array.isArray(turns) ? turns : []).forEach((t) => {
     if (!t || typeof t !== 'object') return;
+    if (t.kind === 'user' && !t.steered) cards.length = 0;   // a steer joins the running turn
     // B4: a stored steer (agent ≥ 0.6.3 `steered: true`) keeps its caption.
     if (t.kind === 'user') { log.push(t.steered ? {id:nid(), k:'user', text:t.text || '', steered:true} : {id:nid(), k:'user', text:t.text || ''}); return; }
     // ATO-233: the agent's stop marker (`stopped: true`) is a note for the model, not a reply: the
     // reopened chat draws the same "(stopped)" placeholder the live turn showed.
-    if (t.kind === 'assistant_reply' && t.stopped) { log.push({id:nid(), k:'assistant', text:'(stopped)', placeholder:true}); return; }
+    if (t.kind === 'assistant_reply' && t.stopped) { log.push({id:nid(), k:'assistant', text:'(stopped)', placeholder:true}); if (typeof historyCardsAttach === 'function') historyCardsAttach(log[log.length - 1], cards, S.sessionId, log); return; }
     // B1: a progress note (`progressNote`) is an interim row, never a reply.
     if (t.kind === 'assistant_reply') {
       const entry = {id:nid(), k: t.progressNote ? 'interim' : 'assistant', text:t.text || '', storedAt: t.at};   // ATO-2114: orders answer versions
@@ -22138,6 +22140,7 @@ function sessionTurnsToLog(turns) {
       const files = t.progressNote ? [] : replyFilesOf(t.attachments);
       if (files.length) { entry.replyFiles = files; named.push(...files); }
       log.push(entry);
+      if (!t.progressNote && typeof historyCardsAttach === 'function') historyCardsAttach(entry, cards, S.sessionId, log);
       return;
     }
     if (t.kind === 'assistant_tool_call') {
@@ -22157,6 +22160,8 @@ function sessionTurnsToLog(turns) {
       return;
     }
     if (t.kind === 'tool_result') {
+      const shown = typeof historyCardOf === 'function' ? historyCardOf(t) : null;
+      if (shown) cards.push(shown);
       // Pair it with the call that is still open, so a loaded session
       // shows what the tool actually returned — which the live stream
       // does not carry.
