@@ -66,10 +66,12 @@ describe("findGitDirs", () => {
   it("lists the data folders of the git folder and of its worktrees", () => {
     const data = gitDataDirs(join(root, ".bare"));
     expect(data).toEqual(
-      expect.arrayContaining([join(root, ".bare/objects"), join(root, ".bare/logs"), join(root, ".bare/worktrees/main/logs")]),
+      expect.arrayContaining([join(root, ".bare/objects"), join(root, ".bare/worktrees/main/objects")]),
     );
-    // ATO-2825: the refs are not data a sandboxed command may write.
+    // ATO-2825: the refs are not data a sandboxed command may write, nor
+    // is the reflog (review G1-2192-1).
     expect(data.some((p) => p.endsWith("/refs") || p.endsWith("/reftable"))).toBe(false);
+    expect(data.some((p) => p.endsWith("/logs"))).toBe(false);
     expect(data.some((p) => p.endsWith("/hooks") || p.endsWith("/config"))).toBe(false);
   });
 
@@ -136,15 +138,16 @@ describe("findGitDirs", () => {
       ".bare/worktrees/main/index.lock",
       ".bare/worktrees/main/HEAD",
       ".bare/worktrees/main/refs/bisect/bad",
+      // Review G1-2192-1: the reflog too.
+      ".bare/logs/refs/heads/main",
+      ".bare/worktrees/main/logs/HEAD",
     ]) {
       expect(denied(rel), rel).toBe(true);
     }
     for (const rel of [
       ".bare/objects/ab/cd",
       ".bare/ORIG_HEAD",
-      ".bare/logs/refs/heads/main",
       ".bare/worktrees/main/ORIG_HEAD",
-      ".bare/worktrees/main/logs/HEAD",
     ]) {
       expect(denied(rel), rel).toBe(false);
     }

@@ -74,6 +74,14 @@ const REF_AND_INDEX_PATHS = [
   // Not a ref under a state file's name at the top either.
   "/w/.git/refs/heads/ORIG_HEAD",
   "/w/.git/refs/heads/shallow",
+  // The reflog (review G1-2192-1): a line appended to `logs/HEAD` names
+  // a commit the user's next `git checkout -` writes out.
+  "/w/.git/logs",
+  "/w/.git/logs/HEAD",
+  "/w/.git/logs/HEAD.lock",
+  "/w/.git/logs/refs/heads/main",
+  "/w/.git/worktrees/wt/logs/HEAD",
+  "/w/.git/modules/sub/logs/HEAD",
 ];
 
 describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
@@ -83,12 +91,10 @@ describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
     }
   });
 
-  it("leave objects, logs and the state files of an operation in progress writable", () => {
+  it("leave objects and the state files of an operation in progress writable", () => {
     for (const path of [
       "/w/.git/objects/ab/cdef",
       "/w/.git/objects/pack/pack-1.pack",
-      "/w/.git/logs/HEAD",
-      "/w/.git/logs/refs/heads/main",
       "/w/.git/ORIG_HEAD",
       "/w/.git/FETCH_HEAD",
       "/w/.git/MERGE_MSG.lock",
@@ -107,6 +113,7 @@ describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
   it("are not among the data folders or the state files", () => {
     expect(GIT_REF_DIRS).toEqual(["refs", "reftable"]);
     for (const name of GIT_REF_DIRS) expect(GIT_DATA_DIRS).not.toContain(name);
+    expect(GIT_DATA_DIRS).not.toContain("logs");
     for (const name of ["HEAD", "HEAD.lock", "packed-refs", "packed-refs.lock", "packed-refs.new", "index", "index.lock"]) {
       expect(test(SEATBELT_GIT_STATE_FILE_PATTERN, `/w/.git/${name}`), name).toBe(false);
     }
@@ -117,7 +124,8 @@ describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
     const rule = seatbeltProtectedWriteRule();
     const allowed = rule.slice(rule.indexOf("(require-not"));
     expect(allowed).not.toMatch(/\(objects\|refs\||\|reftable|\(HEAD\||packed-refs|index/);
-    expect(allowed).toContain("(objects|logs|");
+    expect(allowed).toContain("(objects|lfs|");
+    expect(allowed).not.toContain("logs");
     // A submodule's refs are denied by name, whatever the submodule is called.
     expect(rule.split("\n")[0]).toContain("|(refs|reftable)(/.*)?)$");
     const profile = buildSeatbeltProfile(
@@ -127,11 +135,35 @@ describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
   });
 });
 
+describe("review G1-2192-1: the reflog attack against the generated profile", () => {
+  it("denies appending a line to .git/logs/HEAD, by the rule the profile carries", () => {
+    // `printf '<head> <evil> ...\tcheckout: moving from <evil> to main' >> .git/logs/HEAD`,
+    // then the user's `git checkout -` outside the sandbox checks out the planted commit.
+    const profile = buildSeatbeltProfile(
+      buildOsSandboxPolicy({ workspaceRoots: ["/w"], network: true, home: "/home/op", tmp: "/var/tmp-op" }),
+    );
+    const gitRule = profile
+      .split("\n")
+      .find((line) => line.includes(`(regex #"${SEATBELT_GIT_PATTERN}")`) && line.includes("(require-not"));
+    if (gitRule === undefined) throw new Error("no .git rule in the profile");
+    // Every regex the rule names after `require-not` is an exception to the deny.
+    const exceptions = gitRule.slice(gitRule.indexOf("(require-not"));
+    const allowed = [...exceptions.matchAll(/\(regex #"([^"]+)"\)/g)].map((m) => m[1] as string);
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const path of ["/w/.git/logs/HEAD", "/w/.git/logs/refs/heads/main", "/w/vendor/lib/.git/logs/HEAD"]) {
+      expect(test(SEATBELT_GIT_PATTERN, path), path).toBe(true);
+      expect(allowed.some((re) => test(re, path)), path).toBe(false);
+    }
+    // The same rule still lets git write its objects.
+    expect(allowed.some((re) => test(re, "/w/.git/objects/ab/cdef"))).toBe(true);
+  });
+});
+
 describe("ATO-2825: a git folder with another name (.bare)", () => {
   it("has no ref folder among its writable data folders, its worktrees' included", () => {
     const data = gitDataDirs("/w/.bare");
     expect(data).toContain("/w/.bare/objects");
-    expect(data).toContain("/w/.bare/logs");
+    expect(data).not.toContain("/w/.bare/logs");
     expect(data).not.toContain("/w/.bare/refs");
     expect(data).not.toContain("/w/.bare/reftable");
   });
@@ -164,10 +196,12 @@ describe("ATO-2825: a git folder with another name (.bare)", () => {
       "/w/.bare/HEAD.lock",
       "/w/.bare/index",
       "/w/.bare/index.lock",
+      "/w/.bare/logs/HEAD",
+      "/w/.bare/logs/refs/heads/main",
     ]) {
       expect(denied(path), path).toBe(true);
     }
-    for (const path of ["/w/.bare/objects/ab/cd", "/w/.bare/ORIG_HEAD", "/w/.bare/logs/refs/heads/main"]) {
+    for (const path of ["/w/.bare/objects/ab/cd", "/w/.bare/ORIG_HEAD"]) {
       expect(denied(path), path).toBe(false);
     }
   });

@@ -18,13 +18,14 @@
  * - macOS: fixed Seatbelt regexes, at any depth (no outside text goes
  *   into the profile). Seatbelt matches resolved paths, so a link to a
  *   hook does not get around it. Nothing inside a `.git` is writable
- *   except objects, logs and the state files of an operation in progress
+ *   except objects and the state files of an operation in progress
  *   (`ORIG_HEAD`, `MERGE_MSG`, ..., their locks), so `config`,
  *   `commondir`, `hooks`, `info` and a worktree's `gitdir` stay as they
- *   are. Refs, `HEAD`, `packed-refs` and the index are read-only too
- *   (ATO-2825): a command that moves a branch to a commit of its own, or
- *   stages a file, has the user's next `git checkout` or `git stash`
- *   write that file outside the sandbox. `git add`, `commit`, `branch`,
+ *   are. Refs, `HEAD`, `packed-refs`, the index (ATO-2825) and the reflog
+ *   in `logs` are read-only too: a command that moves a branch to a
+ *   commit of its own, logs one, or stages a file, has the user's next
+ *   `git checkout` (`git checkout -`) or `git stash` write that file
+ *   outside the sandbox. `git add`, `commit`, `branch`,
  *   `checkout` and `stash` fail inside it, as on Linux; the `os.git.*`
  *   tools run outside it. `.git` itself cannot be created, renamed or
  *   replaced.
@@ -92,9 +93,9 @@ export const SEATBELT_PROTECTED_PATTERNS: readonly string[] = [
   `/(${PROTECTED_FILE_NAMES.map(escape).join("|")})$`,
   `/\\.config/(${PROTECTED_XDG_DIRS.join("|")})(/.*)?$`,
   `/(${PROTECTED_DIR_NAMES.map(escape).join("|")})(/.*)?$`,
-  // A submodule whose name ends in a data folder's name (`lib/logs`):
-  // `.git/modules/lib/logs/hooks/pre-commit` also reads as submodule
-  // `lib`'s logs, which the git rule below leaves writable. What runs
+  // A submodule whose name ends in a data folder's name (`lib/objects`):
+  // `.git/modules/lib/objects/hooks/pre-commit` also reads as submodule
+  // `lib`'s objects, which the git rule below leaves writable. What runs
   // code stays read-only under `modules/` whatever the reading, and so
   // do the refs (ATO-2825): `modules/sub/refs/heads/objects` also reads
   // as the objects of a submodule named `sub/refs/heads`.
@@ -129,10 +130,10 @@ export const SEATBELT_GIT_STATE_FILE_PATTERN = `/(${GIT_STATE_FILES.join("|")})(
 export const SEATBELT_GIT_REF_TREE_PATTERN = `/(${GIT_REF_DIRS.join("|")})(/.*)?$`;
 
 /**
- * Inside a `.git`, objects, logs and the state files, and only those.
+ * Inside a `.git`, objects and the state files, and only those.
  * `config`, `config.worktree`, `commondir`, `gitdir`, `hooks`, `info`,
- * the refs, `HEAD`, `packed-refs`, the index (ATO-2825) and anything new
- * stay read-only, and so do
+ * the refs, `HEAD`, `packed-refs`, the index (ATO-2825), the reflog in
+ * `logs` (review G1-2192-1) and anything new stay read-only, and so do
  * `rebase-merge` and `rebase-apply` (review R2-1991.B: their todo list
  * takes `exec <command>` lines, which `git rebase --continue` runs
  * outside the sandbox; `git rebase` fails inside it instead) and

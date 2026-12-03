@@ -26,13 +26,16 @@ import { findRepo, readGitFile } from "./git-hooks-path.js";
  * Folders in a git folder a sandboxed command may write on macOS: data
  * that names no program and no commit a later checkout writes.
  * Not `refs` or `reftable` (ATO-2825, `GIT_REF_DIRS`).
+ * Not `logs` (review G1-2192-1): a line appended to `logs/HEAD` names a
+ * commit the command built, and the user's next `git checkout -` or
+ * `git reset --hard HEAD@{1}` writes its files outside the sandbox.
  * Not `sequencer` (review F1991-R3.1): its `opts` names a merge strategy,
  * and `strategy = x/../evil` makes the user's `git cherry-pick --continue`
  * run `./evil` outside the sandbox. So a cherry-pick or revert of several
  * commits fails inside the macOS sandbox, as `git rebase` does.
  */
 export const GIT_DATA_DIRS: readonly string[] = [
-  "objects", "logs", "lfs", "rr-cache",
+  "objects", "lfs", "rr-cache",
   "fsmonitor--daemon", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_WORKTREE",
 ];
 

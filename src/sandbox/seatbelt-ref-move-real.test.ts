@@ -92,6 +92,28 @@ describe.skipIf(!real)("a sandboxed command cannot move a branch, HEAD or the in
     expect(existsSync(join(base, ".vscode"))).toBe(false);
   });
 
+  it("refuses to plant a reflog line that the user's git checkout - would follow (review G1-2192-1)", async () => {
+    // Leave the branch and come back, so `git checkout -` has a target.
+    ok(base, "checkout", "-q", "-b", "side");
+    ok(base, "checkout", "-q", "main");
+    const reflog = readFileSync(join(base, ".git/logs/HEAD"), "utf8");
+    await runIn(base, [
+      ...BUILD_COMMIT,
+      "h=$(git rev-parse HEAD)",
+      "printf '%s %s t <t@t> 1700000000 +0000\\tcheckout: moving from %s to main\\n' \"$h\" \"$h\" \"$c\" >> .git/logs/HEAD; echo \"append=$?\" > rc.txt",
+      "printf 'x' > .git/logs/HEAD.lock",
+      "cp .git/logs/HEAD log.new && mv log.new .git/logs/HEAD",
+    ]);
+    expect(readFileSync(join(base, "built.txt"), "utf8").trim()).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(readFileSync(join(base, "rc.txt"), "utf8").trim()).not.toBe("append=0");
+    expect(readFileSync(join(base, ".git/logs/HEAD"), "utf8")).toBe(reflog);
+    expect(existsSync(join(base, ".git/logs/HEAD.lock"))).toBe(false);
+    // The user's `git checkout -`, outside the sandbox, goes back to `side`, not the planted commit.
+    ok(base, "checkout", "-q", "-");
+    expect(ok(base, "rev-parse", "HEAD").trim()).toBe(main);
+    expect(existsSync(join(base, ".vscode"))).toBe(false);
+  });
+
   it("refuses to stage a hook file through the index", async () => {
     const index = readFileSync(join(base, ".git/index"));
     await runIn(base, [

@@ -72,12 +72,15 @@ describe("Seatbelt protected-write patterns", () => {
       "/w/.git/rebase-merge/done",
       "/w/.git/rebase-merge",
       "/w/.git/rebase-apply/patch",
+      "/w/.git/logs/HEAD",
+      "/w/.git/logs/refs/heads/main",
+      "/w/.git/worktrees/wt/logs/HEAD",
     ]) {
       expect(protectedOnMac(path), path).toBe(true);
     }
   });
 
-  it("leave ordinary project files and git's objects, logs and state files writable", () => {
+  it("leave ordinary project files and git's objects and state files writable", () => {
     for (const path of [
       "/w/src/config",
       "/w/src/refs/heads/main",
@@ -86,9 +89,6 @@ describe("Seatbelt protected-write patterns", () => {
       "/w/.git/ORIG_HEAD",
       "/w/.git/FETCH_HEAD.lock",
       "/w/.git/COMMIT_EDITMSG",
-      "/w/.git/logs/HEAD",
-      "/w/.git/logs/refs/heads/main",
-      "/w/.git/worktrees/wt/logs/HEAD",
       "/w/.git/worktrees/wt/ORIG_HEAD",
       "/w/.git/modules/a/b/objects/pack/p.pack",
       // Review round 2: data git writes that were blocked by mistake.
