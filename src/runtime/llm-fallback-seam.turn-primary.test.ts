@@ -101,6 +101,6 @@ describe("a turn keeps the primary it started on (ATO-3920)", () => {
     const result = await r.ask("s1");
 
     expect(r.served.map((s) => s.link)).toEqual(["cloud-a", "cloud-b"]);
-    expect(result.modelId).toBe("cloud-b");
+    expect(result.modelId).toBe("cloud-b-model");
   });
 });

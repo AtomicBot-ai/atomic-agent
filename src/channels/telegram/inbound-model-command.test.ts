@@ -351,7 +351,7 @@ describe("/model over Telegram", () => {
     fake.busy.add(session.id);
     await say("/model openai-compat");
     expect(sent[0]).toBe(
-      "Now on `openai-compat` · `gpt-x`. Takes effect on the next message. The turn already running in this chat finishes on the previous model.",
+      "Now on openai-compat · gpt-x. Takes effect on the next message. The turn already running in this chat finishes on the previous model.",
     );
     expect(getConfig().llm?.activeTextProvider).toBe("openai-compat");
   });
