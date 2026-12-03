@@ -471,7 +471,7 @@
 .msgact svg{width:14px;height:14px}
 .msgact:hover{background:var(--hover);color:var(--ink)}
 .msgact.danger{color:var(--critical)}
-.msgact.danger:hover{background:var(--critical-wash);color:var(--critical)}
+.msgact.danger:hover{background:var(--critical-wash);color:var(--critical-text)}
 /* ATO-862: under the last reply of a turn that acted, a greyed retry icon whose
    tooltip says why it does nothing (msgActs). Same muted look as a greyed
    .micbtn; hover keeps it grey and adds no wash, so it never reads as live.
@@ -544,7 +544,7 @@
 .planbtns{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .planrun.warn{background:color-mix(in srgb, var(--amber) 20%, transparent);color:var(--amber-text)}
 .planrun.warn:hover{background:color-mix(in srgb, var(--amber) 30%, transparent);color:var(--amber-text)}
-.planrun.bad{background:var(--critical-wash);color:var(--critical)}
+.planrun.bad{background:var(--critical-wash);color:var(--critical-text)}
 .planrun.bad:hover{background:color-mix(in srgb, var(--critical) 18%, transparent);color:var(--critical)}
 .planbar [data-plan]::after{min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;
   margin-left:2px;border-radius:var(--r-kbd);box-shadow:inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);

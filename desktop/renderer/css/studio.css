@@ -108,7 +108,7 @@
 .st-tag.cloud{background:var(--brand-wash);color:var(--accent)}
 .st-tag.local{background:var(--success-tint);color:var(--success)}
 .st-tag.warn{background:var(--amber-wash);color:var(--amber-text)}
-.st-tag.bad{background:var(--critical-wash);color:var(--critical)}
+.st-tag.bad{background:var(--critical-wash);color:var(--critical-text)}
 .st-tag.soft{background:var(--panel-2);color:var(--ink-3)}
 
 /* advanced fold */
@@ -212,7 +212,7 @@ span.st-glass{cursor:default}
 .st-ph.now .c{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-wash)}
 .st-ph.now .c::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--brand);animation:st-pulse 1.2s infinite}
 .st-prog-f{display:flex;gap:8px;margin-top:14px;align-items:center}
-.st-danger{background:var(--critical-wash) !important;color:var(--critical) !important}
+.st-danger{background:var(--critical-wash) !important;color:var(--critical-text) !important}
 .st-minis{display:flex;gap:6px;margin-top:12px}
 .st-minis .st-th{width:54px;flex:none;border-radius:10px}
 .st-erri{width:36px;height:36px;border-radius:50%;background:var(--critical-wash);color:var(--critical);display:grid;place-items:center;flex:none}

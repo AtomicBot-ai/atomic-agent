@@ -36,6 +36,9 @@
      darker for pressed states rather than a contrast rescue. */
   --p-accent:#0B3D91; --p-accent-deep:#082C6B; --p-amber:#E8A317; --p-black:#0B0B0C;
   --p-critical:#C4342F;
+  /* ATO-2776: red that reads as words on its own wash over the window ground
+     (#C4342F there is 4.12:1); the wash itself stays --critical. */
+  --p-critical-text:#B02A25;
   /* Soft Tactile, Paper. --well is the window ground behind floating panels
      and the inside of inset wells; --lift is every floating surface. Green is
      new to the desktop and means done / added only. --amber stays the fill;
@@ -55,7 +58,7 @@
   /* Lifted for a dark ground: #0B3D91 on #0E0F10 is 1.6:1 and unreadable.
      Same hue, taken up until it carries. */
   --i-accent:#5B9DFF; --i-accent-deep:#8FBCFF; --i-amber:#F0B44A; --i-black:#000000;
-  --i-critical:#FF6A5C;
+  --i-critical:#FF6A5C; --i-critical-text:#FF6A5C;
   /* Soft Tactile, Ink. Every dark shadow carries a faint white ring so
      surfaces stay separated on near-black. */
   --i-well:#0B0C0D; --i-lift:#1A1C1F; --i-tint:#16233F;
@@ -93,7 +96,7 @@
   --accent:var(--p-accent); --accent-deep:var(--p-accent-deep); --amber:var(--p-amber);
   /* Status grammar: running = brand (pulsing), waiting for you = amber,
      failed = critical, done = success. */
-  --critical:var(--p-critical);
+  --critical:var(--p-critical); --critical-text:var(--p-critical-text);
   --black:var(--p-black);
   /* The label colour that sits ON a filled accent, and it has to follow the
      theme. Paper's accent is a deep blue and takes white (10:1); Ink's is a
@@ -194,7 +197,7 @@
   --ink:var(--i-ink); --ink-2:var(--i-ink-2); --ink-3:var(--i-ink-3);
   --line:var(--i-line); --line-hair:var(--i-line-hair);
   --accent:var(--i-accent); --accent-deep:var(--i-accent-deep); --amber:var(--i-amber);
-  --critical:var(--i-critical);
+  --critical:var(--i-critical); --critical-text:var(--i-critical-text);
   --on-fill:var(--i-on-fill); --badge:var(--i-badge);
   --black:var(--i-black);
   --well:var(--i-well); --lift:var(--i-lift); --tint:var(--i-tint);
@@ -210,7 +213,7 @@
   --ink:var(--i-ink); --ink-2:var(--i-ink-2); --ink-3:var(--i-ink-3);
   --line:var(--i-line); --line-hair:var(--i-line-hair);
   --accent:var(--i-accent); --accent-deep:var(--i-accent-deep); --amber:var(--i-amber);
-  --critical:var(--i-critical);
+  --critical:var(--i-critical); --critical-text:var(--i-critical-text);
   --on-fill:var(--i-on-fill); --badge:var(--i-badge);
   --black:var(--i-black);
   --well:var(--i-well); --lift:var(--i-lift); --tint:var(--i-tint);
@@ -325,7 +328,7 @@ body{scrollbar-color:color-mix(in srgb, var(--ink) 24%, transparent) transparent
 .btn-s:hover{background:var(--press)}
 .btn-g,.b-quiet{background:transparent;color:var(--ink-2)}
 .btn-g:hover,.b-quiet:hover{background:var(--hover);color:var(--ink)}
-.btn-danger{background:var(--critical-wash);color:var(--critical)}
+.btn-danger{background:var(--critical-wash);color:var(--critical-text)}
 .btn-danger:hover{background:color-mix(in srgb, var(--critical) 18%, transparent);color:var(--critical)}
 .btn-df{background:var(--critical);color:var(--on-fill)}
 .btn-df:hover{background:color-mix(in srgb, var(--critical) 86%, var(--ink));color:var(--on-fill)}
@@ -397,7 +400,7 @@ body{scrollbar-color:color-mix(in srgb, var(--ink) 24%, transparent) transparent
 .tk-chip--sm,.ann{height:22px;padding:0 8px;font-size:var(--fs-label)}
 .tk-chip--blue{background:var(--brand-wash);color:var(--blue)}
 .tk-chip--amber,.ann.caution{background:var(--amber-wash);color:var(--amber-text)}
-.tk-chip--red,.ann.critical{background:var(--critical-wash);color:var(--critical)}
+.tk-chip--red,.ann.critical{background:var(--critical-wash);color:var(--critical-text)}
 .tk-chip--green,.ann.lit{background:var(--success-tint);color:var(--success)}
 .tk-chip--indigo{background:var(--indigo);color:var(--on-indigo)}
 .tk-chip--line{background:transparent;box-shadow:inset 0 0 0 1px var(--bd-2)}
