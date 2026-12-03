@@ -16,6 +16,7 @@
 
 import { execFile } from "node:child_process";
 
+import { FILTER_CONFIG_ARGS, filterOffArgs } from "./git-filter-off.js";
 import { gitSafeArgs } from "./git-safe-args.js";
 
 const GIT_TIMEOUT_MS = 5_000;
@@ -129,10 +130,16 @@ export function parseStatus(out: string, prefix: string): Map<string, GitMark> {
   return marks;
 }
 
-/** The changed files in `under` (a folder relative to `cwd`, `.` for all of it), by path relative to `cwd`; empty when git cannot say. */
+/**
+ * The changed files in `under` (a folder relative to `cwd`, `.` for all of it), by path relative to `cwd`; empty when git cannot say.
+ * status compares working-tree files, which runs a repo's clean filter: the folder's filters are turned off first
+ * (git-filter-off.ts, ATO-3674), and a folder whose filters cannot be turned off gets no marks rather than a run.
+ */
 export async function gitStatus(git: Git, cwd: string, prefix: string, under = "."): Promise<Map<string, GitMark>> {
   try {
-    const r = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", under]);
+    const off = await filterOffArgs(cwd, (dir) => git(dir, FILTER_CONFIG_ARGS));
+    if (!off.ok) return new Map();
+    const r = await git(cwd, [...off.args, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", under]);
     return r.code === 0 ? parseStatus(r.out, prefix) : new Map();
   } catch {
     return new Map();
