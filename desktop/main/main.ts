@@ -187,7 +187,7 @@ import { syncHfEndpoint, writeHfMirror, type HfMirrorSources } from "./hf-mirror
 import { quantMachine, rateRepoChoices, withDedicatedGpu } from "./quant-fit.js";   // ATO-450: a badge, a speed estimate and the pick per quant
 import { forgetMoeFitFacts, moeFitFactsNow, withExpertsInRam } from "./moe-fit.js";   // ATO-2455: fits with experts in RAM
 import { readWorkspace, startupWorkspace, writeWorkspace } from "./workspace-pref.js";
-import { LOCAL_MODEL_SHARED_NOTE, moveProjectModel, readProjectModels, turnModelFor, writeProjectModel, type ProjectModelPick } from "./project-model.js";
+import { LOCAL_MODEL_SHARED_NOTE, moveProjectModel, readProjectModels, turnModelFor, validPick, writeProjectModel, type ProjectModelPick } from "./project-model.js";
 import { instructionsFileFor } from "./project-instructions-file.js";
 import { probeLinuxSandbox, sandboxVerdict } from "./linux-sandbox.js";
 import { noteGpuCrash, readGpuState, setHardwareAcceleration, writeGpuState } from "./gpu-fallback.js";   // #680: the chosen folder survives a relaunch
@@ -1837,7 +1837,7 @@ function wireIpc(client: AgentClient): void {
   });
   registerChatWorktreeIpc(ipcMain, chatWorktrees);
   ipcMain.handle("agent:chat", async (_event, payload: unknown) => {
-    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel } = payload as {
+    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel, commandModel: commandModelRaw } = payload as {
       messages?: Array<{ role: string; content: string }>;
       sessionId?: string;
       /** ATO-42: the project a NEW chat starts in (a stored chat's own project wins). */
@@ -1845,6 +1845,8 @@ function wireIpc(client: AgentClient): void {
       reasoning?: unknown;
       /** ATO-1148: the chat's project cloud model (renderer/project-model.js). */
       turnModel?: unknown;
+      /** ATO-2285: an own slash command's `model:`, resolved by the agent (renderer/own-commands.js). */
+      commandModel?: unknown;
     };
     // ATO-561: a chat open in its own window takes turns from that window only.
     { const owned = chatPopoutTurnRefused(sessionId, _event.sender); if (owned) return { ok: false, error: owned }; }
@@ -1862,8 +1864,10 @@ function wireIpc(client: AgentClient): void {
        here, with its own line, until the generation ends and the model is on
        its way back; a cloud turn never asks. */
     // ATO-1148: checked against the config as it is now; a pick whose provider went (or is local) runs on the agent's own model.
-    const turnModel = askedModel === undefined || askedModel === null ? null
-      : turnModelFor(askedModel, (await readWholeConfig().catch(() => null))?.config?.llm?.providers, { remote: client.isRemote });
+    // ATO-2285: a command's model was resolved and checked by the agent that runs the turn (remote included); it wins.
+    const commandModel = commandModelRaw === undefined || commandModelRaw === null ? null : validPick(commandModelRaw);
+    const turnModel = commandModel ?? (askedModel === undefined || askedModel === null ? null
+      : turnModelFor(askedModel, (await readWholeConfig().catch(() => null))?.config?.llm?.providers, { remote: client.isRemote }));
     // A turn on a project's cloud model never needs the local model Studio holds.
     const held = !turnModel && chatRouteIsLocal() ? await gpuShare.chatTurn().catch(() => null) : null;
     if (held) return holdForStudio(held, clean, sessionId, queuedAt, projectId, reasoning);
