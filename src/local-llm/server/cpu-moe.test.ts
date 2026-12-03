@@ -123,6 +123,20 @@ describe("decideCpuMoeLayers", () => {
       expect(d.reason).toMatch(/does not fit system memory/);
     });
 
+    it("weighs the cache at the window's floor, so a model that fits the working set gets no flag (review round 1)", () => {
+      // The sizer filled the 1 GiB left after weights with a 2 GiB launch
+      // window; at the floor the cache takes 0.25 GiB, which fits.
+      const fits = { ...mac, deviceBudgetBytes: 1 * GIB, kvBytes: 2 * GIB, floorKvBytes: 0.25 * GIB, unifiedRoomBytes: 10 * GIB };
+      expect(decideCpuMoeLayers(fits).layers).toBe(0);
+      // A floor cache that does not fit still moves experts.
+      expect(decideCpuMoeLayers({ ...fits, floorKvBytes: 1 * GIB }).layers).toBe(1);
+    });
+
+    it("reads no floor figure on a GPU with memory of its own", () => {
+      const d = decideCpuMoeLayers({ ...base, deviceBudgetBytes: 1 * GIB, kvBytes: 2 * GIB, floorKvBytes: 0.25 * GIB });
+      expect(d.layers).toBe(2);
+    });
+
     it("adds nothing for a dense model, and keeps a pinned count", () => {
       expect(decideCpuMoeLayers({ ...mac, shape: null, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 4 * GIB }).layers).toBe(0);
       expect(decideCpuMoeLayers({ ...mac, preference: 16, deviceBudgetBytes: 2 * GIB }).layers).toBe(16);

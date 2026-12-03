@@ -197,4 +197,17 @@ describe("startDaemon: experts on the CPU on unified memory (ATO-2455)", () => {
     await startOn8gbCard({ cpuMoe: "off" }, M2_PRO_32GB);
     expect(arg("--n-cpu-moe")).toBeUndefined();
   });
+
+  it("adds no flag on unified-memory GPUs that are not Apple silicon (review round 1)", async () => {
+    for (const line of [
+      "  MTL0: AMD Radeon Pro 5500M (21845 MiB, 21845 MiB free)",
+      "  Vulkan0: AMD Radeon(TM) 8060S Graphics (21845 MiB, 21845 MiB free)",
+    ]) {
+      const { log } = await startOn8gbCard({ cpuMoe: "auto" }, line);
+      expect(arg("--n-cpu-moe"), line).toBeUndefined();
+      expect(log, line).not.toContain(REFIT_NOTE);
+      spawnMock.mockReset();
+      execFileMock.mockReset();
+    }
+  });
 });
