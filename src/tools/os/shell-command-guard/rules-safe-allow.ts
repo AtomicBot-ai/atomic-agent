@@ -1,4 +1,5 @@
 import type { GuardVerdict, NormalisedCommand, Rule } from "./guard-types.js";
+import { matchHardwareProbe } from "./hardware-probe-commands.js";
 
 const ZERO_ARG_SAFE: ReadonlySet<string> = new Set([
   "date",
@@ -43,6 +44,7 @@ export const safeAllowRule: Rule = {
       matchWhichProbe(input) ??
       matchWhereProbe(input) ??
       matchCommandProbe(input) ??
+      matchHardwareProbe(input) ??
       matchEchoLiteral(input)
     );
   },
