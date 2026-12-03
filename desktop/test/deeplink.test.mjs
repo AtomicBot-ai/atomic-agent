@@ -468,11 +468,34 @@ test("wireDeeplinks: a second launch with a link hands it over and exits", () =>
   assert.equal(calls.openUrl, null);
 });
 
-test("wireDeeplinks: a second launch without a link carries on as before", () => {
+test("wireDeeplinks: a second launch without a link exits too, so one app and one agent run (ATO-1699)", () => {
   const { app, calls } = fakeApp({ lock: false });
   M.wireDeeplinks(app, deps().d);
-  assert.deepEqual(calls.exit, []);
-  assert.equal(typeof calls.openUrl, "function");
+  assert.deepEqual(calls.exit, [0]);
+  assert.equal(calls.openUrl, null);
+  assert.equal(calls.second, null);
+});
+
+test("wireDeeplinks: a plain relaunch brings the first one's window up; a link still goes to the queue (ATO-1699)", () => {
+  const { app, calls } = fakeApp();
+  const { d, seen } = deps();
+  const q = M.wireDeeplinks(app, d);
+  calls.second(["app.exe"]);
+  assert.equal(seen.shown, 1, "the window comes back (main's openWindowAgain also drops the tray wait)");
+  assert.equal(seen.notified, 0, "nothing to take");
+  assert.deepEqual(q.take(), []);
+  calls.second(["app.exe", "atomicagent://skill/install?slug=a/b"]);
+  assert.equal(seen.shown, 2);
+  assert.equal(seen.notified, 1);
+  assert.equal(q.take()[0].route, "skill-install");
+});
+
+test("wireDeeplinks: a plain relaunch before the first window exists waits for it", () => {
+  const { app, calls } = fakeApp();
+  const { d, seen } = deps({ ready: () => false });
+  M.wireDeeplinks(app, d);
+  calls.second(["app.exe"]);
+  assert.equal(seen.shown, 0);
 });
 
 test("wireDeeplinks: open-url and second-instance reach the window; a double click counts once", () => {
@@ -485,7 +508,7 @@ test("wireDeeplinks: open-url and second-instance reach the window; a double cli
   assert.equal(seen.notified, 1);
   tick(2500);
   calls.openUrl("atomicagent://mcp/install?name=docs&url=https%3A%2F%2Fexample.com%2Fmcp");
-  calls.second(["app.exe", "--x"]);   // no link: nothing
+  calls.second(["app.exe", "--x"]);   // no link: the window only (ATO-1699), nothing queued
   calls.second(["app.exe", "atomicagent://nope"]);
   const taken = q.take();
   assert.deepEqual(taken.map((r) => r.route), ["mcp-install", "mcp-install", "error"]);
