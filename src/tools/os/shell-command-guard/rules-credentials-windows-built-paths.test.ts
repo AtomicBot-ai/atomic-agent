@@ -193,6 +193,11 @@ describe("ATO-2809 review: built paths across statements, decoded codes, scoped 
     String.raw`$local:d='.ssh'; gc $HOME\$d\id_rsa`,
     String.raw`$private:d='.ssh'; gc $HOME\$d\id_rsa`,
     String.raw`${script:d}='.ssh'; gc $HOME\$d\id_rsa`,
+    // Review round 2 (N4): an append across statements, and a build inside a block.
+    String.raw`$p='.s'; $p+='sh'; gc "$HOME\$p\id_rsa"`,
+    String.raw`$p='.s'; $p += "sh"; gc "$HOME\$p\id_rsa"`,
+    String.raw`if(1){$p='{0}{1}' -f '.s','sh'}; gc "$HOME\$p\id_rsa"`,
+    String.raw`foreach($i in 1){$p=-join('.s','sh')}; gc "$HOME\$p\id_rsa"`,
   ])("asks at every level, as a credential read: %s", (line) => {
     const verdict = guardLine(line, home);
     expect(verdict, line).toMatchObject({
@@ -215,6 +220,10 @@ describe("ATO-2809 review: built paths across statements, decoded codes, scoped 
     "$p = '{0}.log' -f $d; Write-Output \"$HOME\\$p\"",
     // A scoped variable that holds no credential path.
     "$script:d='notes'; gc $HOME\\$d\\todo.txt",
+    // A number appended, not a string.
+    "$n = 1; $n += 1; gc ./notes.txt",
+    // An append the line never uses again.
+    "$p = 'a'; $q += 'b'; gc ~/notes.txt",
   ])("is not a credential read: %s", (line) => {
     expect(windowsFinding(line), line).toBeNull();
     expect(guardLine(line, home).rule, line).not.toBe("dangerous.read_credentials");

@@ -2,7 +2,7 @@ import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import { HOME_MENTION } from "./windows-credential-paths.js";
 import { STRING_BUILD } from "./windows-readers.js";
-import { powershellAssignment, powershellUse } from "./powershell-variable-names.js";
+import { powershellAssignmentsAnywhere, powershellUse } from "./powershell-variable-names.js";
 
 /**
  * A path put together from strings on a line that reads something
@@ -27,7 +27,9 @@ import { powershellAssignment, powershellUse } from "./powershell-variable-names
  * The build and the read may be two statements (ATO-2809 review):
  * `$p='{0}{1}' -f '.s','sh'; gc "$HOME\$p\id_rsa"`. When a statement
  * stores a built string in a variable that a later statement uses, the
- * home and piece checks read the whole line (`builtVariableFinding`).
+ * home and piece checks read the whole line (`builtVariableFinding`). An
+ * append of a string (`$p='.s'; $p+='sh'`) is a build too, and so is an
+ * assignment inside a block (`if(1){$p=...}`; review round 2).
  */
 
 const SECRET_CONFIDENCE = 0.9;
@@ -90,10 +92,13 @@ export function builtVariableFinding(statements: readonly string[], reads: boole
   if (!reads) return null;
   const line = statements.join(";");
   for (const [index, statement] of statements.entries()) {
-    const assignment = powershellAssignment(statement);
-    if (assignment === null || !STRING_BUILD.test(assignment.value)) continue;
     const later = statements.slice(index + 1).join(";");
-    if (!powershellUse(assignment.name).test(later)) continue;
+    const built = powershellAssignmentsAnywhere(statement).some(
+      (assignment) =>
+        STRING_BUILD.test(assignment.appends ? `+${assignment.value}` : assignment.value) &&
+        powershellUse(assignment.name).test(later),
+    );
+    if (!built) continue;
     if (HOME_MENTION.test(line) || namesSecretPiece(line)) {
       return {
         id: "dangerous.read_credentials",
