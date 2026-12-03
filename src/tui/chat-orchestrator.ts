@@ -25,6 +25,13 @@ import {
 import { readSessionArchived } from "../session/session-archived.js";
 import { readSessionTrashed } from "../session/session-trashed.js";
 import { runSessionsTrash, type SessionsTrashRequest } from "./session-trash/session-trash-command.js";
+import { applyVersionSwitch } from "./message-versions/apply-version-switch.js";
+import { pickNewerSession } from "./message-versions/newer-session.js";
+import {
+  listMessageVersions,
+  type QuestionVersions,
+  type SwitchVersionRequest,
+} from "../session/session-message-versions.js";
 import { readSessionTitle } from "../session/session-title.js";
 import { isIncognitoSession } from "../session/incognito.js";
 import {
@@ -1902,6 +1909,56 @@ export class ChatOrchestrator {
     }
     this.bus.emit({ type: "system_message", text: rewindDoneText(scope, done.value) });
     if (cut !== null) this.refreshRecentSessions();
+  }
+
+  /**
+   * ATO-3924: every question of the open chat that has another version,
+   * for the "‹ 2/3 ›" switchers (`listMessageVersions`, the list the
+   * desktop reads from `GET /api/sessions/{id}/message-versions`).
+   */
+  messageVersions(): readonly QuestionVersions[] {
+    const session = this.versionsSession();
+    return session ? listMessageVersions(session) : [];
+  }
+
+  /**
+   * The open chat as the switchers see it: the TUI goes idle on
+   * `turn_finished`, before `runTurn` returns and `this.session` takes the
+   * result, so the store's later copy is read too (`pickNewerSession`).
+   */
+  private versionsSession(): SessionState | null {
+    const session = this.session;
+    if (!session) return null;
+    return pickNewerSession(session, this.runtime.sessionStore.load(session.id));
+  }
+
+  /**
+   * ATO-3924: a click on a switcher arrow. Puts the chosen version in the
+   * chat (`applyVersionSwitch`, the switch the desktop's route runs) and
+   * draws the chat again from the session, as a rewind does. A refusal
+   * says why; when the chat changed under the switcher it is drawn again.
+   */
+  switchMessageVersion(request: SwitchVersionRequest): void {
+    const session = this.versionsSession();
+    if (this.quitting || !session) return;
+    const out = applyVersionSwitch(session, request, {
+      store: this.runtime.sessionStore,
+      busy: this.rewindBusy(),
+      cancelCompaction: (id) => this.runtime.cancelSessionCompaction?.(id),
+    });
+    const next = out.ok ? out.state : out.stale ? this.runtime.sessionStore.load(session.id) : null;
+    if (!out.ok) this.bus.emit({ type: "system_message", text: out.text });
+    if (next === null || this.session?.id !== session.id) return;
+    this.session = next;
+    this.bus.emit({
+      type: "session_switched",
+      sessionId: next.id,
+      workingDir: next.workingDir,
+      messages: turnsToMessages(next.turns),
+      ...(next.plan ? { plan: next.plan } : {}),
+      ...(next.sessionUsage ? { sessionUsage: next.sessionUsage } : {}),
+    });
+    if (out.ok) this.refreshRecentSessions();
   }
 
   /** Anything that could still write this chat's session or its tail. */
