@@ -382,7 +382,8 @@ const MCP_REQUIRES = {node: 'Needs Node.js on this computer.', uv: 'Needs uv (Py
 /* One card per server, for the list under the search box. */
 function mcpCatalogCardsHTML(q, h) {
   const items = mcpCatalogFilter(q);
-  if (!items.length) return '<p class="tk-help sd-cat-none">No server matches. <a href="#" data-act="mcp:custom">Add a custom server</a></p>';
+  /* ATO-3915: one line across the whole grid; "Add a custom server" is the button under the grid, never repeated here. */
+  if (!items.length) return '<p class="tk-help sd-cat-none">No server matches.</p>';
   return items.map((e) => '<button class="sd-cat-card" data-act="mcp:catalog:' + h.esc(e.id) + '">'
     + '<span class="sd-cat-ic">' + (h.mark ? h.mark(e) : h.esc(e.title.slice(0, 1))) + '</span>'
     + '<span class="sd-cat-t">' + h.esc(e.title) + '</span>'
