@@ -48,7 +48,7 @@ describe("F1991-R3.1: the sequencer state", () => {
 
   it("is not a data folder of a git folder with another name", () => {
     expect(gitDataDirs("/w/.bare")).not.toContain("/w/.bare/sequencer");
-    expect(gitDataDirs("/w/.bare")).toContain("/w/.bare/refs");
+    expect(gitDataDirs("/w/.bare")).toContain("/w/.bare/objects");
   });
 });
 
@@ -63,13 +63,14 @@ describe("Low items of the same rules", () => {
     ]) {
       expect(protectedOnMac(path), path).toBe(true);
     }
-    // The submodule's own data stays writable.
-    expect(protectedOnMac("/w/.git/modules/lib/refs/refs/heads/main")).toBe(false);
+    // The submodule's own objects stay writable; its refs do not (ATO-2825).
+    expect(protectedOnMac("/w/.git/modules/lib/refs/refs/heads/main")).toBe(true);
     expect(protectedOnMac("/w/.git/modules/lib/objects/info/packs")).toBe(false);
   });
 
-  it("let git gc and pack-refs write packed-refs.new", () => {
-    expect(protectedOnMac("/w/.git/packed-refs.new")).toBe(false);
+  it("keep packed-refs.new read-only with packed-refs: a branch moves through it (ATO-2825)", () => {
+    expect(protectedOnMac("/w/.git/packed-refs.new")).toBe(true);
+    expect(protectedOnMac("/w/.git/gc.pid")).toBe(false);
   });
 
   it("read a .git file the way git does: spaces kept, `gitdir: ` exact", () => {
@@ -95,7 +96,8 @@ describe("Low items of the same rules", () => {
       writeFileSync(join(base, ".bare/modules/sub/HEAD"), "ref: refs/heads/main\n");
       const data = gitDataDirs(join(base, ".bare"));
       expect(data).toContain(join(base, ".bare/modules/sub/objects"));
-      expect(data).toContain(join(base, ".bare/modules/sub/refs"));
+      expect(data).toContain(join(base, ".bare/modules/sub/logs"));
+      expect(data).not.toContain(join(base, ".bare/modules/sub/refs"));
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

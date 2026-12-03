@@ -23,16 +23,28 @@ import { join, resolve } from "node:path";
 import { findRepo, readGitFile } from "./git-hooks-path.js";
 
 /**
- * Folders in a git folder that hold only git's data (no program names).
+ * Folders in a git folder a sandboxed command may write on macOS: data
+ * that names no program and no commit a later checkout writes.
+ * Not `refs` or `reftable` (ATO-2825, `GIT_REF_DIRS`).
  * Not `sequencer` (review F1991-R3.1): its `opts` names a merge strategy,
  * and `strategy = x/../evil` makes the user's `git cherry-pick --continue`
  * run `./evil` outside the sandbox. So a cherry-pick or revert of several
  * commits fails inside the macOS sandbox, as `git rebase` does.
  */
 export const GIT_DATA_DIRS: readonly string[] = [
-  "objects", "refs", "logs", "lfs", "rr-cache", "reftable",
+  "objects", "logs", "lfs", "rr-cache",
   "fsmonitor--daemon", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_WORKTREE",
 ];
+
+/**
+ * The folders that hold the refs: read-only inside the macOS sandbox
+ * (ATO-2825). A command that points a branch at a commit it built
+ * writes nothing dangerous itself, but the user's next `git checkout`
+ * of that branch writes the commit's files (a hook folder, an editor
+ * task) outside the sandbox. Linux keeps the whole git folder read-only,
+ * as Codex's `workspace-write` profile does.
+ */
+export const GIT_REF_DIRS: readonly string[] = ["refs", "reftable"];
 
 export interface GitDirScanLimits {
   /** Folder levels below each root searched (the root is level 0). */
@@ -141,7 +153,7 @@ export function findGitDirs(roots: readonly string[], limits: GitDirScanLimits =
 /**
  * The data folders of a git folder, its linked worktrees' and its
  * submodules' (one level of `modules/`), for the macOS rule: these stay
- * writable so git still commits there; the rest of the folder does not.
+ * writable; the rest of the folder, its refs included, does not.
  */
 export function gitDataDirs(gitDir: string): string[] {
   const bases = [gitDir];
