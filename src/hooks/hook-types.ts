@@ -12,7 +12,8 @@ export const TOOL_HOOK_EVENTS = ["PreToolUse", "PostToolUse"] as const;
 /**
  * Events fired around a session (`session-hook-engine.ts`): its turns,
  * compaction and end, a subagent's end, a file change in its folder, and
- * a person being asked for an approval (`permission-hooks.ts`).
+ * a person being asked for an approval (`permission-hooks.ts`), a plan
+ * step marked done (`task-completed-hooks.ts`).
  */
 export const SESSION_HOOK_EVENTS = [
   "SessionStart",
@@ -24,6 +25,7 @@ export const SESSION_HOOK_EVENTS = [
   "FileChanged",
   "PermissionRequest",
   "Notification",
+  "TaskCompleted",
 ] as const;
 
 /** Events the agent fires: every event it accepts in config. */
@@ -42,6 +44,7 @@ export const KNOWN_HOOK_EVENTS = [
   "SessionEnd",
   "PermissionRequest",
   "FileChanged",
+  "TaskCompleted",
 ] as const;
 
 export type HookEventName = (typeof KNOWN_HOOK_EVENTS)[number];

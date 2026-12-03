@@ -126,7 +126,7 @@ import { AgentLoop } from "../agent/agent-loop.js";
 import { TurnUsageMeter } from "../analytics/index.js";
 
 import { installGlobalErrorHandlers } from "../error-reporting/index.js";
-import { PermissionHooks, SessionHookEngine, ToolHookEngine, installToolHooks } from "../hooks/index.js";
+import { PermissionHooks, SessionHookEngine, ToolHookEngine, installTaskCompletedHooks, installToolHooks } from "../hooks/index.js";
 import { activePolicy, installPolicy, loadPolicy, policyRuleMatch } from "../policy/index.js";
 
 /**
@@ -468,6 +468,8 @@ export async function createAgentRuntime(
     // `.env` advice (ATO-345).
     ...(options.analyticsSurface === "tui" ? { webSearchKeyHelp: "integrations-hub" as const } : {}),
   });
+  // TaskCompleted hooks when `plan.update` marks a step done (ATO-2462).
+  installTaskCompletedHooks(toolRegistry, sessionHooks, (id) => sessionStore.load(id)?.plan);
 
   // Vision provider wiring is deferred until after `profileManager` is
   // built so the provider can read the **current** model profile

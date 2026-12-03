@@ -60,6 +60,13 @@ describe("session hook output", () => {
     expect(interpretSessionHookRun("SubagentStop", hook, run({ stdout: json }))).toEqual({ block: "write the summary first" });
   });
 
+  it("TaskCompleted exit 2 or continue: false keeps the step from being marked done (ATO-2462)", () => {
+    expect(interpretSessionHookRun("TaskCompleted", hook, run({ exitCode: 2, stderr: "tests are red" }))).toEqual({ block: "tests are red" });
+    const json = JSON.stringify({ continue: false, stopReason: "no changelog entry" });
+    expect(interpretSessionHookRun("TaskCompleted", hook, run({ stdout: json }))).toEqual({ block: "no changelog entry" });
+    expect(interpretSessionHookRun("TaskCompleted", hook, run({ stdout: "fine" }))).toEqual({});
+  });
+
   it("SessionEnd, FileChanged and Notification only observe: exit 2 is an error, stdout is not context", () => {
     for (const event of ["SessionEnd", "FileChanged", "Notification"] as const) {
       expect(interpretSessionHookRun(event, hook, run({ exitCode: 2, stderr: "x" })).block).toBeUndefined();
