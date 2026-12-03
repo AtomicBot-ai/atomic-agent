@@ -8,7 +8,7 @@ import { searchUrlFor } from "./search-engines.js";
 import { planShot, type CssRect } from "./screenshot-geometry.js";
 import { runPageAction } from "./playwright-page-actions.js";
 import { buildChromeLaunchArgs } from "./build-chrome-launch-args.js";
-import { chromeProxyArgs, currentAgentProxy } from "../../llm/agent-proxy.js";
+import { chromeProxyArgs, currentAgentProxy, type AgentProxy } from "../../llm/agent-proxy.js";
 import { pinWebIdentityToBrowser } from "./web-identity.js";
 import { isOfflineNetwork } from "../../llm/offline-network.js";
 import type { PinnedProxy } from "../os/web/web-pinned-proxy.js";
@@ -142,8 +142,8 @@ export interface PlaywrightBackendOptions {
    * as before ATO-2795; tests only. Default: behind the guard proxy.
    */
   pinRenderReads?: boolean;
-  /** Test seam: the guard proxy for one page read (ATO-2795). */
-  startGuardProxy?: () => Promise<PinnedProxy>;
+  /** Test seam: the guard proxy for one page read (ATO-2795), chained to the user's proxy (ATO-3672). */
+  startGuardProxy?: (upstream: AgentProxy | null) => Promise<PinnedProxy>;
 }
 
 const TEMP_PROFILE_IN_USER_CHROME =
@@ -513,11 +513,12 @@ export class PlaywrightBackend implements BrowserBackend {
       throw new Error("renderHtml is not available in the user's own Chrome");
     }
     const context = await this.requireContext();
-    // ATO-2795: behind the guard proxy, pinned to the checked addresses.
-    // With the user's own proxy (ATO-87) that proxy resolves the names
-    // and the read stays as it was (ATO-3672).
-    if (currentAgentProxy() === null && this.options.pinRenderReads !== false) {
+    // ATO-2795: behind the guard proxy, pinned to the checked addresses,
+    // in a clean profile (ATO-3673). With the user's own proxy (ATO-87)
+    // the guard tunnels to the checked IP through it (ATO-3672).
+    if (this.options.pinRenderReads !== false) {
       return renderHtmlPinned(context, input, {
+        upstream: currentAgentProxy(),
         ...(this.options.startGuardProxy ? { startProxy: this.options.startGuardProxy } : {}),
         onPage: (page, open) => {
           if (open) this.renderPages.add(page);

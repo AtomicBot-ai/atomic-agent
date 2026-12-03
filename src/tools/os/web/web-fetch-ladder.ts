@@ -1,3 +1,4 @@
+import { isOfflineNetwork } from "../../../llm/offline-network.js";
 import type { runCommand as defaultRunCommand } from "../../../sandbox/command-runner.js";
 import { detectChallenge } from "./web-fetch-challenge.js";
 import {
@@ -72,8 +73,13 @@ const isWalledHtml = (html: string): boolean =>
 /** Steps 2 and 3, run after curl got a challenge page for `input.url`. */
 export async function readPastWall(input: LadderInput): Promise<LadderOutcome> {
   const attempts: string[] = [];
+  // Offline mode (ATO-1084, ATO-3672) can be switched on between the curl
+  // step and this one; the browser step then does not start at all.
+  const offline = isOfflineNetwork(input.env);
 
-  if (input.renderWithBrowser && input.renderPage && !input.signal.aborted) {
+  if (offline && input.renderWithBrowser && input.renderPage) {
+    attempts.push("browser: not used (offline mode)");
+  } else if (input.renderWithBrowser && input.renderPage && !input.signal.aborted) {
     try {
       const rendered = await input.renderPage({
         url: input.url,
