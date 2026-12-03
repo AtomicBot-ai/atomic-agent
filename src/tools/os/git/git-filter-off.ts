@@ -114,9 +114,18 @@ export function filterOffFromConfig(listing: string): FilterOffResult {
  * A failed read fails closed: the caller does not run git at all.
  */
 export async function readFilterOff(
-  read: (args: readonly string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>,
+  read: (args: readonly string[]) => Promise<{
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    truncated?: boolean;
+    timedOut?: boolean;
+  }>,
 ): Promise<FilterOffResult> {
   const result = await read(FILTER_CONFIG_ARGS);
+  if (result.truncated === true || result.timedOut === true) {
+    return { ok: false, reason: "could not read the repository's filter config whole" };
+  }
   if (result.exitCode !== 0) {
     const stderr = result.stderr.trim() || `exit ${String(result.exitCode)}`;
     return { ok: false, reason: `could not read the repository's filter config: ${stderr}` };

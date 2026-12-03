@@ -68,4 +68,9 @@ describe("readFilterOff", () => {
     const off = await readFilterOff(async () => ({ exitCode: 128, stdout: "", stderr: "fatal: bad config" }));
     expect(off).toEqual({ ok: false, reason: expect.stringContaining("bad config") });
   });
+
+  it("fails closed when the config listing was cut", async () => {
+    const off = await readFilterOff(async () => ({ exitCode: 0, stdout: "filter.e", stderr: "", truncated: true }));
+    expect(off.ok).toBe(false);
+  });
 });
