@@ -1,6 +1,7 @@
 import type { Key } from "ink";
 import { getCachedOpenAiCompatModels } from "../../llm/provider/openai/fetch-openai-compat-models.js";
 import { getCachedGeminiModels } from "../../llm/provider/gemini/fetch-gemini-models.js";
+import { isNonChatModelId } from "../../cli/models-search-command.js";
 import { nextModelPricingFilter } from "../../llm/provider/model-pricing-filter.js";
 import { findProviderPreset } from "./provider-presets.js";
 import {
@@ -39,12 +40,14 @@ export function listCompatChatModelPicks(
   if (wizard.phase !== "chat_model_line") return [];
   if (wizard.chatModelLine.length > 0) return [];
   if (wizard.kind === "openai-compatible") {
-    return (
+    // A raw `/v1/models` list also names speech, transcription and guard
+    // models (Groq, Cerebras) that fail on the first chat message.
+    const listed =
       getCachedOpenAiCompatModels(
         baseUrlForWizard(wizard),
         apiKeyForWizard(wizard),
-      ) ?? []
-    );
+      ) ?? [];
+    return listed.filter((id) => !isNonChatModelId(id));
   }
   if (wizard.kind === "gemini") {
     return getCachedGeminiModels(apiKeyForWizard(wizard)) ?? [];
