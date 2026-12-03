@@ -195,7 +195,9 @@ export type SlideOutcome = SlideRender | "links-out" | null;
 async function convert(real: string, platform: Platform, d: SlideRenderDeps): Promise<SlideOutcome> {
   if (!(await isDeck(real))) return null;
   const facts = await deckFacts(real);
-  const ownPicture = () => pureJsSlides(facts.bytes);   // ATO-2517: the app's own, when no program draws it
+  // ATO-2517: the app's own, when no program draws it; worked out once per conversion (it may be asked twice).
+  let own: SlideRender | null | undefined;
+  const ownPicture = () => (own === undefined ? (own = pureJsSlides(facts.bytes)) : own);
   // Off a Mac no program may draw it: the app's own picture, else say why, so the panel does not promise that Reload helps.
   if (facts.linksOut && platform !== "darwin") return ownPicture() ?? "links-out";
   const soffice = facts.linksOut ? null : sofficeFor(platform, d);
@@ -214,8 +216,8 @@ async function convert(real: string, platform: Platform, d: SlideRenderDeps): Pr
     for (const plan of plans) {
       // ATO-2517: Quick Look leaves charts out; the app's own picture draws them.
       if (plan.kind === "quicklook" && facts.charts) {
-        const own = ownPicture();
-        if (own) return own;
+        const drawn = ownPicture();
+        if (drawn) return drawn;
       }
       const got = await tryPlan(plan, outDir, d, facts.charts).catch(() => null);
       if (got) return got;

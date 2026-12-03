@@ -10,6 +10,7 @@ const { parseXml, kid, kids, find } = require("../out/main/pptx-xml.js");
 const { colorOf, cssColor, fillOf, parseTheme } = require("../out/main/pptx-color.js");
 const { resolveTarget, relsName } = require("../out/main/pptx-parts.js");
 const { parseTextBody } = require("../out/main/pptx-text.js");
+const { textBodyHtml } = require("../out/main/pptx-text-html.js");
 const { geometrySvg } = require("../out/main/pptx-slide-html.js");
 
 const pal = parseTheme(null, undefined);
@@ -77,4 +78,53 @@ test("shape outlines: rect, rounded rect, ellipse, triangle, diamond, lines; an 
   assert.match(geometrySvg("diamond", null, 10, 4, p), /points="5,0 10,2 5,4 0,2"/);
   assert.match(geometrySvg("straightConnector1", null, 10, 4, p), /^<line x1="0" y1="0" x2="10" y2="4"/);
   assert.match(geometrySvg("cloud", null, 10, 4, p), /^<rect /);
+});
+
+// Review round 1 (PR #2203): the parser stays linear on hostile input and fails closed on a bad close tag.
+const elapsed = (fn) => { const t0 = process.hrtime.bigint(); const out = fn(); return { out, ms: Number(process.hrtime.bigint() - t0) / 1e6 }; };
+
+test("attributes: a long name with no '=' is read in linear time, and normal attributes still parse", () => {
+  for (const len of [200_000, 1_000_000]) {
+    const { out, ms } = elapsed(() => parseXml("<a x" + "b".repeat(len) + ">"));
+    assert.equal(out.name, "a");
+    assert.deepEqual(Object.keys(out.attrs), []);
+    assert.ok(ms < 200, `a ${len}-character attribute name took ${ms} ms`);
+  }
+  const { ms } = elapsed(() => parseXml("<a " + 'k="'.repeat(100_000) + ">"));
+  assert.ok(ms < 200, `unclosed quotes took ${ms} ms`);
+  const root = el(`<p:x a="1" b = '2' c:d="x'y" e='q"r' xmlns:c="ns" xmlns="d" f="&amp;"/>`);
+  assert.deepEqual({ ...root.attrs }, { a: "1", b: "2", d: "x'y", e: 'q"r', f: "&" });
+  assert.deepEqual({ ...el('<a p="1"q="2" broken="x/>').attrs }, { p: "1", q: "2" }, "an unclosed value is skipped, the rest kept");
+});
+
+test("close tags count against the node cap, and an unmatched close fails closed", () => {
+  const deep = "<a>".repeat(190_000);
+  const many = elapsed(() => parseXml(deep + "</a>".repeat(190_000)));
+  assert.equal(many.out, null, "380,000 tags is over the cap");
+  assert.ok(many.ms < 1000, `took ${many.ms} ms`);
+  const wrong = elapsed(() => parseXml(deep + "</z>".repeat(190_000)));
+  assert.equal(wrong.out, null);
+  assert.ok(wrong.ms < 1000, `an unmatched close took ${wrong.ms} ms`);
+  const deepWrong = elapsed(() => parseXml("<a>".repeat(50_000) + "</z>"));
+  assert.equal(deepWrong.out, null, "a wrong close under a deep stack is refused at once");
+  assert.ok(deepWrong.ms < 500, `took ${deepWrong.ms} ms`);
+  assert.equal(el("<a><b></a>"), null, "a close that skips an open element");
+  assert.equal(el("<a></b></a>"), null, "a stray close tag");
+  assert.equal(parseXml("<a><b/></a>", 3).name, "a", "two opens and one close: three tags");
+  assert.equal(parseXml("<a><b/></a>", 2), null);
+  const ok = el("<p:a><p:b><c:d>t</c:d></p:b><p:b/></p:a>");
+  assert.equal(kids(ok, "b").length, 2);
+  assert.equal(find(ok, "d").text, "t");
+});
+
+test("a font name with characters a style attribute could read is not used", () => {
+  const evil = "X&#39&#59background:red";
+  const tx = el(`<p:txBody><a:bodyPr/><a:p><a:r><a:rPr><a:latin typeface="${evil.replace(/&/g, "&amp;")}"/></a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody>`);
+  const tb = parseTextBody(tx, pal, [], [kid(tx, "bodyPr")], "");
+  assert.equal(tb.paras[0].runs[0].font, "");
+  const html = textBodyHtml(tb, 1, "#000000");
+  assert.doesNotMatch(html, /background:red|&#39|&#59/);
+  const theme = parseTheme(el(`<a:theme><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface="${evil.replace(/&/g, "&amp;")}"/></a:majorFont><a:minorFont><a:latin typeface="Open Sans 2.0_x-y"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`), undefined);
+  assert.equal(theme.majorFont, "");
+  assert.equal(theme.minorFont, "Open Sans 2.0_x-y");
 });

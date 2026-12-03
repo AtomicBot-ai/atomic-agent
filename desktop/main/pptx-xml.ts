@@ -6,10 +6,12 @@
  * `r:embed` is `embed`), so a deck written with other namespace prefixes
  * reads the same. Namespace declarations are dropped.
  *
- * One linear pass, capped by node count: a part with more elements than the
- * cap, or one that does not close, gives null and the renderer draws nothing
- * for it. A document type declaration is skipped, never expanded: only the
- * five XML entities and character references are decoded (decodeXml).
+ * One linear pass, capped by node count (open and close tags both count): a
+ * part with more tags than the cap, one that does not close, or one with a
+ * close tag that does not match the open element gives null and the renderer
+ * draws nothing for it. A document type declaration is skipped, never
+ * expanded: only the five XML entities and character references are decoded
+ * (decodeXml).
  */
 
 import { decodeXml } from "./office-preview.js";
@@ -23,15 +25,37 @@ function localName(qname: string): string {
   return i < 0 ? qname : qname.slice(i + 1);
 }
 
-const ATTR = /([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const isSpace = (c: string) => /\s/.test(c);
+const endsAttrName = (c: string) => c === "=" || c === "/" || isSpace(c);
 
+/**
+ * The attributes in a tag body, in one linear pass (a regular expression here
+ * backtracked over a long name with no `=`): a name runs to whitespace, `=`
+ * or `/`; then optional whitespace, `=`, optional whitespace and a value in
+ * double or single quotes. Anything else is skipped, as the old pattern did.
+ */
 function parseAttrs(raw: string): Record<string, string> {
   const out: Record<string, string> = Object.create(null);
-  ATTR.lastIndex = 0;
-  for (let m = ATTR.exec(raw); m; m = ATTR.exec(raw)) {
-    const q = m[1];
-    if (q === "xmlns" || q.startsWith("xmlns:")) continue;
-    out[localName(q)] = decodeXml(m[2] ?? m[3] ?? "");
+  const n = raw.length;
+  const unclosed = { "\"": false, "'": false };   // no closing quote of this kind left: later tries fail at once
+  let i = 0;
+  while (i < n) {
+    if (endsAttrName(raw[i])) { i++; continue; }
+    const start = i;
+    while (i < n && !endsAttrName(raw[i])) i++;
+    const end = i;
+    let j = end;
+    while (j < n && isSpace(raw[j])) j++;
+    if (raw[j] !== "=") continue;
+    j++;
+    while (j < n && isSpace(raw[j])) j++;
+    const q = raw[j];
+    if (q !== "\"" && q !== "'") continue;
+    const close = unclosed[q] ? -1 : raw.indexOf(q, j + 1);
+    if (close < 0) { unclosed[q] = true; continue; }
+    const name = raw.slice(start, end);
+    if (name !== "xmlns" && !name.startsWith("xmlns:")) out[localName(name)] = decodeXml(raw.slice(j + 1, close));
+    i = close + 1;
   }
   return out;
 }
@@ -65,12 +89,10 @@ export function parseXml(src: string, maxNodes = XML_MAX_NODES): XEl | null {
     const c = src[lt + 1];
     if (c === "?" || c === "!") { i = gt + 1; continue; }   // declaration, processing instruction, doctype: skipped
     if (c === "/") {
-      if (stack.length <= 1) return null;
-      const want = localName(src.slice(lt + 2, gt).trim());
-      // Close up to the matching name; a stray close tag is ignored.
-      for (let k = stack.length - 1; k >= 1; k--) {
-        if (stack[k].name === want) { stack.length = k; break; }
-      }
+      // A close tag counts against the cap too, and must close the open element: anything else is malformed.
+      if (++nodes > maxNodes || stack.length <= 1) return null;
+      if (stack[stack.length - 1].name !== localName(src.slice(lt + 2, gt).trim())) return null;
+      stack.length--;
       i = gt + 1;
       continue;
     }

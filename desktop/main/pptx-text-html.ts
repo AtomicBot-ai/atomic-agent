@@ -16,7 +16,7 @@ export function htmlEsc(s: string): string {
 
 const px = (n: number) => `${Math.round(n * 100) / 100}px`;
 
-/** A CSS font-family list for a deck's font name (already checked to hold no quote or markup). */
+/** A CSS font-family list for a deck's font name (already checked against pptx-color.ts's FONT_NAME). */
 export function fontStack(face: string): string {
   return face ? `'${face}', Calibri, Arial, sans-serif` : "Calibri, Arial, sans-serif";
 }

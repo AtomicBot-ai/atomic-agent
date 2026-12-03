@@ -13,7 +13,11 @@
  * in the preview's sandboxed frame (no script, no network: its CSP allows
  * only inline styles and `data:` images); pictures are inlined once each as
  * `data:` URLs, PNG, JPEG, GIF or WebP by their bytes, within the same caps
- * as Quick Look's. It is approximate, and the panel says so.
+ * as Quick Look's. Pictures are read through their own reader (`pictures`,
+ * its own read budget), so large pictures cannot starve the slides' XML, and
+ * their inlined CSS counts against the page's byte cap. A picture left out
+ * for its size is drawn as a marked box and counted (`picturesDropped`). It
+ * is approximate, and the panel says so.
  */
 
 import { sniffImageMime } from "./image-data-url.js";
@@ -31,31 +35,52 @@ export const DECK_SLIDE_WIDTH = 960;
 const PAGE_PAD = 8;
 export const DECK_DEFAULT_SIZE = { cx: 12192000, cy: 6858000 };   // 16:9, PowerPoint's default
 export type DeckLimits = { slides: number; htmlBytes: number; imageBytes: number; imagesTotalBytes: number };
-export type DeckPage = { html: string; width: number; shown: number; total: number };
+export type DeckPage = { html: string; width: number; shown: number; total: number; picturesDropped: number };
+/** Where a picture left out for its size is drawn: a marked box saying so. */
+const TOO_BIG = "pbig";
+const TOO_BIG_CSS = `.${TOO_BIG}{background:#F2F2F2;border:1px dashed #999999;box-sizing:border-box;display:flex;align-items:center;`
+  + `justify-content:center;overflow:hidden;font:12px sans-serif;color:#555555}.${TOO_BIG}::after{content:"Image too large to show"}`;
 
 /** The pictures of the page, one CSS class each, inlined once and within the caps. */
 class Pictures {
   private byPart = new Map<string, string | null>();
   private css: string[] = [];
   private spent = 0;
-  constructor(private parts: DeckParts, private limits: DeckLimits) {}
+  cssBytes = 0;
+  dropped = 0;
+  /** `room`: the page bytes still free for this picture's CSS. */
+  constructor(private pictures: DeckZip, private limits: DeckLimits, private room: () => number) {}
 
-  classFor(name: string | null): string | null {
+  /** The picture's class; `marked` (not for a slide background): a picture too large gets the marked box rather than nothing. */
+  classFor(name: string | null, marked = true): string | null {
     if (!name) return null;
-    if (this.byPart.has(name)) return this.byPart.get(name) ?? null;
-    let cls: string | null = null;
-    const bytes = this.parts.zip.bytes(name);
-    const mime = bytes ? sniffImageMime(bytes.subarray(0, 16)) : null;   // never SVG, EMF or anything that is not a picture by its bytes
-    if (bytes && mime && bytes.length <= this.limits.imageBytes && this.spent + bytes.length <= this.limits.imagesTotalBytes) {
-      this.spent += bytes.length;
-      cls = `p${this.css.length}`;
-      this.css.push(`.${cls}{background-image:url(data:${mime};base64,${bytes.toString("base64")});background-repeat:no-repeat}`);
-    }
-    this.byPart.set(name, cls);
-    return cls;
+    if (!this.byPart.has(name)) this.byPart.set(name, this.load(name));
+    const cls = this.byPart.get(name) ?? null;
+    return cls === TOO_BIG && !marked ? null : cls;
   }
 
-  style(): string { return this.css.join(""); }
+  private load(name: string): string | null {
+    if (!this.pictures.entries.has(name)) return null;
+    const bytes = this.pictures.bytes(name);   // null for a part present: encrypted, or over the reader's caps
+    const mime = bytes ? sniffImageMime(bytes.subarray(0, 16)) : null;   // never SVG, EMF or anything that is not a picture by its bytes
+    if (bytes && !mime) return null;
+    if (bytes && mime && bytes.length <= this.limits.imageBytes && this.spent + bytes.length <= this.limits.imagesTotalBytes) {
+      const cls = `p${this.css.length}`;
+      const head = `.${cls}{background-image:url(data:${mime};base64,`, tail = ");background-repeat:no-repeat}";
+      const size = head.length + Math.ceil(bytes.length / 3) * 4 + tail.length;   // measured before the encoding is made
+      if (size <= this.room()) {
+        this.spent += bytes.length;
+        this.css.push(head + bytes.toString("base64") + tail);
+        this.cssBytes += size;
+        return cls;
+      }
+    }
+    if (!this.dropped) this.cssBytes += TOO_BIG_CSS.length;
+    this.dropped++;
+    return TOO_BIG;
+  }
+
+  style(): string { return this.css.join("") + (this.dropped ? TOO_BIG_CSS : ""); }
 }
 
 function background(parts: DeckParts, chain: [string, XEl | null][], pal: Palette, pics: Pictures): { style: string; cls: string } {
@@ -65,7 +90,7 @@ function background(parts: DeckParts, chain: [string, XEl | null][], pal: Palett
     const bgPr = kid(bg, "bgPr");
     let fill: Fill | null = bgPr ? fillOf(bgPr, pal) : null;
     if (!fill) { const c = colorIn(kid(bg, "bgRef"), pal); if (c) fill = { kind: "color", rgb: c }; }
-    if (fill) return backgroundCss(fill, (rid) => pics.classFor(parts.target(name, rid)));
+    if (fill) return backgroundCss(fill, (rid) => pics.classFor(parts.target(name, rid), false));
   }
   return backgroundCss(null, () => null);
 }
@@ -119,9 +144,11 @@ function slideBox(parts: DeckParts, name: string, w: number, h: number, s: numbe
 /**
  * The deck in `zip` as one HTML page of its slides, or null when it has no
  * presentation part or no slide this can find. Stops adding slides past the
- * slide cap or the page's byte cap (`shown` < `total` says so).
+ * slide cap or the page's byte cap, and skips a slide whose part cannot be
+ * read (`shown` < `total` says so). `pictures`: the reader for pictures, best
+ * one of its own so pictures do not spend the XML's read budget.
  */
-export function renderDeckPage(zip: DeckZip, limits: DeckLimits): DeckPage | null {
+export function renderDeckPage(zip: DeckZip, limits: DeckLimits, pictures: DeckZip = zip): DeckPage | null {
   const parts = new DeckParts(zip);
   const pres = parts.part("ppt/presentation.xml");
   if (!pres) return null;
@@ -134,17 +161,18 @@ export function renderDeckPage(zip: DeckZip, limits: DeckLimits): DeckPage | nul
     .map((el) => parts.target("ppt/presentation.xml", el.attrs.id))
     .filter((n): n is string => !!n && zip.entries.has(n));
   if (!slides.length) return null;
-  const pics = new Pictures(parts, limits);
   let body = "";
+  const pics = new Pictures(pictures, limits, () => limits.htmlBytes - body.length - pics.cssBytes);
   let shown = 0;
   for (const name of slides.slice(0, limits.slides)) {
+    if (!parts.part(name)) continue;   // unreadable (malformed, or over the read caps): not drawn as an empty master
     let box: string;
     try { box = slideBox(parts, name, DECK_SLIDE_WIDTH, h, s, pics); } catch { box = `<div class="s" style="width:${DECK_SLIDE_WIDTH}px;height:${h}px;background:#FFFFFF"></div>`; }
-    if (body.length + box.length > limits.htmlBytes) break;
+    if (body.length + box.length + pics.cssBytes > limits.htmlBytes) break;
     body += box;
     shown++;
   }
   if (!shown) return null;
   const css = `body{margin:0px;padding:${PAGE_PAD}px}.s{position:relative;overflow:hidden;margin:0px 0px 12px 0px;box-sizing:border-box}` + pics.style();
-  return { html: `<html><head><style>${css}</style></head><body>${body}</body></html>`, width: DECK_SLIDE_WIDTH + PAGE_PAD * 2, shown, total: slides.length };
+  return { html: `<html><head><style>${css}</style></head><body>${body}</body></html>`, width: DECK_SLIDE_WIDTH + PAGE_PAD * 2, shown, total: slides.length, picturesDropped: pics.dropped };
 }

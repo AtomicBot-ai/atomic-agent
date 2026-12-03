@@ -11,6 +11,13 @@
 
 import { kid, num, type XEl } from "./pptx-xml.js";
 
+/**
+ * A font name safe to put into a style attribute as is: letters, digits,
+ * spaces, dot, underscore and hyphen. Anything else (`&`, `#`, quotes, `;`)
+ * is not used and the run falls back to the default fonts.
+ */
+export const FONT_NAME = /^[A-Za-z0-9 ._-]{1,64}$/;
+
 export type Rgb = { hex: string; alpha: number };
 export type Palette = { scheme: Record<string, string>; map: Record<string, string>; majorFont: string; minorFont: string };
 
@@ -44,7 +51,7 @@ export function parseTheme(theme: XEl | null, clrMap: XEl | undefined): Palette 
   const fonts = kid(elements, "fontScheme");
   const face = (which: string) => {
     const t = kid(kid(fonts, which), "latin")?.attrs.typeface;
-    return t && /^[^"'<>;{}\\]{1,64}$/.test(t) ? t : "";
+    return t && FONT_NAME.test(t) ? t : "";
   };
   const map: Record<string, string> = { ...DEFAULT_CLR_MAP };
   for (const k of Object.keys(DEFAULT_CLR_MAP)) {

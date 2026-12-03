@@ -202,4 +202,4 @@ export function deckHasCharts(zip: { entries: ReadonlyMap<string, unknown> } | n
  */
 export type SlideRender =
   | { kind: "pdf"; base64: string }
-  | { kind: "html"; html: string; width: number; charts?: boolean; approximate?: boolean; shown?: number; total?: number };
+  | { kind: "html"; html: string; width: number; charts?: boolean; approximate?: boolean; shown?: number; total?: number; picturesDropped?: number };

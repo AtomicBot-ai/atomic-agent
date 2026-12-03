@@ -11,7 +11,7 @@
  * approximate.
  */
 
-import { colorIn, type Palette } from "./pptx-color.js";
+import { colorIn, FONT_NAME, type Palette } from "./pptx-color.js";
 import { kid, kids, num, type XEl } from "./pptx-xml.js";
 
 export type Align = "left" | "center" | "right" | "justify";
@@ -33,7 +33,7 @@ function fontName(face: string | undefined, pal: Palette): string | undefined {
   if (!face) return undefined;
   if (face.startsWith("+mj")) return pal.majorFont || undefined;
   if (face.startsWith("+mn")) return pal.minorFont || undefined;
-  return /^[^"'<>;{}\\]{1,64}$/.test(face) ? face : undefined;
+  return FONT_NAME.test(face) ? face : undefined;
 }
 
 /** A run or default run properties element (`a:rPr`, `a:defRPr`, `a:endParaRPr`) as a level style. */

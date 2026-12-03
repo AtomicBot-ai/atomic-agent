@@ -4,7 +4,8 @@
  * `approximate` so the panel says it was drawn by the app and not by an
  * office program, with `shown`/`total` when the deck was cut at a cap. Its
  * own reader of the archive, so its read budget is not the one deckFacts
- * already spent. Never throws: a deck it cannot read gives null.
+ * already spent, and a second one for the pictures, so they cannot spend the
+ * slides' XML budget. Never throws: a deck it cannot read gives null.
  */
 
 import { OFFICE_LIMITS, openZip } from "./office-preview.js";
@@ -15,16 +16,18 @@ export function pureJsSlides(bytes: Buffer | null): SlideRender | null {
   if (!bytes) return null;
   try {
     const zip = openZip(bytes);
-    if (!zip) return null;
+    const pictures = openZip(bytes, { ...OFFICE_LIMITS, entryBytes: SLIDES_IMAGE_MAX_BYTES, totalBytes: SLIDES_IMAGES_TOTAL_MAX_BYTES });
+    if (!zip || !pictures) return null;
     const page = renderDeckPage(zip, {
       slides: OFFICE_LIMITS.slides,
       htmlBytes: SLIDES_HTML_MAX_BYTES,
       imageBytes: SLIDES_IMAGE_MAX_BYTES,
       imagesTotalBytes: SLIDES_IMAGES_TOTAL_MAX_BYTES,
-    });
+    }, pictures);
     if (!page) return null;
-    const cut = page.shown < page.total ? { shown: page.shown, total: page.total } : {};
-    return { kind: "html", html: page.html, width: page.width, approximate: true, ...cut };
+    const cut = page.shown < page.total || page.picturesDropped ? { shown: page.shown, total: page.total } : {};
+    const dropped = page.picturesDropped ? { picturesDropped: page.picturesDropped } : {};
+    return { kind: "html", html: page.html, width: page.width, approximate: true, ...cut, ...dropped };
   } catch {
     return null;
   }

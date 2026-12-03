@@ -70,13 +70,14 @@ function ofSlidesDoc(html, csp, zoom) {
 /**
  * ATO-2517: what the pictures leave out, said above them: Quick Look's page
  * drops a deck's charts; a page the app drew itself is approximate (and may
- * stop at a cap: `shown` of `total`).
+ * stop at a cap: `shown` of `total`, or leave pictures out: `picturesDropped`).
  */
 function ofChartsNote(o) {
   const r = o && o.render;
   if (!r || r.kind !== 'html') return '';
   if (r.approximate === true) {
-    const cut = r.shown > 0 && r.total > r.shown ? ' Showing ' + r.shown + ' of ' + r.total + ' slides.' : '';
+    const dropped = r.picturesDropped > 0;
+    const cut = r.shown > 0 && (r.total > r.shown || dropped) ? ' Showing ' + r.shown + ' of ' + r.total + ' slides' + (dropped ? ', with ' + r.picturesDropped + (r.picturesDropped === 1 ? ' picture' : ' pictures') + ' too large to show.' : '.') : '';
     return ofNote('Approximate rendering: Atomic Agent drew these slides itself, so fonts, effects and some shapes may differ. Open the file to see them exactly.' + cut);
   }
   return r.charts === true
