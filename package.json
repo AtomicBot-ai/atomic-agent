@@ -168,6 +168,7 @@
     "body-parser": "^2.4.0",
     "brace-expansion@^1": "^1.1.21",
     "brace-expansion@^2": "^2.1.7",
+    "cross-spawn": "^7.1.0",
     "fast-uri": "^3.1.9",
     "fast-xml-builder": "^1.1.7",
     "hono": "^4.13.11",

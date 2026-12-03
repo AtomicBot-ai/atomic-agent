@@ -93,6 +93,7 @@ describe("resolveWindowsCliInvocation on win32", () => {
     expect(out.command).toBe("C:\\Windows\\System32\\cmd.exe");
     expect(out.args).toEqual([
       "/d",
+      "/v:off",
       "/s",
       "/c",
       `"${RESOLVED_CLAUDE} ^^^"--print^^^""`,
@@ -325,10 +326,10 @@ describe("command lines cmd.exe cannot carry", () => {
    */
   it("pins the last command line cmd.exe accepts, character for character", () => {
     const argless = () => ARGLESS_BAT;
-    expect(lineLength(8_129, argless)).toBe(MAX_CMD_COMMAND_LINE - 1);
-    expect(lineLength(8_130, argless)).toBe(MAX_CMD_COMMAND_LINE);
+    expect(lineLength(8_122, argless)).toBe(MAX_CMD_COMMAND_LINE - 1);
+    expect(lineLength(8_123, argless)).toBe(MAX_CMD_COMMAND_LINE);
     expect(() =>
-      onWindows(target, ["x".repeat(8_131)], [target], WIN_ENV, argless),
+      onWindows(target, ["x".repeat(8_124)], [target], WIN_ENV, argless),
     ).toThrow(/is 8192 characters and only 8191 are usable/);
   });
 
@@ -345,8 +346,8 @@ describe("command lines cmd.exe cannot carry", () => {
    */
   it("holds a margin back for the line the shim itself builds", () => {
     const budget = MAX_CMD_COMMAND_LINE - SHIM_SUBSTITUTION_MARGIN;
-    expect(lineLength(7_614)).toBe(budget);
-    expect(() => onWindows(target, ["x".repeat(7_615)], [target])).toThrow(
+    expect(lineLength(7_607)).toBe(budget);
+    expect(() => onWindows(target, ["x".repeat(7_608)], [target])).toThrow(
       new RegExp(`only ${budget} are usable`),
     );
     // The reviewed hole: accepted before, rejected now.
