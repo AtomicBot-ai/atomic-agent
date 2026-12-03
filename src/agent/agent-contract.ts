@@ -594,6 +594,13 @@ export interface RunTurnOptions {
    */
   taskMaxCostUsd?: number;
   /**
+   * The setting `taskMaxCostUsd` came from, named by a `cost_ceiling`
+   * stop as the one to raise (ATO-2802). Absent:
+   * `agent.task.maxCostUsd`. A local-first turn's cloud ceiling
+   * (`llm.fallback.localFirstMaxTurnUsd` / `localFirstMaxDayUsd`) sets it.
+   */
+  taskMaxCostSetting?: string;
+  /**
    * Re-plan cadence in steps (ATO-609). Defaults to
    * `config.agent.task.replanEveryNSteps`; `0` is off. See
    * `src/agent/plan/replan-cadence.ts`.

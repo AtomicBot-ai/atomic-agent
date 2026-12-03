@@ -192,6 +192,7 @@ export function createRuntimeTurnService(
     model?: string;
     taskMaxDurationMs?: number;
     taskMaxCostUsd?: number;
+    taskMaxCostSetting?: string;
     toolFilter?: (name: string) => boolean;
     memoryReadOnly?: boolean;
     toolRole?: ToolRole;
@@ -225,6 +226,9 @@ export function createRuntimeTurnService(
     ...(runOptions.taskMaxCostUsd === undefined
       ? {}
       : { taskMaxCostUsd: runOptions.taskMaxCostUsd }),
+    ...(runOptions.taskMaxCostSetting === undefined
+      ? {}
+      : { taskMaxCostSetting: runOptions.taskMaxCostSetting }),
     ...(runOptions.providerId === undefined
       ? {}
       : { providerId: runOptions.providerId }),
@@ -1102,6 +1106,13 @@ export function resolveTurnLocalEngine(config: AtomicAgentConfig, providerId: st
 }
 
 /** A local-first turn's cloud ceiling as a loop budget field (ATO-2434). */
-function localFirstCostCeiling(policy: LocalFirstTurnPolicy | null): { taskMaxCostUsd?: number } {
-  return policy?.maxCostUsd !== undefined ? { taskMaxCostUsd: policy.maxCostUsd } : {};
+function localFirstCostCeiling(
+  policy: LocalFirstTurnPolicy | null,
+): { taskMaxCostUsd?: number; taskMaxCostSetting?: string } {
+  if (policy?.maxCostUsd === undefined) return {};
+  return {
+    taskMaxCostUsd: policy.maxCostUsd,
+    // The stop message names the cap that fired (ATO-2802).
+    ...(policy.maxCostSetting !== undefined ? { taskMaxCostSetting: policy.maxCostSetting } : {}),
+  };
 }
