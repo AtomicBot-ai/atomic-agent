@@ -16,7 +16,8 @@ import { currentRunLog } from "./server-fault.js";
  *                           truncated file, tensors past its end.
  *   - `model_unsupported`   a good file the bundled engine is too old for:
  *                           an unknown architecture or tensor type (ATO-2535).
- *   - `gpu_driver`          the GPU backend or its driver failed to start.
+ *   - `gpu_driver`          the GPU backend or its driver failed to start,
+ *                           or a library the engine loads is missing.
  *   - `port_in_use`         the server could not take its port.
  *   - `crashed_unknown`     the log has lines, none of them recognised.
  *   - `no_log`              there is no log, or it is empty.
@@ -54,16 +55,21 @@ const PATTERNS: ReadonlyArray<readonly [EngineExitReason, RegExp]> = [
   ],
   [
     "model_file_missing",
-    /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|no such file or directory|model (?:file )?(?:not found|does not exist)/i,
+    /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|\.gguf\b[^\n]*no such file or directory|no such file or directory[^\n]*\.gguf\b|model (?:file )?(?:not found|does not exist)/i,
   ],
   [
     "model_file_corrupt",
     /invalid (?:gguf|magic)|not a gguf|failed to read (?:magic|header|key|tensor)|tensor [^\n]*(?:out of|not within) [^\n]*bounds|wrong number of tensors|corrupt/i,
   ],
   ["model_unsupported", /unknown (?:model )?architecture|unknown (?:tensor|ggml) type|invalid ggml type/i],
+  /* "No such file or directory" alone is not the model file: a missing
+     library the engine loads ("libcudart.so.12: cannot open shared object
+     file: No such file or directory") says it too. model_file_missing needs
+     the line to name a .gguf; a missing library is gpu_driver (ATO-1751,
+     kept in step with the desktop's main/engine-exit-words.ts). */
   [
     "gpu_driver",
-    /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)/i,
+    /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)|error while loading shared libraries|cannot open shared object file|library not loaded/i,
   ],
 ];
 
