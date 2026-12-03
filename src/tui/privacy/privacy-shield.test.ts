@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   readPrivacyShieldControl,
   shieldCounterLine,
+  shieldUncoveredLine,
   snapshotPrivacyShield,
   type PrivacyShieldControl,
 } from "./privacy-shield.js";
@@ -31,12 +32,14 @@ describe("Privacy Shield in the Privacy tab (ATO-1082)", () => {
       enabled: false,
       masked: null,
       sessionMasked: null,
+      uncovered: null,
     });
     expect(snapshotPrivacyShield(control(), "s1")).toEqual({
       supported: true,
       enabled: true,
       masked: 7,
       sessionMasked: 3,
+      uncovered: null,
     });
     const broken = control({
       isEnabled: () => {
@@ -51,6 +54,7 @@ describe("Privacy Shield in the Privacy tab (ATO-1082)", () => {
       enabled: false,
       masked: null,
       sessionMasked: null,
+      uncovered: null,
     });
   });
 
@@ -60,8 +64,28 @@ describe("Privacy Shield in the Privacy tab (ATO-1082)", () => {
     );
     expect(shieldCounterLine(snapshotPrivacyShield(control()))).toBe("masked 7 values since the agent started");
     expect(
-      shieldCounterLine({ supported: true, enabled: true, masked: 1, sessionMasked: null }),
+      shieldCounterLine({ supported: true, enabled: true, masked: 1, sessionMasked: null, uncovered: null }),
     ).toBe("masked 1 value since the agent started");
-    expect(shieldCounterLine({ supported: true, enabled: true, masked: null, sessionMasked: null })).toBeNull();
+    expect(shieldCounterLine({ supported: true, enabled: true, masked: null, sessionMasked: null, uncovered: null })).toBeNull();
+  });
+
+  it("names a provider Privacy Shield does not cover, and only that (ATO-2808)", () => {
+    const cli = control({ coverage: () => ({ shielded: false, provider: "claude-code" }) });
+    const snap = snapshotPrivacyShield(cli);
+    expect(snap.uncovered).toBe("claude-code");
+    expect(shieldUncoveredLine(snap)).toBe(
+      "Privacy Shield does not cover claude-code. Messages to it go as written.",
+    );
+    // Off: nothing is promised, so nothing to warn about.
+    expect(shieldUncoveredLine({ ...snap, enabled: false })).toBeNull();
+    // Covered, no coverage (older agent), or a throwing coverage: no warning.
+    expect(snapshotPrivacyShield(control({ coverage: () => ({ shielded: true, provider: "openai" }) })).uncovered).toBeNull();
+    expect(snapshotPrivacyShield(control()).uncovered).toBeNull();
+    const throwing = control({
+      coverage: () => {
+        throw new Error("boom");
+      },
+    });
+    expect(snapshotPrivacyShield(throwing).uncovered).toBeNull();
   });
 });

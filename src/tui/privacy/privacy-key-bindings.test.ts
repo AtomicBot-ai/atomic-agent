@@ -131,7 +131,7 @@ describe("handlePrivacyTabKey", () => {
       ...base,
       privacyPanel: {
         ...base.privacyPanel,
-        shield: { supported: true, enabled: false, masked: 0, sessionMasked: null },
+        shield: { supported: true, enabled: false, masked: 0, sessionMasked: null, uncovered: null },
       },
     };
     const withShield = ctx(supported, { onPrivacyShieldToggleRequested });
@@ -142,7 +142,7 @@ describe("handlePrivacyTabKey", () => {
   it("n toggles hiding names only when the agent has that switch (ATO-2527)", () => {
     const onPrivacyNamesToggleRequested = vi.fn();
     const base = privacyState();
-    const shield = { supported: true, enabled: true, masked: 0, sessionMasked: null };
+    const shield = { supported: true, enabled: true, masked: 0, sessionMasked: null, uncovered: null };
     const noNames: TuiState = { ...base, privacyPanel: { ...base.privacyPanel, shield } };
     expect(handlePrivacyTabKey("n", emptyKey(), ctx(noNames, { onPrivacyNamesToggleRequested }))).toBe(true);
     expect(onPrivacyNamesToggleRequested).not.toHaveBeenCalled();
