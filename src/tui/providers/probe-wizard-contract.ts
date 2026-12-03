@@ -32,8 +32,9 @@ import {
   type ContractProbeSkipReason,
 } from "./contract-probe-target.js";
 import { describeContractProbeOutcome } from "./describe-contract-probe.js";
-import { envHintForWizard, providerLabelForWizard } from "./providers-wizard-target.js";
+import { providerLabelForWizard } from "./providers-wizard-target.js";
 import type { ProvidersWizardState } from "./providers-wizard-state.js";
+import { wizardKeyEnvVar } from "./wizard-key-env-var.js";
 import { readWizardKeyReference, type WizardSecretRefDeps } from "./wizard-secret-ref.js";
 
 export interface WizardContractProbeOutcome {
@@ -90,7 +91,7 @@ export async function probeWizardContract(
   const typed = wizard.apiKeyBuffer.trim();
   const read = await readWizardKeyReference(
     typed,
-    envHintForWizard(wizard) || "API_KEY",
+    wizardKeyEnvVar(wizard),
     opts.secretRefs,
     { fresh: false },
   );

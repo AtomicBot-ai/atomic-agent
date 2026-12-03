@@ -17,8 +17,9 @@ import {
   verifyProviderKey,
 } from "../../llm/provider/verify/index.js";
 import { describeProviderVerifyOutcome } from "./describe-verify-outcome.js";
-import { envHintForWizard, verifyTargetForWizard } from "./providers-wizard-target.js";
+import { verifyTargetForWizard } from "./providers-wizard-target.js";
 import type { ProvidersWizardState } from "./providers-wizard-state.js";
+import { wizardKeyEnvVar } from "./wizard-key-env-var.js";
 import { readWizardKeyReference, type WizardSecretRefDeps } from "./wizard-secret-ref.js";
 
 export type WizardVerifyGate =
@@ -43,12 +44,11 @@ export async function verifyWizardBeforeSave(
   // save with a plain sentence instead of a reference saved that the next
   // start cannot read. The value read here travels on the gate as
   // `resolvedKey`, so the save that follows does not ask 1Password again.
+  // It is read under the variable the save writes (G3-2172-1): a bare
+  // `cmd://` asks the helper for that name, and a server on another
+  // computer keeps its key under a variable of its own, not the shared one.
   const typed = wizard.apiKeyBuffer.trim();
-  const read = await readWizardKeyReference(
-    typed,
-    envHintForWizard(wizard) || "API_KEY",
-    opts.secretRefs,
-  );
+  const read = await readWizardKeyReference(typed, wizardKeyEnvVar(wizard), opts.secretRefs);
   if (read && !read.ok) return { proceed: false, error: read.error };
   const resolved = read && read.ok ? { resolvedKey: read.value } : {};
 

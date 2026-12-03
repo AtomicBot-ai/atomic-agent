@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { getConfig, resetConfigCache } from "../../config/index.js";
 import { setModelModeInConfig } from "../../config/model-mode-commands.js";
@@ -12,6 +12,9 @@ import {
   saveProviderWizardToConfig,
 } from "./save-provider-wizard.js";
 import { createProvidersWizardState } from "./providers-wizard-state.js";
+import { resetSecretRefCache, type SecretSpawner } from "../../config/secret-ref-resolver.js";
+import { EMPTY_SECRET_SOURCES, SECRET_KEY_ENV } from "../../config/secret-refs.js";
+import { verifyWizardBeforeSave } from "./verify-wizard-before-save.js";
 
 const ENV_KEYS = [
   "OPENROUTER_API_KEY",
@@ -162,6 +165,43 @@ describe("saveProviderWizardToConfig", () => {
     expect(process.env[envVar]).toBe("lan-key");
     expect(process.env.OPENAI_COMPAT_API_KEY).toBe("sk-real-cloud-key");
     expect(resolveLlmProviderApiKey(built.entry)).toBe("lan-key");
+  });
+
+  // G3-2172-1: a bare `cmd://` asks the helper for the variable's own name.
+  // The key gate reads it before the save, so it must ask under the name the
+  // save writes; under the shared compat name this session would hold a
+  // different key than the next start reads.
+  it("reads a bare cmd:// for another computer under the variable the save writes", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+    resetSecretRefCache();
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      resetSecretRefCache();
+    });
+    const helper: SecretSpawner = async (_argv, options) => ({
+      stdout: `key-for-${options.env[SECRET_KEY_ENV] ?? "nothing"}\n`,
+      stderr: "",
+      exitCode: 0,
+      failure: null,
+    });
+    const wizard = lanWizard("cmd://");
+
+    const gate = await verifyWizardBeforeSave(wizard, {
+      secretRefs: { sources: { ...EMPTY_SECRET_SOURCES, command: ["helper"] }, spawn: helper },
+    });
+    if (!gate.proceed) throw new Error(gate.error);
+    const built = saveProviderWizardToConfig(
+      wizard,
+      gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+    );
+    const envVar = networkComputerKeyEnvVar(built.entry.id);
+    onTestFinished(() => {
+      delete process.env[envVar];
+    });
+
+    expect(built.entry.apiKeyEnvVar).toBe(envVar);
+    expect(gate.resolvedKey).toBe(`key-for-${envVar}`);
+    expect(process.env[envVar]).toBe(`key-for-${envVar}`);
   });
 
   it("saves another computer with a blank key and never hands it the shared key (ATO-1066)", () => {
