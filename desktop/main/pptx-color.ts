@@ -12,11 +12,11 @@
 import { kid, num, type XEl } from "./pptx-xml.js";
 
 /**
- * A font name safe to put into a style attribute as is: letters, digits,
- * spaces, dot, underscore and hyphen. Anything else (`&`, `#`, quotes, `;`)
+ * A font name safe to put into a style attribute as is: letters and digits
+ * of any script (Yu Gothic, 微软雅黑, Шрифт), spaces, dot, underscore and hyphen. Anything else (`&`, `#`, quotes, `;`)
  * is not used and the run falls back to the default fonts.
  */
-export const FONT_NAME = /^[A-Za-z0-9 ._-]{1,64}$/;
+export const FONT_NAME = /^[\p{L}\p{M}\p{N} ._-]{1,64}$/u;
 
 export type Rgb = { hex: string; alpha: number };
 export type Palette = { scheme: Record<string, string>; map: Record<string, string>; majorFont: string; minorFont: string };

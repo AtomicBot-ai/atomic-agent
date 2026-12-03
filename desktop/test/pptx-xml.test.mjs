@@ -128,3 +128,11 @@ test("a font name with characters a style attribute could read is not used", () 
   assert.equal(theme.majorFont, "");
   assert.equal(theme.minorFont, "Open Sans 2.0_x-y");
 });
+
+test("a font name in another script is kept", () => {
+  for (const face of ["微软雅黑", "Yu Gothic", "Шрифт Плюс"]) {
+    const tx = el(`<p:txBody><a:bodyPr/><a:p><a:r><a:rPr><a:latin typeface="${face}"/></a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody>`);
+    const tb = parseTextBody(tx, pal, [], [kid(tx, "bodyPr")], "");
+    assert.equal(tb.paras[0].runs[0].font, face);
+  }
+});
