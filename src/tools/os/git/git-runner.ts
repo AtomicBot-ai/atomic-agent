@@ -37,8 +37,8 @@ export interface GitRunOptions {
   /** A channel guest's call (`ToolContext.guest`): git stays inside `workingDir`. */
   guest?: boolean | undefined;
   /**
-   * Keep the repository's hooks. Only for an approved push or clone; every
-   * other call, commit / checkout / pull / fetch / add included, runs with
+   * Keep the repository's hooks. Only for an approved clone; every other
+   * call, commit / checkout / pull / fetch / add / push included, runs with
    * `core.hooksPath` pointed at nothing (ATO-2806, ATO-3447, see git-safe-prefix.ts).
    */
   allowRepoHooks?: boolean | undefined;
