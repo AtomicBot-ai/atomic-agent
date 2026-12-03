@@ -1,4 +1,6 @@
-import type { GuardVerdict, NormalisedCommand } from "./guard-types.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { GuardInput, GuardVerdict, NormalisedCommand } from "./guard-types.js";
 
 /**
  * Hardware probes that run without an approval prompt (ATO-1722): the
@@ -12,6 +14,13 @@ import type { GuardVerdict, NormalisedCommand } from "./guard-types.js";
  * In subshell mode the guard reads the line split on whitespace, so
  * `df -h > out.txt` arrives as `df ["-h", ">", "out.txt"]` and
  * `nvidia-smi;rm x` as one word: neither matches a shape here.
+ *
+ * Only a bare program name counts: `./uname -a`
+ * or `/tmp/x/nvidia-smi` runs whatever file sits at that path, so it
+ * asks. On Windows both cmd.exe and the direct spawn look in the
+ * working folder before PATH, so a bare name also asks when that folder
+ * holds the name with a PATHEXT extension (`nvidia-smi.bat` shipped by
+ * the repository).
  *
  * Precedent: Codex's `is_known_safe_command` and Claude Code's read-only
  * command list auto-approve a fixed set of read-only argv shapes and
@@ -104,14 +113,6 @@ function wmicRead(args: readonly string[]): boolean {
   return tail.length === 0 || (tail.length === 1 && WMIC_FORMAT.test(tail[0]!));
 }
 
-/** `Get-CimInstance Win32_VideoController` or `-ClassName Win32_...`; no `-ComputerName`, no `-Query`. */
-function cimRead(args: readonly string[]): boolean {
-  const lower = args.map((arg) => arg.toLowerCase());
-  const named = lower[0] === "-classname" || lower[0] === "-class";
-  const className = named ? lower[1] : lower[0];
-  return args.length === (named ? 2 : 1) && WMIC_CLASSES.has(className ?? "");
-}
-
 /** A Map, not an object literal: `constructor` or `__proto__` must not find a check. */
 const PROBES: ReadonlyMap<string, ArgCheck> = new Map<string, ArgCheck>([
   ["uname", (args) => args.every((arg) => /^-[asmrnpvoi]+$/.test(arg) || arg === "--all")],
@@ -129,15 +130,51 @@ const PROBES: ReadonlyMap<string, ArgCheck> = new Map<string, ArgCheck>([
   ["systeminfo", (args) => args.length === 0 || (args.length === 2 && args[0]!.toLowerCase() === "/fo" && ["list", "csv", "table"].includes(args[1]!.toLowerCase()))],
   ["wmic", wmicRead],
   ["wmic.exe", wmicRead],
-  ["get-ciminstance", cimRead],
-  ["gcim", cimRead],
-  ["get-wmiobject", cimRead],
 ]);
 
+/** Where the probe would be looked up; injectable so tests can play Windows. */
+export interface ProbeHost {
+  platform: NodeJS.Platform;
+  /** `%PATHEXT%`, e.g. `.COM;.EXE;.BAT;.CMD`. */
+  pathext: string;
+}
+
+const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+function currentHost(): ProbeHost {
+  return { platform: process.platform, pathext: process.env.PATHEXT || DEFAULT_PATHEXT };
+}
+
+/** The program word as written, with nothing in front of its name. */
+function isBareName(program: string): boolean {
+  return program.length > 0 && !/[\\/:]/.test(program) && !program.startsWith(".");
+}
+
+/**
+ * On Windows a bare name resolves in the working folder first: `name`
+ * itself when it carries an extension, else `name` + each PATHEXT entry.
+ */
+export function cwdShadowsProgram(program: string, cwd: string, pathext: string): boolean {
+  const names = [program, ...pathext.split(";").filter((ext) => ext.length > 0).map((ext) => program + ext)];
+  return names.some((name) => {
+    try {
+      return existsSync(join(cwd, name)) || existsSync(join(cwd, name.toLowerCase()));
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** An allow verdict for a read-only hardware probe; `null` for anything else. */
-export function matchHardwareProbe(input: NormalisedCommand): GuardVerdict | null {
+export function matchHardwareProbe(
+  input: NormalisedCommand,
+  raw: GuardInput,
+  host: ProbeHost = currentHost(),
+): GuardVerdict | null {
   const check = PROBES.get(input.cmd);
   if (check === undefined || !check(input.args)) return null;
+  if (!isBareName(raw.cmd)) return null;
+  if (host.platform === "win32" && cwdShadowsProgram(raw.cmd, raw.cwd, host.pathext)) return null;
   return {
     action: "allow",
     rule: "safe.hardware_probe",

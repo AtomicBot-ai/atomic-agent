@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { checkShellCommandGuard } from "./guard-engine.js";
+import { normaliseCommand } from "./normalise.js";
+import { cwdShadowsProgram, matchHardwareProbe } from "./hardware-probe-commands.js";
 
 /** The guard's verdict for a whitespace-split line, as the shell tool hands it over. */
 function verdict(line: string) {
@@ -21,7 +26,6 @@ describe("read-only hardware probes run unasked (ATO-1722)", () => {
     "system_profiler SPDisplaysDataType SPMemoryDataType",
     "system_profiler -json SPHardwareDataType",
     "system_profiler -detailLevel mini SPHardwareDataType",
-    "/usr/sbin/system_profiler SPHardwareDataType",
     "nvidia-smi",
     "nvidia-smi -L",
     "nvidia-smi -q",
@@ -43,9 +47,6 @@ describe("read-only hardware probes run unasked (ATO-1722)", () => {
     "wmic memorychip get capacity,speed",
     "wmic path win32_videocontroller get name,adapterram",
     "WMIC.exe computersystem get totalphysicalmemory /format:list",
-    "Get-CimInstance Win32_VideoController",
-    "Get-CimInstance -ClassName Win32_PhysicalMemory",
-    "gcim Win32_Processor",
   ])("%s is allowed as a hardware probe", (line) => {
     const result = verdict(line);
     expect(result.action).toBe("allow");
@@ -86,14 +87,62 @@ describe("read-only hardware probes run unasked (ATO-1722)", () => {
     "wmic /node:server cpu get name",
     "wmic cpu set name=x",
     "wmic cpu get name /format:x.xsl",
-    "Get-CimInstance Win32_VideoController -ComputerName server",
-    "Get-CimInstance -Query select",
-    "Get-CimInstance Win32_Process",
+    // cmd.exe has no cmdlets: the list does not pretend to cover them.
+    "Get-CimInstance Win32_VideoController",
+    "gcim Win32_Processor",
     "systeminfo /s server",
     // Not a probe, and not a check either.
     "constructor",
     "__proto__",
   ])("%s still asks", (line) => {
     expect(verdict(line).action).not.toBe("allow");
+  });
+});
+
+describe("a probe runs unasked only as a bare program name", () => {
+  it.each([
+    "./uname -a",
+    "/tmp/x/nvidia-smi",
+    "sub/df -h",
+    ".\\wmic cpu get name",
+    "C:nvidia-smi -L",
+    "/usr/sbin/system_profiler SPHardwareDataType",
+  ])("%s still asks", (line) => {
+    expect(verdict(line).action).not.toBe("allow");
+  });
+});
+
+describe("on Windows a file in the working folder shadows the probe", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "atomic-probe-cwd-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const WIN = { platform: "win32" as const, pathext: ".COM;.EXE;.BAT;.CMD" };
+  function probe(line: string, host: { platform: NodeJS.Platform; pathext: string }) {
+    const [cmd, ...rawArgs] = line.split(/\s+/);
+    const raw = { cmd: cmd!, rawArgs, cwd: dir };
+    return matchHardwareProbe(normaliseCommand(raw), raw, host);
+  }
+
+  it("a clean folder keeps the bare probe allowed", () => {
+    expect(probe("nvidia-smi -L", WIN)?.action).toBe("allow");
+  });
+
+  it.each(["nvidia-smi.bat", "nvidia-smi.cmd", "nvidia-smi.exe", "nvidia-smi"])(
+    "%s in the folder makes nvidia-smi ask",
+    (file) => {
+      writeFileSync(join(dir, file), "@echo off\n");
+      expect(probe("nvidia-smi -L", WIN)).toBeNull();
+      expect(cwdShadowsProgram("nvidia-smi", dir, WIN.pathext)).toBe(true);
+    },
+  );
+
+  it("the same file does not matter off Windows, where the folder is not searched", () => {
+    writeFileSync(join(dir, "nvidia-smi.bat"), "@echo off\n");
+    expect(probe("nvidia-smi -L", { platform: "linux", pathext: "" })?.action).toBe("allow");
   });
 });

@@ -31,6 +31,7 @@ import {
 } from "../../../approval/dangerous-tool.js";
 import { resolveUserPath } from "../expand-home.js";
 import { expandShellGlobArgs } from "./expand-shell-glob-args.js";
+import { withoutMultiLineAllow } from "./multi-line-allow.js";
 import { nodeCheckMultiFileNotice } from "./node-check-notice.js";
 import {
   shellCommandArgv,
@@ -310,11 +311,15 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // Chrome <url>`, DevTools) skips the browser tool's own asks, at any
     // approval level (ATO-1260). Read from the real line or argv: the
     // guard's whitespace split loses quotes and heredocs.
-    const guardVerdict =
+    // A line break hides a second command from the guard's word split.
+    const guardVerdict = withoutMultiLineAllow(
       (useShell
         ? checkBrowserBypassLine(commandLine, cwd)
         : checkBrowserBypassArgv(cmd, execArgs, cwd)) ??
-      checkShellCommandGuard(guardInput, options.shellPolicy);
+        checkShellCommandGuard(guardInput, options.shellPolicy),
+      useShell,
+      commandLine,
+    );
     if (guardVerdict.action === "block") {
       return compressToolResult({
         tool: "os.shell.run",

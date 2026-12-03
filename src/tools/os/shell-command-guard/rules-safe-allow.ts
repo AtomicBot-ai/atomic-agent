@@ -37,14 +37,14 @@ const SHELL_METACHARS = /[`$<>|&;()*?{}\[\]\\]/;
 export const safeAllowRule: Rule = {
   id: "safe-allow",
   layer: "safe-allow",
-  match(input) {
+  match(input, raw) {
     return (
       matchZeroArg(input) ??
       matchVersionProbe(input) ??
       matchWhichProbe(input) ??
       matchWhereProbe(input) ??
       matchCommandProbe(input) ??
-      matchHardwareProbe(input) ??
+      matchHardwareProbe(input, raw) ??
       matchEchoLiteral(input)
     );
   },
