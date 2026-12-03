@@ -38,6 +38,13 @@ their empty, error and edge states:
   board, a chat in Trash (read only), a danger confirm and the chat window
   (mini-chat.html, in its own window).
 
+Added in ATO-3943, for narrow columns and non-default chip states:
+
+- `screens-composer.mjs`: the composer with the Files panel open, Goal mode
+  on, Bypass, a long model name and a cost, in the narrowest main window
+  (940x700) and at the variant's size; and the Goal form's notice in the
+  narrowest window. The two narrow screens pin 940x700 whatever the variant.
+
 Each in the light and the dark theme, at 1100x700, 1470x923 and 1920x1080,
 plus 1470x923 at 1.5x (`matrix.mjs`). The chat window is shot at its own
 size (760x780) at each scale.
