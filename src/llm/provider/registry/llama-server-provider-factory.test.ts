@@ -62,6 +62,7 @@ function recordFetches(): string[] {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("the llama-server factory with a second server (ATO-3450)", () => {
@@ -119,8 +120,24 @@ describe("the llama-server factory with a second server (ATO-3450)", () => {
         });
       }),
     );
-    const provider = build({ id: "box2", kind: "llama-server", url: OTHER }, sharedClient().client);
-    await provider.complete({ prompt: "hi" });
+    // The main server has a key, by config and by the operator's env
+    // variable: neither may reach box2 (#582). Without the stubs the
+    // test passed whether or not the fix was there, and failed on a
+    // machine that exports the variable.
+    vi.stubEnv("ATOMIC_AGENT_LLAMA_API_KEY", "");
+    const localModels = getConfig().localModels;
+    const before = localModels.apiKey;
+    localModels.apiKey = "main-key";
+    try {
+      const provider = build(
+        { id: "box2", kind: "llama-server", url: OTHER },
+        sharedClient().client,
+      );
+      await provider.complete({ prompt: "hi" });
+    } finally {
+      localModels.apiKey = before;
+    }
+    expect(seen).toHaveLength(1);
     expect(seen[0]).toBeNull();
   });
 

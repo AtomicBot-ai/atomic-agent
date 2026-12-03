@@ -146,7 +146,7 @@ export class LlamaServerProvider implements LlmProvider {
    * along either way.
    */
   private async rendered(input: CompletionRequest): Promise<CompletionRequest> {
-    const request = this.withModelSampling(input);
+    const request = this.withOwnSlot(this.withModelSampling(input));
     if (request.chat === undefined) return request;
     const modelKey = this.foreignServer
       ? `foreign:${this.id}`
@@ -154,6 +154,20 @@ export class LlamaServerProvider implements LlmProvider {
     const prompt = await this.templates.render(request.chat, modelKey);
     if (prompt === null) return request;
     return { ...request, prompt };
+  }
+
+  /**
+   * On another llama.cpp server every slot id is sent as `-1`
+   * (ATO-3451). The slot pool and the side-call slot come from the main
+   * server's `/props`, so an id like 3 names a slot box2 may not have,
+   * and llama.cpp defers a task for an unknown slot until it times out.
+   * `-1` lets that server pick its own slot by prompt similarity; the
+   * request's `cache_prompt` choice is kept, so the prompt still caches.
+   */
+  private withOwnSlot(request: CompletionRequest): CompletionRequest {
+    if (!this.foreignServer) return request;
+    if (request.slotId === undefined || request.slotId < 0) return request;
+    return { ...request, slotId: -1 };
   }
 
   /**

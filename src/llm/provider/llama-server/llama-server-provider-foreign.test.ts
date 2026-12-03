@@ -82,4 +82,18 @@ describe("LlamaServerProvider on another llama.cpp server (ATO-3451)", () => {
     await provider.complete({ prompt: "raw", chat: { ...chat, user: "TAIL2" } });
     expect(applyTemplate).toHaveBeenCalledTimes(2);
   });
+
+  it("sends no slot of the main server's pool to another server", async () => {
+    const { provider, sent } = build(true, { current: "qwen-3.5-4b" });
+    // A side call takes slot 3 of the main pool (`sideCallSlotId`).
+    await provider.complete({ prompt: "p", slotId: 3, cachePrompt: true });
+    expect(sent[0]?.slotId).toBe(-1);
+    expect(sent[0]?.cachePrompt).toBe(true);
+  });
+
+  it("keeps the slot id on the main server", async () => {
+    const { provider, sent } = build(false, { current: "qwen-3.5-4b" });
+    await provider.complete({ prompt: "p", slotId: 3, cachePrompt: true });
+    expect(sent[0]?.slotId).toBe(3);
+  });
 });
