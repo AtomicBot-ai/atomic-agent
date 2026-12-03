@@ -30,6 +30,8 @@ export interface MyFilesFolder {
   fileCount: number;
   indexedCount: number;
   addedAt: string;
+  /** ATO-2477: the agent's last pass could not read it (drive not mounted, root unreadable); its index is kept. */
+  unavailable?: true;
 }
 
 export interface MyFilesStatus {
@@ -99,6 +101,7 @@ export function parseFolder(raw: unknown): MyFilesFolder | null {
     fileCount,
     indexedCount: Math.min(num(r.indexedCount), fileCount || num(r.indexedCount)),
     addedAt: str(r.addedAt),
+    ...(r.unavailable === true ? { unavailable: true as const } : {}),
   };
 }
 

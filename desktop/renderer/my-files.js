@@ -56,14 +56,16 @@ function mfProgressText(st) {
   return parts.join(' · ');
 }
 
-/* A folder row's second line: its path and "12 of 40 files". */
+/* A folder row's second line: its path and "12 of 40 files". ATO-2477: one the agent
+   could not read on its last pass (drive not connected) says so; its index is kept. */
 function mfFolderMeta(f) {
   if (!f) return '';
   const count = f.fileCount > 0 && f.indexedCount < f.fileCount
     ? f.indexedCount + ' of ' + mfPlural(f.fileCount, 'file')
     : mfPlural(f.fileCount || 0, 'file');
-  return count;
+  return f.unavailable ? 'Unavailable · ' + count : count;
 }
+const MF_UNAVAILABLE_TITLE = 'The folder could not be read: its drive may not be connected. What was indexed before is kept, and it is read again once the folder is back.';
 
 /* `remove:3` → {verb:'remove', index:3}. */
 function mfParseAct(what) {
@@ -259,7 +261,7 @@ function mfRowHTML(f, i) {
     + '<span class="mf-ic" aria-hidden="true">' + ic('folder') + '</span>'
     + '<span class="mf-main"><span class="mf-name">' + esc(f.name) + '</span>'
     + '<span class="mf-path mono" title="' + esc(f.path) + '">' + esc(f.path) + '</span></span>'
-    + '<span class="mf-count">' + esc(mfFolderMeta(f)) + '</span>'
+    + '<span class="mf-count"' + (f.unavailable ? ' title="' + esc(MF_UNAVAILABLE_TITLE) + '"' : '') + '>' + esc(mfFolderMeta(f)) + '</span>'
     + actions + '</div>';
 }
 
@@ -295,4 +297,4 @@ function myFilesTab() {
   return '<div class="set-pane mf-pane">' + about + head + remote + err + msg + mfProgressHTML() + body + ocr + '</div>';
 }
 
-if (typeof module !== 'undefined') module.exports = {mfPercent, mfProgressText, mfFolderMeta, mfParseAct, mfBase, mfFailure, mfThrown, mfLastErrorHTML, MF_INTRO, MF_POLL_MS};
+if (typeof module !== 'undefined') module.exports = {mfPercent, mfProgressText, mfFolderMeta, MF_UNAVAILABLE_TITLE, mfParseAct, mfBase, mfFailure, mfThrown, mfLastErrorHTML, MF_INTRO, MF_POLL_MS};
