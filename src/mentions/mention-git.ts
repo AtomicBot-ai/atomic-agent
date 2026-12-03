@@ -22,8 +22,9 @@
  *  - `protocol.ext.allow=never`: no `ext::` remote helper command;
  *  - `diff.submodule=short`: no child diff inside a submodule.
  * `@diff` and the changed-file list compare working-tree files, which runs
- * a repo's clean filter: they read the folder's filters first and turn
- * them off, real Git LFS excepted (filterOffArgs, ATO-3677 / ATO-2785).
+ * a repo's clean filter: they read the folder's own filters first and turn
+ * them off, real Git LFS and the user's global filters excepted
+ * (filterOffArgs, ATO-3677 / ATO-2785 / ATO-3956).
  * `--no-ext-diff --no-textconv` stop the configured external diff and
  * textconv programs; `--submodule=short` keeps git from diffing inside a
  * submodule, whose own config those flags do not reach. The environment
@@ -38,6 +39,7 @@ import {
   FILTER_CONFIG_ARGS,
   IGNORE_DIRTY_SUBMODULES,
   filterOffFromConfig,
+  repoScopeListing,
 } from "../tools/os/git/git-filter-off.js";
 import { gitNullPath, gitSafePrefix } from "../tools/os/git/git-safe-prefix.js";
 
@@ -96,7 +98,7 @@ export function changedFilesArgs(filterOff: readonly string[] = []): string[] {
 export async function filterOffArgs(git: RunGit, cwd: string): Promise<string[]> {
   const out = await git(cwd, FILTER_CONFIG_ARGS);
   if (out.cut) throw new Error("git config output was cut; cannot tell which filters to turn off");
-  const off = filterOffFromConfig(out.text);
+  const off = filterOffFromConfig(repoScopeListing(out.text));
   if (!off.ok) throw new Error(off.reason);
   return off.args;
 }

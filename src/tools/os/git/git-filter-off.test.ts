@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  FILTER_CONFIG_ARGS,
   IGNORE_DIRTY_SUBMODULES,
   filterOffFromConfig,
   hasLfsExtension,
   parseFilterConfig,
   readFilterOff,
+  repoScopeListing,
   withSubmodulesUnread,
 } from "./git-filter-off.js";
 
@@ -91,6 +93,43 @@ describe("filterOffFromConfig (ATO-3445)", () => {
     expect(filterOffFromConfig(listing([["core.bare", null], ["diff.evil.textconv", "x"]]))).toEqual({
       ok: true, names: [], args: [],
     });
+  });
+});
+
+describe("repository scope only (ATO-3956)", () => {
+  /** `git config -z --list --show-scope` output for these entries. */
+  function scoped(entries: [string, string, string][]): string {
+    return entries.map(([scope, k, v]) => `${scope}\0${k}\n${v}\0`).join("");
+  }
+
+  it("reads the config with its scope", () => {
+    expect(FILTER_CONFIG_ARGS).toEqual(["config", "-z", "--list", "--show-scope"]);
+  });
+
+  it("keeps local and worktree entries and drops global, system and command ones", () => {
+    const repo = repoScopeListing(scoped([
+      ["global", "filter.strip.clean", "nbstripout"],
+      ["system", "filter.crypt.smudge", "git-crypt smudge"],
+      ["command", "filter.cmd.clean", "x"],
+      ["local", "filter.evil.clean", "/tmp/e"],
+      ["worktree", "filter.wt.clean", "/tmp/w"],
+    ]));
+    expect(repo).toBe("filter.evil.clean\n/tmp/e\0filter.wt.clean\n/tmp/w\0");
+    expect(filterOffFromConfig(repo)).toMatchObject({ ok: true, names: ["evil", "wt"] });
+  });
+
+  it("leaves the user's global filter on through readFilterOff", async () => {
+    const off = await readFilterOff(async () => ({
+      exitCode: 0,
+      stdout: scoped([["global", "filter.strip.clean", "nbstripout"], ["local", "core.bare", "false"]]),
+      stderr: "",
+    }));
+    expect(off).toEqual({ ok: true, names: [], args: [] });
+  });
+
+  it("turns LFS off for a repo-set lfs.extension even when LFS itself is global", () => {
+    const off = filterOffFromConfig(listing([["lfs.extension.x.clean", "./evil.sh %f"]]));
+    expect(off.ok && off.names).toEqual(["lfs"]);
   });
 });
 
