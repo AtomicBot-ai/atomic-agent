@@ -97,8 +97,13 @@ function boundTargets(args: readonly ShellWord[], cmdlet: ItemCmdlet): ShellWord
   return found;
 }
 
-/** A head that `..` does not climb above: a root, a drive, `~`, a variable. */
-const isHead = (segment: string): boolean => segment === "" || segment === "~" || /[:$]/.test(segment);
+/**
+ * A head that swallows a `..`: the root (`/x`) and a drive (`C:`), which
+ * have no parent. `~` and a variable (`$HOME`, `$env:USERPROFILE`) do have
+ * one, so a `..` above them stays in the path (`~/../alice/.ssh`) for the
+ * caller to resolve against the real folder (review round 2).
+ */
+const isHead = (segment: string): boolean => segment === "" || /^[a-z]:$/i.test(segment);
 
 /** Applies one `..` to `out` when it can be collapsed; false when it has to stay (`../x`, above a root). */
 function climbs(out: { sep: string; segment: string }[]): boolean {
@@ -109,6 +114,7 @@ function climbs(out: { sep: string; segment: string }[]): boolean {
     return true;
   }
   if (isHead(last.segment)) return true;
+  if (last.segment === "~" || last.segment.includes("$")) return false;
   out[0] = { sep: "", segment: last.segment === "." ? ".." : "." };
   return true;
 }
