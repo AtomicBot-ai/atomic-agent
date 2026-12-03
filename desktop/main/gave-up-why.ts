@@ -20,7 +20,7 @@ const WHY: Record<EngineExitWord, string> = {
   model_file_missing: "the model file is missing",
   model_file_corrupt: "the model file is damaged",
   model_unsupported: "this model is too new for the engine",
-  gpu_driver: "a graphics driver problem",
+  gpu_driver: "a graphics driver or engine library problem",   // also a library the engine loads, missing (engine-exit-words.ts)
 };
 
 /** The plain reason for a fault line, or null when the line names none the agent knows. */

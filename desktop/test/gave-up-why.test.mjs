@@ -15,6 +15,12 @@ test("the fault line becomes a plain reason; a line it does not know gives none"
   assert.equal(gaveUpWhy("couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 19091"), "another program is using its port");
   assert.equal(gaveUpWhy("llama_model_load: error loading model: unknown model architecture: 'qwen9'"), "this model is too new for the engine");
   assert.equal(gaveUpWhy("Segmentation fault: 11"), null);
+  // Review round 1: only a line that names the model file is the model file.
+  assert.equal(gaveUpWhy("gguf_init_from_file_impl: failed to open GGUF file '/Users/me/.atomic-agent/llamacpp/models/qwen/qwen3-8b-q4_k_m.gguf' (No such file or directory)"), "the model file is missing");
+  assert.equal(gaveUpWhy("llama_model_load: error loading model: /data/models/gemma-4-31b.gguf: No such file or directory"), "the model file is missing");
+  assert.equal(gaveUpWhy("./llama-server: error while loading shared libraries: libcudart.so.12: cannot open shared object file: No such file or directory"), "a graphics driver or engine library problem");
+  assert.equal(gaveUpWhy("dyld[4120]: Library not loaded: @rpath/libggml-metal.dylib"), "a graphics driver or engine library problem");
+  assert.equal(gaveUpWhy("open /tmp/llama-slot-save/slot0.bin: No such file or directory"), null);
   assert.equal(gaveUpWhy(null), null);
 });
 
