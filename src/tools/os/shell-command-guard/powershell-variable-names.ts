@@ -28,9 +28,18 @@ export function powershellUse(name: string): RegExp {
   );
 }
 
-/** `statement` sets a variable: its name and the text after `=`; null when it sets none. */
-export function powershellAssignment(statement: string): { name: string; value: string } | null {
-  const match = new RegExp(String.raw`^\s*(?:\[[^\]]*\]\s*)*${POWERSHELL_TARGET}(.*)$`, "s").exec(statement);
-  if (match === null) return null;
-  return { name: match[1] ?? match[2]!, value: match[3]! };
+/**
+ * Every variable `statement` sets, wherever in it (`if(1){$p='x'}`, a
+ * `foreach` body) and with `=` or `+=` (review round 2): its name, the
+ * text after the operator, and whether it appends (`$p += 'sh'`).
+ */
+export function powershellAssignmentsAnywhere(
+  statement: string,
+): { name: string; value: string; appends: boolean }[] {
+  const target = String.raw`(?:^|[\s(;{}\]|&])(?:\[[^\]]*\]\s*)*\$(?:\{${SCOPE}(${BASE})\}|${SCOPE}(${BASE}))\s*(\+)?=(?!=)`;
+  return [...statement.matchAll(new RegExp(target, "g"))].map((match) => ({
+    name: match[1] ?? match[2]!,
+    value: statement.slice(match.index! + match[0].length),
+    appends: match[3] === "+",
+  }));
 }
