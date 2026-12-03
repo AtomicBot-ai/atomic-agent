@@ -35,7 +35,7 @@ import { browserScenarioDir, buildBrowserPageRenderer, buildBrowserTools, UserSi
 import type { BrowserBackend } from "../../tools/browser/browser-backend.js";
 import { registerOsScreenTools, registerOsTools, type DeclaredInputsRegistry, type LspPoolRef, type ShellJobRegistry, type WebSearchKeyHelp } from "../../tools/os/index.js";
 import { registerVerifyTools, runChecks } from "../../tools/verify/index.js";
-import { registerGithubTools } from "../../tools/github/index.js";
+import { guardAutofixDefaultBranchPush, registerGithubTools } from "../../tools/github/index.js";
 import { resolveGithubToken } from "../../github/index.js";
 import { registerSkillTools, skillNameForPath, trackSkillEdits } from "../../tools/skill/index.js";
 import { SkillChangeRecorder, skillCuratorPaths } from "../../skills/curator/index.js";
@@ -334,6 +334,8 @@ export function registerRuntimeCoreTools(input: {
     isRemoteSyncEnabled: () => getConfig().git.remoteSync,
     stateDir: () => config.paths.stateDir,
   });
+  // While autofix is on for a repo, os.git.push refuses its default branch (ATO-2516).
+  guardAutofixDefaultBranchPush(toolRegistry, { stateDir: () => config.paths.stateDir });
   // Skill scripts inherit the shell's filtered environment and its
   // passthrough list (ATO-877): one answer to "which keys reach a child".
   // Skill history (ATO-580): every `skill.view` / `skill.run_script` of a

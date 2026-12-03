@@ -213,6 +213,7 @@ const GATED_TOOLS = {
     "github.issue.comment",
     "github.pr.checks",
     "github.pr.autofix",
+    "github.pr.review.reply",
   ],
   email: ["os.email.inbox", "os.email.send"],
   image: ["image.generate"],
