@@ -44,6 +44,18 @@ function mcpAuthViewOf(cfg, live, auth, catalogOauth) {
   return null;
 }
 
+/* ATO-3918: the line after Add. A remote server with no key is connected
+   right away (renderer.js mcpAddSubmit), so `st` is the status that connect
+   answered, or null when it was not tried or did not answer. needs_auth (a
+   401 that names the server's sign-in) says to press Sign in; another answer
+   is summed up by `summarize` (mcp-live.js mcpLiveSummary); no answer keeps
+   the old Restart line, or Sign in for a catalog server that signs in. */
+function mcpAddedHint(added, st, catalogOauth, summarize) {
+  if ((st && st.state === 'needs_auth') || (!st && catalogOauth)) return added + '. Press Sign in on its row to connect your account.';
+  if (st && typeof summarize === 'function') return added + '. ' + summarize(st);
+  return added + '. Press Restart on its row to connect it.';
+}
+
 /* The state chip while sign-in matters; null leaves the usual chip. */
 function mcpAuthChipHTML(view, auth, h) {
   if (view === 'pending') return '<span class="tk-chip tk-chip--sm tk-chip--line" title="Finish signing in in your browser"><span class="tk-spin"></span>Waiting for the browser…</span>';
@@ -212,5 +224,5 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {MCP_AUTH, mcpUsesOAuth, mcpAuthViewOf, mcpAuthChipHTML, mcpAuthRowControlHTML, mcpAuthDetailControlHTML, mcpAuthPollStep};
+  module.exports = {MCP_AUTH, mcpUsesOAuth, mcpAuthViewOf, mcpAddedHint, mcpAuthChipHTML, mcpAuthRowControlHTML, mcpAuthDetailControlHTML, mcpAuthPollStep};
 }
