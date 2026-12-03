@@ -1,5 +1,6 @@
 import type { CommandJob } from "../../../sandbox/command-job.js";
 import type { ShellCommandFacts } from "./shell-result.js";
+import type { NewProtectedReport } from "./shell-sandbox-protected.js";
 import type { JobLineWatch } from "./shell-job-watch.js";
 import type { JobMonitor } from "./shell-job-monitor.js";
 import { ShellMonitorWakeRouter } from "./shell-monitor-wake.js";
@@ -21,6 +22,13 @@ import { ShellMonitorWakeRouter } from "./shell-monitor-wake.js";
  * `endTurn` / `endSession` / `endAll` from the turn, session and
  * shutdown paths; a tool built without one gets a private registry
  * whose jobs die at the ceiling only.
+ *
+ * A Safe Mode job on Linux is checked once more for the protected paths
+ * it planted (ATO-3028) after it ends without a result the model reads:
+ * stopped at turn end, session end, shutdown, the ceiling, an eviction
+ * or `/stop`. What it left goes to `onProtectedLeft` (the bootstrap
+ * logs it); otherwise a job planting after its last result would never
+ * be reported and would become the next command's baseline.
  */
 
 export const DEFAULT_SHELL_JOB_MAX_MS = 3_600_000;
@@ -64,7 +72,14 @@ export interface ShellJobRegistryOptions {
   jobMaxMs?: number;
   /** Running jobs per session. Default 3. */
   maxJobs?: number;
+  /** Protected paths a job left, found after it ended unread (ATO-3028). */
+  onProtectedLeft?: (record: ShellJobRecord, report: NewProtectedReport) => void;
 }
+
+/** Stops whose result the model reads (a `kill` call renders one); the rest are checked here. */
+const STOPS_WITH_A_RESULT: ReadonlySet<ShellJobStopReason> = new Set(["kill"]);
+/** Stops `endRecords` checks itself, for stopped and already exited jobs alike. */
+const STOPS_OF_END_RECORDS: ReadonlySet<ShellJobStopReason> = new Set(["turn_end", "session_end", "shutdown"]);
 
 function positiveOr(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0
@@ -87,10 +102,12 @@ export class ShellJobRegistry {
    * has neither, so its monitors are refused.
    */
   readonly wake = new ShellMonitorWakeRouter();
+  private readonly onProtectedLeft: ShellJobRegistryOptions["onProtectedLeft"];
 
   constructor(options: ShellJobRegistryOptions = {}) {
     this.jobMaxMs = positiveOr(options.jobMaxMs, DEFAULT_SHELL_JOB_MAX_MS);
     this.maxJobs = positiveOr(options.maxJobs, DEFAULT_SHELL_MAX_JOBS);
+    this.onProtectedLeft = options.onProtectedLeft;
   }
 
   /**
@@ -165,6 +182,7 @@ export class ShellJobRegistry {
     // A stopped job says nothing more: its monitor ends with the stop.
     record.monitor?.close();
     record.job.stop();
+    if (!STOPS_WITH_A_RESULT.has(reason) && !STOPS_OF_END_RECORDS.has(reason)) this.checkAfterExit(record);
     return true;
   }
 
@@ -214,8 +232,28 @@ export class ShellJobRegistry {
     for (const record of records) {
       if (this.stop(record, reason)) stopped.push(record);
       this.drop(record);
+      // Stopped now or exited earlier and never collected: either way
+      // no result will say what it left.
+      this.checkAfterExit(record);
     }
     return stopped;
+  }
+
+  /** Once the process is gone, ask what protected paths it left (ATO-3028). */
+  private checkAfterExit(record: ShellJobRecord): void {
+    const check = record.facts.newProtected;
+    const report = this.onProtectedLeft;
+    if (check === undefined || report === undefined) return;
+    const run = () => {
+      const left = check();
+      if (left === null) return;
+      try {
+        report(record, left);
+      } catch {
+        // A reporter that throws must not break the stop path.
+      }
+    };
+    record.job.exit.then(run, run);
   }
 
   private records(sessionId: string): ShellJobRecord[] {
