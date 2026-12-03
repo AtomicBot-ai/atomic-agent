@@ -10,17 +10,26 @@
  * in `.gitattributes`. git runs it whenever it compares working-tree files:
  * the file tree's `git status`, the worktree check before `worktree remove`.
  * No single git switch turns filters off, so the config is read first
- * (`git config -z --list`: reading config runs nothing, and it follows
- * includes) and each named filter gets an empty program and
- * `required=false`, so git takes the bytes as they are.
+ * (`git config -z --list --show-scope`: reading config runs nothing, and it
+ * follows includes) and each filter the repository itself names gets an
+ * empty program and `required=false`, so git takes the bytes as they are.
+ *
+ * Only the repository's own scope counts (ATO-3956): `local` (its
+ * `.git/config`) and `worktree` (`config.worktree`), with every file they
+ * pull in through `include.path` / `includeIf` (git reports an included
+ * entry under the scope of the file that included it). The user's own
+ * filters from `~/.gitconfig` or the system config (nbstripout, git-crypt)
+ * stay on: the user chose them, and turning them off made every touched
+ * notebook look changed. A repo that redefines one of those names gets it
+ * turned off, since the program is then the repo's.
  *
  * The real Git LFS filter with its standard values stays on, or every LFS
  * repository would show every tracked file as changed. Any other `lfs`
  * value is a program the repo chose and is turned off. So is the standard
  * one when any `lfs.extension.*` key is set: git-lfs runs an extension's
  * `clean` program on every file it cleans, and `.git/config` can set one
- * (only `.lfsconfig` is refused them), so LFS stays on only with no
- * extension at all.
+ * (only `.lfsconfig` is refused them), so LFS stays on only when the
+ * repository sets no extension (the user's own global ones are theirs).
  *
  * Passed as `-c` pairs: git hands them on to the child git it starts (the
  * `status` inside `worktree remove`). A filter name holding `=` cannot be
@@ -31,8 +40,11 @@
  * a few seconds.
  */
 
-/** Arguments (after gitSafeArgs()) that list every config key and value. */
-export const FILTER_CONFIG_ARGS: readonly string[] = ["config", "-z", "--list"];
+/** Arguments (after gitSafeArgs()) that list every config key and value with its scope. */
+export const FILTER_CONFIG_ARGS: readonly string[] = ["config", "-z", "--list", "--show-scope"];
+
+/** The scopes that belong to the repository itself (includes inherit them). */
+const REPO_SCOPES: ReadonlySet<string> = new Set(["local", "worktree"]);
 
 /** How long one folder's answer is reused. */
 export const FILTER_CACHE_MS = 5_000;
@@ -73,7 +85,7 @@ export function parseFilterConfig(listing: string): FilterEntry[] {
   return entries;
 }
 
-/** Whether `listing` sets any `lfs.extension.<name>.<var>` key, in any scope. */
+/** Whether `listing` sets any `lfs.extension.<name>.<var>` key. */
 export function hasLfsExtension(listing: string): boolean {
   for (const raw of listing.split("\0")) {
     const newline = raw.indexOf("\n");
@@ -83,13 +95,33 @@ export function hasLfsExtension(listing: string): boolean {
   return false;
 }
 
-/** The `-c` pairs that turn off every filter `listing` names, real LFS excepted. */
+/**
+ * The repository's own entries of `git config -z --list --show-scope`
+ * output (`<scope>\0<key>\n<value>\0` per entry), in the plain
+ * `--list -z` form the parsers above read.
+ */
+export function repoScopeListing(scoped: string): string {
+  const tokens = scoped.split("\0");
+  let out = "";
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    if (REPO_SCOPES.has(tokens[i] as string)) out += `${tokens[i + 1] as string}\0`;
+  }
+  return out;
+}
+
+/**
+ * The `-c` pairs that turn off every filter `listing` (the repository's own
+ * entries) names, real LFS excepted.
+ */
 export function filterOffFromConfig(listing: string): FilterOffResult {
   const lfsExtension = hasLfsExtension(listing);
   const byName = new Map<string, FilterEntry[]>();
   for (const entry of parseFilterConfig(listing)) {
     byName.set(entry.name, [...(byName.get(entry.name) ?? []), entry]);
   }
+  // A repo-set extension runs from inside LFS even when LFS itself comes
+  // from the user's global config, which this listing does not show.
+  if (lfsExtension && !byName.has("lfs")) byName.set("lfs", []);
   const names: string[] = [];
   for (const [name, entries] of byName) {
     if (name === "lfs" && !lfsExtension && entries.every((e) => STANDARD_LFS[e.key] !== undefined && e.value === STANDARD_LFS[e.key])) continue;
@@ -106,7 +138,7 @@ export function filterOffFromConfig(listing: string): FilterOffResult {
   return { ok: true, args, names };
 }
 
-/** Reads `FILTER_CONFIG_ARGS` in `cwd`; `null` when git could not run. */
+/** Reads `FILTER_CONFIG_ARGS` in `cwd` (scoped output); `null` when git could not run. */
 export type ReadConfig = (cwd: string) => Promise<{ code: number; out: string } | null>;
 
 const cache = new Map<string, { at: number; result: FilterOffResult }>();
@@ -120,7 +152,7 @@ export async function filterOffArgs(cwd: string, read: ReadConfig, now: () => nu
   if (hit && now() - hit.at < FILTER_CACHE_MS) return hit.result;
   const r = await read(cwd).catch(() => null);
   if (!r || r.code !== 0) return { ok: false, reason: "git could not read the folder's config" };
-  const result = filterOffFromConfig(r.out);
+  const result = filterOffFromConfig(repoScopeListing(r.out));
   cache.set(cwd, { at: now(), result });
   if (cache.size > 64) cache.delete(cache.keys().next().value as string);
   return result;

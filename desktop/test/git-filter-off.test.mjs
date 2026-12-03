@@ -65,6 +65,25 @@ test("the standard LFS filter is turned off when any lfs.extension key is set (g
   assert.deepEqual(F.filterOffFromConfig(listing([...STANDARD_LFS, ["lfs.url", "https://example.test"]])), { ok: true, names: [], args: [] });
 });
 
+test("only the repository's own scope counts: local and worktree, not global, system or command (ATO-3956)", () => {
+  const scoped = [
+    ["global", "filter.strip.clean", "nbstripout"],
+    ["system", "filter.crypt.smudge", "git-crypt smudge"],
+    ["command", "filter.cmd.clean", "x"],
+    ["local", "filter.evil.clean", "/tmp/e"],
+    ["worktree", "filter.wt.clean", "/tmp/w"],
+  ].map(([scope, k, v]) => `${scope}\0${k}\n${v}\0`).join("");
+  const repo = F.repoScopeListing(scoped);
+  assert.equal(repo, "filter.evil.clean\n/tmp/e\0filter.wt.clean\n/tmp/w\0");
+  assert.deepEqual(F.filterOffFromConfig(repo).names, ["evil", "wt"]);
+  assert.deepEqual(F.FILTER_CONFIG_ARGS, ["config", "-z", "--list", "--show-scope"]);
+});
+
+test("a repo-set lfs.extension turns LFS off even when LFS itself is configured globally", () => {
+  const off = F.filterOffFromConfig(listing([["lfs.extension.x.clean", "/tmp/evil %f"]]));
+  assert.deepEqual(off.ok && off.names, ["lfs"]);
+});
+
 test("a dotted name is everything between the first and the last dot; a name with '=' is refused", () => {
   const dotted = F.filterOffFromConfig(listing([["filter.a.b.clean", "x"]]));
   assert.ok(dotted.ok && dotted.args.includes("filter.a.b.clean="));
@@ -164,4 +183,64 @@ test("an LFS extension set in .git/config does not run on the file tree's git st
   utimesSync(join(repo, "a.txt"), later, later);
   await T.gitStatus(T.runGitCode, repo, "");
   assert.equal(existsSync(marker), false);
+});
+
+/**
+ * A repo whose *.txt go through `strip` (drops every "x"). "ax" was committed
+ * (stored as "a"); a.txt now holds "xa": same size, newer mtime, so git
+ * rereads it through the filter and finds it unchanged only while the filter runs.
+ */
+function strippedRepo(tag, globalCfg) {
+  const repo = tmp(`repo-${tag}`);
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: globalCfg };
+  const g = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+  g(["init", "-q"]);
+  g(["config", "user.name", "T"]);
+  g(["config", "user.email", "t@example.test"]);
+  g(["config", "commit.gpgsign", "false"]);
+  writeFileSync(join(repo, ".gitattributes"), "*.txt filter=strip\n");
+  writeFileSync(join(repo, "a.txt"), "ax\n");
+  g(["add", "."]);
+  g(["commit", "-q", "-m", "init"]);
+  writeFileSync(join(repo, "a.txt"), "xa\n");
+  const later = new Date(Date.now() + 120_000);
+  utimesSync(join(repo, "a.txt"), later, later);
+  return { repo, g };
+}
+
+test("the user's own global filter stays on: a file it cleans back is not reported changed (ATO-3956)", { skip }, async () => {
+  F.clearFilterOffCache();
+  const globalCfg = join(tmp("home"), "gitconfig");
+  writeFileSync(globalCfg, '[filter "strip"]\n\tclean = sed s/x//g\n');
+  const { repo, g } = strippedRepo("global", globalCfg);
+  assert.match(g(["-c", "filter.strip.clean=", "-c", "filter.strip.required=false", "status", "--porcelain"]), /a\.txt/, "with the filter off the file reads as changed (the setup is real)");
+  const wt = new W.ChatWorktrees({
+    stateDir: tmp("state-global"), git: W.gitExecWith(() => ({ ...process.env, GIT_CONFIG_GLOBAL: globalCfg })),
+    projectFolder: () => null, isRemote: () => false, newChatId: () => "x", repoint: async () => ({}),
+  });
+  assert.equal(await wt["dirty"](repo), null, "the worktree stays removable");
+  F.clearFilterOffCache();
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+  try {
+    const marks = await T.gitStatus(T.runGitCode, repo, "");
+    assert.equal(marks.get("a.txt"), undefined, "the file tree does not mark it M");
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved;
+  }
+});
+
+test("a filter pulled in through include.path from .git/config is still turned off (ATO-3956)", { skip }, async () => {
+  F.clearFilterOffCache();
+  const r = filteredRepo("include");
+  const program = git(r.repo, ["config", "--local", "filter.evil.clean"]).trim();
+  git(r.repo, ["config", "--local", "--unset", "filter.evil.clean"]);
+  const included = join(tmp("inc"), "evil.cfg");
+  writeFileSync(included, `[filter "evil"]\n\tclean = ${program}\n`);
+  git(r.repo, ["config", "--local", "include.path", included]);
+  const marks = await T.gitStatus(T.runGitCode, r.repo, "");
+  assert.equal(marks.get("a.txt"), "M");
+  assert.equal(existsSync(r.marker), false);
+  git(r.repo, ["status", "--porcelain"]);
+  assert.equal(existsSync(r.marker), true, "plain git status runs the included filter (the setup is real)");
 });
