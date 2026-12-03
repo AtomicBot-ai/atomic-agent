@@ -7,11 +7,14 @@
  *   slash (`3405803785/`, `0xcb007109/`, `017700000001/x`);
  * - dotted IPv4 with a hex part, path or not (`0x7f.1/`, `0x7f.0.0.1`).
  *
- * A candidate token is not judged by its looks: it is handed to the
- * WHATWG URL parser (`new URL`), the same host normalisation curl and
- * browsers apply, and counts only when that yields an IP address. So a
- * clock time (`[12:30:45]`, `12:30:45`), a MAC address, `std::vector`,
- * a number past 2^32 and `08123456` (not octal) are not hosts.
+ * A candidate token is found loosely (any run of hex digits, `x` and
+ * dots, so zero padding like `0x00cb007109/` or `0017700000001/` is not
+ * cut off by a length cap) and is not judged by its looks: an IPv4 token
+ * goes through the WHATWG IPv4 number parser (`ipv4-number-parser.ts`),
+ * an IPv6 one through the WHATWG URL parser (`new URL`), and it counts
+ * only when that yields an IP address. So a clock time (`[12:30:45]`,
+ * `12:30:45`), a MAC address, `std::vector`, a number past 2^32 and
+ * `08123456` (not octal) are not hosts.
  *
  * Kept clean on purpose:
  * - a single integer below 2^24 (`2026/12/03`, `123456/7`): as an address
@@ -25,6 +28,8 @@
  * For `hasHostName` only: too loose to be a target on its own, so it
  * counts next to other signals (download plus run, send plus private data).
  */
+
+import { parseIpv4Host } from "./ipv4-number-parser.js";
 
 /* Not part of a longer path, URL, email address or dotted name (as in bare-host.ts). */
 const START = "(?<![\\w@./:\\\\-])";
@@ -40,9 +45,9 @@ const BARE_V6_RE = new RegExp(
   `${START}${NOT_VERSION}((?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})(?![\\w:]|\\.[\\w-])`,
   "gi",
 );
-/* One number for the whole address: hex, or 8 to 12 digits (decimal, or octal after a leading 0). */
-const INTEGER_RE = new RegExp(`${START}${NOT_VERSION}(0x[0-9a-f]{1,8}|\\d{8,12})${PORT_OR_SLASH}`, "gi");
-const PART = "(?:0x[0-9a-f]{1,8}|\\d{1,10})";
+/* One number for the whole address, hex or digits (decimal, or octal after a leading 0), any length. */
+const PART = "(?:0x[0-9a-f]*|\\d+)";
+const INTEGER_RE = new RegExp(`${START}${NOT_VERSION}(${PART})${PORT_OR_SLASH}`, "gi");
 /* Two to four dotted parts, at least one of them hex. */
 const HEX_DOTTED_RE = new RegExp(
   `${START}${NOT_VERSION}(?=[0-9a-fx.]*0x)(${PART}(?:\\.${PART}){1,3})${END}`,
@@ -51,12 +56,7 @@ const HEX_DOTTED_RE = new RegExp(
 
 /** `host` as the dotted IPv4 address a URL parser makes of it, or null when it is not one. */
 export function normalisedIpv4(host: string): string | null {
-  try {
-    const name = new URL(`http://${host}/`).hostname;
-    return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(name) ? name : null;
-  } catch {
-    return null;
-  }
+  return parseIpv4Host(host);
 }
 
 function isIpv6(address: string): boolean {
