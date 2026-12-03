@@ -9,7 +9,7 @@ import { listPluginMonitors, monitorSkillMatches } from "./plugin-monitors.js";
 import { buildPluginOverview, formatPluginCounts, pluginCodeParts } from "./plugin-overview.js";
 import { codeConsentIdOf, describePermissionDiff, describePluginCode, diffPluginPermissions, pluginPermissionSnapshot } from "./plugin-permissions.js";
 import { resetPluginCache } from "./plugin-runtime.js";
-import { installedPluginDir, readPluginState } from "./plugin-store.js";
+import { installedPluginDir, readPluginState, updatePluginRecord } from "./plugin-store.js";
 import { writeClaudePlugin } from "./plugin-test-helpers.js";
 
 /**
@@ -94,12 +94,13 @@ describe("plugin monitors", () => {
     ]);
   });
 
-  it("carries the skill to a startable monitor and matches it bare or namespaced (ATO-3921)", () => {
+  it("carries the skill to a startable monitor and matches only the plugin's own skill (ATO-3921)", () => {
     const watched = { ...DEPLOY, when: "on-skill-invoke:deploy" };
     installPluginFromDir(stateDir, writeClaudePlugin(join(base, "src"), { manifest: { experimental: { monitors: [watched] } } }), { acceptCode: true });
     const [monitor] = listPluginMonitors(stateDir).monitors;
     expect(monitor).toMatchObject({ key: "demo/deploy-status", skill: "deploy" });
-    expect(monitorSkillMatches(monitor!, "deploy")).toBe(true);
+    // A bare `deploy` is a user or workspace skill, never this plugin's (review round 1).
+    expect(monitorSkillMatches(monitor!, "deploy")).toBe(false);
     expect(monitorSkillMatches(monitor!, "demo:deploy")).toBe(true);
     expect(monitorSkillMatches(monitor!, "Demo:Deploy")).toBe(true);
     expect(monitorSkillMatches(monitor!, "other:deploy")).toBe(false);
@@ -107,6 +108,42 @@ describe("plugin monitors", () => {
     expect(monitorSkillMatches({ plugin: "demo" }, "deploy")).toBe(false);
     const snap = pluginPermissionSnapshot(readPluginBundle(installedPluginDir(stateDir, "demo")));
     expect(describePluginCode(snap)).toContain("monitor deploy-status, runs in the background from the first time a chat uses skill deploy:");
+  });
+
+  it("matches a declared root skill or a namespaced name as written, never a foreign bare name (review round 1)", () => {
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "review" }, "review")).toBe(false);
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "review" }, "alpha:review")).toBe(true);
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "alpha:review" }, "alpha:review")).toBe(true);
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "alpha:review" }, "review")).toBe(false);
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "alpha" }, "alpha")).toBe(true);
+    expect(monitorSkillMatches({ plugin: "alpha", skill: "beta:review" }, "beta:review")).toBe(false);
+  });
+
+  it("keeps a skill monitor off under a code consent that predates it, until the code is allowed again (review round 1)", () => {
+    const watched = { ...DEPLOY, name: "on-deploy", when: "on-skill-invoke:deploy" };
+    const plain = { name: "tail", command: "tail -F log", description: "Log lines" };
+    installPluginFromDir(stateDir, writeClaudePlugin(join(base, "src"), { manifest: { experimental: { monitors: [watched, plain] } } }));
+    // A record allowed before this change: runsCodeAccepted with no review marker.
+    updatePluginRecord(stateDir, "demo", (r) => ({ ...r, runsCodeAccepted: true }));
+    resetPluginCache();
+    const before = listPluginMonitors(stateDir);
+    expect(before.monitors.map(m => m.name)).toEqual(["tail"]);
+    expect(before.skipped).toEqual([expect.objectContaining({ name: "on-deploy", reason: expect.stringContaining("allow-code demo") })]);
+    setPluginCodeAllowed(stateDir, "demo", true);
+    resetPluginCache();
+    expect(listPluginMonitors(stateDir).monitors.map(m => m.name).sort()).toEqual(["on-deploy", "tail"]);
+    setPluginCodeAllowed(stateDir, "demo", false);
+    expect(readPluginState(stateDir).plugins.demo?.skillMonitorsReviewed).toBeUndefined();
+  });
+
+  it("treats a changed trigger as new code: the diff asks again and the consent id moves (review round 1)", () => {
+    const always = readPluginBundle(writeClaudePlugin(join(base, "a"), { manifest: { experimental: { monitors: [DEPLOY] } } }));
+    const onSkill = readPluginBundle(writeClaudePlugin(join(base, "b"), { manifest: { experimental: { monitors: [{ ...DEPLOY, when: "on-skill-invoke:deploy" }] } } }));
+    const onOther = readPluginBundle(writeClaudePlugin(join(base, "c"), { manifest: { experimental: { monitors: [{ ...DEPLOY, when: "on-skill-invoke:review" }] } } }));
+    expect(diffPluginPermissions(onSkill, always).codeChanged).toBe(true);
+    expect(diffPluginPermissions(onSkill, onOther).codeChanged).toBe(true);
+    const id = (b: typeof always) => codeConsentIdOf(pluginPermissionSnapshot(b));
+    expect(new Set([id(always), id(onSkill), id(onOther)]).size).toBe(3);
   });
 
   it("refuses a monitors path outside the plugin", () => {

@@ -266,7 +266,9 @@ export function diffPermissionSnapshots(before: PluginPermissionSnapshot | null,
   const hooksAdded = after.hooks.filter(h => !oldHooks.has(hookKey(h)));
   const hooksRemoved = old.hooks.filter(h => !newHooks.has(hookKey(h)));
   // A snapshot made before monitors existed has none.
-  const monitorKey = (m: PluginMonitorPermission) => `${m.name}\0${m.command}\0${m.until ?? ""}`;
+  // The trigger is part of what was agreed to (review round 1 of ATO-3921):
+  // a monitor whose `when` changes is a new one.
+  const monitorKey = (m: PluginMonitorPermission) => `${m.name}\0${m.command}\0${m.until ?? ""}\0${m.skill ?? ""}`;
   const oldMonitors = new Set((old.monitors ?? []).map(monitorKey));
   const newMonitors = new Set((after.monitors ?? []).map(monitorKey));
   const monitorsAdded = (after.monitors ?? []).filter(m => !oldMonitors.has(monitorKey(m)));
@@ -383,7 +385,10 @@ export function codeConsentIdOf(snapshot: PluginPermissionSnapshot): string {
     mcp: snapshot.mcpServers.filter(m => m.transport === "local" || m.keys?.length).map(m => [m.name, m.command ?? m.url ?? "", m.env ?? "", m.keys ?? []]),
     hooks: snapshot.hooks.map(h => [h.event, h.matcher ?? "", h.command]),
     // Only when there are monitors, so the id of every other plugin stays what it was.
-    ...((snapshot.monitors ?? []).length > 0 ? { monitors: snapshot.monitors.map(m => [m.name, m.command, m.until ?? ""]) } : {}),
+    // The trigger counts too, added only for skill monitors so other ids stay put.
+    ...((snapshot.monitors ?? []).length > 0
+      ? { monitors: snapshot.monitors.map(m => (m.skill === undefined ? [m.name, m.command, m.until ?? ""] : [m.name, m.command, m.until ?? "", m.skill])) }
+      : {}),
     scripts: snapshot.scripts.map(s => [s.path, s.sha256]),
     tree: snapshot.treeSha256,
   });

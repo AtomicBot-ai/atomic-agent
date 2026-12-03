@@ -154,3 +154,12 @@ describe("createPluginMonitorStarter (ATO-2438)", () => {
     expect(() => throwingStart.startFor(SESSION)).not.toThrow();
   });
 });
+
+describe("plugin monitors: memory over a long run (ATO-3921 review round 1)", () => {
+  it("does not remember every chat when no plugin declares a monitor", () => {
+    const h = harness();
+    h.setListed({ monitors: [], skipped: [] });
+    for (let i = 0; i < 200; i += 1) h.starter.startFor({ id: `s-${i}`, workingDir: "/work" });
+    expect(h.starter.trackedSessionCount()).toBeLessThanOrEqual(65);
+  });
+});

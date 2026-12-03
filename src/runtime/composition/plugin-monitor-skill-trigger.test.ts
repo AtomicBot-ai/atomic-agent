@@ -72,7 +72,7 @@ describe("on-skill-invoke plugin monitors (ATO-3921)", () => {
     expect(h.specs.map((s) => s.commandLine)).toEqual(["tail.sh"]);
   });
 
-  it("starts on the first invoke of its skill, bare or plugin-namespaced, and only once", async () => {
+  it("starts on the first invoke of its own plugin skill, and only once", async () => {
     const h = harness();
     h.starter.startFor(SESSION);
     await h.view("demo:deploy");
@@ -88,13 +88,15 @@ describe("on-skill-invoke plugin monitors (ATO-3921)", () => {
   it("starts from a skill script too", async () => {
     const h = harness();
     h.starter.startFor(SESSION);
-    await h.script("deploy");
+    await h.script("demo:deploy");
     expect(h.specs.map((s) => s.commandLine)).toEqual(["poll.sh"]);
   });
 
-  it("does not start for another skill or a failed load", async () => {
+  it("does not start for another skill, a user skill of the same bare name, or a failed load", async () => {
     const h = harness();
     h.starter.startFor(SESSION);
+    await h.view("deploy");
+    await h.script("deploy");
     await h.view("review");
     await h.view("other:deploy");
     await h.view("missing");
@@ -105,17 +107,17 @@ describe("on-skill-invoke plugin monitors (ATO-3921)", () => {
     const h = harness();
     h.starter.startFor(SESSION);
     h.starter.startFor({ id: "s-2", workingDir: "/work" });
-    await h.view("deploy");
+    await h.view("demo:deploy");
     expect(h.specs.map((s) => s.sessionId)).toEqual(["s-1"]);
-    await h.view("deploy", "s-2");
+    await h.view("demo:deploy", "s-2");
     expect(h.specs.map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
   });
 
   it("starts nothing for a session whose turn never ran startFor (workers) or a guest session", async () => {
     const h = harness();
-    await h.view("deploy", "s-w-worker");
+    await h.view("demo:deploy", "s-w-worker");
     h.starter.startFor({ id: "s-g", workingDir: "/work", metadata: channelGuestMetadata() });
-    await h.view("deploy", "s-g");
+    await h.view("demo:deploy", "s-g");
     expect(h.specs).toEqual([]);
   });
 

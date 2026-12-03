@@ -48,6 +48,8 @@ export interface PluginMonitorStarter {
   startFor(session: { id: string; workingDir: string; metadata?: Record<string, unknown> }): void;
   /** Called when `skillName` is invoked in `session`; starts the monitors waiting for that skill. */
   skillInvoked(session: { id: string; workingDir: string }, skillName: string): void;
+  /** Sessions the starter still remembers, for tests and diagnostics. */
+  trackedSessionCount(): number;
 }
 
 export function createPluginMonitorStarter(deps: {
@@ -71,18 +73,25 @@ export function createPluginMonitorStarter(deps: {
   const triggered = new Map<string, Set<string>>();
   const skippedLogged = new Set<string>();
   /**
-   * Forget sessions whose every monitor the session's end stopped: they
-   * would start again anyway, so dropping them changes nothing.
+   * Forget sessions that started nothing, or whose every monitor the
+   * session's end stopped: they would start again anyway, so dropping
+   * them changes nothing, except that a skill monitor of a dropped
+   * session waits for its skill again. All three maps are pruned (review
+   * round 1 of ATO-3921), so none grows with every chat of a long run.
    */
   const prune = (keep: string) => {
-    for (const [sessionId, monitors] of started) {
+    for (const sessionId of new Set([...known, ...started.keys(), ...triggered.keys()])) {
       if (sessionId === keep) continue;
-      const allEnded = [...monitors.values()].every(
-        (record) => record !== null && record.state !== "running" && record.stopReason === "session_end",
-      );
+      const monitors = started.get(sessionId);
+      const allEnded =
+        monitors === undefined ||
+        [...monitors.values()].every(
+          (record) => record !== null && record.state !== "running" && record.stopReason === "session_end",
+        );
       if (allEnded) {
         started.delete(sessionId);
         known.delete(sessionId);
+        triggered.delete(sessionId);
       }
     }
   };
@@ -133,7 +142,7 @@ export function createPluginMonitorStarter(deps: {
     startFor(session) {
       if (isChannelGuestSession({ metadata: session.metadata ?? {} })) return;
       known.add(session.id);
-      if (started.size > PRUNE_ABOVE_SESSIONS) prune(session.id);
+      if (known.size > PRUNE_ABOVE_SESSIONS || started.size > PRUNE_ABOVE_SESSIONS) prune(session.id);
       const current = read();
       if (!current) return;
       const mine = started.get(session.id);
@@ -165,6 +174,9 @@ export function createPluginMonitorStarter(deps: {
       }
       for (const m of matching) fired.add(m.key);
       startMissing(session, matching);
+    },
+    trackedSessionCount() {
+      return new Set([...known, ...started.keys(), ...triggered.keys()]).size;
     },
   };
   if (deps.tools) watchSkillInvocations(deps.tools, (session, skill) => starter.skillInvoked(session, skill));
