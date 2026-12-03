@@ -28,7 +28,7 @@ export const ENGINE_EXIT_PATTERNS: ReadonlyArray<readonly [EngineExitWord, RegEx
   ],
   [
     "model_file_missing",
-    /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|no such file or directory|model (?:file )?(?:not found|does not exist)/i,
+    /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|\.gguf\b[^\n]*no such file or directory|no such file or directory[^\n]*\.gguf\b|model (?:file )?(?:not found|does not exist)/i,
   ],
   [
     "model_file_corrupt",
@@ -38,9 +38,14 @@ export const ENGINE_EXIT_PATTERNS: ReadonlyArray<readonly [EngineExitWord, RegEx
      model architecture" for a model newer than it. Not damage, so never a
      reason to delete or download the file again. */
   ["model_unsupported", /unknown (?:model )?architecture|unknown (?:tensor|ggml) type|invalid ggml type/i],
+  /* A library the engine loads is missing ("libcudart.so.12: cannot open
+     shared object file: No such file or directory"): the driver stack or the
+     engine's own files, never the model. "No such file or directory" alone is
+     not the model file: model_file_missing needs the line to name a .gguf
+     (review round 1, #2224). */
   [
     "gpu_driver",
-    /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)/i,
+    /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)|error while loading shared libraries|cannot open shared object file|library not loaded/i,
   ],
 ];
 
