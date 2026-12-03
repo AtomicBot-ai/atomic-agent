@@ -78,7 +78,18 @@ export interface LocalFirstTurnPolicy {
   escalate: boolean;
   /** The turn's spend ceiling, USD, when one applies. */
   maxCostUsd?: number;
+  /**
+   * The setting that set `maxCostUsd`: the smallest cap wins, and the
+   * stop message names it as the one to raise (ATO-2802).
+   */
+  maxCostSetting?: LocalFirstCostSetting;
 }
+
+/** The config keys a local-first turn's ceiling can come from. */
+export type LocalFirstCostSetting =
+  | "llm.fallback.localFirstMaxTurnUsd"
+  | "llm.fallback.localFirstMaxDayUsd"
+  | "agent.task.maxCostUsd";
 
 /**
  * The smallest ceiling the loop honours: `0` means "no cap" there, so a
@@ -103,12 +114,25 @@ export function localFirstTurnPolicy(input: {
   const fallback = input.fallback ?? {};
   const dayCap = fallback.localFirstMaxDayUsd;
   const left = dayCap === undefined ? undefined : dayCap - (input.todayUsd ?? 0);
-  const caps = [
-    fallback.localFirstMaxTurnUsd,
-    left,
-    input.taskMaxCostUsd !== undefined && input.taskMaxCostUsd > 0 ? input.taskMaxCostUsd : undefined,
-  ].filter((v): v is number => v !== undefined && Number.isFinite(v));
+  const candidates: Array<{ usd: number | undefined; setting: LocalFirstCostSetting }> = [
+    { usd: fallback.localFirstMaxTurnUsd, setting: "llm.fallback.localFirstMaxTurnUsd" },
+    { usd: left, setting: "llm.fallback.localFirstMaxDayUsd" },
+    {
+      usd: input.taskMaxCostUsd !== undefined && input.taskMaxCostUsd > 0 ? input.taskMaxCostUsd : undefined,
+      setting: "agent.task.maxCostUsd",
+    },
+  ];
+  const caps = candidates.filter(
+    (c): c is { usd: number; setting: LocalFirstCostSetting } => c.usd !== undefined && Number.isFinite(c.usd),
+  );
   const escalate = fallback.localFirstEscalate !== false && (left === undefined || left > 0);
   if (caps.length === 0) return { escalate };
-  return { escalate, maxCostUsd: Math.max(Math.min(...caps), SPENT_BUDGET_CEILING_USD) };
+  // The smallest cap is the one that will stop the turn; on a tie the
+  // first listed (the per-turn cap) names it.
+  const binding = caps.reduce((min, c) => (c.usd < min.usd ? c : min));
+  return {
+    escalate,
+    maxCostUsd: Math.max(binding.usd, SPENT_BUDGET_CEILING_USD),
+    maxCostSetting: binding.setting,
+  };
 }

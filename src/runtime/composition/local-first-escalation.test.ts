@@ -79,16 +79,31 @@ describe("localFirstTurnPolicy (ATO-2434)", () => {
   it("takes the smallest of the turn ceiling, what is left of the day and the task ceiling", () => {
     expect(
       localFirstTurnPolicy({ fallback: { localFirstMaxTurnUsd: 0.5, localFirstMaxDayUsd: 2 }, todayUsd: 1.8, taskMaxCostUsd: 0 }),
-    ).toEqual({ escalate: true, maxCostUsd: expect.closeTo(0.2, 6) });
+    ).toEqual({
+      escalate: true,
+      maxCostUsd: expect.closeTo(0.2, 6),
+      maxCostSetting: "llm.fallback.localFirstMaxDayUsd",
+    });
     expect(
       localFirstTurnPolicy({ fallback: { localFirstMaxTurnUsd: 0.5 }, todayUsd: 0, taskMaxCostUsd: 0.25 }),
-    ).toEqual({ escalate: true, maxCostUsd: 0.25 });
+    ).toEqual({ escalate: true, maxCostUsd: 0.25, maxCostSetting: "agent.task.maxCostUsd" });
+  });
+
+  it("names the setting whose cap is the smallest (ATO-2802)", () => {
+    expect(
+      localFirstTurnPolicy({ fallback: { localFirstMaxTurnUsd: 0.5, localFirstMaxDayUsd: 2 }, todayUsd: 0, taskMaxCostUsd: 3 }),
+    ).toEqual({ escalate: true, maxCostUsd: 0.5, maxCostSetting: "llm.fallback.localFirstMaxTurnUsd" });
+    // A tie goes to the per-turn cap.
+    expect(
+      localFirstTurnPolicy({ fallback: { localFirstMaxTurnUsd: 1 }, todayUsd: 0, taskMaxCostUsd: 1 }).maxCostSetting,
+    ).toBe("llm.fallback.localFirstMaxTurnUsd");
   });
 
   it("a spent day keeps weak answers local and stops the turn at its first priced step", () => {
     expect(localFirstTurnPolicy({ fallback: { localFirstMaxDayUsd: 2 }, todayUsd: 2.5, taskMaxCostUsd: 0 })).toEqual({
       escalate: false,
       maxCostUsd: SPENT_BUDGET_CEILING_USD,
+      maxCostSetting: "llm.fallback.localFirstMaxDayUsd",
     });
   });
 });

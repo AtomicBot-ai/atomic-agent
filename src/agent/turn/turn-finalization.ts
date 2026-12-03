@@ -63,6 +63,28 @@ export interface FailedTurnFinalizationContext extends TurnCompletionState {
   toolsRan?: readonly string[];
 }
 
+/** The default spend-ceiling setting a `cost_ceiling` stop names. */
+const TASK_COST_SETTING = "agent.task.maxCostUsd";
+const LOCAL_FIRST_DAY_SETTING = "llm.fallback.localFirstMaxDayUsd";
+
+/**
+ * What a `cost_ceiling` stop tells the person to do, naming the setting
+ * that actually stopped the turn (ATO-2802). Only the task budget has a
+ * per-task flag. A spent local-first day budget is not fresh on the next
+ * turn: that turn stays on the local model until tomorrow.
+ */
+function costCeilingAdvice(setting: string | undefined): string {
+  const kept = "Here is where I got to. The work so far is kept in this session.";
+  if (setting === LOCAL_FIRST_DAY_SETTING) {
+    return `${kept} Say \`continue\` to pick up from here on the local model, or raise \`${setting}\` to keep using the cloud today.`;
+  }
+  const raise =
+    setting === undefined || setting === TASK_COST_SETTING
+      ? `raise \`${TASK_COST_SETTING}\` (or the task's \`--max-cost-usd\`)`
+      : `raise \`${setting}\``;
+  return `${kept} Say \`continue\` to pick up from here with a fresh budget, or ${raise} for longer runs.`;
+}
+
 export function formatTaskStoppedReply(input: {
   cause: TaskStopCause;
   stepsTaken: number;
@@ -70,8 +92,11 @@ export function formatTaskStoppedReply(input: {
   elapsedMs: number;
   /** For `credit_exhausted`: who said so, and what they said. */
   credit?: { provider: string; detail: string };
-  /** For `cost_ceiling`: what the turn spent, and the budget it had. */
-  budget?: { spentUsd: number; ceilingUsd: number };
+  /**
+   * For `cost_ceiling`: what the turn spent, the budget it had, and the
+   * setting that set it (ATO-2802; absent: `agent.task.maxCostUsd`).
+   */
+  budget?: { spentUsd: number; ceilingUsd: number; setting?: string };
 }): string {
   const minutes = Math.max(1, Math.round(input.elapsedMs / 60_000));
   const spent = `${input.stepsTaken} steps over ~${minutes} min`;
@@ -80,10 +105,7 @@ export function formatTaskStoppedReply(input: {
       input.budget?.spentUsd ?? 0,
       input.budget?.ceilingUsd ?? 0,
     );
-    return (
-      `(${headline}, after ${spent}.) ` +
-      "Here is where I got to. The work so far is kept in this session. Say `continue` to pick up from here with a fresh budget, or raise `agent.task.maxCostUsd` (or the task's `--max-cost-usd`) for longer runs."
-    );
+    return `(${headline}, after ${spent}.) ${costCeilingAdvice(input.budget?.setting)}`;
   }
   if (input.cause === "credit_exhausted") {
     const who = input.credit?.provider ?? "the provider";
@@ -134,7 +156,15 @@ export function finalizeAgentTurn(
       elapsedMs: Date.now() - taskStartedAt,
       ...(creditStop !== null ? { credit: creditStop } : {}),
       ...(stopCause === "cost_ceiling"
-        ? { budget: { spentUsd: spendUsd ?? 0, ceilingUsd: context.costCeilingUsd ?? 0 } }
+        ? {
+            budget: {
+              spentUsd: spendUsd ?? 0,
+              ceilingUsd: context.costCeilingUsd ?? 0,
+              ...(options.taskMaxCostSetting !== undefined
+                ? { setting: options.taskMaxCostSetting }
+                : {}),
+            },
+          }
         : {}),
     });
     // A `max_steps` close means the model's own summary never arrived:
