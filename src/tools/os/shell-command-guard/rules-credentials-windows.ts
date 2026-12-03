@@ -2,9 +2,7 @@ import type { NormalisedCommand } from "./guard-types.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import {
   HOME_MENTION,
-  HOME_ONLY,
   HOME_VALUE,
-  RELATIVE_SECRET_PATH,
   SECRET_PATH,
   SECRET_PIECE,
   SHORT_NAME_PATH,
@@ -12,6 +10,7 @@ import {
   USERS_SECRET_PATH,
 } from "./windows-credential-paths.js";
 import { COPIERS, copyOperands, homeFolderCopy } from "./windows-copy-operands.js";
+import { CD, WindowsFolderTracker } from "./windows-folder-tracker.js";
 import {
   ASSIGNMENT,
   PIPE_READERS,
@@ -42,8 +41,10 @@ import {
  * `Compress-Archive`, `Select-String`, `[IO.File]::Read*`, or a `cd` /
  * `Set-Location` into the folder. A `cd /d %USERPROFILE%` (or a tool
  * working folder that is the home folder) makes `.ssh\id_rsa` after it a
- * home path; so does the home folder as a value of its own next to a
- * credential entry (`Join-Path $env:USERPROFILE .ssh\id_rsa`). cmd's `^`
+ * home path, and a `cd` to a folder above the home folder or to one the
+ * guard cannot read makes a longer relative path one
+ * (`windows-folder-tracker.ts`, ATO-2811); so does the home folder as a
+ * value of its own next to a credential entry (`Join-Path $env:USERPROFILE .ssh\id_rsa`). cmd's `^`
  * escape is dropped before reading. A copy whose only credential path is
  * the destination is a write, not a read. `cmdkey /list`, `vaultcmd
  * /listcreds`, `Get-StoredCredential`, the `PasswordVault` class and a
@@ -85,7 +86,6 @@ const LOW_CONFIDENCE = 0.6;
 
 /** A PowerShell block or subexpression: the guard cannot tell what runs inside. */
 const STRUCTURE = /[{}]|[$@]\(/;
-const CD: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
 const SAVED_CREDENTIALS: readonly RegExp[] = [
   /(?:^|[\s;&|(])cmdkey(?:\.exe)?\s+[/-]list\b/,
   /(?:^|[\s;&|(])vaultcmd(?:\.exe)?\s+[/-]list(?:creds|properties)?\b/,
@@ -146,13 +146,14 @@ function pieceHits(command: string, words: readonly string[]): SecretHit[] {
   return hits;
 }
 
-function secretHits(command: string, words: readonly string[], inHome: boolean): SecretHit[] {
+/** `relative`: how a relative credential path reads from the command's folder, if it is a home path there. */
+function secretHits(command: string, words: readonly string[], relative: RegExp | null): SecretHit[] {
   return [
     ...hitsOf(command, SECRET_PATH),
     ...hitsOf(command, UNRESOLVED_SECRET_PATH),
     ...hitsOf(command, USERS_SECRET_PATH),
     ...hitsOf(command, SHORT_NAME_PATH),
-    ...(inHome ? hitsOf(command, RELATIVE_SECRET_PATH) : []),
+    ...(relative === null ? [] : hitsOf(command, relative)),
     ...pieceHits(command, words),
   ];
 }
@@ -201,7 +202,7 @@ function lineReads(statements: readonly (readonly string[])[]): boolean {
   });
 }
 
-function commandFinding(command: string, inHome: boolean): ArgScanFinding | null {
+function commandFinding(command: string, relative: RegExp | null): ArgScanFinding | null {
   for (const pattern of SAVED_CREDENTIALS) {
     if (pattern.test(command)) {
       return {
@@ -221,7 +222,7 @@ function commandFinding(command: string, inHome: boolean): ArgScanFinding | null
       confidence: SECRET_CONFIDENCE,
     };
   }
-  const hits = secretHits(command, words, inHome);
+  const hits = secretHits(command, words, relative);
   if (hits.length === 0) return null;
   if (programs.some((name) => CD.has(name))) {
     let best: ArgScanFinding | null = null;
@@ -239,23 +240,13 @@ const readsInput = (stage: string): boolean =>
   wordsOf(stage).some((word) => READERS.has(program(word)) || PIPE_READERS.has(program(word)));
 
 /** A credential path in `command`, whether or not it has a reader. */
-function failClosedFinding(command: string, inHome: boolean, verb: string): ArgScanFinding | null {
-  return anyHit(secretHits(command, wordsOf(command), inHome), verb);
+function failClosedFinding(command: string, relative: RegExp | null, verb: string): ArgScanFinding | null {
+  return anyHit(secretHits(command, wordsOf(command), relative), verb);
 }
 
-/** Whether the next command runs in the home folder, after `command`. */
-function inHomeAfter(command: string, inHome: boolean): boolean {
-  const words = wordsOf(command);
-  const at = words.findIndex((word) => CD.has(program(word)));
-  if (at === -1) return inHome;
-  // `cd /d X`, `Set-Location -Path X`.
-  const target = words.slice(at + 1).find((word) => !/^(?:\/d|-(?:literal)?path)$/.test(word));
-  return target === undefined ? inHome : HOME_ONLY.test(target);
-}
-
-/** `cwd`: the tool's working folder; the home folder makes relative entries home paths. */
+/** `cwd`: the tool's working folder; relative entries are read from it and from every `cd` after it. */
 export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): ArgScanFinding | null {
-  let inHome = HOME_ONLY.test(cwd.toLowerCase());
+  const folder = new WindowsFolderTracker(cwd);
   let best: ArgScanFinding | null = null;
   // cmd drops `^` and PowerShell drops a backtick before the program sees
   // its arguments: `.s^sh` and `.s`sh` are `.ssh`. Quoted strings joined
@@ -274,15 +265,16 @@ export function matchWindowsCredentialRead(input: NormalisedCommand, cwd = ""): 
       });
     }
     for (const [index, stage] of stages.entries()) {
-      best = stronger(best, commandFinding(stage, inHome));
+      const relative = folder.relativeSecrets();
+      best = stronger(best, commandFinding(stage, relative));
       if (reads && ASSIGNMENT.test(stage)) {
-        best = stronger(best, failClosedFinding(stage, inHome, "reads a credential path stored in a variable"));
+        best = stronger(best, failClosedFinding(stage, relative, "reads a credential path stored in a variable"));
       }
-      if (structured) best = stronger(best, failClosedFinding(stage, inHome, "reads a credential file in a block"));
+      if (structured) best = stronger(best, failClosedFinding(stage, relative, "reads a credential file in a block"));
       if (stages.slice(index + 1).some(readsInput)) {
-        best = stronger(best, failClosedFinding(stage, inHome, "pipes a credential path into a reader"));
+        best = stronger(best, failClosedFinding(stage, relative, "pipes a credential path into a reader"));
       }
-      inHome = inHomeAfter(stage, inHome);
+      folder.step(stage);
     }
   }
   return best;
