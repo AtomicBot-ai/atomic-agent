@@ -52,7 +52,7 @@ export function SkillsDetail(props: SkillsDetailProps): ReactElement {
         {renderBody(panel.detailBody, maxBodyLines)}
       </Box>
       <Box marginTop={1}>
-        <Text color={theme.colors.muted}>Esc back · e toggle globally · r refresh</Text>
+        <Text color={theme.colors.muted}>esc back · e toggle globally · r refresh</Text>
       </Box>
     </Box>
   );

@@ -342,7 +342,7 @@ export function LocalModelDetail({
       <Text color={theme.colors.muted}>
         {modelSamplingLine(m, getConfig().localModels)}
       </Text>
-      <Text color={theme.colors.muted}>{enterHint} · Esc back</Text>
+      <Text color={theme.colors.muted}>{enterHint} · esc back</Text>
     </Box>
   );
 }
@@ -418,7 +418,7 @@ export function LocalModelsPanel({
             <Text bold color="green">
               (y)
             </Text>{" "}
-            download + enable · <Text bold>(n)</Text>/Esc skip for now
+            download + enable · <Text bold>(n)</Text>/esc skip for now
           </Text>
         </Box>
       ) : null}
@@ -446,7 +446,7 @@ export function LocalModelsPanel({
             <Text bold color="red">
               (y)
             </Text>{" "}
-            confirm · <Text bold>(n)</Text>/Esc cancel
+            confirm · <Text bold>(n)</Text>/esc cancel
           </Text>
         </Box>
       ) : null}
@@ -469,7 +469,7 @@ export function LocalModelsPanel({
             <Text bold color="red">
               (y)
             </Text>{" "}
-            confirm · <Text bold>(n)</Text>/Esc cancel
+            confirm · <Text bold>(n)</Text>/esc cancel
           </Text>
         </Box>
       ) : null}

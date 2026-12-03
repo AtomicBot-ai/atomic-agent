@@ -289,7 +289,7 @@ function CloudRows({
         ))}
         <Text color={theme.colors.muted}>
           {"  "}↑/↓ move ({counter})
-          {filterFocused ? " · type to filter · Enter select · Esc done" : ""}
+          {filterFocused ? " · type to filter · enter select · esc done" : ""}
         </Text>
       </Box>
       <RowsSection

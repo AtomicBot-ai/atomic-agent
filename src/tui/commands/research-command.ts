@@ -7,7 +7,7 @@
  * (nothing goes online), `--both` reads the web and the documents.
  */
 export const RESEARCH_USAGE =
-  "Usage: /research [--docs | --both] <question>. Researches the question with research.deep: sub-questions, several pages, quotes checked against each page, and a Markdown report saved in the working folder. --docs searches only your documents in My files; --both searches the web and your documents.";
+  "usage: /research [--docs | --both] <question>. Researches the question with research.deep: sub-questions, several pages, quotes checked against each page, and a Markdown report saved in the working folder. --docs searches only your documents in My files; --both searches the web and your documents.";
 
 export type ResearchCommand = { kind: "message"; text: string } | { kind: "usage"; message: string };
 

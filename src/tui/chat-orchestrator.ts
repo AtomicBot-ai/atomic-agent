@@ -1056,7 +1056,7 @@ export class ChatOrchestrator {
     if (this.currentController && this.session?.id === sessionId) {
       this.bus.emit({
         type: "system_message",
-        text: "cannot delete this session while its turn is running — press Esc to stop it first",
+        text: "cannot delete this session while its turn is running — press esc to stop it first",
         variant: "warn",
       });
       return;
@@ -1064,7 +1064,7 @@ export class ChatOrchestrator {
     if (this.detachedTurns.has(sessionId)) {
       this.bus.emit({
         type: "system_message",
-        text: "cannot delete that session — its turn is still running in the background (switch to it and press Esc to stop it)",
+        text: "cannot delete that session — its turn is still running in the background (switch to it and press esc to stop it)",
         variant: "warn",
       });
       return;
@@ -1596,7 +1596,7 @@ export class ChatOrchestrator {
         this.notify(
           `queue: full at ${MAX_QUEUED_MESSAGES} — dropped ${this.droppedWhileFull} message${
             this.droppedWhileFull === 1 ? "" : "s"
-          } (returned to the editor); Esc stops the run, /queue clear empties it`,
+          } (returned to the editor); esc stops the run, /queue clear empties it`,
         );
         return;
       }

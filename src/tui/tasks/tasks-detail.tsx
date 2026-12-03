@@ -31,7 +31,7 @@ export function TasksDetail(props: TasksDetailProps): ReactElement {
       <Box flexDirection="column" paddingY={1}>
         <Text color={theme.colors.warn}>
           task {panel.detailTaskId ?? "?"} not found in the current snapshot.
-          Press Esc to return to the list.
+          Press esc to return to the list.
         </Text>
       </Box>
     );
@@ -54,7 +54,7 @@ export function TasksDetail(props: TasksDetailProps): ReactElement {
       <FiringsFeed firings={panel.detailFirings} />
       <Box marginTop={1}>
         <Text color={theme.colors.muted}>
-          o open session · R run-now · c cancel · Esc back
+          o open session · R run-now · c cancel · esc back
         </Text>
       </Box>
     </Box>

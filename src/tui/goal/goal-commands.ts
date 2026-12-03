@@ -57,7 +57,7 @@ export function runGoalCommand(command: GoalCommand, ctx: GoalCommandContext): v
       return;
     case "set": {
       if (ctx.turnRunning) {
-        ctx.say("a turn is running: wait for it to end (or press Esc), then set the goal");
+        ctx.say("a turn is running: wait for it to end (or press esc), then set the goal");
         return;
       }
       const goal = createGoalState(
