@@ -9097,7 +9097,7 @@ document.addEventListener('input', (e) => {
   // ATO-510: the server name in the add box's review block.
   if (e.target.id === 'mcp-name') { if (MCP.addModal) { MCP.addModal.name = e.target.value; MCP.addModal.error = null; } return; }
   // W2 QA: the add box's catalog search and a server's fields; only their part repaints, so the caret stays.
-  if (e.target.id === 'mcp-cat-q') { if (MCP.addModal) MCP.addModal.q = e.target.value; const box = $('#mcp-cat-list'); if (box) box.innerHTML = mcpCatalogCardsHTML(e.target.value, {esc, mark: mcpCatalogMark}); return; }
+  if (e.target.id === 'mcp-cat-q') { if (MCP.addModal) MCP.addModal.q = e.target.value; const box = $('#mcp-cat-list'); if (box) box.innerHTML = mcpCatalogGridHTML(e.target.value); return; }
   if (e.target.dataset && e.target.dataset.mcpin !== undefined) {
     const m = MCP.addModal; const en = m && m.catalogId ? mcpCatalogEntry(m.catalogId) : null; const inp = en && en.inputs[+e.target.dataset.mcpin];
     if (!inp) return;
@@ -27660,7 +27660,7 @@ function mcpAddModalHTML() {
     return '<div class="tk-modal sd-modal" role="dialog" aria-label="Add MCP server">' + head
       + '<label class="tk-inpwrap sd-cat-search">' + ic('search')
         + '<input id="mcp-cat-q" value="' + esc(m.q || '') + '" autocomplete="off" spellcheck="false" placeholder="Search servers" aria-label="Search servers"></label>'
-      + '<div class="sd-cat-grid" id="mcp-cat-list">' + mcpCatalogCardsHTML(m.q || '', {esc, mark: mcpCatalogMark}) + '</div>'
+      + '<div class="sd-cat-grid" id="mcp-cat-list">' + mcpCatalogGridHTML(m.q || '') + '</div>'
       + '<button class="sd-cat-custom" data-act="mcp:custom">Add a custom server</button></div>';
   }
   if (entry) {
@@ -27675,6 +27675,11 @@ function mcpAddModalHTML() {
     + '<textarea id="mcp-json" class="tk-inp sd-json' + (m.error ? ' is-error' : '') + '" rows="8" spellcheck="false" placeholder="' + esc('Examples:\n' + mcpJsonExample()) + '"' + (m.submitting ? ' disabled' : '') + '>' + esc(m.json) + '</textarea>'
     + '<div id="mcp-detect">' + mcpAddPreview() + '</div>' + err
     + acts('Add', 'mcp:addSubmit', !m.submitting && !!String(m.json || '').trim()).replace('data-act="mcp:addSubmit"', 'data-act="mcp:addSubmit" title="Add (\u2318 Enter)"') + '</div>';
+}
+/* The cards under the search; an address or command in it gets its own card first (ATO-3916, mcp-catalog-search.js). */
+function mcpCatalogGridHTML(q) {
+  const offer = typeof mcpCatalogOfferHTML === 'function' ? mcpCatalogOfferHTML(q, {esc, mark: mcpCatalogMark, home: homeDir()}) : '';
+  return mcpCatalogCardsHTML(q, {esc, mark: mcpCatalogMark, offer});
 }
 /* A catalog card's mark: the brand logo where the app has one, else the first letter. */
 function mcpCatalogMark(e) {
@@ -27793,7 +27798,8 @@ function mcpAct(what) {
   }
   if (verb === 'add') { MCP.addModal = {json:'', error:null, submitting:false, name:null, auto:null, step:'catalog', q:'', vals:{}, showConfig:false}; MCP.removeConfirm = null; render(); const n = $('#mcp-cat-q') || $('#mcp-json'); if (n) n.focus(); return; }
   // W2 QA: the two-step add box (mcpAddModalHTML).
-  if (verb === 'custom') { if (!MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'custom', catalogId:null, json:'', error:null, name:null, auto:null}); render(); const n = $('#mcp-json'); if (n) n.focus(); return; }
+  // ATO-3916: `custom:search` carries the address or command typed into the search into the box.
+  if (verb === 'custom') { if (!MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'custom', catalogId:null, json: arg === 'search' ? String(MCP.addModal.q || '').trim() : '', error:null, name:null, auto:null}); render(); const n = $('#mcp-json'); if (n) n.focus(); return; }
   if (verb === 'catalogBack') { if (!MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'catalog', catalogId:null, vals:{}, showConfig:false, json:'', error:null, name:null, auto:null}); render(); const n = $('#mcp-cat-q'); if (n) n.focus(); return; }
   if (verb === 'catalogConfig') { if (!MCP.addModal) return; MCP.addModal.showConfig = !MCP.addModal.showConfig; render(); return; }
   if (verb === 'catalogConnect') {
