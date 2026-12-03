@@ -111,13 +111,13 @@ describe("resolveWindowsCliInvocation on win32", () => {
       ["C:\\npm\\codex.cmd"],
     );
     expect(out.command).toBe("C:\\Windows\\System32\\cmd.exe");
-    expect(out.args[3]).toBe('"C:\\npm\\codex.cmd ^^^"exec^^^""');
+    expect(out.args[4]).toBe('"C:\\npm\\codex.cmd ^^^"exec^^^""');
   });
 
   it("takes .bat shims as well, in PATHEXT order", () => {
     const out = onWindows("codex", ["exec"], ["C:\\npm\\codex.bat"]);
     expect(out.windowsVerbatimArguments).toBe(true);
-    expect(out.args[3]).toBe('"C:\\npm\\codex.BAT ^^^"exec^^^""');
+    expect(out.args[4]).toBe('"C:\\npm\\codex.BAT ^^^"exec^^^""');
   });
 
   it("leaves a real executable alone", () => {
@@ -153,7 +153,7 @@ describe("resolveWindowsCliInvocation on win32", () => {
       COMSPEC: "D:\\cmd.exe",
     });
     expect(out.command).toBe("D:\\cmd.exe");
-    expect(out.args[3]).toBe(`"${RESOLVED_CLAUDE}"`);
+    expect(out.args[4]).toBe(`"${RESOLVED_CLAUDE}"`);
   });
 
   it("normalises the target and escapes the spaces and parens in it", () => {
@@ -162,7 +162,7 @@ describe("resolveWindowsCliInvocation on win32", () => {
     // Program Files (x86) install is just as ordinary.
     const binPath = "C:/Program Files (x86)/npm/./claude.cmd";
     const out = onWindows(binPath, [], [binPath]);
-    expect(out.args[3]).toBe('"C:\\Program^ Files^ ^(x86^)\\npm\\claude.cmd"');
+    expect(out.args[4]).toBe('"C:\\Program^ Files^ ^(x86^)\\npm\\claude.cmd"');
   });
 });
 
@@ -182,7 +182,7 @@ describe("a target that is not on disk", () => {
   it("does not judge a relative path — it resolves against the child's cwd", () => {
     // Not ours to test for existence, so it is wrapped and left to cmd.
     const out = onWindows("tools\\claude.cmd", ["--print"], []);
-    expect(out.args[3]).toBe('"tools\\claude.cmd ^^^"--print^^^""');
+    expect(out.args[4]).toBe('"tools\\claude.cmd ^^^"--print^^^""');
   });
 });
 
@@ -199,7 +199,7 @@ describe("cmd argument escaping", () => {
       readTarget,
     );
     // Strip the wrapping quotes and the command, leaving one argument.
-    return (out.args[3] ?? "").slice(1, -1).replace(`${RESOLVED_CLAUDE} `, "");
+    return (out.args[4] ?? "").slice(1, -1).replace(`${RESOLVED_CLAUDE} `, "");
   }
 
   it("escapes a response schema delivered inline on argv", () => {
@@ -241,7 +241,7 @@ describe("the double-escape gate", () => {
 
   it("double-escapes a global npm shim, which re-substitutes %* like any other", () => {
     const out = onWindows(globalShim, ["a&b"], [globalShim]);
-    expect(out.args[3]).toBe(
+    expect(out.args[4]).toBe(
       '"C:\\Users\\Some^ One\\AppData\\Roaming\\npm\\claude.cmd ^^^"a^^^&b^^^""',
     );
   });
@@ -249,7 +249,7 @@ describe("the double-escape gate", () => {
   it("double-escapes a node_modules/.bin shim, which re-enters cmd the same way", () => {
     const target = "C:\\proj\\node_modules\\.bin\\claude.cmd";
     const out = onWindows(target, ["a&b"], [target]);
-    expect(out.args[3]).toBe(`"${target} ^^^"a^^^&b^^^""`);
+    expect(out.args[4]).toBe(`"${target} ^^^"a^^^&b^^^""`);
   });
 
   it("single-escapes a batch file that never reads its arguments", () => {
@@ -261,7 +261,7 @@ describe("the double-escape gate", () => {
       WIN_ENV,
       () => ARGLESS_BAT,
     );
-    expect(out.args[3]).toBe(`"${target} ^"a^&b^""`);
+    expect(out.args[4]).toBe(`"${target} ^"a^&b^""`);
   });
 
   it("double-escapes when the shim cannot be read at all", () => {
@@ -270,14 +270,14 @@ describe("the double-escape gate", () => {
     // be corrupted by an escape it never reads.
     const target = "C:\\tools\\claude.cmd";
     const out = onWindows(target, ["a&b"], [target], WIN_ENV, () => null);
-    expect(out.args[3]).toBe(`"${target} ^^^"a^^^&b^^^""`);
+    expect(out.args[4]).toBe(`"${target} ^^^"a^^^&b^^^""`);
   });
 
   it("counts %1 and %~dp1 as re-substitution too", () => {
     const target = "C:\\tools\\claude.cmd";
     for (const body of ["@node cli.js %1", "@node %~dpnx1"]) {
       const out = onWindows(target, ["a&b"], [target], WIN_ENV, () => body);
-      expect(out.args[3]).toBe(`"${target} ^^^"a^^^&b^^^""`);
+      expect(out.args[4]).toBe(`"${target} ^^^"a^^^&b^^^""`);
     }
   });
 });
@@ -432,7 +432,7 @@ describe("the escaping rewrite is a rewrite, not a change", () => {
     const out = onWindows(target, [arg], [target], WIN_ENV, () =>
       doubleEscape ? NPM_CMD_SHIM : ARGLESS_BAT,
     );
-    return (out.args[3] ?? "").slice(1, -1).replace(`${target} `, "");
+    return (out.args[4] ?? "").slice(1, -1).replace(`${target} `, "");
   }
 
   /** Deterministic corpus; no seed drift between runs or machines. */
@@ -541,7 +541,7 @@ describe("targets that are there, missing, or unanswerable", () => {
     // very failure this shim exists to prevent.
     const out = onWindows("C:claude.cmd", ["--print"], []);
     expect(out.windowsVerbatimArguments).toBe(true);
-    expect(out.args[3]).toBe('"C:claude.cmd ^^^"--print^^^""');
+    expect(out.args[4]).toBe('"C:claude.cmd ^^^"--print^^^""');
   });
 
   it("does not call a binPath it was not allowed to stat 'not installed'", () => {
@@ -555,7 +555,7 @@ describe("targets that are there, missing, or unanswerable", () => {
       binPath,
     ]);
     expect(out.command).toBe("C:\\Windows\\System32\\cmd.exe");
-    expect(out.args[3]).toBe(`"${binPath} ^^^"--print^^^""`);
+    expect(out.args[4]).toBe(`"${binPath} ^^^"--print^^^""`);
   });
 
   it("does not call a PATH directory it may not stat 'not installed' either", () => {
@@ -574,7 +574,7 @@ describe("targets that are there, missing, or unanswerable", () => {
     ]);
     expect(out.command).toBe("C:\\Windows\\System32\\cmd.exe");
     // PATHEXT order, which is the order cmd itself would try them.
-    expect(out.args[3]).toBe('"C:\\npm\\claude.BAT ^^^"--print^^^""');
+    expect(out.args[4]).toBe('"C:\\npm\\claude.BAT ^^^"--print^^^""');
   });
 
   it("prefers a definite hit further along PATH over an unanswerable one", () => {
@@ -588,7 +588,7 @@ describe("targets that are there, missing, or unanswerable", () => {
       () => NPM_CMD_SHIM,
       ["C:\\npm\\claude.COM"],
     );
-    expect(out.args[3]).toBe(
+    expect(out.args[4]).toBe(
       '"C:\\Windows\\System32\\claude.CMD ^^^"--print^^^""',
     );
   });
