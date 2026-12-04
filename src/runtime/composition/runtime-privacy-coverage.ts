@@ -1,4 +1,5 @@
 import { getConfig, type AtomicAgentConfig } from "../../config/index.js";
+import { resolveFallbackChain } from "../../llm/fallback/index.js";
 import { resolveLlmConfig } from "../../llm/provider/index.js";
 import type { PrivacyShieldCoverage } from "../runtime-contract.js";
 
@@ -22,14 +23,27 @@ export function isShieldedProviderEntry(entry: { kind: string }): boolean {
 }
 
 /**
- * Coverage of the active chat provider, read from config each time (the
- * provider can change between two reads of the Privacy tab). An active
- * id that names no entry reads as covered with `provider: null`: there
- * is nothing to warn about by name.
+ * Coverage of the active chat provider and every link a failed turn can
+ * fall over onto (`resolveFallbackChain`, ATO-3947), read from config
+ * each time (the provider can change between two reads of the Privacy
+ * tab). `uncovered` lists the links the shield does not wrap, the active
+ * provider included when it is one of them; `shielded` is true only when
+ * that list is empty. The shield warns about such a link and never drops
+ * it: the user put it in the chain. An active id that names no entry
+ * reads as `provider: null`: there is nothing to warn about by name.
  */
 export function privacyShieldCoverage(config: AtomicAgentConfig = getConfig()): PrivacyShieldCoverage {
   const llm = resolveLlmConfig(config);
+  const kindById = new Map(llm.providers.map((p) => [p.id, p.kind]));
+  const uncovered = resolveFallbackChain(llm).chain.filter((id) => {
+    const kind = kindById.get(id);
+    return kind !== undefined && !isShieldedProviderEntry({ kind });
+  });
   const active = llm.providers.find((p) => p.id === llm.activeTextProvider);
-  if (active === undefined) return { shielded: true, provider: null, kind: null };
-  return { shielded: isShieldedProviderEntry(active), provider: active.id, kind: active.kind };
+  return {
+    shielded: uncovered.length === 0,
+    provider: active?.id ?? null,
+    kind: active?.kind ?? null,
+    uncovered,
+  };
 }

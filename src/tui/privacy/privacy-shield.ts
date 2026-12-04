@@ -19,8 +19,12 @@ export interface PrivacyShieldControl {
   stats(sessionId?: string): { masked: number; sessions: number; session?: { masked: number } };
   /** Names, addresses and organisations (ATO-2527); absent in older agents. */
   readonly localNames?: PrivacyNamesControl;
-  /** Whether the active chat provider is covered (ATO-3029); absent in older agents. */
-  coverage?(): { shielded: boolean; provider: string | null };
+  /**
+   * Whether the active chat provider is covered (ATO-3029) and which links
+   * of its fallback chain are not (`uncovered`, ATO-3947); absent in older
+   * agents, and `uncovered` absent in agents before ATO-3947.
+   */
+  coverage?(): { shielded: boolean; provider: string | null; uncovered?: string[] };
 }
 
 export interface ShieldPanelState {
@@ -38,6 +42,12 @@ export interface ShieldPanelState {
    * agent, or one whose coverage could not be read, promises nothing.
    */
   uncovered: string | null;
+  /**
+   * Fallback links the shield does not wrap behind a covered active
+   * provider (ATO-3947): a failed turn falls over onto them unmasked.
+   * Absent when there are none or the agent does not report them.
+   */
+  uncoveredFallbacks?: { active: string; links: string[] };
 }
 
 export function createInitialShieldPanelState(): ShieldPanelState {
@@ -86,26 +96,52 @@ export function snapshotPrivacyShield(
     masked = null;
   }
   const names = snapshotPrivacyNames(readPrivacyNamesControl(control));
-  const uncovered = readUncovered(control);
-  return { supported: true, enabled, masked, sessionMasked, uncovered, ...(names ? { names } : {}) };
+  const coverage = readUncovered(control);
+  return { supported: true, enabled, masked, sessionMasked, ...coverage, ...(names ? { names } : {}) };
 }
 
-/** The uncovered provider's id from `control.coverage`, or `null`. Never throws. */
-function readUncovered(control: PrivacyShieldControl): string | null {
-  if (typeof control.coverage !== "function") return null;
+type CoverageSlice = Pick<ShieldPanelState, "uncovered" | "uncoveredFallbacks">;
+
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/**
+ * The uncovered active provider, else the uncovered fallback links, from
+ * `control.coverage`. An agent before ATO-3947 has no `uncovered` list,
+ * so `shielded: false` there still means the active provider. Never throws.
+ */
+function readUncovered(control: PrivacyShieldControl): CoverageSlice {
+  if (typeof control.coverage !== "function") return { uncovered: null };
   try {
     const coverage = control.coverage();
-    if (!coverage || coverage.shielded !== false) return null;
-    return typeof coverage.provider === "string" && coverage.provider.length > 0 ? coverage.provider : "this provider";
+    if (!coverage) return { uncovered: null };
+    const provider = isId(coverage.provider) ? coverage.provider : null;
+    const list = Array.isArray(coverage.uncovered) ? coverage.uncovered.filter(isId) : null;
+    const activeUncovered = list === null ? coverage.shielded === false : provider !== null && list.includes(provider);
+    if (activeUncovered) return { uncovered: provider ?? "this provider" };
+    const links = (list ?? []).filter((id) => id !== provider);
+    if (links.length === 0) return { uncovered: null };
+    return { uncovered: null, uncoveredFallbacks: { active: provider ?? "the active provider", links } };
   } catch {
-    return null;
+    return { uncovered: null };
   }
 }
 
-/** The warning under "privacy shield on" when the active provider is not covered. */
+/**
+ * The warning under "privacy shield on" when the active provider is not
+ * covered, or when it is but a fallback link is not (ATO-3947).
+ */
 export function shieldUncoveredLine(shield: ShieldPanelState): string | null {
-  if (!shield.enabled || shield.uncovered === null) return null;
-  return `Privacy Shield does not cover ${shield.uncovered}. Messages to it go as written.`;
+  if (!shield.enabled) return null;
+  if (shield.uncovered !== null) {
+    return `Privacy Shield does not cover ${shield.uncovered}. Messages to it go as written.`;
+  }
+  const gap = shield.uncoveredFallbacks;
+  if (!gap || gap.links.length === 0) return null;
+  const many = gap.links.length > 1;
+  return (
+    `Privacy Shield does not cover ${gap.links.join(", ")} (${many ? "fallbacks" : "fallback"}). ` +
+    `If ${gap.active} fails, messages go to ${many ? "them" : "it"} unmasked.`
+  );
 }
 
 const values = (n: number): string => `${n} ${n === 1 ? "value" : "values"}`;
