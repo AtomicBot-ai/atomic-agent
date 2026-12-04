@@ -626,7 +626,7 @@ export class AgentLoop {
               if (!options.ephemeral) this.deps.persistContext?.(next);
             },
             ...(this.deps.isPlanMode
-              ? { isPlanMode: this.deps.isPlanMode }
+              ? { isPlanMode: () => this.deps.isPlanMode?.(state.id) ?? false }
               : {}),
             ...(this.deps.approvalPosture
               ? { approvalPosture: this.deps.approvalPosture }
