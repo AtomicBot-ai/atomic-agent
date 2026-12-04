@@ -19,6 +19,9 @@
  * locked worktree a second time. The branch is deleted with `-d`, which
  * git refuses for unmerged work.
  *
+ * The copy is made with no repository hooks and none of its clean/smudge
+ * filters, the standard Git LFS filter excepted (ATO-3675).
+ *
  * Fusion workers have their own per-task worktrees
  * (`tools/fusion/branch-workspace.ts`, ATO-946); this module is only the
  * per-session one.
@@ -27,8 +30,9 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
-import { runCommand, type CommandResult } from "../sandbox/command-runner.js";
-import { buildCommandEnv } from "../sandbox/command-env.js";
+import type { CommandResult } from "../sandbox/command-runner.js";
+import { withRepoFiltersOff } from "../tools/os/git/git-filters-off-exec.js";
+import { defaultSessionGitExec, type SessionGitExec } from "./session-worktree-git.js";
 import type { SessionState } from "./session-state.js";
 
 export interface SessionWorktreeBinding {
@@ -58,22 +62,7 @@ export class SessionWorktreeError extends Error {
   }
 }
 
-/** Runs git; `null` when git could not be started at all. Test seam. */
-export type SessionGitExec = (args: string[], cwd: string) => Promise<CommandResult | null>;
-
-export const defaultSessionGitExec: SessionGitExec = async (args, cwd) => {
-  try {
-    // No hooks, as for the Fusion worktrees: a checkout hook would run code nobody approved.
-    return await runCommand("git", ["--no-pager", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd,
-      env: { ...buildCommandEnv(process.env), GIT_PAGER: "", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-      timeoutMs: 60_000,
-      maxOutputBytes: 1024 * 1024,
-    });
-  } catch {
-    return null;
-  }
-};
+export { defaultSessionGitExec, type SessionGitExec } from "./session-worktree-git.js";
 
 export interface SessionWorktreeOptions {
   /** Folder that holds every session worktree, e.g. `<stateDir>/worktrees`. */
@@ -153,7 +142,10 @@ export async function createSessionWorktree(
     branch = `atomic/session-${name}-${attempt}`;
     path = join(parent, `${name}-${attempt}`);
   }
-  const added = await exec(["worktree", "add", "-b", branch, path, baseCommit], repoRoot);
+  // The repo's clean/smudge filters stay off while the copy is written (ATO-3675).
+  const add = await withRepoFiltersOff(exec, repoRoot, ["worktree", "add", "-b", branch, path, baseCommit]);
+  if (!add.ok) throw new SessionWorktreeError("failed", `git worktree add refused: ${add.reason}`);
+  const added = await exec(add.args, repoRoot);
   if (!succeeded(added)) throw gitError("git worktree add", added);
 
   const realPath = await realpath(path);

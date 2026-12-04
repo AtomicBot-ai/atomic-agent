@@ -21,7 +21,7 @@ export function RewindChoice({ choice }: { choice: RewindChoiceState }): ReactEl
   return (
     <Box borderStyle="round" borderColor={theme.colors.accent} paddingX={1} flexDirection="column">
       <Text color={theme.colors.muted}>
-        rewind to #{point.ordinal} "{rewindPreview(point.text, 50) || "(empty message)"}" · Enter to choose · Esc to cancel
+        rewind to #{point.ordinal} "{rewindPreview(point.text, 50) || "(empty message)"}" · enter to choose · esc to cancel
       </Text>
       {facts === null ? (
         <Text color={theme.colors.muted}>Checking which files would change…</Text>

@@ -39,6 +39,8 @@ export const osGitStatusTool: ToolDefinition = {
         guest: ctx.guest,
         args: ["status", "--porcelain=v1", "-z", "--branch"],
         signal: ctx.signal,
+        // Compares working-tree files: the repo's clean filters stay off (ATO-3445).
+        filtersOff: true,
       }),
       runGit({
         repo,

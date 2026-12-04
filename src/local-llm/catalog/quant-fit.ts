@@ -13,8 +13,9 @@
  *   factor, with the part that spilled out of the GPU read at RAM speed.
  *   Every label says "estimate".
  * - ATO-2455: a mixture-of-experts model that overflows a dedicated GPU
- *   fits with its experts partly in system RAM when the RAM holds them
- *   (`moe-split-fit.ts`), the launch's `--n-cpu-moe`.
+ *   (or Apple silicon's GPU share of RAM) fits with its experts partly
+ *   in system RAM when the RAM holds them (`moe-split-fit.ts`), the
+ *   launch's `--n-cpu-moe`.
  * - The pick is the highest-precision quant (never below 4-bit) that
  *   fits the GPU and still answers at a pleasant speed.
  *
@@ -35,7 +36,8 @@ export interface QuantFit {
    * Where the weights would sit: all in the GPU, partly in system RAM
    * (or all of it, on a machine without a GPU), or nowhere that fits.
    * `"split"` (ATO-2455): a mixture-of-experts model whose experts that
-   * do not fit a dedicated GPU stay in system RAM (`--n-cpu-moe`).
+   * do not fit the GPU (a dedicated one, or Apple silicon's share of
+   * RAM) stay in system RAM (`--n-cpu-moe`).
    */
   placement: "gpu" | "split" | "ram" | "disk";
 }
@@ -181,8 +183,17 @@ export function forecastDecodeSpeed(input: {
   const ramRate = bandwidth.ramGbPerSec * CPU_DECODE_EFFICIENCY;
   let secondsPerToken: number;
   if (bandwidth.unified && bandwidth.gpuGbPerSec !== null) {
-    // One pool: a tight fit on a Mac is slower to load, not to read.
-    secondsPerToken = perTokenGb / (bandwidth.gpuGbPerSec * UNIFIED_DECODE_EFFICIENCY);
+    // One pool: a tight fit on a Mac is slower to load, not to read. With
+    // experts in RAM (ATO-2455) the part past the GPU's share is read by
+    // the CPU from the same pool, at the CPU's efficiency.
+    const unifiedRate = bandwidth.gpuGbPerSec * UNIFIED_DECODE_EFFICIENCY;
+    const gpuFraction =
+      fit.placement === "split" && machine.gpuBudgetGb !== null
+        ? Math.min(1, (machine.gpuBudgetGb * GPU_WEIGHTS_SHARE) / weightsGb)
+        : 1;
+    secondsPerToken =
+      (perTokenGb * gpuFraction) / unifiedRate +
+      (perTokenGb * (1 - gpuFraction)) / (bandwidth.gpuGbPerSec * CPU_DECODE_EFFICIENCY);
   } else if (
     bandwidth.gpuGbPerSec === null ||
     machine.cpuOnly ||

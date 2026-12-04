@@ -27,6 +27,10 @@ export function mergeLine(pr: Pick<PullRequestHead, "mergeable" | "mergeableStat
   return `merge: no conflict with ${pr.baseRef}`;
 }
 
+/** How to answer feedback on GitHub once it is addressed (ATO-2516). */
+export const REPLY_HINT =
+  "(to answer: an inline comment in its thread with github.pr.review.reply and its commentId; a review or conversation comment with github.issue.comment)";
+
 /** An ISO time, or null; anything else is an error the model can fix. */
 export function parseSince(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === "") return null;
@@ -50,7 +54,8 @@ export async function readFeedback(
 }
 
 function where(item: FeedbackItem): string {
-  if (item.kind === "inline") return `${item.path ?? "?"}${item.line !== null ? `:${item.line}` : ""}`;
+  // The id is what github.pr.review.reply answers in the thread (ATO-2516).
+  if (item.kind === "inline") return `${item.path ?? "?"}${item.line !== null ? `:${item.line}` : ""}, commentId ${item.id}`;
   if (item.kind === "review") return `review, ${item.reviewState === "CHANGES_REQUESTED" ? "changes requested" : "comment"}`;
   return "conversation";
 }
@@ -66,12 +71,14 @@ export function feedbackLines(feedback: PrFeedback | { error: string }, since: s
     leftOut.overCap > 0 ? `${leftOut.overCap} older over the limit` : "",
   ].filter(Boolean);
   const out = [`--- review feedback${scope}: ${feedback.items.length} from the repo team${skipped.length ? ` (left out: ${skipped.join(", ")})` : ""}`];
+  if (feedback.items.some((i) => i.kind === "inline")) out.push(REPLY_HINT);
+  const firstItemLine = out.length;
   let budget = PR_CHECKS_FEEDBACK_BUDGET_CHARS;
   for (const item of feedback.items) {
     const head = `[${where(item)}] @${item.author}: `;
     const room = Math.max(0, budget - head.length);
     if (room < 40) {
-      out.push(`(${feedback.items.length - out.length + 1} more not shown)`);
+      out.push(`(${feedback.items.length - (out.length - firstItemLine)} more not shown)`);
       break;
     }
     const body = item.body.replace(/\s+/g, " ");
@@ -87,7 +94,16 @@ export function feedbackDetails(feedback: PrFeedback | { error: string }): Recor
     available: true,
     count: feedback.items.length,
     newestAt: feedback.newestAt,
-    items: feedback.items.map((i) => ({ id: i.id, kind: i.kind, author: i.author, path: i.path, line: i.line, url: i.url })),
+    items: feedback.items.map((i) => ({
+      id: i.id,
+      kind: i.kind,
+      // Only an inline comment has a thread github.pr.review.reply can answer.
+      commentId: i.kind === "inline" ? i.id : null,
+      author: i.author,
+      path: i.path,
+      line: i.line,
+      url: i.url,
+    })),
     leftOut: feedback.leftOut,
   };
 }

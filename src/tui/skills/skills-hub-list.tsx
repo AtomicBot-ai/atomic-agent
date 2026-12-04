@@ -59,7 +59,7 @@ function renderBody(panel: SkillsPanelState, maxRows: number): ReactElement {
     return (
       <Box paddingY={1}>
         <Text color={theme.colors.muted}>
-          no skills found — press `/` to search, `r` to re-browse, or `Esc` to
+          no skills found — press `/` to search, `r` to re-browse, or `esc` to
           go back.
         </Text>
       </Box>
@@ -138,7 +138,7 @@ function HintsRow(): ReactElement {
   return (
     <Box marginTop={1}>
       <Text color={theme.colors.muted}>
-        j/k move · Enter open card · / search · r re-browse · Esc back
+        j/k move · enter open card · / search · r re-browse · esc back
       </Text>
     </Box>
   );

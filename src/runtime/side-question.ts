@@ -1,4 +1,5 @@
 import { buildCloudSubcallRequest } from "../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../llm/provider/emit-call-args.js";
 import type {
   CompletionRequest,
   CompletionResult,
@@ -134,22 +135,17 @@ export function buildSideQuestionPrompt(context: string, question: string): stri
 
 /**
  * The answer out of a completion, whichever shape it came back in: the
- * synthetic tool's arguments on `native_tools`, else `content`.
+ * synthetic tool's arguments on `native_tools`, the same call written
+ * out as the whole answer (`readEmitField`), else `content`.
  */
 export function extractSideAnswerText(
   completion: Pick<CompletionResult, "content" | "toolCalls">,
 ): string {
-  const args = completion.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { answer?: unknown };
-      if (typeof parsed.answer === "string" && parsed.answer.trim().length > 0) {
-        return parsed.answer.trim();
-      }
-    } catch {
-      // Fall through to the prose answer.
-    }
-  }
+  const emitted = readEmitField(completion, "emit_side_answer", "answer", {
+    bareObject: false,
+    wholeAnswer: true,
+  })?.text.trim();
+  if (emitted) return emitted;
   return stripTitleReasoning(completion.content ?? "").trim();
 }
 

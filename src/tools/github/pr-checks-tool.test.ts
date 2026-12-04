@@ -119,7 +119,12 @@ describe("github.pr.checks", () => {
     const res = await tool.run({ number: 42, repo: "acme/widgets" }, makeCtx(tmpdir()));
     expect(res.details.mergeConflict).toBe(true);
     expect(res.summary).toContain("merge: CONFLICT with main");
-    expect(res.summary).toContain("[src/a.ts:3] @lena: rename `x` to `count`");
+    expect(res.summary).toContain("[src/a.ts:3, commentId 5] @lena: rename `x` to `count`");
+    // ATO-2516: the id the model replies to, and where to reply.
+    expect(res.summary).toContain("github.pr.review.reply and its commentId");
+    expect((res.details.feedback as { items: unknown[] }).items).toEqual([
+      expect.objectContaining({ id: 5, kind: "inline", commentId: 5 }),
+    ]);
     expect(res.summary).toContain("left out: 1 from people outside the repo team");
     expect(res.summary).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
   });

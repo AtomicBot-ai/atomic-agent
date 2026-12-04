@@ -127,3 +127,18 @@ export function computeDroppedLayout(
   else pinnedSet.delete(sessionId);
   return { order, pinned: order.filter((id) => pinnedSet.has(id)) };
 }
+
+/**
+ * The layout with `sessionId` pinned, or `null` when it already is.
+ * ATO-3925: a chat restored from Trash that was pinned goes back in the
+ * block. It may not be on the displayed list yet, so this does not go
+ * through `togglePinned`: the id joins `pinned` and the block places it
+ * by `order` (or last, when `order` has never seen it).
+ */
+export function pinSessionInLayout(
+  layout: SessionRailLayout,
+  sessionId: string,
+): SessionRailLayout | null {
+  if (layout.pinned.includes(sessionId)) return null;
+  return { order: layout.order, pinned: [...layout.pinned, sessionId] };
+}

@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ProfileFact } from "../memory/profile-store.js";
+import { takeCommandTurnModel } from "../session/command-turn-models.js";
 import { nameGroundingMarker } from "../memory/profile-name-keys.js";
 import type { SkillCatalogEntry } from "../prompt/stable-prefix.js";
 import { formatSkillCatalogOmittedNote } from "../skills/index.js";
@@ -25,6 +26,13 @@ import {
 import { readSessionArchived } from "../session/session-archived.js";
 import { readSessionTrashed } from "../session/session-trashed.js";
 import { runSessionsTrash, type SessionsTrashRequest } from "./session-trash/session-trash-command.js";
+import { applyVersionSwitch } from "./message-versions/apply-version-switch.js";
+import { pickNewerSession } from "./message-versions/newer-session.js";
+import {
+  listMessageVersions,
+  type QuestionVersions,
+  type SwitchVersionRequest,
+} from "../session/session-message-versions.js";
 import { readSessionTitle } from "../session/session-title.js";
 import { isIncognitoSession } from "../session/incognito.js";
 import {
@@ -1056,7 +1064,7 @@ export class ChatOrchestrator {
     if (this.currentController && this.session?.id === sessionId) {
       this.bus.emit({
         type: "system_message",
-        text: "cannot delete this session while its turn is running — press Esc to stop it first",
+        text: "cannot delete this session while its turn is running — press esc to stop it first",
         variant: "warn",
       });
       return;
@@ -1064,7 +1072,7 @@ export class ChatOrchestrator {
     if (this.detachedTurns.has(sessionId)) {
       this.bus.emit({
         type: "system_message",
-        text: "cannot delete that session — its turn is still running in the background (switch to it and press Esc to stop it)",
+        text: "cannot delete that session — its turn is still running in the background (switch to it and press esc to stop it)",
         variant: "warn",
       });
       return;
@@ -1596,7 +1604,7 @@ export class ChatOrchestrator {
         this.notify(
           `queue: full at ${MAX_QUEUED_MESSAGES} — dropped ${this.droppedWhileFull} message${
             this.droppedWhileFull === 1 ? "" : "s"
-          } (returned to the editor); Esc stops the run, /queue clear empties it`,
+          } (returned to the editor); esc stops the run, /queue clear empties it`,
         );
         return;
       }
@@ -1630,6 +1638,8 @@ export class ChatOrchestrator {
     // session is not necessarily one this orchestrator started — a
     // scheduled task's or Telegram's turn is just as steerable.
     if (this.runtime.steer(session.id, text)) {
+      // A steered command message keeps the running turn's model.
+      takeCommandTurnModel(text);
       this.bus.emit({
         type: "runtime_info",
         line: "steering the running turn — the agent reads it at the next step",
@@ -1809,11 +1819,17 @@ export class ChatOrchestrator {
     this.bus.emit({ type: "rewind_picker_opened", points });
   }
 
-  /** `/sessions --deleted | --restore` (ATO-2474): a restored chat goes back on the rail. */
+  /**
+   * `/sessions --deleted | --restore` (ATO-2474): a restored chat goes back
+   * on the rail, pinned again when it was pinned (ATO-3925; its folder and
+   * archive flag are put back by `runSessionsTrash`).
+   */
   sessionsTrash(request: SessionsTrashRequest): void {
-    const out = runSessionsTrash(this.runtime.sessionStore, request);
+    const out = runSessionsTrash(this.runtime.sessionStore, request, this.runtime.config.paths.stateDir);
     this.bus.emit({ type: "system_message", text: out.text });
-    if (out.restoredId !== undefined) this.refreshRecentSessions();
+    if (out.restoredId === undefined) return;
+    if (out.restoredPlace?.pinned === true) this.sessionRail.pinSession(out.restoredId);
+    else this.refreshRecentSessions();
   }
 
   /**
@@ -1902,6 +1918,56 @@ export class ChatOrchestrator {
     }
     this.bus.emit({ type: "system_message", text: rewindDoneText(scope, done.value) });
     if (cut !== null) this.refreshRecentSessions();
+  }
+
+  /**
+   * ATO-3924: every question of the open chat that has another version,
+   * for the "‹ 2/3 ›" switchers (`listMessageVersions`, the list the
+   * desktop reads from `GET /api/sessions/{id}/message-versions`).
+   */
+  messageVersions(): readonly QuestionVersions[] {
+    const session = this.versionsSession();
+    return session ? listMessageVersions(session) : [];
+  }
+
+  /**
+   * The open chat as the switchers see it: the TUI goes idle on
+   * `turn_finished`, before `runTurn` returns and `this.session` takes the
+   * result, so the store's later copy is read too (`pickNewerSession`).
+   */
+  private versionsSession(): SessionState | null {
+    const session = this.session;
+    if (!session) return null;
+    return pickNewerSession(session, this.runtime.sessionStore.load(session.id));
+  }
+
+  /**
+   * ATO-3924: a click on a switcher arrow. Puts the chosen version in the
+   * chat (`applyVersionSwitch`, the switch the desktop's route runs) and
+   * draws the chat again from the session, as a rewind does. A refusal
+   * says why; when the chat changed under the switcher it is drawn again.
+   */
+  switchMessageVersion(request: SwitchVersionRequest): void {
+    const session = this.versionsSession();
+    if (this.quitting || !session) return;
+    const out = applyVersionSwitch(session, request, {
+      store: this.runtime.sessionStore,
+      busy: this.rewindBusy(),
+      cancelCompaction: (id) => this.runtime.cancelSessionCompaction?.(id),
+    });
+    const next = out.ok ? out.state : out.stale ? this.runtime.sessionStore.load(session.id) : null;
+    if (!out.ok) this.bus.emit({ type: "system_message", text: out.text });
+    if (next === null || this.session?.id !== session.id) return;
+    this.session = next;
+    this.bus.emit({
+      type: "session_switched",
+      sessionId: next.id,
+      workingDir: next.workingDir,
+      messages: turnsToMessages(next.turns),
+      ...(next.plan ? { plan: next.plan } : {}),
+      ...(next.sessionUsage ? { sessionUsage: next.sessionUsage } : {}),
+    });
+    if (out.ok) this.refreshRecentSessions();
   }
 
   /** Anything that could still write this chat's session or its tail. */
@@ -2118,6 +2184,9 @@ export class ChatOrchestrator {
         ...(this.reasoningOverride === undefined
           ? {}
           : { reasoningOverride: this.reasoningOverride }),
+        // ATO-2285: an own command's `model:` runs this one turn on it,
+        // taken here so the same text typed later is not pinned.
+        ...(takeCommandTurnModel(text) ?? {}),
         signal: controller.signal,
         origin: "tui",
         // The operator is at the chat: a model that runs out of memory

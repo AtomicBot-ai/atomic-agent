@@ -19,12 +19,18 @@ import type { PrivacyShieldControl } from "../runtime/runtime-contract.js";
  * `localNames: { enabled, state, model }` (see
  * `runtime-privacy-names-status.ts`), and POST also takes
  * `{ localNames: boolean }`, alone or beside `enabled`.
+ *
+ * ATO-3029: both answers carry `coverage: { shielded, provider, kind }`
+ * whenever the runtime reports it, names switch on or off, so a client
+ * can say that the active provider (a vendor CLI, a ChatGPT sign-in) is
+ * not masked at all. Older clients ignore the field.
  */
 function snapshot(control: PrivacyShieldControl, sessionId: string | null) {
   return {
     enabled: control.isEnabled(),
     ...control.stats(sessionId ?? undefined),
     ...(control.localNames ? { localNames: control.localNames.status() } : {}),
+    ...(control.coverage ? { coverage: control.coverage() } : {}),
   };
 }
 

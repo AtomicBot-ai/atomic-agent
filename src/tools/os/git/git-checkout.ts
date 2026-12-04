@@ -3,6 +3,7 @@ import type { ToolDefinition } from "../../tool-registry.js";
 import type { FsDangerousToolOptions } from "../fs/fs-require-approval.js";
 import { buildGitErrorResult, describeGitFailure } from "./git-error-result.js";
 import { requireGitMutationApproval } from "./git-mutation-approval.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -72,11 +73,21 @@ export function buildOsGitCheckoutTool(
         ctx.signal,
       );
 
+      // The repo's own smudge filters run on checkout: named in a second approval.
+      const filters = await confirmRepoPrograms({
+        tool: "os.git.checkout",
+        probe: { repo, workingDir: ctx.workingDir, signal: ctx.signal },
+        kinds: ["filters"],
+        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
+      });
+      if (filters !== null) return filters;
+
       const result = await runGit({
         repo,
         workingDir: ctx.workingDir,
         args,
         signal: ctx.signal,
+        // No repository hooks (ATO-3447): a cloned repo's post-checkout does not run.
       });
       // A failed checkout is the case `git-error-result.ts` exists for:
       // "a write verb fails for reasons the model must reason about and

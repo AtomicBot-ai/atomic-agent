@@ -1314,6 +1314,9 @@ export interface UserConfigFile {
 // Unversioned, additive: `llm.runMode.fusion.roleModels` (role → model
 // name on that role's provider). A separate key, so an older build that
 // reads it skips it and runs each role on its entry's model.
+// Unversioned, additive: `llm.runMode.fusion.autoPlace` (default false)
+// and `autoPlaceProvider` (a configured provider, unset by default),
+// ATO-1589 / ATO-2813. An older file has neither and never moves a task.
 // Unversioned, additive: `llm.runMode.fusion.outcomeJournal` (default
 // true), ATO-949. `false` keeps no outcome rows and states no past-run
 // summary; an older file has none and journals.

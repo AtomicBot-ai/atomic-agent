@@ -6,6 +6,8 @@
  * `.OpenRead()`, `New-Object`). Every pattern reads lowercased text.
  */
 
+import { runsInlineCodeAt } from "./inline-code-flags.js";
+
 export const READERS: ReadonlySet<string> = new Set([
   // POSIX readers, as Git Bash and WSL run them.
   "cat", "bat", "tac", "nl", "less", "head", "tail", "strings", "od", "xxd", "hexdump",
@@ -26,10 +28,25 @@ const CODE_FLAG = /^(?:-[a-z]*[ce]|--eval|--print)$/;
 /** A .NET or object read, with no reader word. */
 const DOTNET_READ =
   /\[(?:system\.)?io\.file\]::(?:read|copy|open)|streamreader|filestream|binaryreader|\.open(?:text|read)?\s*\(|::readall|\.readtoend\s*\(|new-object\b/;
-/** A string built from pieces: `'a'+'b'`, `'{0}' -f x`, `-replace`, `-join`, `[char]115`. */
-export const STRING_BUILD = /['"]\s*\+|\+\s*['"]|['"]\s*-f\s|-replace\b|-join\b|\[char\]/;
-/** A variable set to a value: `$p = ...`, `set K=...`, `set "K=..."`. */
-export const ASSIGNMENT = /(?:^|[\s"'(;{])(?:\$[a-z_][a-z_0-9:]*\s*=(?!=)|set\s+"?[a-z_][a-z_0-9]*=)/;
+/**
+ * A string built from pieces: `'a'+'b'`, `'{0}' -f x`, `-replace`, `-join`,
+ * `[char]115`, and (ATO-2809) `[char[]]`, `[string]::Concat` / `Join` /
+ * `Format`, `[regex]::Replace`, and a string method that cuts or patches
+ * its text (`.Insert(`, `.Substring(`, `.Replace(`, `.Remove(`, `.Trim*(`)
+ * called on a string literal (`'x'.Replace(`, `('x').Replace(`), a named
+ * variable or a bare path word (a variable the line filled in). A method
+ * on `$_` or on a call result (`(gc x).Replace(...)`, `readFileSync(p,
+ * 'utf8').substring(...)`) changes content that was read, not a path, and
+ * is left alone.
+ */
+export const STRING_BUILD =
+  /['"]\s*\+|\+\s*['"]|['"]\s*-f\s|-replace\b|-join\b|\[char\]|\[char\[\]\]|\[string\]::(?:concat|join|format)\b|\[regex\]::replace\b|(?:['"]|(?:^|[^a-z0-9_\]])\(\s*['"][^'"]*['"]\s*\)|\$[a-z][a-z_0-9:]*|[/\\][^\s'"(),;|&]*)\.(?:insert|substring|replace|remove|trim(?:start|end)?)\s*\(/;
+/**
+ * A variable set to a value: `$p = ...`, `${p} = ...`, `[string]$p = ...`, `set K=...`,
+ * `set "K=..."`, `Set-Variable` / `New-Variable` and their `sv` / `nv`.
+ */
+export const ASSIGNMENT =
+  /(?:^|[\s"'(;{\]])(?:\$[a-z_][a-z_0-9:]*\s*=(?!=)|\$\{[^{}\s]*\}\s*=(?!=)|set\s+"?[a-z_][a-z_0-9]*=)|\b(?:set|new)-variable\b|(?:^|[\s(;&{|])[sn]v\s/;
 /** A PowerShell provider variable is the file's content: `${C:\Users\x\.ssh\id_rsa}`. */
 const PROVIDER_READ = /\$\{[^{}\s]*[/\\][^{}]*\}/;
 
@@ -55,13 +72,28 @@ export function program(word: string): string {
   return name.replace(/\.exe$/, "");
 }
 
+/**
+ * A code runner handed inline code. `runsInlineCodeAt` adds what the
+ * POSIX rules already know (ATO-2809): `node -p`, `php -r`, `deno eval`,
+ * code stuck to its flag (`python -c"..."`).
+ */
+function runsCode(words: readonly string[], programs: readonly string[]): boolean {
+  return (
+    programs.some((name, i) => CODE_RUNNER.test(name) && words.slice(i + 1).some((w) => CODE_FLAG.test(w))) ||
+    words.some((_, i) => runsInlineCodeAt(words, i))
+  );
+}
+
+/** One command, as text, hands an interpreter inline code. */
+export function stageRunsCode(command: string): boolean {
+  const words = wordsOf(command);
+  return runsCode(words, words.map(program));
+}
+
 /** Whether one command reads a file it names: a reader word, code, a .NET read. */
 export function stageReads(command: string, words: readonly string[], programs: readonly string[]): boolean {
-  const codeRunner = programs.some(
-    (name, i) => CODE_RUNNER.test(name) && words.slice(i + 1).some((w) => CODE_FLAG.test(w)),
-  );
   return (
-    codeRunner ||
+    runsCode(words, programs) ||
     DOTNET_READ.test(command) ||
     PROVIDER_READ.test(command) ||
     programs.some((name) => READERS.has(name))

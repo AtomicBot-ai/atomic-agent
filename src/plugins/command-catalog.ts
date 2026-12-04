@@ -30,7 +30,7 @@ export interface CommandRow {
   description: string;
   argumentHint?: string;
   source: CommandSource;
-  /** Frontmatter `model` of an own command; the turn still runs on the current model. */
+  /** Frontmatter `model` of an own command: the model of the turn it starts (ATO-2285, `command-turn-model.ts`). */
   model?: string;
   /** Whether invoking it runs shell lines (each one asks as usual). */
   runsShell?: boolean;

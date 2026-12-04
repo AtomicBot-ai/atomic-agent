@@ -17,7 +17,7 @@ export function ProjectTrustModal(props: { prompt: ProjectTrustPrompt }): ReactE
       </Text>
       <Text>{prompt.question}</Text>
       <Text color={theme.colors.muted}>{prompt.workingDir}</Text>
-      <Text color={theme.colors.muted}>y = trust · n = don't trust (remembered) · Esc = ask next time</Text>
+      <Text color={theme.colors.muted}>y = trust · n = don't trust (remembered) · esc = ask next time</Text>
     </Box>
   );
 }

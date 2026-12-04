@@ -36,6 +36,8 @@ const SENSITIVE_HOME_ENTRIES: readonly string[] = [
   ".vimrc", ".gvimrc", ".exrc", ".tmux.conf", ".config/tmux/tmux.conf", ".oh-my-zsh/custom/",
   ".pip/pip.conf", ".config/pip/pip.conf", "library/application support/pip/pip.conf",
   "appdata/roaming/pip/pip.ini", ".atomic-agent/config.json",
+  // ATO-3444: the agent's own keys live next to its config.
+  ".atomic-agent/.env",
   "documents/windowspowershell/", "documents/powershell/",
   "appdata/roaming/microsoft/windows/start menu/programs/startup/",
   ...SECRET_HOME_PATHS.map((entry) => entry.toLowerCase()),

@@ -21,6 +21,7 @@ import {
   withSandboxCacheEnv,
 } from "../../../sandbox/sandbox-cache-env.js";
 import { withoutLocalSocketEnv } from "../../../sandbox/os-sandbox-sockets.js";
+import { watchNewProtected } from "./shell-sandbox-protected.js";
 import { quoteCmdArg } from "../../../sandbox/shell-invocation.js";
 import {
   requireApproval,
@@ -31,6 +32,7 @@ import {
 } from "../../../approval/dangerous-tool.js";
 import { resolveUserPath } from "../expand-home.js";
 import { expandShellGlobArgs } from "./expand-shell-glob-args.js";
+import { withoutMultiLineAllow } from "./multi-line-allow.js";
 import { nodeCheckMultiFileNotice } from "./node-check-notice.js";
 import {
   shellCommandArgv,
@@ -310,11 +312,15 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // Chrome <url>`, DevTools) skips the browser tool's own asks, at any
     // approval level (ATO-1260). Read from the real line or argv: the
     // guard's whitespace split loses quotes and heredocs.
-    const guardVerdict =
+    // A line break hides a second command from the guard's word split.
+    const guardVerdict = withoutMultiLineAllow(
       (useShell
         ? checkBrowserBypassLine(commandLine, cwd)
         : checkBrowserBypassArgv(cmd, execArgs, cwd)) ??
-      checkShellCommandGuard(guardInput, options.shellPolicy);
+        checkShellCommandGuard(guardInput, options.shellPolicy),
+      useShell,
+      commandLine,
+    );
     if (guardVerdict.action === "block") {
       return compressToolResult({
         tool: "os.shell.run",
@@ -596,6 +602,10 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       }
       spawnCommand = wrapped.command;
       spawnArgs = wrapped.args;
+      // Linux (ATO-3028): the protected paths noted now, so each result
+      // can say which ones the command made (bwrap cannot refuse them).
+      const newProtected = watchNewProtected(policy.workRoots ?? []);
+      if (newProtected !== undefined) facts.newProtected = newProtected;
       // Linux without network: the seccomp program bwrap reads on fd 3 (ATO-2469).
       sandboxFd3 = wrapped.fd3Input;
       // Package caches go to a private folder under temp, never the
@@ -610,7 +620,7 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       const gitPart =
         process.platform === "linux"
           ? "`.git` and any other git folder (git commands that write the repo fail here; use the os.git.* tools)"
-          : "`.git` and any other git folder apart from git's own data, and no new git folder may be made (no `git init`, `git clone`, `git config`, `git rebase`, or cherry-pick or revert of several commits here; use the os.git.* tools)";
+          : "`.git` and any other git folder apart from its objects, and no new git folder may be made (`git add`, `git commit`, `git branch`, `git checkout -b`, `git stash`, `git init`, `git clone`, `git config`, `git rebase`, `git cherry-pick` and `git revert` fail here; use the os.git.* tools)";
       sandboxNotice += ` Even in the working folder these are read-only: ${gitPart}, hook folders (\`.husky\`, \`.githooks\`, the \`core.hooksPath\` folder), shell rc files, \`.envrc\`, git's and fish's config and editor settings (\`.vscode\`, \`.idea\`).`;
       if (policy.narrowedRoots !== undefined) {
         sandboxNotice +=

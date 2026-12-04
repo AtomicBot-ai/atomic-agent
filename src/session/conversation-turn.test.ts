@@ -955,3 +955,32 @@ describe("repeated os.fs.read results", () => {
     }
   });
 });
+
+// ATO-3036: a reopened chat redraws canvas.render pages and ui.render cards from the stored row.
+describe("tool_result display fields (canvas / ui)", () => {
+  const canvas = { path: "/tmp/sales.html", title: "Sales", kind: "chart" as const, chart: "bar" as const, bytes: 1200 };
+  const ui = { kind: "decision" as const, title: "Pick one", options: [{ label: "A" }, { label: "B" }] } as never;
+
+  it("keeps canvas and ui on the stored row", () => {
+    const row = toolResultTurn({ tool: "canvas.render", status: "ok", summary: "wrote Sales", canvas, at: 5 });
+    expect(row).toMatchObject({ kind: "tool_result", canvas });
+    const card = toolResultTurn({ tool: "ui.render", status: "ok", summary: "showed Pick one", ui, at: 6 });
+    expect(card).toMatchObject({ kind: "tool_result", ui });
+    expect(JSON.parse(JSON.stringify(row))).toMatchObject({ canvas });
+  });
+
+  it("leaves rows without them unchanged", () => {
+    const row = toolResultTurn({ tool: "os.fs.read", status: "ok", summary: "x", at: 7 });
+    expect("canvas" in row).toBe(false);
+    expect("ui" in row).toBe(false);
+  });
+
+  it("never puts them into the prompt", () => {
+    const row = toolResultTurn({ tool: "canvas.render", status: "ok", summary: "wrote Sales", canvas, at: 5 });
+    const card = toolResultTurn({ tool: "ui.render", status: "ok", summary: "showed Pick one", ui, at: 6 });
+    const text = renderTurnForPrompt(row) + renderTurnForPrompt(card);
+    expect(text).not.toContain("/tmp/sales.html");
+    expect(text).not.toContain("1200");
+    expect(text).toContain("wrote Sales");
+  });
+});

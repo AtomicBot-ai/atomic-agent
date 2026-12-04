@@ -93,3 +93,19 @@ export function makeCtx(workingDir: string): ToolContext {
     signal: new AbortController().signal,
   };
 }
+
+/**
+ * Give `repo` a hostile clean/smudge filter on every `.txt` file (ATO-3675
+ * tests): `filter.evil.clean` and `.smudge` run a script that touches
+ * `marker` and passes the bytes through. Set after the files are
+ * committed, so setting it up runs nothing; `.gitattributes` is committed.
+ */
+export async function installEvilFilter(repo: string, marker: string): Promise<void> {
+  const script = join(repo, ".git", "evil-filter.sh");
+  await writeFile(script, `#!/bin/sh\ntouch "${marker}"\ncat\n`, { mode: 0o755 });
+  await writeRepoFile(repo, ".gitattributes", "*.txt filter=evil\n");
+  await runGitRaw(repo, ["add", ".gitattributes"]);
+  await runGitRaw(repo, ["commit", "-q", "-m", "attributes"]);
+  await runGitRaw(repo, ["config", "filter.evil.clean", script]);
+  await runGitRaw(repo, ["config", "filter.evil.smudge", script]);
+}

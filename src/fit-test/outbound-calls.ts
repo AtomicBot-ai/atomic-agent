@@ -16,6 +16,7 @@ const OUTBOUND_TOOLS: ReadonlySet<string> = new Set([
   "os.git.push",
   "github.issue.create",
   "github.issue.comment",
+  "github.pr.review.reply",
   "github.pr.create",
   // A click or typing on a page can submit a form under the user's
   // logged-in accounts; the transcript cannot tell which one did.

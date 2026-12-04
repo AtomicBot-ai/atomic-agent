@@ -62,6 +62,7 @@ export { extractLogTail, readBodyTail } from "./github-log-tail.js";
 export type { LogTail } from "./github-log-tail.js";
 export {
   AUTOFIX_MAX_ATTEMPTS_CEILING,
+  AUTOFIX_PROTECTED_BRANCHES,
   DEFAULT_AUTOFIX_MAX_ATTEMPTS,
   checkAutofixPushTarget,
   clampMaxAttempts,
@@ -70,6 +71,22 @@ export {
   recordAutofixPush,
 } from "./pr-autofix-guard.js";
 export type { AttemptDecision, AutofixState } from "./pr-autofix-guard.js";
+export {
+  autofixEnabledSlugs,
+  couldBeGithubRemoteUrl,
+  decideAutofixDefaultBranchPush,
+  decideUnrecognisedRemotePush,
+  enabledAutofixPrs,
+  pushRefspecNames,
+} from "./autofix-default-branch.js";
+export type {
+  DefaultBranchPushDecision,
+  DefaultBranchPushInput,
+  DefaultBranchRefusal,
+  UnrecognisedRemotePushInput,
+} from "./autofix-default-branch.js";
+export { replyToReviewComment } from "./github-review-reply.js";
+export type { ReviewReplyInput } from "./github-review-reply.js";
 export { AutofixStore, autofixKey, autofixStatePath, autofixWorktreeDir, parseAutofixKey } from "./pr-autofix-store.js";
 export { FEEDBACK_MAX_ITEMS, fetchPrFeedback, selectFeedback } from "./github-pr-feedback.js";
 export type { FeedbackItem, FeedbackKind, PrFeedback } from "./github-pr-feedback.js";

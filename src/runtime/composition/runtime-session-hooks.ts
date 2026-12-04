@@ -113,3 +113,22 @@ export async function continueOnStopHooks(
     ...(undelivered.length > 0 ? { undelivered } : {}),
   };
 }
+
+/**
+ * The `idle_prompt` Notification (ATO-2462): a turn that ended with a
+ * reply leaves the prompt waiting, so the engine arms its 60 s timer; the
+ * next turn's `beforeTurn` clears it. Not after a cancel, a failure, a
+ * ceiling stop or `finish`, and not for an unattended scheduled task's
+ * turn, where nobody is at a prompt (Claude Code fires it only in an
+ * interactive session).
+ */
+export function armIdlePrompt(
+  engine: Partial<Pick<SessionHookEngine, "turnIdle">> | null | undefined,
+  result: RunTurnResult,
+  origin: string | undefined,
+  signal: AbortSignal | undefined,
+): void {
+  if (!engine?.turnIdle || origin === "scheduler") return;
+  if (result.reason !== "reply" || result.stopCause !== undefined || signal?.aborted) return;
+  engine.turnIdle(result.session.id, result.session.workingDir);
+}

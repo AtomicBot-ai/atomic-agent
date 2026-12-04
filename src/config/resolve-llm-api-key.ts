@@ -1,4 +1,5 @@
 import { isOtherComputerOnNetworkUrl } from "../llm/provider/openai/network-server-address.js";
+import { isTailnetUrl } from "../llm/provider/openai/tailnet-address.js";
 import type { UserLlmProviderEntry } from "./llm-config.js";
 
 /**
@@ -44,7 +45,18 @@ export function resolveLlmProviderApiKey(
     // its own stored key. The shared variables usually hold the
     // operator's real OpenAI key, and sending that as a Bearer over
     // plain http:// to a box on the LAN would leak it.
-    if (isOtherComputerOnNetworkUrl(entry.baseUrl)) return undefined;
+    //
+    // ATO-3439: a Tailscale peer counts as such a server too, but its
+    // traffic runs inside the WireGuard tunnel, and entries saved before
+    // Tailscale counted as the home network sent `OPENAI_COMPAT_API_KEY`
+    // to it (a vLLM `--api-key` or an auth proxy). "Your own network"
+    // makes the key optional there, not never sent: the compat variable
+    // still goes, the OpenAI variables still do not.
+    if (isOtherComputerOnNetworkUrl(entry.baseUrl)) {
+      if (!isTailnetUrl(entry.baseUrl)) return undefined;
+      const key = process.env.OPENAI_COMPAT_API_KEY;
+      return key && key.length > 0 ? key : undefined;
+    }
     // `OPENAI_COMPAT_API_KEY` is the variable people set for compat
     // servers on purpose, so it still goes to any of them. The OpenAI
     // variables (ATO-1703) go only to OpenAI itself or this machine: a

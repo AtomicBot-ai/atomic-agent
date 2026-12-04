@@ -132,7 +132,7 @@ describe("github.* tools", () => {
     await rm(repo, { recursive: true, force: true });
   }, 30_000);
 
-  it("registers the eight tools with the read/write split", () => {
+  it("registers the nine tools with the read/write split", () => {
     const tools = toolsWith(fakeApi());
     expect([...tools.keys()].sort()).toEqual([
       "github.issue.comment",
@@ -142,8 +142,10 @@ describe("github.* tools", () => {
       "github.pr.checks",
       "github.pr.create",
       "github.pr.list",
+      "github.pr.review.reply",
       "github.whoami",
     ]);
+    expect(tools.get("github.pr.review.reply")?.readonly).toBe(false);
     expect(tools.get("github.pr.checks")?.readonly).toBe(true);
     expect(tools.get("github.pr.checks")?.untrustedOutput).toBe("GitHub CI logs and review comments");
     // ATO-2481: lists carry titles and names other people wrote.
@@ -163,7 +165,7 @@ describe("github.* tools", () => {
     const tools = toolsWith(api, { offline: true });
     for (const tool of tools.values()) {
       await expect(
-        tool.run({ title: "t", number: 1, body: "b" }, makeCtx(repo)),
+        tool.run({ title: "t", number: 1, commentId: 1, body: "b" }, makeCtx(repo)),
       ).rejects.toThrow(GITHUB_OFFLINE_PAUSED);
     }
     expect(GITHUB_OFFLINE_PAUSED).toContain("offline mode is on");
@@ -173,7 +175,7 @@ describe("github.* tools", () => {
     const tools = toolsWith(fakeApi(), { token: null });
     for (const tool of tools.values()) {
       await expect(
-        tool.run({ title: "t", number: 1, body: "b" }, makeCtx(repo)),
+        tool.run({ title: "t", number: 1, commentId: 1, body: "b" }, makeCtx(repo)),
       ).rejects.toThrow(GITHUB_NOT_CONNECTED);
     }
   });

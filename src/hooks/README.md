@@ -3,7 +3,7 @@
 Status: draft
 Owner: src/hooks/
 
-User and plugin commands that run before and after a tool call and on session events (SessionStart, UserPromptSubmit, Stop, PreCompact, SessionEnd, SubagentStop, FileChanged, PermissionRequest, Notification), in the Claude Code `hooks.json` format. Read [AGENTS.md](AGENTS.md) before changing it.
+User and plugin commands that run before and after a tool call and on session events (SessionStart, UserPromptSubmit, Stop, PreCompact, SessionEnd, SubagentStop, FileChanged, PermissionRequest, Notification, TaskCompleted), in the Claude Code `hooks.json` format. Read [AGENTS.md](AGENTS.md) before changing it.
 
 ## Where hooks come from
 
@@ -57,13 +57,16 @@ Same files, runner, timeouts and environment as the tool hooks ([session-hook-en
 | `SubagentStop` | after a subagent's or Fusion worker's turn, before its answer goes up | `agent_type`: `subagent` or `fusion-worker` | `session_id` (the parent's), `agent_id` (the worker's session), `agent_type`, `stop_hook_active`, `last_assistant_message`, `agent_transcript_path: null` | exit 2 or `decision: "block"` + `reason` sends the worker back to work, at most 3 times |
 | `FileChanged` | a file in a session's folder was added, changed or removed (any writer, the agent too), 300 ms after the last event on it | the file name, or its path in the folder (`src/app.ts`) | `file_path`, `event` (`add` / `change` / `unlink`), `atomic_relative_path` | observes only |
 | `PermissionRequest` | a person is about to be asked to approve a call (not for `ask_user` or a browser hand-over) | the tool, as for PreToolUse | `tool_name`, `atomic_tool_name`, `claude_tool_name`, `tool_input`, `permission_suggestions: []`, `atomic_category`, `atomic_reason` | exit 2, `hookSpecificOutput.decision.behavior: "deny"` (+ `message`), `permissionDecision: "deny"` or `decision: "block"` refuses without asking; `allow` is ignored |
-| `Notification` | the approval or question prompt just went out | `notification_type`: `permission_prompt` or `elicitation_dialog` (`ask_user`, browser hand-over) | `message`, `title`, `notification_type`, `atomic_tool_name`, `atomic_category` | observes only, does not delay the prompt; for a desktop or phone ping while the agent waits |
+| `Notification` | the approval or question prompt just went out; or a turn ended with a reply and no new message came for 60 s | `notification_type`: `permission_prompt`, `elicitation_dialog` (`ask_user`, browser hand-over) or `idle_prompt` | `message`, `title`, `notification_type`; `atomic_tool_name`, `atomic_category` for a prompt | observes only, does not delay the prompt; for a desktop or phone ping while the agent waits |
+| `TaskCompleted` | a `plan.update` call marks a checklist step done that was not done before | ignored | `task_id` (the step's 1-based position), `task_subject` (its text), `atomic_source: "plan.update"` | exit 2 or `continue: false` refuses the call: the plan is not changed and stderr (or `stopReason`) is the tool error the model reads |
+
+`idle_prompt` ([idle-prompt-notifier.ts](idle-prompt-notifier.ts)) is armed after a turn that ended with a reply (not `finish`, a cancel, a failure, a ceiling stop, or a scheduled task's turn) and only while a Notification hook matches `idle_prompt`. One unref'd timer per session; it fires once per idle period and is cleared by the next message, the session's end and quit. TaskCompleted ([task-completed-hooks.ts](task-completed-hooks.ts)) wraps the registered `plan.update`: the agent's own checklist is its task list, as Claude Code's `TaskUpdate` list is. A step counts as newly done when no step with the same text was done in the previous plan (the newer of the last one accepted in this process and the stored one).
 
 SessionEnd fires for sessions that ran a turn in this process only; `reason` uses Claude Code's words so its scripts work. FileChanged watches a session's folder from its first turn while a FileChanged hook is configured (checked every turn), one chokidar watcher per folder ([file-changed-watcher.ts](file-changed-watcher.ts)): three levels deep, without `.git`, `node_modules`, `.atomic-agent`, build output and virtualenvs; only the top level of the home folder or a drive root. It closes when the folder's last session ends. PermissionRequest and Notification ([permission-hooks.ts](permission-hooks.ts)) run from `ApprovalGate.setPromptHooks`, only past every level, grant, rule and reviewer, so a request nobody would be asked about never fires them, and a Fusion worker (refuse policy) never does. `tool_input` is the call's arguments when the tool asked from inside `runWithToolHooks`, else what the request carries (`command`, `file_path`, `preview`). A PermissionRequest refusal reads `Blocked by a PermissionRequest hook: <reason>` and counts as automatic, not as the user's no.
 
 SessionStart output is kept for the session in this process and shown on every turn as `### hook-session-start` (`RunTurnOptions.sessionHookContext`), so the cloud journal keeps one entry and never retracts it; a new process fires SessionStart again with `resume` and replaces it. UserPromptSubmit output is `### hook-context` on every step of that one turn only (`RunTurnOptions.hookContext`). Both sit after the conversation, so the stable prefix does not move. Stop does not run after a cancel, a failure or a ceiling stop (nor does SubagentStop), and SessionStart, UserPromptSubmit, Stop and SessionEnd never run for Fusion worker or subagent turns: those get SubagentStop. They never touch approval: a continuation's tool calls go through the same gate.
 
-Wired in `runtime/composition/runtime-session-hooks.ts` (called from `executeTurn`, so `runTurn` and the sidecar both get them; `subagentStopHooks` for the worker branch), `runtime/context-compaction-runner.ts` (`beforeCompact`), `runtime-session-services.ts` (delete), `runtime-lifecycle.ts` (quit) and the approval gate; the engine is built in `runtime/bootstrap.ts` and passed explicitly.
+Wired in `runtime/composition/runtime-session-hooks.ts` (called from `executeTurn`, so `runTurn` and the sidecar both get them; `subagentStopHooks` for the worker branch, `armIdlePrompt` after a reply), `runtime/context-compaction-runner.ts` (`beforeCompact`), `runtime-session-services.ts` (delete), `runtime-lifecycle.ts` (quit) and the approval gate; the engine is built in `runtime/bootstrap.ts` and passed explicitly, which also wraps `plan.update` (`installTaskCompletedHooks`).
 
 ## Entry points
 
@@ -75,7 +78,7 @@ Wired in `runtime/composition/runtime-session-hooks.ts` (called from `executeTur
 
 ## Not done yet
 
-Every event in `KNOWN_HOOK_EVENTS` fires. Not here: Claude Code's `TaskCompleted`, the `idle_prompt` notification (60 s waiting for input) and a PermissionRequest `allow` or `updatedInput`, which would loosen approval. No UI or CLI for hooks. Hooks also run for Fusion worker calls, which go through the same executor.
+Every event in `KNOWN_HOOK_EVENTS` fires. Not here: TaskCompleted for a board card or a Fusion task (only `plan.update` steps), and a PermissionRequest `allow` or `updatedInput`, which would loosen approval. No UI or CLI for hooks. Hooks also run for Fusion worker calls, which go through the same executor.
 
 ## Validation
 

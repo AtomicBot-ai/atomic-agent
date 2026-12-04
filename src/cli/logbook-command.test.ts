@@ -122,6 +122,35 @@ describe("atomic-agent logbook", () => {
     expect(readLogbookSettings(h.stateDir).excludeApps).toEqual(["com.hnc.Discord"]);
   });
 
+  it("refuses a 51st excluded app instead of dropping it while saying it is excluded (ATO-2826)", async () => {
+    const h = harness();
+    for (let i = 1; i <= 50; i += 1) expect(await h.run("exclude", "add", `App ${i}`)).toBe(0);
+    h.reset();
+    expect(await h.run("exclude", "add", "Foo")).toBe(2);
+    expect(h.err()).toMatch(/exclude can hold at most 50 apps/);
+    expect(h.out()).not.toMatch(/Foo will never be captured/);
+    const apps = readLogbookSettings(h.stateDir).excludeApps;
+    expect(apps).toHaveLength(50);
+    expect(apps).not.toContain("Foo");
+    // Adding one already on the full list again is not a 51st.
+    expect(await h.run("exclude", "add", "app 7")).toBe(0);
+  });
+
+  it("refuses an excluded app name over 200 characters instead of dropping it (ATO-2826)", async () => {
+    const h = harness();
+    expect(await h.run("exclude", "add", "Slack")).toBe(0);
+    h.reset();
+    const long = "x".repeat(201);
+    expect(await h.run("exclude", "add", long)).toBe(2);
+    expect(h.err()).toMatch(/at most 200 characters; this one has 201/);
+    expect(h.out()).toBe("");
+    expect(readLogbookSettings(h.stateDir).excludeApps).toEqual(["Slack"]);
+    // Exactly at the limit is kept.
+    const edge = "y".repeat(200);
+    expect(await h.run("exclude", "add", edge)).toBe(0);
+    expect(readLogbookSettings(h.stateDir).excludeApps).toEqual(["Slack", edge]);
+  });
+
   it("prints the standup recipe filled for a day, with its link", async () => {
     const h = harness();
     expect(await h.run("standup", "--day", "today")).toBe(0);
@@ -159,6 +188,19 @@ describe("atomic-agent logbook", () => {
     expect(apps).not.toContain("Foo");
     // Adding one already on the full list again is not a 51st.
     expect(await h.run("title-only", "add", "app 7")).toBe(0);
+  });
+
+  it("refuses a title-only app name over 200 characters instead of dropping it (ATO-2826)", async () => {
+    const h = harness();
+    expect(await h.run("title-only", "add", "Mail")).toBe(0);
+    h.reset();
+    expect(await h.run("title-only", "add", "z".repeat(201))).toBe(2);
+    expect(h.err()).toMatch(/at most 200 characters; this one has 201/);
+    expect(h.out()).toBe("");
+    expect(readLogbookSettings(h.stateDir).titleOnlyApps).toEqual(["Mail"]);
+    const edge = "w".repeat(200);
+    expect(await h.run("title-only", "add", edge)).toBe(0);
+    expect(readLogbookSettings(h.stateDir).titleOnlyApps).toEqual(["Mail", edge]);
   });
 
   it("schedules the morning standup and turns it off (ATO-2526)", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../session/session-store.js";
@@ -91,7 +91,7 @@ describe("runSessionsTrash against the store", () => {
 
   it("lists only the chats in Trash", () => {
     store.setSessionTrashed("s1", true, 1_000);
-    const out = runSessionsTrash(store, { verb: "list" }, 1_000);
+    const out = runSessionsTrash(store, { verb: "list" }, tmp, 1_000);
     expect(out.text).toContain("1 chat in Trash");
     expect(out.text).toContain("Chat s1");
     expect(out.text).not.toContain("Chat s2");
@@ -101,7 +101,7 @@ describe("runSessionsTrash against the store", () => {
   it("restores by number: the chat is back on the summary page and out of Trash", () => {
     store.setSessionTrashed("s1", true, 1_000);
     expect(store.listSummaryPage({ limit: 10 }).map((r) => r.id)).toEqual(["s2"]);
-    const out = runSessionsTrash(store, { verb: "restore", target: "1" }, 2_000);
+    const out = runSessionsTrash(store, { verb: "restore", target: "1" }, tmp, 2_000);
     expect(out.restoredId).toBe("s1");
     expect(out.text).toContain("Restored Chat s1");
     expect(store.load("s1")?.metadata?.trashed).toBeUndefined();
@@ -109,8 +109,32 @@ describe("runSessionsTrash against the store", () => {
     expect(store.listTrashed()).toEqual([]);
   });
 
+  // ATO-3925: back where it sat, as the desktop's Restore does.
+  it("puts a restored chat back in its folder and hands its pin back", () => {
+    const foldersFile = join(tmp, "chat-folders.json");
+    writeFileSync(
+      foldersFile,
+      JSON.stringify({ version: 1, folders: [{ id: "fwork", name: "Work", collapsed: false }], chats: {} }),
+    );
+    store.setSessionTrashed("s1", true, 1_000, { pinned: true, folder: "fwork" });
+    const out = runSessionsTrash(store, { verb: "restore", target: "s1" }, tmp, 2_000);
+    expect(out.restoredId).toBe("s1");
+    expect(out.restoredPlace).toEqual({ pinned: true, folder: "fwork" });
+    expect(out.text).toContain("back in its folder");
+    const chats = (JSON.parse(readFileSync(foldersFile, "utf8")) as { chats: Record<string, unknown> }).chats;
+    expect(chats).toEqual({ s1: "fwork" });
+    expect(store.load("s1")?.metadata?.trashedPlace).toBeUndefined();
+  });
+
+  it("archives a restored chat again when it was archived", () => {
+    store.setSessionTrashed("s1", true, 1_000, { archived: true });
+    const out = runSessionsTrash(store, { verb: "restore", target: "s1" }, tmp, 2_000);
+    expect(store.load("s1")?.metadata?.archived).toBe(true);
+    expect(out.text).toContain("back in your archived chats");
+  });
+
   it("will not restore a chat that is not in Trash", () => {
-    const out = runSessionsTrash(store, { verb: "restore", target: "s2" });
+    const out = runSessionsTrash(store, { verb: "restore", target: "s2" }, tmp);
     expect(out.restoredId).toBeUndefined();
     expect(out.text).toContain("No chat in Trash matches s2");
   });

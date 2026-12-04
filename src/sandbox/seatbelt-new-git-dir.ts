@@ -19,7 +19,9 @@
  * name can look like a data folder) may not be removed or renamed, so
  * none is moved out with its `HEAD`; other ref folders still can be.
  * A git folder not named `.git` (`.bare`) is named by `-D` parameters,
- * so there the whole folder is treated that way.
+ * so there the whole folder is treated that way. These rules only add
+ * denials: a known git folder's own `HEAD` and its `refs/` are read-only
+ * since ATO-2825 (`sandbox-protected-paths.ts`).
  *
  * Linux (bwrap) has no patterns; a path that does not exist yet is not
  * covered there (ATO-2787), and this is one.

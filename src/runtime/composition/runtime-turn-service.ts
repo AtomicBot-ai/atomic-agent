@@ -11,6 +11,8 @@ import type { SlotManager } from "../../llm/slot-manager.js";
 import type { ProviderRegistry } from "../../llm/provider/index.js";
 import { resolveLlmConfig } from "../../llm/provider/index.js";
 import type { ProviderFallbackChain } from "../../llm/fallback/index.js";
+import type { TurnPrimaryPins } from "../turn-primary-pins.js";
+import { pickTurnEndLlmStamp, readStoredLlmStamp } from "./turn-end-llm-stamp.js";
 import { INTERRUPTED_TURN_ENDING, type SessionStore } from "../../session/session-store.js";
 import { isIncognitoSession, readFusionWorkerMeta, SESSION_LLM_METADATA_KEY, SESSION_ROUTE_METADATA_KEY, readSessionRoute, resolveTurnRoute, SESSION_TITLE_METADATA_KEY, SESSION_TITLE_TIMEOUT_MS, generateSessionTitle, readSessionTitle, shouldNameSession, type SessionLlmStamp, type SessionState } from "../../session/index.js";
 import { renderRouteChangeNote } from "../../prompt/route-change-note.js";
@@ -42,7 +44,7 @@ import type { createExperienceReviewer } from "./runtime-experience-review.js";
 import { routeTurnProvider } from "./runtime-turn-router.js";
 import { localFirstSessionSize } from "./local-first-fit.js";
 import { localFirstTurnPolicy, type LocalFirstEscalation, type LocalFirstTurnPolicy } from "./local-first-escalation.js";
-import { continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
+import { armIdlePrompt, continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
 import type { SessionHookEngine } from "../../hooks/session-hook-engine.js";
 import type { PluginMonitorStarter } from "./runtime-plugin-monitors.js";
 import { answerChannelForOrigin, type AnswerChannel } from "../../prompt/answer-style.js";
@@ -114,6 +116,11 @@ export interface RuntimeTurnDependencies {
     fallbackChain: Pick<ProviderFallbackChain, "standingOverrideFor" | "setTurnPrimary">
       & Partial<Pick<ProviderFallbackChain, "turnHeadCoolingDown">>;
     /**
+     * Pins each unpinned turn to the provider and model it started on
+     * (ATO-3920). Omitted (tests, embedders): turns follow the live one.
+     */
+    turnPrimaryPins?: Pick<TurnPrimaryPins, "begin">;
+    /**
      * The window a local link builds its prompt against, for the
      * local-first size check (ATO-2537); null when not known yet.
      * Omitted (tests, embedders): the check is skipped.
@@ -152,7 +159,7 @@ export interface RuntimeTurnDependencies {
    */
   experienceReview?: Pick<ReturnType<typeof createExperienceReviewer>, "maybeReview">;
   /** SessionStart / UserPromptSubmit / Stop hooks (ATO-2198), SubagentStop / SessionEnd (ATO-2462). Absent: none run. */
-  sessionHooks?: Pick<SessionHookEngine, "beforeTurn" | "afterTurn"> & Partial<Pick<SessionHookEngine, "afterSubagentTurn" | "endSession">>;
+  sessionHooks?: Pick<SessionHookEngine, "beforeTurn" | "afterTurn"> & Partial<Pick<SessionHookEngine, "afterSubagentTurn" | "endSession" | "turnIdle">>;
   /** Plugin monitors start with a session's turn (ATO-2438). Absent: none start. */
   pluginMonitors?: PluginMonitorStarter;
   /**
@@ -192,6 +199,7 @@ export function createRuntimeTurnService(
     model?: string;
     taskMaxDurationMs?: number;
     taskMaxCostUsd?: number;
+    taskMaxCostSetting?: string;
     toolFilter?: (name: string) => boolean;
     memoryReadOnly?: boolean;
     toolRole?: ToolRole;
@@ -225,6 +233,9 @@ export function createRuntimeTurnService(
     ...(runOptions.taskMaxCostUsd === undefined
       ? {}
       : { taskMaxCostUsd: runOptions.taskMaxCostUsd }),
+    ...(runOptions.taskMaxCostSetting === undefined
+      ? {}
+      : { taskMaxCostSetting: runOptions.taskMaxCostSetting }),
     ...(runOptions.providerId === undefined
       ? {}
       : { providerId: runOptions.providerId }),
@@ -638,6 +649,8 @@ export function createRuntimeTurnService(
           providerId: llmResolved.activeTextProvider,
           chatModel: llmEntry?.defaultChatModel ?? llmEntry?.model ?? null,
         };
+    // What the store holds now: a different stamp at the turn's end was written mid-turn (`/model`).
+    const storedStampAtStart = readStoredLlmStamp(sessionStore, session.id, session.metadata);
     // What this turn is served by, against what the session's previous
     // turn was: a switch of provider, model, run mode or fusion worker —
     // or a fallover still in force — is told to the model once, as
@@ -690,11 +703,21 @@ export function createRuntimeTurnService(
       // Registered before the mark and ended after the turn's end is
       // written, so `shutdown` waiting on it waits for the row to be right.
       const inFlight = turnsInFlight.begin(runOptions.signal);
+      let endPrimaryPin: (() => void) | undefined;
       // The turn's progress marker: written with the mark, then with the
       // transcript after every completed step (ATO-1109).
       const progress = turnProgressFor(userMessage, runOptions, Date.now());
       markTurnRunning(session.id, progress.initial);
       try {
+        // ATO-3920: the turn keeps the provider and model it started on
+        // (the stamp above); a switch mid-turn applies to the next one.
+        // A pinned turn's own pin already decides every request.
+        endPrimaryPin = runOptions.providerId === undefined
+          ? deps.inference.turnPrimaryPins?.begin(session.id, {
+              providerId: llmStamp.providerId,
+              chatModel: llmStamp.chatModel,
+            })
+          : undefined;
         turnModelModes.set(session.id, modelModePolicy);
         // Recorded for `fusion.delegate`, which quotes it to the workers.
         const turnRequest = pickOriginalRequest({
@@ -776,6 +799,8 @@ export function createRuntimeTurnService(
           runOptions.signal,
           (state, message) => runLoop(state, message),
         );
+        // ATO-2462: the `idle_prompt` Notification after 60 s with no new message.
+        armIdlePrompt(sessionHooks, result, runOptions.origin, runOptions.signal);
         // Stamp the turn's window occupancy so the stored session can
         // restore the TUI's context gauge when it is reopened. A turn
         // that built no prompt (failed before step 1) leaves whatever
@@ -791,7 +816,8 @@ export function createRuntimeTurnService(
           ...(spend === undefined ? {} : { sessionUsage: spend }),
           metadata: {
             ...result.session.metadata,
-            [SESSION_LLM_METADATA_KEY]: llmStamp,
+            [SESSION_LLM_METADATA_KEY]: pickTurnEndLlmStamp({ turnStamp: llmStamp, storedAtStart: storedStampAtStart,
+              storedAtEnd: readStoredLlmStamp(sessionStore, session.id, undefined) }),
             [SESSION_ROUTE_METADATA_KEY]: turnRoute,
           },
         }, runOptions);
@@ -844,6 +870,7 @@ export function createRuntimeTurnService(
         throw err;
       } finally {
         inFlight.end();
+        endPrimaryPin?.();
         turnModelModes.delete(session.id);
         // The turn is over, however it ended: the shell jobs it started
         // and did not `keep` are stopped here — the one choke point
@@ -1102,6 +1129,13 @@ export function resolveTurnLocalEngine(config: AtomicAgentConfig, providerId: st
 }
 
 /** A local-first turn's cloud ceiling as a loop budget field (ATO-2434). */
-function localFirstCostCeiling(policy: LocalFirstTurnPolicy | null): { taskMaxCostUsd?: number } {
-  return policy?.maxCostUsd !== undefined ? { taskMaxCostUsd: policy.maxCostUsd } : {};
+function localFirstCostCeiling(
+  policy: LocalFirstTurnPolicy | null,
+): { taskMaxCostUsd?: number; taskMaxCostSetting?: string } {
+  if (policy?.maxCostUsd === undefined) return {};
+  return {
+    taskMaxCostUsd: policy.maxCostUsd,
+    // The stop message names the cap that fired (ATO-2802).
+    ...(policy.maxCostSetting !== undefined ? { taskMaxCostSetting: policy.maxCostSetting } : {}),
+  };
 }

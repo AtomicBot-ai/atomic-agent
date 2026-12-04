@@ -619,6 +619,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         listMentionFiles: () => mentionFiles.list(runtime.capabilities.workingDir),
         expandFileMentions: (text) => mentionSender.expand(text),
         onLastTurnRollbackRequested: (expect) => orchestrator.rollbackLastTurn(expect),
+        onMessageVersionsRequested: () => orchestrator.messageVersions(),
+        onMessageVersionSwitchRequested: (request) => orchestrator.switchMessageVersion(request),
+        isMouseReportingOn: () => mouseTracking !== null,
         onQueueClearRequested: () => orchestrator.clearQueue(),
         onQueueMoveRequested: (from, to) => orchestrator.moveQueued(from, to),
         onMessageSteered: (text) => mentionSender.send(text, (sent) => orchestrator.steerMessage(sent)),
@@ -1427,7 +1430,7 @@ function persistVimMode(
     bus.emit({
       type: "runtime_info",
       line: on
-        ? "vim keys on: Esc for NORMAL, i to type again"
+        ? "vim keys on: esc for NORMAL, i to type again"
         : "vim keys off",
     });
   } catch (err) {

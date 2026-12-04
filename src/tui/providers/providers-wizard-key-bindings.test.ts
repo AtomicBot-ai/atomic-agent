@@ -10,7 +10,10 @@ import { upsertLlmProvider } from "../../config/llm-provider-commands.js";
 import { PICK_WINDOW } from "../components/pick-list-geometry.js";
 import { PROVIDER_PRESETS } from "./provider-presets.js";
 import { LOCAL_EMBEDDING_CHOICE_ID } from "./providers-model-options.js";
-import { handleProvidersWizardKey } from "./providers-wizard-key-bindings.js";
+import {
+  handleProvidersWizardKey,
+  listCompatChatModelPicks,
+} from "./providers-wizard-key-bindings.js";
 import { KIND_ROW_ORDER } from "./providers-wizard-phases.js";
 import { createProvidersWizardState } from "./providers-wizard-state.js";
 import type { ProvidersWizardState } from "./providers-wizard-state.js";
@@ -323,6 +326,63 @@ describe("handleProvidersWizardKey", () => {
       wizard = next(wizard, "j", emptyKey());
       expect(wizard.cursor).toBe(0);
       expect(wizard.chatModelLine).toBe("j");
+    });
+
+    it("hides speech, transcription and guard models from the discovered list", async () => {
+      // Groq's raw `/v1/models`: chat models next to TTS, STT and a
+      // prompt classifier that fail on the first chat message.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({
+            data: [
+              { id: "canopylabs/orpheus-v1-english" },
+              { id: "playai-tts" },
+              { id: "whisper-large-v3" },
+              { id: "distil-whisper-large-v3-en" },
+              { id: "meta-llama/llama-prompt-guard-2-22m" },
+              { id: "openai/gpt-oss-120b" },
+              { id: "llama-3.3-70b-versatile" },
+            ],
+          }),
+        })),
+      );
+      await fetchOpenAiCompatModels("https://nonchat.example", ENV_KEY);
+
+      const wizard = await wizardAtChatModelStep("https://nonchat.example");
+      expect(listCompatChatModelPicks(wizard)).toEqual([
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
+      ]);
+    });
+
+    it("still saves a non-chat id the operator types by hand", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({
+            data: [{ id: "whisper-large-v3" }, { id: "llama-3.3-70b" }],
+          }),
+        })),
+      );
+      await fetchOpenAiCompatModels("https://typed-nonchat.example", ENV_KEY);
+
+      let wizard = await wizardAtChatModelStep(
+        "https://typed-nonchat.example",
+      );
+      for (const ch of "whisper-large-v3")
+        wizard = next(wizard, ch, emptyKey());
+      const result = handleProvidersWizardKey(
+        "",
+        emptyKey({ return: true }),
+        wizard,
+      );
+      expect(result).toMatchObject({ handled: true, submit: true });
+      if ("wizard" in result) {
+        expect(result.wizard.chatModelLine).toBe("whisper-large-v3");
+      }
     });
   });
 

@@ -3,7 +3,7 @@ import type { RunTurnResult } from "../../agent/agent-contract.js";
 import { HookBlockedPromptError, MAX_STOP_HOOK_CONTINUATIONS, type TurnStopFacts } from "../../hooks/session-hook-engine.js";
 import { assistantReplyTurn, userTurn } from "../../session/conversation-turn.js";
 import { createEmptySessionState, type SessionState } from "../../session/session-state.js";
-import { continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
+import { armIdlePrompt, continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
 
 const session = (turns: SessionState["turns"] = []): SessionState => ({
   ...createEmptySessionState({ id: "s1", workingDir: "/work" }),
@@ -102,5 +102,25 @@ describe("subagentStopHooks (ATO-2462)", () => {
     expect(afterSubagentTurn).toHaveBeenCalledWith(expect.objectContaining({ agentType: "fusion-worker" }));
     expect(subagentStopHooks(undefined, "parent", "subagent")).toBeNull();
     expect(subagentStopHooks({}, "parent", "subagent")).toBeNull();
+  });
+});
+
+describe("armIdlePrompt (ATO-2462)", () => {
+  it("arms the idle_prompt timer after a reply, for the session and its folder", () => {
+    const turnIdle = vi.fn();
+    armIdlePrompt({ turnIdle }, replied("done"), "tui", undefined);
+    expect(turnIdle).toHaveBeenCalledWith("s1", "/work");
+  });
+
+  it("not after finish, a ceiling stop, a cancel, or a scheduled task's turn", () => {
+    const turnIdle = vi.fn();
+    armIdlePrompt({ turnIdle }, replied("done", { reason: "finish" }), "tui", undefined);
+    armIdlePrompt({ turnIdle }, replied("done", { stopCause: "step_ceiling" }), "tui", undefined);
+    const aborted = new AbortController();
+    aborted.abort();
+    armIdlePrompt({ turnIdle }, replied("done"), "tui", aborted.signal);
+    armIdlePrompt({ turnIdle }, replied("done"), "scheduler", undefined);
+    armIdlePrompt(null, replied("done"), "tui", undefined);
+    expect(turnIdle).not.toHaveBeenCalled();
   });
 });

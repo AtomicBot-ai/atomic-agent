@@ -26,7 +26,10 @@ import { runsInlineCodeAt } from "./inline-code-flags.js";
  * folder is itself a 0.9 finding. Variables set on the line are filled
  * in (`K=~/.ssh; cat $K/id_rsa`); a reader's path below home that still
  * holds an unknown variable asks at 0.9, and one with a glob asks when
- * the glob can reach a credential folder (`cat ~/.s?h/id_rsa`).
+ * the glob can reach a credential folder (`cat ~/.s?h/id_rsa`). After a
+ * `cd` the guard cannot read (`cd "$D"`, `cd -`) the folder may be the
+ * home folder or one above it, so a relative path that names a credential
+ * folder at any depth asks (`cd "$D" && cat x/.ssh/id_rsa`, ATO-2811).
  * `python -c`, `node -e`, `perl -e`, `ruby -e`, `ssh-keygen`, `openssl`,
  * `dd`, `source`, `ln` and `find` read files named inside code or option
  * values, so for them any literal credential path on the line counts.
@@ -65,6 +68,8 @@ const HOME_SECRET = new RegExp(
 );
 /** The same folders named relative to a command run in the home folder. */
 const RELATIVE_SECRET = new RegExp(String.raw`^(?:\./)?(${SECRET_ALTERNATION})(/\S*)?$`);
+/** A credential folder at any depth of a relative path, for a folder the guard lost track of. */
+const NESTED_SECRET = new RegExp(String.raw`^(?:\./)?(?:[^/\s$~][^/\s]*/)*(${SECRET_ALTERNATION})(/\S*)?$`);
 const HOME_DIR = /^(?:\/users\/[^/]+|\/home\/[^/]+|\/root)\/?$/;
 /** `'~/.ssh/id_rsa'` inside code or an `if=` value: any credential path. */
 const SECRET_ANYWHERE = new RegExp(
@@ -155,7 +160,7 @@ function operandFinding(
     if (hit !== null) return { ...hit, reason: `reads a credential file (${word} is ${expanded})` };
   }
   const path = paths.absolute(word);
-  if (path === null) return null;
+  if (path === null) return paths.folderLost ? nestedSecretFinding(word) : null;
   const resolved = paths.resolve(word);
   if (resolved !== null) {
     if (resolved === word) return null;
@@ -164,6 +169,15 @@ function operandFinding(
     return { ...hit, reason: `reads a credential file (${word} in ${posix.dirname(resolved)})` };
   }
   return opaqueHomeFinding(word, path);
+}
+
+/** `cd "$D" && cat x/.ssh/id_rsa`: the folder is unknown, the credential folder is named. */
+function nestedSecretFinding(word: string): ArgScanFinding | null {
+  const match = NESTED_SECRET.exec(word.toLowerCase());
+  if (match === null) return null;
+  const hit = secretFolderFinding(word, match[1]!, match[2] ?? "");
+  if (hit === null) return null;
+  return { ...hit, reason: `reads a credential file from a folder the guard cannot follow (${word})` };
 }
 
 /** `~/.s?h/id_rsa`, `~/$DIR/id_rsa`: a home path with a glob or a variable. */

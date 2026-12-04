@@ -66,6 +66,16 @@ describe("extractPlainCompleteText", () => {
       "A bright red fox",
     );
   });
+
+  it("reads the call when the whole answer is it written out (ATO-3945)", () => {
+    expect(extractPlainCompleteText({ content: 'emit_answer({"text":"A bright red fox"})' })).toBe(
+      "A bright red fox",
+    );
+  });
+
+  it("keeps a bare JSON answer as the answer", () => {
+    expect(extractPlainCompleteText({ content: '{"text":"x"}' })).toBe('{"text":"x"}');
+  });
 });
 
 describe("completePlain", () => {

@@ -11,7 +11,9 @@ import { programName } from "./command-segments.js";
  * Best effort, and on the strict side: a `cd` inside a pipeline or a
  * subshell is taken as if it ran in the main shell. A target the guard
  * cannot read (`cd -`, a glob, an unknown variable) makes the folder
- * unknown, and relative operands after it resolve to nothing.
+ * unknown, and relative operands after it resolve to nothing; the
+ * credential rule then asks about a relative path that names a credential
+ * folder at any depth (`folderLost`, ATO-2811).
  *
  * Variables set on the line are kept too (`K=~/.ssh; cat $K/id_rsa`):
  * a plain `NAME=value` or `export NAME=value` command. `$HOME` is the
@@ -36,6 +38,8 @@ export interface CdStep {
 
 export class ShellPathTracker {
   private dir: string | null;
+  /** A `cd` on the line went to a folder the guard could not read (ATO-2811). */
+  private lost = false;
   private readonly vars = new Map<string, string>();
 
   constructor(
@@ -59,7 +63,13 @@ export class ShellPathTracker {
     const path = word === "-" ? null : this.absolute(word);
     const target = path === null || UNREADABLE.test(path) ? null : path;
     this.dir = target;
+    this.lost = target === null;
     return { target, path, word };
+  }
+
+  /** The folder is unknown because of a `cd` on the line, not for want of a working folder. */
+  get folderLost(): boolean {
+    return this.lost;
   }
 
   /** `~` / `$HOME` at the start and every known `$NAME` replaced. */

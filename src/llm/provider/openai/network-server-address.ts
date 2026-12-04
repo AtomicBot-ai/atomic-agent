@@ -35,7 +35,8 @@ function hostnameOf(url: string): string | null {
 
 /**
  * `true` for a server on the local network that is not this machine:
- * RFC 1918 / link-local / unique-local addresses and `.local`, `.lan`,
+ * RFC 1918 / link-local / unique-local addresses, Tailscale 100.64.0.0/10
+ * addresses and `.local`, `.lan`, `.ts.net`,
  * `.internal`, `.home.arpa` or single-label names. Loopback (the whole
  * 127/8 block included) is this machine and answers `false`.
  */

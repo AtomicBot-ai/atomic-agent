@@ -178,7 +178,7 @@ describe("formatProviderOutage", () => {
 
 describe("formatProviderWaitNotice", () => {
   const TAIL =
-    " The turn is paused and retries by itself for up to 5 min — Esc stops it.";
+    " The turn is paused and retries by itself for up to 5 min — esc stops it.";
   // The e2e regression: a 200 stream the provider ended with
   // `finish_reason: "error"`, whose reason line is the humanised one.
   const ERROR_FINISH_REASON =

@@ -14,6 +14,8 @@ import {
   type IndexedFolder,
 } from "./file-index-types.js";
 import { FileIndexer } from "./file-indexer.js";
+import type { StatDevice } from "./folder-mount.js";
+import { FolderMountGuard } from "./folder-mount-guard.js";
 import type { Reranker } from "./file-rerank.js";
 import { searchFileIndex } from "./file-search.js";
 import { extractFileText, isRetryableSkip, type FileTextOptions, type FileTextResult } from "./file-text.js";
@@ -64,6 +66,8 @@ export interface FileIndexOptions {
   /** Test seams. */
   extract?: (path: string, signal: AbortSignal) => Promise<FileTextResult>;
   walk?: (root: string, options: WalkOptions) => Promise<WalkedFile[]>;
+  /** The device of a path (`folder-mount.ts`); the real `stat` by default. */
+  statDevice?: StatDevice;
   extractors?: FileTextOptions["extractors"];
   now?: () => Date;
 }
@@ -110,6 +114,7 @@ export class FileIndex implements FileIndexApi {
       maxFileBytes: options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
       maxFilesPerFolder: options.maxFilesPerFolder ?? DEFAULT_MAX_FILES_PER_FOLDER,
       ...(options.now ? { now: options.now } : {}),
+      mounts: new FolderMountGuard(this.db, options.statDevice),
     });
   }
 
@@ -133,7 +138,10 @@ export class FileIndex implements FileIndexApi {
   }
 
   listFolders(): IndexedFolder[] {
-    return this.store.listFolders();
+    const unavailable = this.indexer.unavailableFolders();
+    return this.store
+      .listFolders()
+      .map((folder) => (unavailable.has(folder.path) ? { ...folder, unavailable: true as const } : folder));
   }
 
   async addFolder(path: string): Promise<IndexedFolder> {

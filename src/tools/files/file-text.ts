@@ -35,6 +35,22 @@ export interface FileOcrOptions {
   maxPages?: number;
   /** Default `["rus", "eng"]`. */
   languages?: readonly string[];
+  /**
+   * Called when a PDF has pages without a text layer and the engine that
+   * is set up cannot run (no vision model, tesseract.js or its language
+   * data missing), whether the file is then skipped (a scan) or indexed
+   * without those pages (a mixed PDF). Not called while no engine is set
+   * up at all (`vision.indexFiles` off). The runtime logs it once.
+   */
+  onUnavailable?: (event: OcrUnavailableEvent) => void;
+}
+
+export interface OcrUnavailableEvent {
+  path: string;
+  /** Pages of this file with no text layer that stayed unread. */
+  pages: number;
+  /** The engine's reason, with how to enable it. */
+  reason: string;
 }
 
 export interface FileTextOptions {
@@ -82,7 +98,7 @@ export async function extractFileText(path: string, options: FileTextOptions = {
 
 async function documentText(path: string, options: FileTextOptions): Promise<FileTextResult> {
   const format = detectDocumentFormat(path, undefined);
-  const ocr: ReadyOcr = format === "pdf" ? await readyOcr(options) : { engine: undefined, unavailable: undefined, recognised: NO_OCR_PAGES };
+  const ocr: ReadyOcr = format === "pdf" ? await readyOcr(options) : { engine: undefined, configured: false, unavailable: undefined, recognised: NO_OCR_PAGES };
   const extractors = ocr.engine && !options.extractors?.pdf
     ? { ...options.extractors, pdf: createPdfExtractor({ ocrEngine: ocr.engine, ocrLanguages: ocrLanguages(options) }) }
     : options.extractors;
@@ -94,6 +110,10 @@ async function documentText(path: string, options: FileTextOptions): Promise<Fil
     pageSeparators: true,
     includeTables: true,
   });
+  if (format === "pdf" && result.textLayer?.ocrNeeded) {
+    const reason = ocr.configured ? ocrUnavailableReason(result.warnings, ocr) : undefined;
+    if (reason !== undefined) options.ocr?.onUnavailable?.({ path, pages: result.textLayer.pagesWithoutText.length, reason });
+  }
   if (format === "pdf" && result.textLayer?.status === "scanned") {
     return { status: "skipped", reason: scanSkipReason(result.warnings, ocr) };
   }
@@ -124,6 +144,8 @@ async function mediaText(path: string, options: FileTextOptions): Promise<FileTe
 interface ReadyOcr {
   /** Bounded, ready to run; unset when there is none or it cannot run. */
   engine: OcrEngine | undefined;
+  /** An engine was handed in (it may still be unable to run). */
+  configured: boolean;
   /** Why scans cannot be read right now. */
   unavailable: string | undefined;
   /** Pages the engine returned text for so far. */
@@ -138,14 +160,14 @@ const NO_OCR_PAGES = (): number => 0;
  */
 async function readyOcr(options: FileTextOptions): Promise<ReadyOcr> {
   const raw = typeof options.ocr?.engine === "function" ? options.ocr.engine() : options.ocr?.engine;
-  if (raw === undefined) return { engine: undefined, unavailable: "no OCR engine is set up for the file index", recognised: NO_OCR_PAGES };
+  if (raw === undefined) return { engine: undefined, configured: false, unavailable: "no OCR engine is set up for the file index", recognised: NO_OCR_PAGES };
   let unavailable: string | undefined;
   try {
     unavailable = await raw.unavailableReason(ocrLanguages(options));
   } catch (error) {
     unavailable = error instanceof Error ? error.message : String(error);
   }
-  if (unavailable !== undefined) return { engine: undefined, unavailable, recognised: NO_OCR_PAGES };
+  if (unavailable !== undefined) return { engine: undefined, configured: true, unavailable, recognised: NO_OCR_PAGES };
   const bounded = boundOcrEngine(raw, {
     maxPages: options.ocr?.maxPages ?? DEFAULT_MAX_OCR_PAGES,
     ...(options.signal ? { signal: options.signal } : {}),
@@ -160,24 +182,30 @@ async function readyOcr(options: FileTextOptions): Promise<ReadyOcr> {
       return run;
     },
   };
-  return { engine, unavailable: undefined, recognised: () => recognised };
+  return { engine, configured: true, unavailable: undefined, recognised: () => recognised };
 }
 
 function ocrLanguages(options: FileTextOptions): readonly string[] {
   return options.ocr?.languages ?? DEFAULT_OCR_LANGUAGES;
 }
 
+/** Why OCR could not run on this file, or `undefined` when it ran (or failed while running). */
+function ocrUnavailableReason(warnings: readonly string[], ocr: ReadyOcr): string | undefined {
+  const engine = ocr.engine;
+  if (engine === undefined) return ocr.unavailable ?? "no OCR engine";
+  const unavailablePrefix = `OCR engine ${engine.id} unavailable: `;
+  return warnings.find((w) => w.startsWith(unavailablePrefix))?.slice(unavailablePrefix.length);
+}
+
 /** The skip reason of a PDF that is still a scan after the OCR step. */
 function scanSkipReason(warnings: readonly string[], ocr: ReadyOcr): string {
-  const engine = ocr.engine;
-  if (engine === undefined) return `scan: OCR not available (${ocr.unavailable ?? "no OCR engine"})`;
-  const failedPrefix = `OCR engine ${engine.id} failed: `;
-  const failed = warnings.find((w) => w.startsWith(failedPrefix));
-  if (failed !== undefined) return `scan: OCR failed (${failed.slice(failedPrefix.length)})`;
-  const unavailablePrefix = `OCR engine ${engine.id} unavailable: `;
-  const unavailable = warnings.find((w) => w.startsWith(unavailablePrefix));
-  if (unavailable !== undefined) return `scan: OCR not available (${unavailable.slice(unavailablePrefix.length)})`;
-  return "scan: OCR found no text";
+  if (ocr.engine !== undefined) {
+    const failedPrefix = `OCR engine ${ocr.engine.id} failed: `;
+    const failed = warnings.find((w) => w.startsWith(failedPrefix));
+    if (failed !== undefined) return `scan: OCR failed (${failed.slice(failedPrefix.length)})`;
+  }
+  const unavailable = ocrUnavailableReason(warnings, ocr);
+  return unavailable !== undefined ? `scan: OCR not available (${unavailable})` : "scan: OCR found no text";
 }
 
 /**

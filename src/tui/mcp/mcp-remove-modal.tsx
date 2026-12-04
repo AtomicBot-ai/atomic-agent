@@ -39,7 +39,7 @@ export function McpRemoveModal(props: McpRemoveModalProps): ReactElement {
       <Text color={theme.colors.muted}>
         {confirm.submitting
           ? "working…"
-          : "y / Enter = confirm · n / Esc = keep"}
+          : "y / enter = confirm · n / esc = keep"}
       </Text>
     </Box>
   );

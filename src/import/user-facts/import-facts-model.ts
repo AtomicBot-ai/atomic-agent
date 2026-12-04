@@ -1,5 +1,6 @@
 import type { CompletionRequest, CompletionResult } from "../../llm/provider/completion-types.js";
 import { buildCloudSubcallRequest } from "../../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../../llm/provider/emit-call-args.js";
 import { hostOfUrl, isLoopbackHost } from "../../llm/offline-network.js";
 import {
   assertImportFactsEngineAllowed,
@@ -148,14 +149,5 @@ function pickEntry(input: BindImportFactsModelInput): ImportFactsProviderEntry {
 }
 
 function emittedLines(result: CompletionResult): string {
-  const args = result.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { lines?: unknown };
-      if (typeof parsed.lines === "string") return parsed.lines;
-    } catch {
-      // fall back to the prose answer
-    }
-  }
-  return result.content ?? "";
+  return readEmitField(result, "emit_facts", "lines")?.text ?? result.content ?? "";
 }

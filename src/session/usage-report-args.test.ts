@@ -31,7 +31,8 @@ describe("parseUsageArgs", () => {
 
   it("names the command it helps with and every option", () => {
     const help = usageHelp("/usage");
-    expect(help.startsWith("Usage: /usage ")).toBe(true);
+    expect(help.startsWith("usage: /usage ")).toBe(true);
+    expect(usageHelp("atomic-agent usage").startsWith("Usage: atomic-agent usage ")).toBe(true);
     for (const flag of ["--tools", "--projects", "--sessions", "--compare <model>", "--json"]) expect(help).toContain(flag);
     expect(help).toContain("estimate");
   });
