@@ -206,6 +206,21 @@ export type UserLlmFusionConfig = {
    */
   mixLocalModels?: boolean;
   /**
+   * Send a task that will not fit its time limit on this machine to the
+   * cloud (ATO-1589). Behind a flag, default `false` until the bench has
+   * measured it. Only a task on the local worker leg with an output
+   * estimate and a measured speed is considered; the planner's explicit
+   * `model` or `role` always wins.
+   */
+  autoPlace?: boolean;
+  /**
+   * The one model such a task may go to (ATO-2813, decision C): a
+   * configured provider, never guessed from the other legs. Unset with
+   * `autoPlace` on: the person is asked, or, with nobody to ask, the task
+   * stays local with a warning. Only within the turn's spend cap.
+   */
+  autoPlaceProvider?: string;
+  /**
    * The outcome journal (ATO-949): every finished worker task leaves a
    * row of counts and labels in `<stateDir>/fusion-outcomes.jsonl`, and
    * the planner's `### fusion` block states what past runs showed.
@@ -657,6 +672,19 @@ function parseFusion(
     }
     out.mixLocalModels = obj.mixLocalModels;
   }
+  if (obj.autoPlace !== undefined) {
+    if (typeof obj.autoPlace !== "boolean") {
+      throw new ConfigValidationError(`${field}.autoPlace`, "expected boolean");
+    }
+    out.autoPlace = obj.autoPlace;
+  }
+  if (obj.autoPlaceProvider !== undefined) {
+    out.autoPlaceProvider = parseLegProviderId(
+      obj.autoPlaceProvider,
+      providers,
+      `${field}.autoPlaceProvider`,
+    );
+  }
   if (obj.outcomeJournal !== undefined) {
     if (typeof obj.outcomeJournal !== "boolean") {
       throw new ConfigValidationError(
@@ -810,6 +838,7 @@ export function scrubRunModeProviderPins(
     roleModels,
     escalationProvider,
     judgeProvider,
+    autoPlaceProvider,
     ...rest
   } = runMode.fusion;
   const keepOrchestrator = orchestratorProvider !== removedId;
@@ -836,12 +865,16 @@ export function scrubRunModeProviderPins(
         ) as FusionRoleModelPins);
   const keepEscalation = escalationProvider !== removedId;
   const keepJudge = judgeProvider !== removedId;
+  // The auto-place target goes too (ATO-2813): unset, a task that does not
+  // fit asks the person, which is what removing the only target means.
+  const keepAutoPlace = autoPlaceProvider !== removedId;
   if (
     keepOrchestrator &&
     keepWorker &&
     !rolesChanged &&
     keepEscalation &&
-    keepJudge
+    keepJudge &&
+    keepAutoPlace
   ) {
     return runMode;
   }
@@ -857,6 +890,7 @@ export function scrubRunModeProviderPins(
         : {}),
       ...(escalationProvider && keepEscalation ? { escalationProvider } : {}),
       ...(judgeProvider && keepJudge ? { judgeProvider } : {}),
+      ...(autoPlaceProvider && keepAutoPlace ? { autoPlaceProvider } : {}),
       ...(orchestratorProvider && keepOrchestrator
         ? { orchestratorProvider }
         : {}),
