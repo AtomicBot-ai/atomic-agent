@@ -6140,12 +6140,17 @@ function sessionHTML() {
   const win = CTX.window, ctx = !CTX.tokens ? 'Not measured yet' : win
     ? Math.min(100, Math.round(CTX.tokens / win * 100)) + '% used, ' + fmtTokens(CTX.tokens) + ' / ' + fmtTokens(win) : fmtTokens(CTX.tokens) + ' used';
   const files = typeof chatFilesNow === 'function' ? chatFilesNow() : [];   // ATO-2556: newest first (chat-files.js)
+  /* ATO-2554: the configured servers' last reported states (mcp-live.js, read only). */
+  const mcp = typeof mcpServers === 'function' && typeof MCP_LIVE !== 'undefined' ? mcpServers().map((c) => (MCP_LIVE.status[String(c.name || '')] || {}).state) : [];
+  const auth = mcp.filter((st) => st === 'needs_auth').length, down = mcp.filter((st) => st === 'down').length;
+  const conn = [auth ? auth + ' to sign in again' : '', down ? down + ' failed' : ''].filter(Boolean).join(', ') || 'All connected';
   const kv = (k, v, tip) => '<div class="seskv"><span class="seskey">' + esc(k) + '</span><span class="sesval"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + v + '</span></div>';
   return '<div class="scrim" data-close="1" style="background:transparent">'
     + '<div class="popover sespop tk-pop" role="dialog" aria-label="Session" style="' + at + '">'
     + '<div class="seshd">Environment</div>' + kv('Folder', esc(wd ? workingDirLabel(wd) : 'Not chosen yet'), wd)
     + kv('Runs on', pm && pm.state.remote ? 'Remote agent' : 'This computer')
     + '<div class="seshd">Context</div><div class="seskv"><button class="btn btn-g xs" data-act="context" title="Show the context breakdown">' + esc(ctx) + '</button>' + compactButtonHTML() + '</div>'
+    + (mcp.length ? '<div class="seshd">Connectors</div><div class="seskv"><button class="btn btn-g xs" data-act="settings:mcp" title="Open Settings · Connections">' + esc(conn) + '</button></div>' : '')   // ATO-2554
     /* ATO-2556: the chat's five newest files as the replies' own chips (same click and menu), and the whole list in the panel. */
     + '<div class="seshd">Outputs</div><div class="sesfiles">' + (files.length ? files.slice(0, 5).map((f) => '<button class="filechip" data-file="' + esc(f.path) + '" title="' + esc(f.path) + '">'
         + ic(f.kind === 'image' ? 'image' : f.kind === 'video' ? 'play' : 'doc') + '<span>' + esc(f.name) + '</span></button>').join('')
