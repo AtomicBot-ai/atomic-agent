@@ -37,7 +37,7 @@ function harness(readings) {
   return { watch, sent, tick: () => tick, cleared: () => cleared };
 }
 
-test('sends only when the level changes, including back to room', async () => {
+test('sends when the level changes, including back to room', async () => {
   const readings = { '/data': at(5), '/models': at(1.4, '/models') };
   const h = harness(readings);
   h.watch.start();
@@ -55,6 +55,34 @@ test('sends only when the level changes, including back to room', async () => {
   assert.equal(h.watch.current(), null);
   h.watch.stop();
   assert.equal(h.cleared(), true);
+});
+
+test('within one level, a shown amount that moves sends again: 1.4 GB then 0.5 GB sends twice', async () => {
+  const readings = { '/data': at(40), '/models': at(1.4, '/models') };
+  const h = harness(readings);
+  await h.watch.check();
+  readings['/models'] = at(0.5, '/models');
+  await h.watch.check();
+  assert.equal(h.sent.length, 2);
+  assert.equal(h.sent[1].level, 'low');
+  assert.equal(h.sent[1].freeBytes, Math.round(0.5 * GB));
+  assert.equal(R.lowDiskText(h.sent[1]), 'Your disk is almost full · 0.5 GB left');
+  readings['/models'] = { ...at(0.5, '/models'), freeBytes: Math.round(0.5 * GB) + 1024 };
+  await h.watch.check();
+  assert.equal(h.sent.length, 2, 'same tenth of a GB: nothing sent');
+});
+
+test('the critical wording is what the window shows at the critical threshold, and only there', async () => {
+  const MB = 1024 ** 2;
+  const readings = { '/data': { freeBytes: 250 * MB, totalBytes: 512 * GB, path: '/data' }, '/models': null };
+  const h = harness(readings);
+  await h.watch.check();
+  assert.equal(h.sent.at(-1).level, 'low');
+  assert.match(R.lowDiskText(h.sent.at(-1)), /almost full/);
+  readings['/data'] = { freeBytes: M.CRITICAL_DISK_BYTES - 1, totalBytes: 512 * GB, path: '/data' };
+  await h.watch.check();
+  assert.equal(h.sent.at(-1).level, 'critical');
+  assert.match(R.lowDiskText(h.sent.at(-1)), /may not be saved/);
 });
 
 test('plenty of room from the start sends nothing; an unreadable disk sends nothing', async () => {
@@ -78,7 +106,7 @@ test('main wires the watch: both folders, the fake-free-disk reading, disk:low, 
 
 test('banner text: low says how much is left, critical says chats and memory are at risk', () => {
   assert.equal(R.lowDiskText({ level: 'low', freeBytes: Math.round(1.4 * GB) }), 'Your disk is almost full · 1.4 GB left');
-  assert.equal(R.lowDiskText({ level: 'critical', freeBytes: 0.1 * GB }), "Your disk is full. Chats and memory can't be saved until you free some space.");
+  assert.equal(R.lowDiskText({ level: 'critical', freeBytes: 0.1 * GB }), "Your disk is full. Chats and memory may not be saved until you free some space.");
   const html = R.lowDiskHTML({ level: 'low', freeBytes: GB }, (n) => '<svg data-i="' + n + '"></svg>');
   assert.match(html, /lowdisk--low/);
   assert.match(html, /data-act="settings:models">Free up space</);

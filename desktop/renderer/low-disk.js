@@ -1,12 +1,12 @@
 /* ---------------- low disk banner (ATO-2820, part of ATO-2119) ----------------
    Main measures the data and models disks at start and every 10 minutes
    (main/low-disk.ts) and pushes `disk:low` {freeBytes, level, path} when the
-   level changes; `app:diskLow` answers the level a window loading late
+   level or the shown GB changes; `app:diskLow` answers the level a window loading late
    missed. This file only draws it into #lowdisk, above the chat; render()
    never touches that element.
 
    low      -> "Your disk is almost full · 1.4 GB left"
-   critical -> "Your disk is full. Chats and memory can't be saved until you free some space."
+   critical -> "Your disk is full. Chats and memory may not be saved until you free some space."
    Free up space opens Settings › Models (where models are deleted). The ×
    hides the banner until the next launch; a worse level shows it again, and
    room again (level null) takes it away and forgets the dismissal.
@@ -37,7 +37,7 @@ function lowDiskDismiss(state) {
 
 function lowDiskText(report) {
   return report.level === 'critical'
-    ? "Your disk is full. Chats and memory can't be saved until you free some space."
+    ? "Your disk is full. Chats and memory may not be saved until you free some space."
     : 'Your disk is almost full · ' + lowDiskGb(report.freeBytes) + ' left';
 }
 

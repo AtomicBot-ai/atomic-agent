@@ -7,9 +7,12 @@
  * worse of the two decides. Under 2 GB is `low`, under 200 MB `critical`
  * (OpenWork's low storage thresholds, the precedent ATO-2119 names).
  *
- * The window hears `disk:low` only when the level changes, including back
- * to none, so a banner can go away by itself once space is freed. A disk
- * that cannot be read changes nothing: no reading is not a low reading.
+ * The window hears `disk:low` when the level changes, including back to
+ * none, so a banner can go away by itself once space is freed. Within a
+ * level it hears again when the amount the banner shows moves by a tenth
+ * of a GB (`shownTenths`, the same flooring the renderer uses), so "1.4 GB
+ * left" never stays on screen after the disk dropped to 0.5 GB. A disk that
+ * cannot be read changes nothing: no reading is not a low reading.
  *
  * Pure but for the timer and what `measure` reads: no Electron import, so
  * the unit suite can load it from `out/main`.
@@ -40,6 +43,17 @@ export function lowDiskLevel(freeBytes: number): LowDiskLevel | null {
   return null;
 }
 
+/** Free space in floored tenths of a GB: what the banner's "N GB left" shows. */
+export function shownTenths(freeBytes: number): number {
+  return Math.floor(Math.max(0, freeBytes) / GIB * 10);
+}
+
+/** Whether `next` would change what the window shows after `last` was sent. */
+export function reportChanged(last: LowDiskReport | null, next: LowDiskReport): boolean {
+  if ((last?.level ?? null) !== next.level) return true;
+  return next.level !== null && shownTenths(last?.freeBytes ?? 0) !== shownTenths(next.freeBytes);
+}
+
 /** The reading with the least free space; null when none could be read. */
 export function worstReading(readings: readonly DiskSpace[]): Exclude<DiskSpace, null> | null {
   let worst: Exclude<DiskSpace, null> | null = null;
@@ -54,7 +68,7 @@ export type LowDiskWatchDeps = {
   dirs: () => readonly string[];
   /** Free space at a folder (`diskSpaceAt`), or the `--fake-free-disk` reading. */
   measure: (dir: string) => Promise<DiskSpace>;
-  /** Hands a changed level to the window. */
+  /** Hands a changed level, or a changed amount within one, to the window. */
   send: (report: LowDiskReport) => void;
   intervalMs?: number;
   setInterval?: (fn: () => void, ms: number) => unknown;
@@ -83,10 +97,11 @@ export function createLowDiskWatch(deps: LowDiskWatchDeps): LowDiskWatch {
     const worst = worstReading(readings);
     if (worst === null) return;
     const level = lowDiskLevel(worst.freeBytes);
-    if ((last?.level ?? null) === level) return;
     // Nothing was ever low and nothing is now: there is nothing to say.
     if (last === null && level === null) return;
-    last = { freeBytes: worst.freeBytes, level, path: worst.path };
+    const next: LowDiskReport = { freeBytes: worst.freeBytes, level, path: worst.path };
+    if (!reportChanged(last, next)) return;
+    last = next;
     deps.send(last);
   };
 
