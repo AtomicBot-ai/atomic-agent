@@ -130,7 +130,7 @@ export function createStepBatchPolicy(
     try {
       const granted = source.sessionGrants?.(ctx.session.id).categories;
       posture = {
-        level: source.getLevel(),
+        level: source.getLevel(ctx.session.id),
         ...(granted !== undefined ? { grantedCategories: granted } : {}),
       };
     } catch {

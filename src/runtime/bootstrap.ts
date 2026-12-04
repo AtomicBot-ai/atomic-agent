@@ -68,6 +68,7 @@ import { ApprovalGate } from "../approval/approval-gate.js";
 import { ApprovalRulesStore } from "../approval/approval-rules-store.js";
 
 import { ApprovalRouter } from "../approval/approval-router.js";
+import { SessionOverrides } from "../approval/session-stance.js";
 import { installRiskReviewer } from "./composition/runtime-risk-review.js";
 import { installSecurityGuard } from "./composition/runtime-security-guard.js";
 import { installKnownHosts } from "./composition/runtime-known-hosts.js";
@@ -723,6 +724,8 @@ export async function createAgentRuntime(
   // for the next few turns, not a setting, and a "look but do not touch"
   // that survived a restart would be a mystery rather than a memory.
   let planMode = false;
+  // ATO-4205: the plan flag a chat picked for itself; others follow `planMode`.
+  const sessionPlanModes = new SessionOverrides<boolean>();
 
   // What this runtime rebuilt on purpose, so the loop can label the
   // stable-prefix change that follows as expected (ATO-316).
@@ -740,7 +743,8 @@ export async function createAgentRuntime(
     // call rather than by the next process. Same reason the approval
     // gate is the single live switch rather than a boolean copied into
     // each tool registration.
-    isPlanMode: () => planMode,
+    isPlanMode: (sessionId?: string) =>
+      (sessionId !== undefined ? sessionPlanModes.get(sessionId) : undefined) ?? planMode,
     prefixInvalidations,
     // The gate itself, not a copied level: a batch of approval-gated calls
     // runs in order when nothing in it would ask (`--no-approval`), and the
@@ -1303,11 +1307,14 @@ export async function createAgentRuntime(
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {
       localModelRestarter = restarter;
     },
-    getApprovalLevel: () => approvals.getLevel(),
-    setApprovalLevel: (level) => approvals.setLevel(level),
-    getPlanMode: () => planMode,
-    setPlanMode: (on: boolean) => {
-      planMode = on;
+    getApprovalLevel: (sessionId?: string) => approvals.getLevel(sessionId),
+    setApprovalLevel: (level: number, sessionId?: string) =>
+      sessionId === undefined ? approvals.setLevel(level) : approvals.setSessionLevel(sessionId, level),
+    getPlanMode: (sessionId?: string) =>
+      (sessionId !== undefined ? sessionPlanModes.get(sessionId) : undefined) ?? planMode,
+    setPlanMode: (on: boolean, sessionId?: string) => {
+      if (sessionId === undefined) planMode = on;
+      else sessionPlanModes.set(sessionId, on);
     },
     beginShutdown: () => lifecycle.beginShutdown(),
     // The file index stops after the rest; it holds no session state.
