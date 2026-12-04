@@ -1,3 +1,4 @@
+import type { SecretRefSource } from "../../config/saved-secret-refs.js";
 import type { IntegrationRow } from "./integrations-panel-state.js";
 
 /**
@@ -17,7 +18,11 @@ export type IntegrationsAction =
   | { type: "integrations_edit_started" }
   | { type: "integrations_edit_changed"; value: string }
   | { type: "integrations_edit_cancelled" }
-  | { type: "integrations_action_started" }
+  /**
+   * `waitingOn`: the save reads a reference from this secret manager
+   * (ATO-3135), so the panel says what it waits on instead of "…".
+   */
+  | { type: "integrations_action_started"; waitingOn?: SecretRefSource }
   | { type: "integrations_action_settled"; message?: string; error?: string }
   | { type: "integrations_message_cleared" };
 

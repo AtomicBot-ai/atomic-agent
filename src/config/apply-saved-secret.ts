@@ -30,6 +30,13 @@ export interface AppliedSecret {
 export interface ApplySavedSecretDeps {
   env?: NodeJS.ProcessEnv;
   spawn?: SyncSecretSpawner;
+  /**
+   * The value the reference names, already read by the caller (the
+   * /providers wizard reads it in the background before the key check).
+   * Given, the reference is not read again: a second `op read` is a
+   * second Touch ID prompt and a frozen terminal (ATO-3133).
+   */
+  resolved?: string;
 }
 
 function plain(name: string, value: string | null, env: NodeJS.ProcessEnv): AppliedSecret | null {
@@ -59,6 +66,10 @@ export function applySavedSecretToEnv(
   const env = deps.env ?? process.env;
   const done = plain(name, value, env);
   if (done !== null) return done;
+  if (deps.resolved !== undefined) {
+    env[name] = deps.resolved;
+    return { resolved: true };
+  }
   // A save reads the reference again: the key may have been rotated.
   forgetSecretRef(name, value!);
   try {

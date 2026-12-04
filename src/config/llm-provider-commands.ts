@@ -140,6 +140,11 @@ export function writeProviderApiKeyToDotenv(
    * second service would overwrite the first one's key.
    */
   envVarOverride?: string,
+  /**
+   * The value an `op://…` key names, when the caller already read it
+   * (ATO-3133): stored in the environment without reading it again.
+   */
+  resolvedValue?: string,
 ): AppliedSecret {
   const trimmed = apiKey.trim();
   if (trimmed.length === 0) {
@@ -152,7 +157,12 @@ export function writeProviderApiKeyToDotenv(
   // must start using the new key now, not after a restart. A reference
   // (`op://…`) is resolved first, so the provider never gets it as a key
   // (ATO-2530).
-  return applySavedSecretToEnv(getConfig().paths.stateDir, envKey, trimmed);
+  return applySavedSecretToEnv(
+    getConfig().paths.stateDir,
+    envKey,
+    trimmed,
+    resolvedValue === undefined ? {} : { resolved: resolvedValue },
+  );
 }
 
 function mergeProviderIntoBlock(

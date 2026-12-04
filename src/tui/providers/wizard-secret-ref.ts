@@ -64,13 +64,17 @@ export async function readWizardKeyReference(
   typed: string,
   envVar: string,
   deps: WizardSecretRefDeps = {},
+  options: { fresh?: boolean } = {},
 ): Promise<WizardKeyRead | null> {
   const ref = typed.trim();
   if (!looksLikeSecretRef(ref)) return null;
   const source = secretRefSource(ref) ?? "command";
-  // Read it fresh: saving the same reference again is how a rotated key
-  // is picked up, and the check must test the new value (review F2102.4).
-  forgetSecretRef(envVar, ref);
+  // The key gate reads it fresh: saving the same reference again is how a
+  // rotated key is picked up, and the check must test the new value
+  // (review F2102.4). A later step of the same submit (the contract probe)
+  // passes `fresh: false` and gets the value the gate just read, instead
+  // of a second Touch ID prompt (ATO-3133).
+  if (options.fresh !== false) forgetSecretRef(envVar, ref);
   try {
     const value = await resolveSecretRef(envVar, ref, {
       sources: deps.sources ?? readSecretSources(getConfig().paths.stateDir),
