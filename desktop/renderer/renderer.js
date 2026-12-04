@@ -15733,7 +15733,7 @@ function modelTechChips(model) {
   if (model.vision) out.push({word: 'Reads images', title: 'It can look at pictures and screenshots.'});
   if (modelIsMoe(model)) out.push({word: 'MoE', title: 'Mixture of experts: only part of the model works on each word, so it stays quick for its size.'});
   // ATO-3986: how its weights are stored, and the engine it runs in (model-quant-quality.js).
-  if (typeof modelQuantChips === 'function') out.push(...modelQuantChips(model));
+  if (typeof modelQuantChips === 'function') out.push(...modelQuantChips(model, {localEngine: modelRunsOnLocalEngine(llmLocalModels())}));
   return out;
 }
 function modelTechChipsHTML(model, cls) {

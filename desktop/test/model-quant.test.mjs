@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { describeQuant, quantMethodFromName } = require("../out/main/model-quant.js");
 const { CURATED_MODEL_META } = require("../out/main/model-catalog.js");
-const { modelQuantChips, quantQualityWord, MODEL_ENGINE_WORD } = require("../renderer/model-quant-quality.js");
+const { modelQuantChips, modelRunsOnLocalEngine, quantQualityWord, MODEL_ENGINE_WORD, MODEL_ENGINE_TITLE } = require("../renderer/model-quant-quality.js");
 const renderer = readFileSync(new URL("../renderer/renderer.js", import.meta.url), "utf8");
 const html = readFileSync(new URL("../renderer/index.html", import.meta.url), "utf8");
 const agentCli = readFileSync(new URL("../main/agent-cli.ts", import.meta.url), "utf8");
@@ -47,20 +47,31 @@ test("the quality word follows the bits", () => {
   assert.equal(quantQualityWord(null), "");
 });
 
-test("a curated row gets a quality chip and the engine chip; a row with no quant gets neither", () => {
-  const chips = modelQuantChips({ quant: { method: "Q4_K_XL", bits: 4, dynamic: true, qat: true } });
+test("a curated row on the local engine gets a quality chip and the engine chip; a row with no quant gets neither", () => {
+  const chips = modelQuantChips({ quant: { method: "Q4_K_XL", bits: 4, dynamic: true, qat: true } }, { localEngine: true });
   assert.deepEqual(chips.map((c) => c.word), ["4-bit · Balanced", MODEL_ENGINE_WORD]);
   assert.match(chips[0].title, /Q4_K_XL/);
   assert.match(chips[0].title, /Unsloth Dynamic/);
   assert.match(chips[0].title, /QAT/);
   assert.doesNotMatch(chips[1].title, /llama\.cpp/i);
+  assert.equal(MODEL_ENGINE_WORD, "Local engine");
+  assert.doesNotMatch(MODEL_ENGINE_WORD + " " + MODEL_ENGINE_TITLE, /TurboQuant|compress/i);
   assert.deepEqual(modelQuantChips({ id: "custom-x" }), []);
   assert.deepEqual(modelQuantChips(null), []);
 });
 
+test("the engine chip only on rows that run in the built-in engine, never on the user's own llama.cpp server", () => {
+  const model = { quant: { method: "Q4_K_M", bits: 4 } };
+  assert.deepEqual(modelQuantChips(model, { localEngine: false }).map((c) => c.key), ["quant"]);
+  assert.deepEqual(modelQuantChips(model).map((c) => c.key), ["quant"]);
+  assert.equal(modelRunsOnLocalEngine({ mode: "external", url: "http://127.0.0.1:8080" }), false);
+  assert.equal(modelRunsOnLocalEngine({ mode: "managed" }), true);
+  assert.equal(modelRunsOnLocalEngine(undefined), true);
+});
+
 test("the chips reach the rows: the catalogue rows carry quant, the tech chips and the HF list draw it", () => {
   assert.match(agentCli, /\.\.\.quantOf\(meta\.filename\)/);
-  assert.match(renderer, /out\.push\(\.\.\.modelQuantChips\(model\)\)/);
+  assert.match(renderer, /out\.push\(\.\.\.modelQuantChips\(model, \{localEngine: modelRunsOnLocalEngine\(llmLocalModels\(\)\)\}\)\)/);
   assert.match(renderer, /quantQualityWord\(c\.bits\)/);
   assert.ok(html.indexOf('src="model-quant-quality.js"') >= 0 && html.indexOf('src="model-quant-quality.js"') < html.indexOf('src="renderer.js"'));
 });
