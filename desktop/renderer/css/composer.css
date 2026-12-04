@@ -354,7 +354,7 @@
 .cfoot .cmodechip.tone-plan:hover,.cfoot .cmodechip.tone-plan.is-open{background:var(--brand-wash-2)}
 .cfoot .cmodechip.tone-auto{background:var(--amber-wash);color:var(--amber-text)}
 .cfoot .cmodechip.tone-auto:hover,.cfoot .cmodechip.tone-auto.is-open{background:color-mix(in srgb, var(--amber) 28%, transparent)}
-.cfoot .cmodechip.tone-bypass{background:var(--critical-wash);color:var(--critical)}
+.cfoot .cmodechip.tone-bypass{background:var(--critical-wash);color:var(--critical-text)}
 .cfoot .cmodechip.tone-bypass:hover,.cfoot .cmodechip.tone-bypass.is-open{background:color-mix(in srgb, var(--critical) 18%, transparent)}
 .cfoot .cmodechip.tone-plan > svg,.cfoot .cmodechip.tone-auto > svg,.cfoot .cmodechip.tone-bypass > svg{color:currentColor}
 .cfoot .cmodechip.blank{color:var(--ink-3)}
