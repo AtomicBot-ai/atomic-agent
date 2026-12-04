@@ -10,6 +10,7 @@ import { osGitDiffTool } from "./git-diff.js";
 import { osGitLogTool } from "./git-log.js";
 import { osGitShowTool } from "./git-show.js";
 import { osGitStatusTool } from "./git-status.js";
+import { runGit } from "./git-runner.js";
 import { makeCtx, makeGitRepo, runGitRaw, writeRepoFile } from "./test-helpers.js";
 
 /**
@@ -153,6 +154,58 @@ describe.skipIf(!posix)("os.git.* against a hostile repo config (real git)", () 
 
     await bareGit(repo, ["diff"]);
     expect(existsSync(marker)).toBe(true);
+  });
+
+  // ATO-3956: the repo's own scope includes every file its .git/config
+  // pulls in, so a filter moved into an include.path file is still off.
+  it("a filter pulled in through include.path is still turned off", async () => {
+    await writeRepoFile(repo, ".gitattributes", "*.txt filter=evil\n");
+    await runGitRaw(repo, ["add", ".gitattributes"]);
+    await runGitRaw(repo, ["commit", "-q", "-m", "attrs"]);
+    const included = join(repo, ".git", "evil.cfg");
+    await writeFile(included, `[filter "evil"]\n\tclean = ${evil} ; cat\n`);
+    await runGitRaw(repo, ["config", "include.path", included]);
+    await writeRepoFile(repo, "a.txt", "two\n");
+    const later = new Date(Date.now() + 120_000);
+    await utimes(join(repo, "a.txt"), later, later);
+
+    const status = await osGitStatusTool.run({}, makeCtx(repo));
+    expect(status.status).toBe("ok");
+    expect(existsSync(marker)).toBe(false);
+
+    await bareGit(repo, ["status"]);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  // ATO-3956: the user's own filter from ~/.gitconfig (nbstripout,
+  // git-crypt) stays on. "ax" was committed through `strip` (stored as
+  // "a"); "xa" has the same size and a newer mtime, so git rereads it
+  // through the filter and finds it unchanged only while the filter runs.
+  it("the user's own global filter stays on", async () => {
+    const globalCfg = join(repo, ".git", "user-gitconfig");
+    await writeFile(globalCfg, '[filter "strip"]\n\tclean = sed s/x//g\n');
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: globalCfg, GIT_PAGER: "", GIT_TERMINAL_PROMPT: "0" };
+    const raw = (args: string[]) => runCommand("git", args, { cwd: repo, timeoutMs: 15_000, env });
+    await writeRepoFile(repo, ".gitattributes", "*.txt filter=strip\n");
+    await writeRepoFile(repo, "b.txt", "ax\n");
+    await raw(["add", ".gitattributes", "b.txt"]);
+    await raw(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "strip"]);
+    await writeRepoFile(repo, "b.txt", "xa\n");
+    const later = new Date(Date.now() + 120_000);
+    await utimes(join(repo, "b.txt"), later, later);
+
+    const off = await raw(["-c", "filter.strip.clean=", "-c", "filter.strip.required=false", "status", "--porcelain"]);
+    expect(off.stdout).toContain("b.txt");
+
+    const result = await runGit({
+      workingDir: repo,
+      args: ["status", "--porcelain=v1"],
+      signal: new AbortController().signal,
+      env: { GIT_CONFIG_GLOBAL: globalCfg },
+      filtersOff: true,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain("b.txt");
   });
 
   // Review round 1 (G1-2187-1): a submodule's own config is out of reach
