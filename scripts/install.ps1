@@ -497,6 +497,40 @@ function Write-InstallSource {
 
 Write-InstallSource
 
+# Install page marker for anonymous analytics (`install_page`, sent on
+# `app_installed` only): which atomicagent.io article the install came from.
+# The file holds one path of the form /blog/<slug>/ or /compare/<slug>/ and
+# nothing else (the rule in src/analytics/resolve-install-page.ts); any other
+# value is never written. The first recorded page is kept.
+# Best effort: a failure here never fails the install.
+function Write-InstallPage {
+  try {
+    $pattern = '^/(blog|compare)/[a-z0-9-]{1,80}/\z'
+    $page = "$env:ATOMIC_AGENT_INSTALL_PAGE".TrimStart([char]0xFEFF).Trim().ToLowerInvariant()
+    $page = ($page -split '[?#]', 2)[0]
+    $origin = "https://atomicagent.io"
+    if ($page.StartsWith($origin, [StringComparison]::Ordinal)) { $page = $page.Substring($origin.Length) }
+    if (-not $page.EndsWith("/")) { $page += "/" }
+    if ($page -cnotmatch $pattern) { return }
+    $stateDir = if ($env:ATOMIC_AGENT_STATE_DIR) {
+      $env:ATOMIC_AGENT_STATE_DIR
+    } else {
+      Join-Path $HOME ".atomic-agent"
+    }
+    $pageFile = Join-Path $stateDir "install-page"
+    if (Test-Path -LiteralPath $pageFile) {
+      $existing = (([IO.File]::ReadAllText($pageFile)).TrimStart([char]0xFEFF) -split "\r?\n", 2)[0].Trim()
+      if ($existing -cmatch $pattern) { return }
+    }
+    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+    [IO.File]::WriteAllText($pageFile, "$page`n", [Text.Encoding]::ASCII)
+  } catch {
+    # Analytics metadata only; ignore.
+  }
+}
+
+Write-InstallPage
+
 Add-ToUserPath $InstallDir
 
 Write-Info ""
