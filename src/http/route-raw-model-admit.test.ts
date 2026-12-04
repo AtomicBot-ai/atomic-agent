@@ -55,11 +55,11 @@ function fakeRes(): FakeRes {
   return { res: res as unknown as ServerResponse, status: () => status, body: () => body };
 }
 
-function fakeReq(remoteAddress: string, key: string | null): IncomingMessage {
+function fakeReq(remoteAddress: string, key: string | null, extra: Record<string, string> = {}): IncomingMessage {
   return {
     method: "GET",
     url: "/raw/v1/models",
-    headers: key ? { authorization: `Bearer ${key}` } : {},
+    headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...extra },
     socket: { remoteAddress },
   } as unknown as IncomingMessage;
 }
@@ -84,7 +84,13 @@ function handlers(overrides: Partial<RawModelShareDeps> = {}) {
     return out;
   };
   const call = async (remoteAddress: string, key: string | null): Promise<number> => (await callFull(remoteAddress, key)).status();
-  return { call, callFull, raw, forwarded: () => forwarded };
+  /** A request through the `atag pair --remote` tunnel: loopback socket, cloudflared's header. */
+  const callTunnel = async (key: string | null, caller = "203.0.113.9"): Promise<number> => {
+    const out = fakeRes();
+    await raw.models(fakeReq("127.0.0.1", key, { "cf-connecting-ip": caller }), out.res, {} as never);
+    return out.status();
+  };
+  return { call, callFull, callTunnel, raw, forwarded: () => forwarded };
 }
 
 describe("raw model route in local mode (ATO-2483)", () => {
@@ -119,6 +125,25 @@ describe("raw model route in local mode (ATO-2483)", () => {
   it("answers other devices in network mode", async () => {
     const h = handlers({ localOnly: () => false });
     expect(await h.call(LAN_PEER, SHARE_KEY)).toBe(200);
+  });
+});
+
+describe("raw model route behind the pairing tunnel (ATO-2803)", () => {
+  it("answers 404 in local mode to a tunnel request, which arrives from 127.0.0.1", async () => {
+    const h = handlers({ localOnly: () => true });
+    expect(await h.callTunnel(SHARE_KEY)).toBe(404);
+    expect(h.forwarded()).toBe(0);
+    // A program on this computer without the header still gets through.
+    expect(await h.call("127.0.0.1", SHARE_KEY)).toBe(200);
+  });
+
+  it("throttles wrong keys from a tunnel caller by its cf-connecting-ip", async () => {
+    const h = handlers({ localOnly: () => false });
+    for (let i = 0; i < 10; i += 1) expect(await h.callTunnel("wrong-key-0000000000")).toBe(401);
+    expect(await h.callTunnel(SHARE_KEY)).toBe(429);
+    // Another tunnel caller, and the computer itself, are not locked out.
+    expect(await h.callTunnel(SHARE_KEY, "198.51.100.7")).toBe(200);
+    expect(await h.call("127.0.0.1", SHARE_KEY)).toBe(200);
   });
 });
 
