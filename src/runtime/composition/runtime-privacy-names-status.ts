@@ -25,8 +25,9 @@ import { pickLocalNameEntry } from "./runtime-privacy-names.js";
  *  - `no-local-model`: on, but no provider runs on this machine
  *    (loopback only); only the regex masks apply.
  *  - `provider-not-shielded`: on, but the active chat provider is a
- *    vendor CLI (Claude Code, Codex). Privacy Shield does not wrap
- *    those, so nothing is masked for them; the status must not promise
+ *    vendor CLI (Claude Code, Codex) or a model server off this machine
+ *    that the shield never masks for (a remote llama-server, review
+ *    round 1 F7). Nothing is masked for them; the status must not promise
  *    it. Which providers those are is decided once, in
  *    `runtime-privacy-coverage.ts` (ChatGPT and Copilot sign-ins are
  *    covered, ATO-3029, ATO-3034).
@@ -39,7 +40,7 @@ export function privacyNamesStatus(config: AtomicAgentConfig = getConfig()): Pri
     entry === undefined ? null : { provider: entry.id, model: entry.model ?? entry.defaultChatModel ?? null };
   if (!enabled) return { enabled, state: "off", model };
   const active = llm.providers.find((p) => p.id === llm.activeTextProvider);
-  if (active !== undefined && !isShieldedProviderEntry(active)) {
+  if (active !== undefined && !isShieldedProviderEntry(active, config.localModels.url)) {
     return { enabled, state: "provider-not-shielded", model };
   }
   return { enabled, state: model === null ? "no-local-model" : "ready", model };

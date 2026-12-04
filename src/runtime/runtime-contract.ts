@@ -272,10 +272,17 @@ export interface PrivacyNamesStatus {
 
 /** See `runtime-privacy-coverage.ts`. */
 export interface PrivacyShieldCoverage {
+  /** True when no link of the effective chain, primary included, is uncovered. */
   shielded: boolean;
   /** The active chat provider's id, or `null` when none resolves. */
   provider: string | null;
+  /** The active chat provider's kind, or `null` when none resolves. */
   kind: string | null;
+  /**
+   * Ids of the chain's links Privacy Shield does not wrap, in chain order
+   * (ATO-3947): the active provider first when it is one, then fallbacks.
+   */
+  uncovered: string[];
 }
 
 export interface PrivacyShieldStats {
