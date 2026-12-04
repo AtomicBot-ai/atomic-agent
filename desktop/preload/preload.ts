@@ -148,8 +148,9 @@ contextBridge.exposeInMainWorld("atomic", {
     }),
   /** ATO-1148: each working folder's own cloud model (main/project-model.ts). */
   projectModels: () => ipcRenderer.invoke("app:projectModels"),
-  setProjectModel: (dir: string, pick: { providerId: string; model: string } | null) =>
-    ipcRenderer.invoke("app:setProjectModel", { dir, providerId: pick ? pick.providerId : null, model: pick ? pick.model : null }),
+  /** ATO-3981: `listedFor` is whose model list the model came from; main refuses it under another provider. */
+  setProjectModel: (dir: string, pick: { providerId: string; model: string; listedFor?: string } | null) =>
+    ipcRenderer.invoke("app:setProjectModel", { dir, providerId: pick ? pick.providerId : null, model: pick ? pick.model : null, listedFor: pick?.listedFor ?? null }),
   cancel: (turnId: string) => ipcRenderer.invoke("agent:cancel", turnId),
   onChat: (cb: (payload: unknown) => void) => on("agent:chat", cb),
 

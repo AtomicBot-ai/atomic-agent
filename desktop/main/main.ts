@@ -188,6 +188,7 @@ import { quantMachine, rateRepoChoices, withDedicatedGpu } from "./quant-fit.js"
 import { forgetMoeFitFacts, moeFitFactsNow, withExpertsInRam } from "./moe-fit.js";   // ATO-2455: fits with experts in RAM
 import { readWorkspace, startupWorkspace, writeWorkspace } from "./workspace-pref.js";
 import { LOCAL_MODEL_SHARED_NOTE, moveProjectModel, readProjectModels, turnModelFor, validPick, writeProjectModel, type ProjectModelPick } from "./project-model.js";
+import { projectPickMismatch } from "./project-model.js";   // ATO-3981
 import { instructionsFileFor } from "./project-instructions-file.js";
 import { probeLinuxSandbox, sandboxVerdict } from "./linux-sandbox.js";
 import { noteGpuCrash, readGpuState, setHardwareAcceleration, writeGpuState } from "./gpu-fallback.js";   // #680: the chosen folder survives a relaunch
@@ -2100,11 +2101,13 @@ function wireIpc(client: AgentClient): void {
     ok: true, remote: client.isRemote, folders: readProjectModels(app.getPath("userData")), localNote: LOCAL_MODEL_SHARED_NOTE,
   }));
   ipcMain.handle("app:setProjectModel", async (_event, payload: unknown) => {
-    const { dir, providerId, model } = (payload ?? {}) as { dir?: unknown; providerId?: unknown; model?: unknown };
+    const { dir, providerId, model, listedFor } = (payload ?? {}) as { dir?: unknown; providerId?: unknown; model?: unknown; listedFor?: unknown };
     if (typeof dir !== "string" || !dir.trim() || dir.length > 4096) return { ok: false, error: "a folder is required" };
     if (client.isRemote) return { ok: false, error: "A remote agent keeps one model for every chat" };
     let pick: ProjectModelPick | null = null;
     if (providerId !== null && providerId !== undefined) {
+      const mismatch = projectPickMismatch(providerId, listedFor);   // ATO-3981
+      if (mismatch) return { ok: false, error: mismatch };
       pick = turnModelFor({ providerId, model }, (await readWholeConfig().catch(() => null))?.config?.llm?.providers);
       if (!pick) return { ok: false, error: LOCAL_MODEL_SHARED_NOTE + "; only a cloud model can be a project's own" };
     }
