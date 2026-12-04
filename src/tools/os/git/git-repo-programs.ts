@@ -1,4 +1,8 @@
-import { ApprovalDeniedError } from "../../../approval/dangerous-tool.js";
+import {
+  ApprovalDeniedError,
+  requireApproval,
+  type DangerousToolOptions,
+} from "../../../approval/dangerous-tool.js";
 import type { CompressedToolResult } from "../../../compressor/result-compressor.js";
 import { buildGitErrorResult } from "./git-error-result.js";
 import {
@@ -94,6 +98,27 @@ export function describeRepoPrograms(programs: readonly string[], kinds: readonl
         ? "its own transport or credential program(s)"
         : "its own git filter(s) or transport/credential program(s)";
   return `this repository defines ${what} that will run: ${programs.join(", ")}`;
+}
+
+/**
+ * The question about a repository's own programs asks on every approval
+ * level, full trust included (`askEveryLevel`, as the shell guard does for
+ * a credential read), whatever rung the git verb itself rides: a level,
+ * a session grant or an allow rule for `git add` must not silently approve
+ * running a program the repository chose (decision 04.12: always ask).
+ */
+export function askRepoPrograms(
+  options: DangerousToolOptions,
+  sessionId: string,
+  tool: string,
+  signal: AbortSignal,
+): (reason: string, preview: string) => Promise<unknown> {
+  return (reason, preview) =>
+    requireApproval(
+      options,
+      { sessionId, tool, category: "other", reason, preview, askEveryLevel: true },
+      signal,
+    );
 }
 
 export interface RepoProgramsCheck {

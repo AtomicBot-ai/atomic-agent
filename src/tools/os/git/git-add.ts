@@ -6,7 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
-import { confirmRepoPrograms } from "./git-repo-programs.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { hasHeadCommit, resolveGitToplevel } from "./git-repo-probe.js";
 import { runGit } from "./git-runner.js";
 import { parsePorcelain, type GitStatusEntry } from "./git-status.js";
@@ -69,20 +69,7 @@ export function buildOsGitAddTool(
         tool: TOOL,
         probe,
         kinds: ["filters"],
-        ask: (reason, preview) =>
-          requireGitMutationApproval(
-            options,
-            {
-              sessionId: ctx.sessionId,
-              tool: TOOL,
-              repoRoot: toplevel.root,
-              reason,
-              preview,
-              workingDir: ctx.workingDir,
-              trustConfigPaths: options.trustConfigPaths,
-            },
-            ctx.signal,
-          ),
+        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
       });
       if (filters !== null) return filters;
 

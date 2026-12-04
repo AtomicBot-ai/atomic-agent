@@ -133,6 +133,19 @@ describe.skipIf(process.platform === "win32")("approved writes ask before the re
     expect(existsSync(marker)).toBe(true);
   });
 
+  it("asks about the repo's filter even at full trust, where the add itself is silent", async () => {
+    await repoFilter();
+    await writeRepoFile(repo, "a.txt", "two\n");
+    const prompts: ApprovalRequest[] = [];
+    const g = gate(prompts, true);
+    g.setLevel(5);
+    const tool = buildOsGitAddTool({ approvals: g, approvalRequired: true });
+    expect((await tool.run({ paths: ["a.txt"] }, makeCtx(repo))).status).toBe("ok");
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.askEveryLevel).toBe(true);
+    expect(prompts[0]!.preview).toContain("this repository defines its own git filter(s) that will run");
+  });
+
   it.each([
     ["add", () => buildOsGitAddTool, { paths: ["a.txt"] }],
     ["commit", () => buildOsGitCommitTool, { message: "m", all: true }],

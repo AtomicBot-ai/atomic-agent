@@ -3,7 +3,7 @@ import type { ToolDefinition } from "../../tool-registry.js";
 import type { FsDangerousToolOptions } from "../fs/fs-require-approval.js";
 import { buildGitErrorResult, describeGitFailure } from "./git-error-result.js";
 import { requireGitMutationApproval } from "./git-mutation-approval.js";
-import { confirmRepoPrograms } from "./git-repo-programs.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -78,20 +78,7 @@ export function buildOsGitCheckoutTool(
         tool: "os.git.checkout",
         probe: { repo, workingDir: ctx.workingDir, signal: ctx.signal },
         kinds: ["filters"],
-        ask: (reason, preview) =>
-          requireGitMutationApproval(
-            options,
-            {
-              sessionId: ctx.sessionId,
-              tool: "os.git.checkout",
-              repoRoot: toplevel.root,
-              reason,
-              preview,
-              workingDir: ctx.workingDir,
-              trustConfigPaths: options.trustConfigPaths,
-            },
-            ctx.signal,
-          ),
+        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
       });
       if (filters !== null) return filters;
 

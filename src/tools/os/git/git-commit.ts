@@ -6,7 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
-import { confirmRepoPrograms } from "./git-repo-programs.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -76,20 +76,7 @@ export function buildOsGitCommitTool(
         tool: "os.git.commit",
         probe,
         kinds: ["filters"],
-        ask: (reason, prompt) =>
-          requireGitMutationApproval(
-            options,
-            {
-              sessionId: ctx.sessionId,
-              tool: "os.git.commit",
-              repoRoot: toplevel.root,
-              reason,
-              preview: prompt,
-              workingDir: ctx.workingDir,
-              trustConfigPaths: options.trustConfigPaths,
-            },
-            ctx.signal,
-          ),
+        ask: askRepoPrograms(options, ctx.sessionId, "os.git.commit", ctx.signal),
       });
       if (filters !== null) return filters;
 
