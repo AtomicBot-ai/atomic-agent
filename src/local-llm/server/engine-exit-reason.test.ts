@@ -30,6 +30,23 @@ describe("classifyEngineExitReason", () => {
     expect(classifyEngineExitReason(LAUNCH + log)).toBe("model_file_missing");
   });
 
+  it("a line that names the model file with no such file is model_file_missing", () => {
+    expect(classifyEngineExitReason(LAUNCH + "llama_model_load: error loading model: /data/models/gemma-4-31b.gguf: No such file or directory\n"))
+      .toBe("model_file_missing");
+  });
+
+  // ATO-1751: "No such file or directory" alone is not the model file.
+  it.each<[string, string]>([
+    ["Linux CUDA runtime", "./llama-server: error while loading shared libraries: libcudart.so.12: cannot open shared object file: No such file or directory\n"],
+    ["macOS dylib", "dyld[4120]: Library not loaded: @rpath/libggml-metal.dylib\n"],
+  ])("a missing engine library (%s) is gpu_driver, not model_file_missing", (_name, log) => {
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("gpu_driver");
+  });
+
+  it("another file that is not there is not the model file", () => {
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + "open /tmp/llama-slot-save/slot0.bin: No such file or directory\n")).toBe("crashed_unknown");
+  });
+
   it.each<[string, string]>([
     ["bad magic", "gguf_init_from_file_impl: invalid magic characters: 'PK\\x03\\x04', expected 'GGUF'\n"],
     ["truncated", "llama_model_load: error loading model: tensor 'blk.30.ffn_down.weight' data is not within the file bounds, model is corrupted or incomplete\n"],
