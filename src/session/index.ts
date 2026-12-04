@@ -251,3 +251,4 @@ export {
   TRASHED_LIST_MAX,
   type TrashedSessionSummary,
 } from "./session-trash-list.js";
+export { DISK_FULL_CHAT_LINE, DiskFullError, surfaceTurnError } from "./disk-full-turn-error.js";

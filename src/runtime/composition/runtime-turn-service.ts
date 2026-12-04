@@ -15,6 +15,7 @@ import { INTERRUPTED_TURN_ENDING, type SessionStore } from "../../session/sessio
 import { isIncognitoSession, readFusionWorkerMeta, SESSION_LLM_METADATA_KEY, SESSION_ROUTE_METADATA_KEY, readSessionRoute, resolveTurnRoute, SESSION_TITLE_METADATA_KEY, SESSION_TITLE_TIMEOUT_MS, generateSessionTitle, readSessionTitle, shouldNameSession, type SessionLlmStamp, type SessionState } from "../../session/index.js";
 import { renderRouteChangeNote } from "../../prompt/route-change-note.js";
 import { applySessionProject, type SessionProject } from "../../session/session-project.js";
+import { surfaceTurnError } from "../../session/disk-full-turn-error.js";
 import { previousReplyText, workerRequestRecord } from "../../prompt/request-section.js";
 import { pickOriginalRequest } from "../../tools/fusion/index.js";
 import type { ToolRole } from "../../tools/tool-roles.js";
@@ -839,9 +840,10 @@ export function createRuntimeTurnService(
         // The loop hands back a state for every ending it can classify —
         // reply, finish, max steps, failed, cancelled — so this is a turn
         // that threw, or whose save did. Its row must not go on saying
-        // `running`.
-        releaseThrownTurn(session, err, runOptions.signal, cutOffByStop(runOptions));
-        throw err;
+        // `running`. A full disk ends on one plain sentence (ATO-2821).
+        const surfaced = surfaceTurnError(err);
+        releaseThrownTurn(session, surfaced, runOptions.signal, cutOffByStop(runOptions));
+        throw surfaced;
       } finally {
         inFlight.end();
         turnModelModes.delete(session.id);
