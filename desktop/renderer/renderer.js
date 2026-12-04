@@ -2486,6 +2486,7 @@ function render() {
   fzFlushSoon();
   // Backlog 28: so does a landed model's start, held by a turn in another chat.
   obFlushDeferredSoon();
+  if (typeof provQueueFlushSoon === 'function') provQueueFlushSoon();   // ATO-3919: and a provider set up mid-turn
   exaKeyRestore(exaHeld);
   if (typeof qeditRestore === 'function') qeditRestore(qeHeld);
   if (typeof qorderRestore === 'function') qorderRestore(qoHeld);
@@ -19474,6 +19475,7 @@ async function swxExecute(label, want, run, refuse, current) {
      so a confirm that happened before the click cannot satisfy it. */
   const gen0 = AGENT_GEN;
   const seq = ++SWX.seq;
+  if (!(want && want.route === false)) SWX.routeSeq = (SWX.routeSeq || 0) + 1;   // ATO-3919: only a route switch outdates a parked provider
   SWX.route = null;
   SWX.since = t0;
   SWX.label = label;
@@ -23484,17 +23486,36 @@ async function wizNextStep() {
   return wizActivate(k, id, model, unverified);
 }
 
+/* ATO-3919: the provider is saved and checked; a turn holds the agent. Setup keeps its old refusal (it runs its
+   own switches); anywhere else the wizard closes as a success and the switch is parked until the turn ends. */
+function wizParkActivate(k, id, model) {
+  if (OB.open || typeof provQueueSwitch !== 'function') {
+    WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); refreshLiveConfig(); return false;
+  }
+  WIZ.modelChosen = false; WIZ.unfinishedId = null; WIZ.phase = null; WIZ.forId = null;
+  closeSelector();
+  provQueueSwitch({id, model, name: wizService(k)});
+  refreshLiveConfig();
+  return true;
+}
 /* The model is chosen and the provider saved: activate it, then close the
    wizard. Shared by the key path above and the subscription path (ATO-844),
    whose Codex row has no model to name, so it activates the provider alone. */
 async function wizActivate(k, id, model, unverified) {
   WIZ.modelChosen = false;
   // Lane B — backend switch: one write for the model + the activation, then
-  // the restart main does for it. Not while a turn runs, in any chat (Backlog 28).
-  if (restartStopsTurn()) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); refreshLiveConfig(); return; }
+  // the restart main does for it. Not while a turn runs, in any chat (Backlog 28):
+  // ATO-3919: then the key stays saved, the wizard closes and the switch waits for the turn (provider-switch-queue.js).
+  if (restartStopsTurn()) { wizParkActivate(k, id, model); return; }
+  let parked = false;
   const sel = await swxRun('switching…', {providerId: id, model},
     () => model ? SWXBR.selectCloudModel(id, model) : SWXBR.activateProvider(id),
-    () => { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); });
+    // A scheduled task or Telegram reply that outlived the hold (`elsewhere`) is not a turn this window ends: say not switched.
+    (held) => {
+      if (held && held.elsewhere) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); }
+      else parked = wizParkActivate(k, id, model);
+    });
+  if (parked) return;
   if (sel && sel.superseded) return;
   if (sel && sel.cancelled) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, not activated: the switch was cancelled'; render(); refreshLiveConfig(); return; }
   if (swxSaid(sel)) { refreshLiveConfig(); return; }
