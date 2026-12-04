@@ -31,6 +31,15 @@ test("the quant method and its facts come off the file name", () => {
   assert.equal(describeQuant("model.gguf"), null);
 });
 
+test("ATO-4069: the split Qwen 4 35B-A3B row reads Q4_K_XL, 4 bits, Unsloth Dynamic off its first part's name", () => {
+  const row = CURATED_MODEL_META.find((m) => m.id === "qwen-4-35b-a3b");
+  assert.ok(row, "qwen-4-35b-a3b is in the vendored catalogue");
+  assert.equal(row.filename, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+  assert.equal(row.moe, true);
+  assert.equal(row.vision, false);
+  assert.deepEqual(describeQuant(row.filename), { method: "Q4_K_XL", bits: 4, dynamic: true, qat: false });
+});
+
 test("every curated model names a quant the row can show", () => {
   for (const m of CURATED_MODEL_META) {
     const q = describeQuant(m.filename);
