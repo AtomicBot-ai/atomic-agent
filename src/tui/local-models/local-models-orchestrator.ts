@@ -58,6 +58,8 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  isOfferedOnEngine,
+  engineRequirementNote,
   buildCustomModelDef,
   buildLocalGgufModelDef,
   describeMissingLocalGguf,
@@ -562,16 +564,28 @@ export class LocalModelsOrchestrator {
       // The full model list — curated catalog plus the operator's own
       // Hugging Face additions — so a model added on first run has a
       // panel row to be marked active, re-pulled or deleted from.
-      const rows = listLocalModels().map((def) => ({
-        id: def.id,
-        def,
-        downloaded: isModelDownloaded(dataDir, def),
-        mmprojStatus: resolveMmprojStatus(dataDir, def),
-        active:
-          cfg.localModels.mode === "managed" &&
-          cfg.localModels.managed.modelId === def.id,
-      }));
       const ver = readBackendVersion(dataDir, getConfig().localModels.managed.engine);
+      const rows = listLocalModels()
+        .map((def) => ({
+          id: def.id,
+          def,
+          downloaded: isModelDownloaded(dataDir, def),
+          mmprojStatus: resolveMmprojStatus(dataDir, def),
+          active:
+            cfg.localModels.mode === "managed" &&
+            cfg.localModels.managed.modelId === def.id,
+        }))
+        // ATO-4069: a model this engine cannot load is not offered for
+        // download; one already on disk or active keeps its row. In
+        // external mode the server is the person's own and its build is
+        // unknown: the row stays, with what engine it needs.
+        .flatMap((row) => {
+          if (cfg.localModels.mode === "external") {
+            const engineNote = engineRequirementNote(row.def);
+            return [engineNote === undefined ? row : { ...row, engineNote }];
+          }
+          return isOfferedOnEngine(row.def, ver?.tag, row.downloaded || row.active) ? [row] : [];
+        });
       let updateAvailable: boolean | null = null;
       let latestTag: string | null = null;
       try {

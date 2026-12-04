@@ -311,6 +311,11 @@ export function LocalModelDetail({
             : "not downloaded"}
         {row.active ? " · active" : ""}
       </Text>
+      {row.engineNote ? (
+        <Text color={theme.colors.warnStrong}>
+          {row.engineNote}; check your server's build
+        </Text>
+      ) : null}
       {row.def.supportsVision ? (
         <Text
           color={
