@@ -3,7 +3,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installEvilFilter, makeGitRepo, runGitRaw, writeRepoFile } from "../os/git/test-helpers.js";
+import {
+  installEvilFilter,
+  installFsmonitorHook,
+  makeGitRepo,
+  runGitRaw,
+  writeRepoFile,
+} from "../os/git/test-helpers.js";
 import { createBranchSet } from "./branch-workspace.js";
 
 /**
@@ -51,5 +57,25 @@ describe.skipIf(process.platform === "win32")("Fusion workspaces with a hostile 
   it("the bare worktree add of the same repo does run it (control)", async () => {
     await runGitRaw(repo, ["worktree", "add", "-q", "--detach", join(scratch, "bare-copy"), "HEAD"]);
     expect(existsSync(marker)).toBe(true);
+  });
+
+  // ATO-3976: `git stash create` refreshes the index for the snapshot,
+  // which starts the repo's `core.fsmonitor` program unless the safe
+  // prefix turns it off. Bare `git stash create` is the control.
+  it("never starts the repo's fsmonitor while taking the snapshot", async () => {
+    const fsmonitorMarker = join(scratch, "fsmonitor-ran");
+    await installFsmonitorHook(repo, fsmonitorMarker);
+    await writeFile(join(repo, "a.txt"), "uncommitted\n");
+    const set = await createBranchSet(repo, ["one"], { tmpRoot: scratch });
+    try {
+      expect(set?.method).toBe("worktree");
+      expect(existsSync(fsmonitorMarker)).toBe(false);
+    } finally {
+      await set?.cleanup();
+    }
+    expect(existsSync(fsmonitorMarker)).toBe(false);
+
+    await runGitRaw(repo, ["stash", "create"]);
+    expect(existsSync(fsmonitorMarker)).toBe(true);
   });
 });

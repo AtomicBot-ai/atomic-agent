@@ -9,6 +9,7 @@ import { relative } from "node:path";
 import { runCommand, type CommandResult } from "../../sandbox/command-runner.js";
 import { buildCommandEnv } from "../../sandbox/command-env.js";
 import { withRepoFiltersOff } from "../os/git/git-filters-off-exec.js";
+import { gitSafePrefix } from "../os/git/git-safe-prefix.js";
 
 /** Runs git; resolves `null` when git is not there to run. */
 export type GitExec = (
@@ -20,14 +21,16 @@ const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 /**
- * Git with no pager, no prompt, no hooks and none of the agent's keys
- * in its environment (the same rules as `runGit`).
+ * Git with no prompt and none of the agent's keys in its environment,
+ * behind the safe prefix `runGit` uses (ATO-3976): no pager, no hooks,
+ * and no `core.fsmonitor` program, which `git stash create` would
+ * otherwise start while it refreshes the index for the snapshot.
  */
 export const defaultGitExec: GitExec = async (args, cwd) => {
   try {
     return await runCommand(
       "git",
-      ["--no-pager", "-c", "core.hooksPath=/dev/null", ...args],
+      [...gitSafePrefix(), ...args],
       {
         cwd,
         env: {

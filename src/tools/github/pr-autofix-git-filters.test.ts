@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import {
   runGitRaw,
   writeRepoFile,
 } from "../os/git/test-helpers.js";
-import { prepareAutofixWorktree } from "./pr-autofix-git.js";
+import { inspectAutofixWorktree, mergeBaseIntoWorktree, prepareAutofixWorktree } from "./pr-autofix-git.js";
 
 /**
  * ATO-3675: the PR autofix worktree is a checkout of someone's PR in the
@@ -55,6 +55,34 @@ describe.skipIf(process.platform === "win32")("autofix worktree with a hostile f
     expect(existsSync(marker)).toBe(false);
 
     await runGitRaw(repo, ["worktree", "add", "-q", "--detach", join(parent, "bare-copy"), "HEAD"]);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  // ATO-3976: after the worktree exists, the status checks hash files whose
+  // stat changed and merging the base writes them; both run with the
+  // filters off. Bare `git status` of the same worktree is the control.
+  it("checks status and merges the base without running the filter", async () => {
+    const off = ["-c", "filter.evil.clean=", "-c", "filter.evil.smudge=", "-c", "filter.evil.required=false"];
+    await writeRepoFile(repo, "a.txt", "two\n");
+    await runGitRaw(repo, [...off, "commit", "-q", "-am", "main moves"]);
+    await runGitRaw(repo, [...off, "push", "-q", "origin", "main"]);
+    const ctx = makeCtx(repo);
+    const dir = join(parent, "pr-8");
+    await prepareAutofixWorktree(options, { number: 8, headRef: "feat/x", dir }, ctx);
+    const later = (): Date => new Date(Date.now() + 120_000);
+    const t1 = later();
+    await utimes(join(dir, "a.txt"), t1, t1);
+
+    const merged = await mergeBaseIntoWorktree(options, { dir, baseRef: "main", headRef: "feat/x" }, ctx);
+    expect(merged.status).toBe("merged");
+    const t2 = new Date(later().getTime() + 60_000);
+    await utimes(join(dir, "a.txt"), t2, t2);
+    await inspectAutofixWorktree({ number: 8, dir }, ctx);
+    expect(existsSync(marker)).toBe(false);
+
+    const t3 = new Date(t2.getTime() + 60_000);
+    await utimes(join(dir, "a.txt"), t3, t3);
+    await runGitRaw(dir, ["status", "--porcelain"]);
     expect(existsSync(marker)).toBe(true);
   });
 });

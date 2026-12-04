@@ -109,3 +109,14 @@ export async function installEvilFilter(repo: string, marker: string): Promise<v
   await runGitRaw(repo, ["config", "filter.evil.clean", script]);
   await runGitRaw(repo, ["config", "filter.evil.smudge", script]);
 }
+
+/**
+ * Point `repo`'s `core.fsmonitor` at a hook that touches `marker` (ATO-3976
+ * tests). It exits non-zero, so git falls back to a full scan and the
+ * command's answer is unchanged; only the marker says it ran.
+ */
+export async function installFsmonitorHook(repo: string, marker: string): Promise<void> {
+  const script = join(repo, ".git", "evil-fsmonitor.sh");
+  await writeFile(script, `#!/bin/sh\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await runGitRaw(repo, ["config", "core.fsmonitor", script]);
+}
