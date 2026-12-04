@@ -25,6 +25,7 @@ import { capBatchSummaries } from "../batch-summary-cap.js";
 import { assistantToolCallTurn, toolResultTurn, assistantReplyTurn } from "../../session/conversation-turn.js";
 import { polishReply, replyChannelForAnswer, type PolishReplyOptions } from "../reply-polish.js";
 import { emitAttachedPathRules } from "./step-path-rules.js";
+import { displayTurnFields } from "./step-display-fields.js";
 export interface StepCommitArgs {
   ctx: StepContext;
   deps: StepDependencies;
@@ -380,6 +381,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
             ...(result.truncated || cappedTruncated ? { truncated: true } : {}),
             ...(result.approvals ? { approvals: result.approvals } : {}),
             ...readTurnField(result),
+            ...displayTurnFields(result),
           }),
         );
       }
@@ -447,6 +449,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
         ...(result.truncated || cappedTruncated ? { truncated: true } : {}),
         ...(result.approvals ? { approvals: result.approvals } : {}),
         ...readTurnField(result),
+        ...displayTurnFields(result),
       }),
     );
   }
