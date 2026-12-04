@@ -665,6 +665,8 @@ export async function connectRuntimeMcpCatalog(input: {
   const pluginMcp = safePluginMcpServers(config.paths.stateDir, ownServerNames, logger);
   const mcpServerConfigs = [...ownServers, ...pluginMcp.servers];
   const mcpEnabled = mcpServerConfigs.length > 0;
+  /** Set by `createRefreshMcp`; a reconnect before it exists has nothing to rebuild yet. */
+  let refreshMcpAfterReconnect: (() => Promise<void>) | null = null;
   const mcpManager = new McpManager(mcpServerConfigs, {
     toolRegistry,
     logger,
@@ -710,14 +712,25 @@ export async function connectRuntimeMcpCatalog(input: {
     ...(mcpAppsUiFromEnv() ? { appsUi: true } : {}),
     // Admin MCP allowlist (ATO-587), read live so a refreshed policy applies on restart.
     serverPolicy: (server) => mcpServerPolicy(activePolicy(), server),
+    // A reconnect or session renewal changed a server's tools, or a server
+    // that gave up reconnecting dropped them (ATO-4082): rebuild the prompt
+    // catalog and grammar the way a live add does.
+    onCatalogChanged: () => {
+      void refreshMcpAfterReconnect?.().catch(() => {});
+    },
     ...(options.handlers?.onChannelStatus
       ? {
           onStatus: (status) =>
             options.handlers!.onChannelStatus!({
               channel: `mcp:${status.name}`,
-              // The channel contract has no sign-in state; "down" with
-              // "Sign in required" as the error says the same thing.
-              state: status.state === "needs_auth" ? "down" : status.state,
+              // The channel contract has no sign-in or reconnect state;
+              // "down" with "Sign in required" / the reconnect countdown as
+              // the error says the same thing (the Telegram reconnect does
+              // the same, ATO-4082).
+              state:
+                status.state === "needs_auth" || status.state === "reconnecting"
+                  ? "down"
+                  : status.state,
               ...(status.lastError ? { lastError: status.lastError } : {}),
             }),
         }
@@ -922,6 +935,7 @@ export async function connectRuntimeMcpCatalog(input: {
   // (`os.git.status`) and MCP tools the static catalog does not hold.
   toolRegistry.register(buildToolViewTool({ deferred: toolSearchCatalog }));
   const createRefreshMcp = () => {
+    refreshMcpAfterReconnect = () => refreshMcp();
 
 
     /**

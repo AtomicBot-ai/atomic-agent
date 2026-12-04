@@ -16,6 +16,11 @@
  * so the bootstrap wiring stays uniform. An empty config produces a
  * zero-cost no-op manager.
  *
+ * A server whose transport drops is reconnected on a bounded backoff
+ * (`mcp-reconnect.ts`, ATO-4082): state `reconnecting`, its tools stay
+ * registered, and a call made meanwhile fails with a message saying so.
+ * Those one-shot timers exist only while a server is reconnecting.
+ *
  * No periodic timers, no background polling. Servers that need a
  * fresh catalog after a `notifications/tools/list_changed`
  * notification are handled by the SDK's `listChanged` config
@@ -38,6 +43,7 @@ import {
   scrubErrorMessage,
 } from "./mcp-errors.js";
 import { createMcpResourceClassResolver } from "./mcp-resource-class.js";
+import { McpServerReconnector } from "./mcp-server-reconnector.js";
 import {
   createMcpToolDefinition,
   isLocalMcpTransport,
@@ -88,6 +94,17 @@ export interface McpManagerDeps extends McpClientDeps {
    * and logs it. Absent means every server may connect.
    */
   serverPolicy?: (config: McpServerConfig) => { allowed: boolean; message?: string };
+  /**
+   * A reconnect (ATO-4082) or session renewal (ATO-4056) changed which
+   * tools a server registers, or a server that gave up reconnecting
+   * dropped its tools. The runtime rebuilds the prompt catalog and
+   * grammar (`refreshMcp`). Failures inside it are swallowed.
+   */
+  onCatalogChanged?: (server: string) => void;
+  /** Test seam: the wait before reconnect attempt `n`. */
+  reconnectDelayMs?: (attempt: number) => number;
+  /** Test seam: how long a reconnected server must stay up before its count resets. */
+  reconnectStableUpMs?: number;
 }
 
 /**
@@ -101,15 +118,31 @@ interface ManagedServer {
   registeredToolNames: string[];
   state: McpServerStatus["state"];
   lastError?: string;
+  /** Why the connection was lost, while reconnecting (ATO-4082). */
+  lostReason?: string;
 }
 
 export class McpManager {
   private readonly servers = new Map<string, ManagedServer>();
   private readonly deps: McpManagerDeps;
   private resolverInstalled = false;
+  private readonly reconnects: McpServerReconnector;
 
   constructor(configs: readonly McpServerConfig[], deps: McpManagerDeps) {
     this.deps = deps;
+    this.reconnects = new McpServerReconnector(
+      {
+        find: (name) => this.servers.get(name),
+        transition: (s, next) => this.transition(s as ManagedServer, next),
+        emitStatus: (s) => this.emitStatus(s as ManagedServer),
+        resyncTools: (s) => this.resyncTools(s as ManagedServer),
+        dropTools: (s) => this.dropTools(s as ManagedServer),
+        ...(deps.serverPolicy ? { serverPolicy: deps.serverPolicy } : {}),
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      },
+      deps.reconnectDelayMs,
+      deps.reconnectStableUpMs,
+    );
     for (const cfg of configs) {
       this.addServer(cfg);
     }
@@ -158,7 +191,7 @@ export class McpManager {
   listCatalogs(): McpServerCatalog[] {
     const out: McpServerCatalog[] = [];
     for (const s of this.servers.values()) {
-      if (s.state === "up") out.push(s.client.getCatalog());
+      if (isServing(s.state)) out.push(s.client.getCatalog());
     }
     return out;
   }
@@ -167,7 +200,7 @@ export class McpManager {
   listAllToolMeta(): McpToolMeta[] {
     const out: McpToolMeta[] = [];
     for (const s of this.servers.values()) {
-      if (s.state === "up") {
+      if (isServing(s.state)) {
         out.push(...s.client.getCatalog().tools);
       }
     }
@@ -194,6 +227,7 @@ export class McpManager {
    * and clears the dynamic resolver.
    */
   async shutdown(): Promise<void> {
+    this.reconnects.cancelAll();
     const closes: Promise<void>[] = [];
     for (const s of this.servers.values()) {
       this.unregisterToolsFor(s);
@@ -321,21 +355,64 @@ export class McpManager {
     });
   }
 
-  /** Shared deps plus this server's own elicitation handler, if a port is wired. */
+  /**
+   * Shared deps plus this server's own hooks: its elicitation handler
+   * (when a port is wired) and the connection-loss wiring (ATO-4082).
+   */
   private clientDeps(config: McpServerConfig): McpClientDeps {
     const port = this.deps.elicitationPort;
-    if (!port) return this.deps;
+    const name = config.name;
     return {
       ...this.deps,
-      elicitationHandler: createMcpElicitationHandler({
-        port,
-        server: config.name,
-        ...(this.deps.logger ? { logger: this.deps.logger } : {}),
-      }),
+      onConnectionLost: (reason) => this.reconnects.lost(name, reason),
+      onSessionRenewed: () => this.handleSessionRenewed(name),
+      describeUnavailable: () => this.reconnects.describeUnavailable(name),
+      ...(port
+        ? {
+            elicitationHandler: createMcpElicitationHandler({
+              port,
+              server: name,
+              ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+            }),
+          }
+        : {}),
     };
   }
 
+  /** A forgotten HTTP session was replaced; its tool list may have changed. */
+  private handleSessionRenewed(name: string): void {
+    const s = this.servers.get(name);
+    if (!s || !isServing(s.state)) return;
+    this.deps.logger?.info("mcp.session_renewed", { server: name });
+    this.resyncTools(s);
+  }
+
+  /** Re-register from the fresh catalog; tell the runtime when the names changed. */
+  private resyncTools(s: ManagedServer): void {
+    const before = [...s.registeredToolNames].sort().join("\n");
+    this.registerToolsFor(s);
+    const after = [...s.registeredToolNames].sort().join("\n");
+    if (before !== after) this.notifyCatalogChanged(s.config.name);
+  }
+
+  /** Unregister a server that stopped serving, clear its catalog, and say so. */
+  private dropTools(s: ManagedServer): void {
+    const had = s.registeredToolNames.length > 0;
+    this.unregisterToolsFor(s);
+    void s.client.close().catch(() => {});
+    if (had) this.notifyCatalogChanged(s.config.name);
+  }
+
+  private notifyCatalogChanged(name: string): void {
+    try {
+      this.deps.onCatalogChanged?.(name);
+    } catch {
+      // sink errors must never derail lifecycle
+    }
+  }
+
   private async startOne(s: ManagedServer): Promise<void> {
+    await this.reconnects.cancel(s.config.name);
     if (!s.config.enabled) {
       this.transition(s, "disabled");
       return;
@@ -382,6 +459,7 @@ export class McpManager {
   }
 
   private async stopOne(s: ManagedServer, reason?: string): Promise<void> {
+    await this.reconnects.cancel(s.config.name);
     this.unregisterToolsFor(s);
     try {
       await s.client.close(reason);
@@ -393,6 +471,8 @@ export class McpManager {
   }
 
   private registerToolsFor(s: ManagedServer): void {
+    // Idempotent: a reconnect re-registers over the tools it kept.
+    this.unregisterToolsFor(s);
     const catalog = s.client.getCatalog();
     // Same resolution as `ensureResolver` — missing trust fails closed
     // to `approval_gated`, so an unannotated server is gated by default.
@@ -440,6 +520,12 @@ export class McpManager {
   private transition(s: ManagedServer, next: McpServerStatus["state"]): void {
     if (s.state === next) return;
     s.state = next;
+    this.emitStatus(s);
+  }
+
+  /** Tell the status sink about `s` as it is now (also each new reconnect attempt). */
+  private emitStatus(s: ManagedServer): void {
+    const next = s.state;
     const catalog = s.client.getCatalog();
     const status: McpServerStatus = {
       name: s.config.name,
@@ -459,6 +545,11 @@ export class McpManager {
       }
     }
   }
+}
+
+/** A server whose tools are offered: connected, or reconnecting with its tools kept. */
+function isServing(state: McpServerStatus["state"]): boolean {
+  return state === "up" || state === "reconnecting";
 }
 
 /** Re-export so qualified-name helpers are reachable from one place. */
