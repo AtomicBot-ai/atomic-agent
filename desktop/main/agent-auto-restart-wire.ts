@@ -21,6 +21,8 @@ export interface AutoRestartHost {
   armed: boolean;
   /** ATO-1285: the exiting agent's last error in plain words, or null. ATO-2765: given the exit itself. */
   cause?: (exit: AgentExitFacts | null) => string | null;
+  /** ATO-2769: the settings field the agent refused, or null. */
+  configField?: () => string | null;
 }
 
 export function wireAgentAutoRestart(client: AgentClient, host: AutoRestartHost): AgentAutoRestart {
@@ -28,6 +30,7 @@ export function wireAgentAutoRestart(client: AgentClient, host: AutoRestartHost)
   tagAttempt(0);
   const restarter = new AgentAutoRestart({
     ...(host.cause ? { cause: host.cause } : {}),
+    ...(host.configField ? { configField: host.configField } : {}),
     start: (attempt) => {
       // The agent this attempt brings up reports its exit as started by it.
       tagAttempt(attempt);

@@ -234,3 +234,14 @@ test("the give-up cause is asked with the last exit's code and signal", async ()
   assert.equal(f.notices.at(-1).kind, "gave_up");
   assert.deepEqual(seen.at(-1), { exitCode: 1, signal: null, uptimeMs: 2_000 });
 });
+
+// ATO-2769: a refused setting rides on the give-up notice, so the card offers Repair settings.
+test("the give-up notice carries the settings field the agent refused", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "tui.mouse";
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  const last = f.notices.at(-1);
+  assert.equal(last.kind, "gave_up");
+  assert.equal(last.configField, "tui.mouse");
+});

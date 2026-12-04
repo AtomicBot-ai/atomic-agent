@@ -45,7 +45,7 @@ export type AutoRestartNotice =
    * The attempts ran out: the window offers Restart agent and Collect logs.
    * ATO-1285: `cause` is the agent's last error in plain words, when it named one.
    */
-  | { kind: "gave_up"; attempts: number; cause?: string | null }
+  | { kind: "gave_up"; attempts: number; cause?: string | null; configField?: string }
   /** The count was forgotten: ten minutes of normal running, or a deliberate stop. */
   | { kind: "reset" };
 
@@ -60,6 +60,8 @@ export interface AutoRestartDeps {
    * ATO-2765: handed the last exit seen, so a silent exit can still be named from its code.
    */
   cause?: (exit: AgentExitFacts | null) => string | null;
+  /** ATO-2769: the settings field the agent refused on its last exit, so the card offers to repair it. */
+  configField?: () => string | null;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
@@ -159,7 +161,8 @@ export class AgentAutoRestart {
     this.attempts = this.attempts.filter((at) => now - at < AUTO_RESTART_WINDOW_MS);
     if (this.attempts.length >= AUTO_RESTART_DELAYS_MS.length) {
       const cause = this.deps.cause?.(this.lastExit) ?? null;
-      this.deps.notify({ kind: "gave_up", attempts: this.attempts.length, ...(cause ? { cause } : {}) });
+      const configField = this.deps.configField?.() ?? null;
+      this.deps.notify({ kind: "gave_up", attempts: this.attempts.length, ...(cause ? { cause } : {}), ...(configField ? { configField } : {}) });
       return "gave_up";
     }
     const delayMs = AUTO_RESTART_DELAYS_MS[this.attempts.length]!;

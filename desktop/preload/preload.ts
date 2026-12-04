@@ -76,6 +76,9 @@ contextBridge.exposeInMainWorld("atomic", {
   start: () => ipcRenderer.invoke("agent:start"),
   /** ATO-274: `reason` is "setup_finished" when setup closing asks, "telegram" from the Telegram tab (ATO-900); analytics only. */
   restart: (reason?: "setup_finished" | "telegram") => ipcRenderer.invoke("agent:restart", reason),
+  // ATO-2769: the give-up card's ways out of a settings file the agent refused (main/config-repair-ipc.ts).
+  openConfig: () => ipcRenderer.invoke("agent:openConfig"),
+  repairConfig: (field: string) => ipcRenderer.invoke("agent:repairConfig", field),
   onStatus: (cb: (payload: unknown) => void) => on("agent:status", cb),
   onLog: (cb: (payload: unknown) => void) => on("agent:log", cb),
   /** ATO-767: the automatic restarts after an unexpected exit (agent-auto-restart.ts). */
