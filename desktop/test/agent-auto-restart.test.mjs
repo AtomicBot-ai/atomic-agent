@@ -224,3 +224,13 @@ test("the window's words are main's, without em dashes", () => {
   assert.equal(AGENT_RESTARTED_LINE, "The agent stopped unexpectedly and was restarted.");
   assert.ok(renderer.includes('data-act="agent:restart">Restart agent</button>'));
 });
+
+// ATO-2765: the cause is handed the newest exit, including one seen while an attempt was starting.
+test("the give-up cause is asked with the last exit's code and signal", async () => {
+  const seen = [];
+  const { r, f } = standIn({ answer: "error", cause: (exit) => { seen.push(exit); return "x"; } });
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 2_000 });
+  await f.tick(); await f.tick(); await f.tick();
+  assert.equal(f.notices.at(-1).kind, "gave_up");
+  assert.deepEqual(seen.at(-1), { exitCode: 1, signal: null, uptimeMs: 2_000 });
+});
