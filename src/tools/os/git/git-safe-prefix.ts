@@ -10,7 +10,7 @@
  *  - `core.fsmonitor=false`: `git status` and friends never start the
  *    configured fsmonitor program; `core.untrackedCache=false` with it;
  *  - `core.hooksPath=<null>`: `/dev/null`, or `NUL` on Windows, so no hook
- *    is found. Left out only for an approved write (`allowRepoHooks`);
+ *    is found. Left out only for an approved clone (`allowRepoHooks`);
  *  - `log.showSignature=false`: no signature check, so no `gpg.program`
  *    (callers also name their format, so a `format.pretty` with `%G?`
  *    cannot ask for one);
@@ -28,10 +28,10 @@ export function gitNullPath(platform: NodeJS.Platform = process.platform): strin
 
 export interface GitSafePrefixOptions {
   /**
-   * Keep the repository's hooks. Only for a write the operator approved
-   * (commit, checkout, pull, push, add): those run hooks in their own
-   * terminal too. Whether they should is ATO-3447; until then the
-   * behaviour of those verbs is unchanged.
+   * Keep the repository's hooks. Only for an approved clone (the
+   * operator's own template hooks). Commit, checkout, pull, fetch, add and
+   * push run without the repository's hooks (ATO-3447); push uploads Git
+   * LFS objects itself first (git-push-lfs.ts).
    */
   allowRepoHooks?: boolean | undefined;
 }

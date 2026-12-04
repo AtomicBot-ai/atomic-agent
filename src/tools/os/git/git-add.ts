@@ -6,6 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { hasHeadCommit, resolveGitToplevel } from "./git-repo-probe.js";
 import { runGit } from "./git-runner.js";
 import { parsePorcelain, type GitStatusEntry } from "./git-status.js";
@@ -63,8 +64,17 @@ export function buildOsGitAddTool(
         ctx.signal,
       );
 
-      // An approved write: the repo's hooks run as in the operator's own terminal (ATO-3447).
-      const result = await runGit({ ...probe, args: gitArgs, allowRepoHooks: true });
+      // The repo's own filters run on add: named in a second approval.
+      const filters = await confirmRepoPrograms({
+        tool: TOOL,
+        probe,
+        kinds: ["filters"],
+        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
+      });
+      if (filters !== null) return filters;
+
+      // No repository hooks (ATO-3447), like every call that is not a push or a clone.
+      const result = await runGit({ ...probe, args: gitArgs });
       if (result.exitCode !== 0) {
         return buildGitErrorResult(TOOL, describeGitFailure(result), {
           repoRoot: toplevel.root,
