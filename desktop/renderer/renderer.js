@@ -188,7 +188,7 @@ const WIZ = { phase:null, row:null, apiKey:'', baseUrl:'', error:null, busy:fals
 const KIND_ROWS = [
   {id:'openrouter', kind:'openrouter', label:'OpenRouter (cloud chat + optional cloud embed)', env:'OPENROUTER_API_KEY', defaultModel:'openrouter/auto'},
   {id:'aimlapi', kind:'aimlapi', label:'AI/ML API (1000+ models, OpenAI-compatible)', env:'AIMLAPI_API_KEY'},
-  {id:'gemini', kind:'gemini', label:'Gemini (Google AI)', env:'GEMINI_API_KEY', defaultModel:'gemini-2.5-flash'},
+  {id:'gemini', kind:'gemini', label:'Gemini (Google AI)', env:'GEMINI_API_KEY', defaultModel:'gemini-3.5-flash-lite'},
   {id:'claude-cli', kind:'subscription-cli', subscriptionCli:'claude', word:'Claude Code', plan:'Claude', billingEnv:'ANTHROPIC_API_KEY', defaultModel:'sonnet',
    label:'Claude Code subscription: the agent runs on your plan (signed-in `claude`)'},
   {id:'codex-cli', kind:'subscription-cli', subscriptionCli:'codex', word:'Codex', plan:'ChatGPT', billingEnv:'OPENAI_API_KEY', defaultModel:'',
