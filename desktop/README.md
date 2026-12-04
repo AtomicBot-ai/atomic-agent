@@ -406,6 +406,15 @@ Real, driven by the running agent:
   when none was measured. Settings › General › Always show steps (off by
   default, kept per window profile like the theme) leaves every finished
   turn open, as before.
+- a running turn folds too (ATO-3935, `renderer/live-fold.js`), like Claude
+  Desktop and Claude Code: once two of its steps have finished they are one
+  line with a summary by kind, `Ran 6 commands, edited 2 files, searched the
+  web`, and the step still going is drawn live under it. The line opens in
+  place and stays open, also after the turn ends (finished lines use the same
+  words). A failure that needs the person and an approval still asking stay
+  in sight outside the line. A reasoning row between two calls of one tool no
+  longer breaks the `Ran commands · 3 times` fold; it is inside the run and
+  drawn when the run is opened. Always show steps turns all of this off.
 - file paths and URLs in replies: files are chips that open in the default
   app, with a right-click menu (Open · Show in Finder · Copy Path · Save As…);
   URLs open in the browser. A mentioned path only becomes a chip when it
