@@ -121,6 +121,7 @@ describe("parseSubagentArgs", () => {
           deliverable: "paths",
         },
       ],
+      modelPicks: new Map(),
     });
   });
 
@@ -128,9 +129,33 @@ describe("parseSubagentArgs", () => {
     const top = parseSubagentArgs({ tasks: [{ id: "a", instructions: "x" }], maxWorkers: 2 });
     expect(top.ok).toBe(false);
     if (!top.ok) expect(top.error).toContain("maxWorkers");
-    const task = parseSubagentArgs({ tasks: [{ id: "a", instructions: "x", model: "m" }] });
+    const task = parseSubagentArgs({ tasks: [{ id: "a", instructions: "x", role: "explore" }] });
     expect(task.ok).toBe(false);
-    if (!task.ok) expect(task.error).toContain("model");
+    if (!task.ok) expect(task.error).toContain("role");
+  });
+
+  it("reads a task's model and provider as a model pick (ATO-4179)", () => {
+    const parsed = parseSubagentArgs({
+      tasks: [
+        { id: "a", instructions: "x", model: "gpt-5", provider: " openai " },
+        { id: "b", instructions: "y" },
+        { id: "c", instructions: "z", provider: "groq" },
+      ],
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect([...parsed.modelPicks.entries()]).toEqual([
+      ["a", { model: "gpt-5", provider: "openai" }],
+      ["c", { provider: "groq" }],
+    ]);
+  });
+
+  it("refuses a provider that is not a non-empty string", () => {
+    const parsed = parseSubagentArgs({
+      tasks: [{ id: "a", instructions: "x", provider: 7 }],
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.error).toContain("tasks[0].provider");
   });
 
   it("caps the task count per call, also when tasks arrive as a JSON string", () => {

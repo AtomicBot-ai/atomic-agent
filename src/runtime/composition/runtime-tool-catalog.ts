@@ -1219,6 +1219,15 @@ export function registerRuntimeFusionAndReadScope(input: {
         const entry = resolved.providers.find((p) => p.id === providerId);
         return { providerId, model: entry?.defaultChatModel ?? entry?.model ?? providerId };
       },
+      // Every configured provider, for a task that names another
+      // connected model (ATO-4179). Local as `isCloudProvider` below decides.
+      listConnectedModels: () =>
+        resolveLlmConfig(getConfig()).providers.map((entry) => ({
+          providerId: entry.id,
+          model: entry.defaultChatModel ?? entry.model ?? entry.id,
+          models: (entry.userModels ?? []).map((m) => m.id),
+          local: entry.kind === "llama-server" || isLocalServerUrl(entry.baseUrl ?? entry.url),
+        })),
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,
