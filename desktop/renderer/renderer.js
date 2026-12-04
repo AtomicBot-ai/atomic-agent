@@ -193,6 +193,9 @@ const KIND_ROWS = [
    label:'Claude Code subscription: the agent runs on your plan (signed-in `claude`)'},
   {id:'codex-cli', kind:'subscription-cli', subscriptionCli:'codex', word:'Codex', plan:'ChatGPT', billingEnv:'OPENAI_API_KEY', defaultModel:'',
    label:'OpenAI Codex subscription: the agent runs on your plan (signed-in `codex`)'},
+  // ATO-1738: the bundled agent's ChatGPT sign-in as a row of its own (chatgpt-oauth-kind.js); the id is the one it writes.
+  {id:'chatgpt-sub', kind:'subscription-oauth', oauthService:'chatgpt', word:'ChatGPT', plan:'ChatGPT',
+   label:'ChatGPT subscription (experimental): sign in with your ChatGPT plan in the browser, no Codex CLI'},
   {id:'openai-compatible', kind:'openai-compatible', label:'OpenAI-compatible API (custom base URL)', custom:true, defaultModel:'gpt-5.4-mini'},
 ];
 const OPEN_GROUPS = new Set();
@@ -16521,6 +16524,12 @@ function obWizardHTML() {
      screen. The desktop's add-provider wizard has neither phase, so those
      two titles have nowhere honest to go and are NOT rendered. */
   if (WIZ.phase === 'pick_model') return wizModelStepHTML(true);
+  if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
+    chatgptOauthAskSupported(BR, render);
+    return '<div class="ob-wiz"><div class="ob-kicker">Subscription</div><div class="ob-h">' + wizKindMark(k) + esc(wizKindName(k)) + '</div>'
+      + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, false, 'is-warn', verifying, WIZ.error)
+      + '<div class="ob-foot"><button class="btn btn-g" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>' + ic('chevL') + 'Back</button><span class="grow"></span></div></div>';
+  }
   if (k.subscriptionCli) {
     return '<div class="ob-wiz">'
       + '<div class="ob-kicker">Subscription</div>'
@@ -22675,6 +22684,7 @@ const WIZ_KIND_WORDS = {
   gemini:['Gemini', 'Google’s models, with a key from Google AI Studio'],
   'claude-cli':['Claude Code subscription', 'Uses your Claude plan, no API key'],
   'codex-cli':['Codex subscription', 'Uses your ChatGPT plan, no API key'],
+  'chatgpt-sub':['ChatGPT (subscription)', 'Your ChatGPT plan, signed in in the browser, no Codex CLI'],
   anthropic:['Anthropic', 'Claude models with an Anthropic API key'],
   groq:['Groq', 'Open models, served fast'],
   deepseek:['DeepSeek', 'DeepSeek’s own models'],
@@ -22722,7 +22732,7 @@ function wizKindGroups(scope) {
   const idx = KIND_ROWS.map((k, i) => i);
   const isApp = (k) => !!(k.local || k.custom || k.lan);
   const popular = WIZ_KIND_POPULAR.map((id) => KIND_ROWS.findIndex((k) => k.id === id && !k.custom)).filter((i) => i >= 0);
-  const subs = idx.filter((i) => KIND_ROWS[i].subscriptionCli);
+  const subs = idx.filter((i) => KIND_ROWS[i].subscriptionCli || KIND_ROWS[i].oauthService);
   const more = idx.filter((i) => !popular.includes(i) && !subs.includes(i) && !isApp(KIND_ROWS[i]));
   const apps = idx.filter((i) => isApp(KIND_ROWS[i]));
   const groups = [];
@@ -22804,6 +22814,11 @@ function wizardHTML() {
   if (WIZ.phase === 'pick_model') {
     return selShell(WIZ.savedLabel || 'Choose a model',
       '<div class="selbody">' + wizModelStepHTML(false) + '</div>', wizModelStepFoot(), lead);
+  }
+  if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
+    chatgptOauthAskSupported(BR, render);
+    return selShell(wizKindName(k), '<div class="selbody selwiz">' + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, true, 'tk-help--warn', verifying, WIZ.error) + '</div>',
+      '<button class="btn btn-g xs" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>Back</button><span class="grow"></span>', lead);
   }
   if (k.subscriptionCli) {
     return selShell(wizService(k),
@@ -23212,6 +23227,7 @@ function wizSetupFailReason(listed) {
 async function wizNextStep() {
   const k = WIZ.row; if (!k) return;
   if (k.subscriptionCli) return wizSubscriptionStep(k);
+  if (k.oauthService) return wizChatgptOauthStart(k);   // ATO-1738: Enter is the browser sign-in
   /* Read the fields only when they are ON SCREEN. wizNext runs a second time
      for the model step — the choice is made and the save is re-entered — and
      by then the key and URL inputs are gone, so an unconditional read set
