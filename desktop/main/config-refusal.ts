@@ -14,7 +14,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { configValueSnapshot, invalidConfigFieldOf, type InvalidConfigField } from "./config-repair.js";
+import { configValueSnapshot, invalidConfigFieldOf, isRepairableRefusal, type InvalidConfigField } from "./config-repair.js";
 
 export interface ConfigRefusal extends InvalidConfigField {
   /** The value's JSON text in the file when the agent refused it; null when there was none or the file could not be read. */
@@ -45,6 +45,11 @@ export class ConfigRefusalTracker {
     if (!bad) return;
     this.seen += 1;
     this.last = { ...bad, value: readConfigValue(this.configPath(), bad.field), seq: this.seen };
+  }
+
+  /** ATO-3959: whether the newest refusal can be fixed by removing its value (`isRepairableRefusal`). */
+  repairable(): boolean {
+    return this.last !== null && isRepairableRefusal(this.last, this.last.value);
   }
 
   /** The newest refusal, claimed or not. */

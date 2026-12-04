@@ -45,7 +45,7 @@ export type AutoRestartNotice =
    * The attempts ran out: the window offers Restart agent and Collect logs.
    * ATO-1285: `cause` is the agent's last error in plain words, when it named one.
    */
-  | { kind: "gave_up"; attempts: number; cause?: string | null; configField?: string }
+  | { kind: "gave_up"; attempts: number; cause?: string | null; configField?: string; configRepair?: false }
   /** The count was forgotten: ten minutes of normal running, or a deliberate stop. */
   | { kind: "reset" };
 
@@ -62,6 +62,8 @@ export interface AutoRestartDeps {
   cause?: (exit: AgentExitFacts | null) => string | null;
   /** ATO-2769: the settings field the agent refused on its last exit, so the card offers to repair it. */
   configField?: () => string | null;
+  /** ATO-3959: false when removing that value cannot fix the file; the card then offers only Open settings. */
+  configRepairable?: () => boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
@@ -162,7 +164,8 @@ export class AgentAutoRestart {
     if (this.attempts.length >= AUTO_RESTART_DELAYS_MS.length) {
       const cause = this.deps.cause?.(this.lastExit) ?? null;
       const configField = this.deps.configField?.() ?? null;
-      this.deps.notify({ kind: "gave_up", attempts: this.attempts.length, ...(cause ? { cause } : {}), ...(configField ? { configField } : {}) });
+      const noRepair = configField !== null && this.deps.configRepairable?.() === false;
+      this.deps.notify({ kind: "gave_up", attempts: this.attempts.length, ...(cause ? { cause } : {}), ...(configField ? { configField } : {}), ...(noRepair ? { configRepair: false as const } : {}) });
       return "gave_up";
     }
     const delayMs = AUTO_RESTART_DELAYS_MS[this.attempts.length]!;
