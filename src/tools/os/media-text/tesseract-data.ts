@@ -84,6 +84,19 @@ export function tesseractDataStatus(dir: string, languages: readonly string[]): 
   return { dir, missing, unknown, missingBytes: missing.reduce((sum, file) => sum + file.bytes, 0) };
 }
 
+/**
+ * How to put the missing files in place by hand, for the skip reason
+ * and doctor: the agent reads them from `status.dir` and nothing else.
+ * The person fetching them is the consent; the URLs are in
+ * `docs/plans/ocr-russian-scans-benchmark.md`. `undefined` when nothing
+ * is missing.
+ */
+export function tesseractDataHint(status: TesseractDataStatus): string | undefined {
+  if (status.missing.length === 0) return undefined;
+  const files = status.missing.map((file) => tesseractDataFileName(file.lang)).join(" and ");
+  return `put ${files} (${formatDataSize(status.missingBytes)}, @tesseract.js-data ${TESSERACT_DATA_VERSION}) in ${status.dir}`;
+}
+
 /** "5.6 MB", for the consent text and the skip reason. */
 export function formatDataSize(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(1)} MB`;

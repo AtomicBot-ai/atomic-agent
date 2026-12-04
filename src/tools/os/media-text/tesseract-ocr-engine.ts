@@ -1,6 +1,15 @@
 import type { OcrEngine, OcrPageResult } from "../read-document/extractors/ocr-engine.js";
 import { extractPdfPageImages, type PdfPageImage } from "../read-document/extractors/pdf-page-images.js";
-import { formatDataSize, tesseractDataStatus } from "./tesseract-data.js";
+import { formatDataSize, tesseractDataHint, tesseractDataStatus } from "./tesseract-data.js";
+import {
+  loadTesseract,
+  tesseractInstallCommand,
+  tesseractLocation,
+  type TesseractLoader,
+  type TesseractLocation,
+  type TesseractModule,
+  type TesseractWorker,
+} from "./tesseract-package.js";
 
 /**
  * OCR for scanned PDF pages with tesseract.js (ATO-2502): a WebAssembly
@@ -9,10 +18,11 @@ import { formatDataSize, tesseractDataStatus } from "./tesseract-data.js";
  * on this computer; the precedent is Paperless-ngx, which OCRs every scan
  * with Tesseract locally.
  *
- * - The package is optional, like `sqlite-vec` (`file-vec-extension.ts`):
- *   loaded through a variable specifier, so neither `tsc` nor the import
- *   checker requires it and the SEA bundle does not pull it in. Without
- *   it the engine answers "tesseract.js is not installed". Whether it
+ * - The package is optional and not shipped: `tesseract-package.ts` looks
+ *   for it next to the binary (SEA) or in the agent's own package, the
+ *   way the pty and keyring bindings are found. Without it the engine
+ *   answers "tesseract.js is not installed" with the exact install line,
+ *   so a scan skipped for want of it says how to enable it. Whether it
  *   ships is decided by the Russian-scan measurement
  *   (`docs/plans/ocr-russian-scans-benchmark.md`).
  * - Language data is read only from the data folder
@@ -26,39 +36,11 @@ import { formatDataSize, tesseractDataStatus } from "./tesseract-data.js";
 
 export const TESSERACT_OCR_ENGINE_ID = "tesseract-js";
 
-/** The package the engine loads; a variable so nothing requires it at build time. */
-const TESSERACT_PACKAGE = "tesseract.js";
-
 /** LSTM only, the engine `4.0.0_best_int` data is made for. */
 const OEM_LSTM_ONLY = 1;
 
-/** The part of a tesseract.js worker this engine calls. */
-export interface TesseractWorker {
-  recognize(image: Buffer): Promise<{ data: { text: string; confidence?: number } }>;
-  terminate(): Promise<unknown>;
-}
-
-export interface TesseractModule {
-  createWorker(languages: string, oem: number, options: Record<string, unknown>): Promise<TesseractWorker>;
-}
-
-/** `undefined` when the package is not installed. */
-export type TesseractLoader = () => Promise<TesseractModule | undefined>;
-
-interface TesseractImport {
-  createWorker?: TesseractModule["createWorker"];
-  default?: { createWorker?: TesseractModule["createWorker"] };
-}
-
-export const loadTesseract: TesseractLoader = async () => {
-  try {
-    const mod = (await import(TESSERACT_PACKAGE)) as TesseractImport;
-    const createWorker = mod.createWorker ?? mod.default?.createWorker;
-    return typeof createWorker === "function" ? { createWorker } : undefined;
-  } catch {
-    return undefined;
-  }
-};
+export { loadTesseract };
+export type { TesseractLoader, TesseractModule, TesseractWorker };
 
 export interface TesseractOcrEngineOptions {
   /** The folder with `<lang>.traineddata.gz`, read on every call (`tesseractDataDir`). */
@@ -67,6 +49,8 @@ export interface TesseractOcrEngineOptions {
   maxSide?: number;
   /** Test seam: the package. Default {@link loadTesseract}. */
   load?: TesseractLoader;
+  /** Where the package is looked for, for the install line. Default {@link tesseractLocation}. */
+  location?: TesseractLocation | (() => TesseractLocation);
   /** Test seam: page pictures instead of reading them out of the PDF. */
   pageImages?: (data: Buffer, pages: readonly number[], signal?: AbortSignal) => Promise<PdfPageImage[]>;
 }
@@ -82,8 +66,16 @@ export function createTesseractOcrEngine(options: TesseractOcrEngineOptions): Oc
         ...(signal ? { signal } : {}),
       }));
 
+  const location = (): TesseractLocation =>
+    typeof options.location === "function" ? options.location() : (options.location ?? tesseractLocation());
+  const notInstalled = (languages: readonly string[]): string => {
+    const data = tesseractDataHint(tesseractDataStatus(dataDir(), languages));
+    const install = `tesseract.js is not installed: install it with ${tesseractInstallCommand(location())}`;
+    return data === undefined ? install : `${install}, then ${data}`;
+  };
+
   const unavailable = async (languages: readonly string[]): Promise<string | undefined> => {
-    if ((await load()) === undefined) return "tesseract.js is not installed";
+    if ((await load()) === undefined) return notInstalled(languages);
     return dataUnavailable(dataDir(), languages);
   };
 
@@ -92,7 +84,7 @@ export function createTesseractOcrEngine(options: TesseractOcrEngineOptions): Oc
     unavailableReason: unavailable,
     async recognizePdfPages(request) {
       const tesseract = await load();
-      if (tesseract === undefined) throw new Error("tesseract.js is not installed");
+      if (tesseract === undefined) throw new Error(notInstalled(request.languages));
       const dir = dataDir();
       const missing = dataUnavailable(dir, request.languages);
       if (missing !== undefined) throw new Error(missing);
@@ -135,7 +127,7 @@ function dataUnavailable(dir: string, languages: readonly string[]): string | un
   if (status.unknown.length > 0) return `no tesseract language data for ${status.unknown.join(", ")}`;
   if (status.missing.length === 0) return undefined;
   const names = status.missing.map((file) => file.lang).join("+");
-  return `tesseract language data ${names} (${formatDataSize(status.missingBytes)}) is not downloaded yet`;
+  return `tesseract language data ${names} (${formatDataSize(status.missingBytes)}) is not downloaded yet: ${tesseractDataHint(status)}`;
 }
 
 /** tesseract.js reports 0..100; the seam wants 0..1. */
