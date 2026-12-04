@@ -3,8 +3,10 @@
  * run a program or look somewhere else later (ATO-4120): `hooks/`,
  * `config` (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`,
  * filters), a worktree's `config.worktree`, `info/attributes` (names the
- * filter and diff drivers that config runs), and the same files of a
- * submodule under `modules/`. Writing one plants code that runs the next
+ * filter and diff drivers that config runs), `commondir` (git reads
+ * config and hooks from the folder it names, so pointing it elsewhere
+ * plants a config; also `worktrees/<name>/commondir`, review round 1
+ * F3), and the same files of a submodule under `modules/`. Writing one plants code that runs the next
  * time the person uses git there, outside any approval, so like a shell
  * startup file in home (ATO-2505) the write asks at every approval
  * level, bypass included.
@@ -35,12 +37,27 @@
  * `.gitattributes`, `.github/` are ordinary project files.
  */
 export function isGitDirWrite(absolutePath: string): boolean {
-  const parts = absolutePath
-    .replace(/\\/g, "/")
-    .toLowerCase()
-    .split("/")
-    .map(canonicalPart);
+  const parts = pathParts(absolutePath);
   return parts.some((part, at) => part === ".git" && isControlEntry(parts.slice(at + 1)));
+}
+
+/**
+ * Whether `absolutePath` is a protected entry of the git folder `gitDir`
+ * whatever that folder is called: one named by `--separate-git-dir`,
+ * `--git-dir` / `GIT_DIR=` on the line, or by a `.git` file's `gitdir:`
+ * (review round 1 F3). A folder merely called `x.git` is not taken for
+ * one: that guess would ask about ordinary folders.
+ */
+export function isWriteIntoGitDir(absolutePath: string, gitDir: string): boolean {
+  const parts = pathParts(absolutePath);
+  const dir = pathParts(gitDir);
+  while (dir.length > 1 && dir[dir.length - 1] === "") dir.pop();
+  if (parts.length < dir.length || !dir.every((part, at) => parts[at] === part)) return false;
+  return isControlEntry(parts.slice(dir.length));
+}
+
+function pathParts(path: string): string[] {
+  return path.replace(/\\/g, "/").toLowerCase().split("/").map(canonicalPart);
 }
 
 /** A path part as NTFS opens it: no stream suffix, no trailing dots or spaces, short names expanded. */
@@ -53,7 +70,7 @@ function canonicalPart(part: string): string {
   return name;
 }
 
-const CONFIG_FILES: ReadonlySet<string> = new Set(["config", "config.worktree"]);
+const CONFIG_FILES: ReadonlySet<string> = new Set(["config", "config.worktree", "commondir"]);
 
 /** Whether `rest` (the parts below a git folder) is a protected entry, inside one, or above one. */
 function isControlEntry(rest: readonly string[]): boolean {
@@ -82,20 +99,34 @@ function isModuleControlEntry(rest: readonly string[]): boolean {
 }
 
 /**
- * Whether a command line names one of those entries, for a line whose
- * write targets the shell cannot read (`$(…)`, a variable, a glob): then
- * the check fails closed. A bare `.git` word counts (a move or copy onto
- * the folder); `.git/index.lock`, `.git/refs/…` and `repo.git` do not.
+ * Whether a WORD the shell writes to names one of those entries, for a
+ * target only known when the line runs (`"$R/.git/hooks/x"`, `$R/.git`).
+ * A bare `.git` counts here: the word is the target, so a move or copy
+ * onto the folder replaces what is inside; `.git/index.lock`,
+ * `.git/refs/…` and `repo.git` do not.
  */
-export function mentionsGitControlEntry(line: string): boolean {
-  return GIT_CONTROL_NAME_RE.test(line.toLowerCase().replace(/\\/g, "/"));
+export function mentionsGitControlEntry(word: string): boolean {
+  const text = word.toLowerCase().replace(/\\/g, "/");
+  return GIT_BARE_DIR_RE.test(text) || GIT_CONTROL_FILE_RE.test(text);
 }
 
-const GIT_DIR_NAME = String.raw`(?:\.git[. ]*(?:::\$[a-z_]+)?|git~\d+)`;
-const GIT_CONTROL_NAME_RE = new RegExp(
-  String.raw`(?:^|[^a-z0-9_.-])${GIT_DIR_NAME}(?:(?=$|[\s'"` +
-    "`" +
-    String.raw`;|&)<>])|/(?:[^\s'"` +
-    "`" +
-    String.raw`;|&]*/)?(?:hooks|config(?:\.worktree)?|info/attributes|attrib~\d+)(?![a-z0-9_-]))`,
+/**
+ * Whether a LINE names an entry inside a git folder (`.git/hooks/…`,
+ * `.git/config`, `.git/info/attributes`, `.git/commondir`), for a line
+ * whose write targets cannot be read: then the check fails closed. A
+ * bare `.git` word does not count (review round 1 F4): it is mostly an
+ * exclude (`rsync --exclude .git`, `find -path ./.git -prune`) on a line
+ * that writes somewhere else, and asking there in bypass is a needless
+ * question. A write onto the folder itself is still read when the target
+ * is a literal or a word (`mentionsGitControlEntry`).
+ */
+export function mentionsGitControlFile(line: string): boolean {
+  return GIT_CONTROL_FILE_RE.test(line.toLowerCase().replace(/\\/g, "/"));
+}
+
+const STOP = String.raw`\s'"` + "`" + String.raw`;|&`;
+const GIT_DIR_NAME = String.raw`(?:^|[^a-z0-9_.-])(?:\.git[. ]*(?:::\$[a-z_]+)?|git~\d+)`;
+const GIT_BARE_DIR_RE = new RegExp(String.raw`${GIT_DIR_NAME}/?(?=$|[${STOP})<>])`);
+const GIT_CONTROL_FILE_RE = new RegExp(
+  String.raw`${GIT_DIR_NAME}/(?:[^${STOP}]*/)?(?:hooks|config(?:\.worktree)?|info/attributes|attrib~\d+|commondir)(?![a-z0-9_-])`,
 );

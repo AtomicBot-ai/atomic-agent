@@ -75,7 +75,7 @@ describe("isGitDirWrite (ATO-4120)", () => {
   it("names a sensitive entry on a line whose targets cannot be read", () => {
     expect(mentionsSensitiveHomeEntry('echo x > "$D/.git/hooks/pre-commit"')).toBe(true);
     expect(mentionsSensitiveHomeEntry('cp "$F" "$R/.git/modules/sub/config"')).toBe(true);
-    expect(mentionsSensitiveHomeEntry("mv $X .git")).toBe(true);
+    expect(mentionsSensitiveHomeEntry("mv $X .git")).toBe(false);
     expect(mentionsSensitiveHomeEntry("git clone https://example.com/a/b.git")).toBe(false);
     expect(mentionsSensitiveHomeEntry('rm "$D/.git/index.lock"')).toBe(false);
     expect(mentionsSensitiveHomeEntry('echo "$M" > .git/COMMIT_EDITMSG')).toBe(false);
