@@ -104,6 +104,19 @@ describe.skipIf(process.platform === "win32")("os.shell.run: egress (ATO-2116)",
     expect(asked[0]!.egress).toEqual([{ ...UNREADABLE_SCRIPT_EGRESS, unapproved: true }]);
   });
 
+  it.each([
+    ["import subprocess\nsubprocess.run(['true'])"],
+    ["import os\nos.system('true')"],
+    ["__import__('os').getcwd()"],
+  ])("still asks at level 5 for a heredoc that runs a process or builds code: %j", async (body) => {
+    const tool = buildOsShellTool({ approvals: gate, approvalRequired: true });
+    await expect(tool.run({ cmd: heredocCall(body) }, ctx())).rejects.toMatchObject({
+      name: "ApprovalDeniedError",
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.commandUnreadable).toBe(true);
+  });
+
   it("lists an unreadable script first, and resolves no remote when the call writes git state", async () => {
     await mkdir(join(dir, ".git"));
     await writeFile(join(dir, ".git", "config"), '[remote "origin"]\n  url = git@github.com:org/repo.git\n');

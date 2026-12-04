@@ -6,6 +6,7 @@ import {
   scanNestedShellOptions,
   splitCommandSegments,
 } from "../shell-command-guard/command-segments.js";
+import { heredocCodeEscapesScan } from "./heredoc-code-escapes.js";
 import { heredocFeeds } from "./heredoc-scripts.js";
 import { nestedScriptBuiltAtRunTime } from "./nested-script-built.js";
 
@@ -284,6 +285,7 @@ export function shellHeredocScripts(cmd: string, execArgs: readonly string[], us
       const inner = withoutWrappers(feed.command);
       const program = programName(inner[0] ?? "");
       if (!feed.readable || !HEREDOC_CODE_RE.test(program) || !readsScriptFromStdin(inner)) continue;
+      if (heredocCodeEscapesScan(feed.body)) continue;
       found.push({ program, code: feed.body, key: inner.join("\0") });
     }
     if (depth >= MAX_NESTED_SHELL_DEPTH) return;
