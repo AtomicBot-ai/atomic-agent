@@ -106,6 +106,7 @@ import { TurnPrimaryPins } from "./turn-primary-pins.js";
 import { isLocalLinkWithoutModel } from "./local-link-availability.js";
 import { explainLocalEngineState, readLocalEngineState } from "./local-engine-state.js";
 import { isCloudLink } from "./cloud-link.js";
+import { identifyLocalServer } from "./local-server-identity.js";
 import { createLocalOutOfMemoryPort, type LocalModelRestarter } from "./local-out-of-memory.js";
 import { createLocalFirstWindowResolver } from "./local-first-window.js";
 import { createRuntimePromptPreview, buildRuntimePromptInput } from "./composition/runtime-prompt-preview.js";
@@ -799,6 +800,9 @@ export async function createAgentRuntime(
     // instead of "Retry" (ATO-1578). Read live, like the engine state.
     isCloudLink: (providerId: string | undefined) =>
       isCloudLink(providerId, resolveLlmConfig(getConfig())),
+    // Ollama / LM Studio on this machine refusing: named, with how to start it (ATO-4038).
+    describeLocalServer: (providerId: string | undefined) =>
+      identifyLocalServer(providerId, resolveLlmConfig(getConfig())),
     // The same reading with why, so the turn's error report says what the
     // wait decided on (ATO-1432).
     explainLocalEngineState: (providerId: string | undefined) => {

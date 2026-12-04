@@ -1,3 +1,4 @@
+import type { LocalServerIdentity } from "../llm/reliability/local-server-not-answering.js";
 import type { ContextCompactionControl, CompactionEvent } from "./compaction-control.js";
 import type { SessionUsageState } from "../session/usage-meter.js";
 import type { ToolRole } from "../tools/tool-roles.js";
@@ -255,6 +256,14 @@ export interface AgentLoopDependencies {
    * (embedders, tests): every link reads as not cloud, so "Retry" stays.
    */
   isCloudLink?: (providerId: string | undefined) => boolean;
+  /**
+   * Which local server app a link is, Ollama or LM Studio on this machine
+   * (ATO-4038). `undefined` means the active text provider; null for any
+   * other link. A refused connection to one is then reported by name
+   * with how to start it, while the turn waits and after. Absent
+   * (embedders, tests): the plain transport error, as before.
+   */
+  describeLocalServer?: (providerId: string | undefined) => LocalServerIdentity | null;
   /**
    * `localEngineState` with the reason as a fixed word (ATO-1432). Asked
    * in its place by the outage wait when given, so the turn can report
