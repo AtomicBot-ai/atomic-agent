@@ -21,6 +21,9 @@
 #                                           archive must hash to it)
 #   ATOMIC_AGENT_INSTALL_FROM=reddit       (optional: where the install link was
 #                                           found, for anonymous analytics)
+#   ATOMIC_AGENT_INSTALL_PAGE=/blog/<slug>/ (optional: the atomicagent.io article
+#                                           the install came from, for anonymous
+#                                           analytics)
 
 set -eu
 
@@ -831,6 +834,37 @@ record_install_source() {
 }
 
 record_install_source
+
+# Install page marker for anonymous analytics (`install_page`, sent on
+# `app_installed` only): which atomicagent.io article the install came from.
+# The file holds one path of the form /blog/<slug>/ or /compare/<slug>/ and
+# nothing else (the rule in src/analytics/resolve-install-page.ts); any other
+# value is never written. The first recorded page is kept.
+record_install_page() {
+  _page="$(printf '%s' "${ATOMIC_AGENT_INSTALL_PAGE:-}" | tr '[:upper:]' '[:lower:]')"
+  _page="$(printf '%s' "$_page" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  _page="${_page%%[?#]*}"
+  _page="${_page#https://atomicagent.io}"
+  case "$_page" in
+    */) ;;
+    *) _page="$_page/" ;;
+  esac
+  case "$_page" in
+    *[!a-z0-9/-]*) return 0 ;;
+  esac
+  printf '%s\n' "$_page" | grep -Eq '^/(blog|compare)/[a-z0-9-]{1,80}/$' || return 0
+  _state_dir="${ATOMIC_AGENT_STATE_DIR:-$HOME/.atomic-agent}"
+  _page_file="$_state_dir/install-page"
+  if [ -f "$_page_file" ]; then
+    if head -n 1 "$_page_file" 2>/dev/null | grep -Eq '^/(blog|compare)/[a-z0-9-]{1,80}/$'; then
+      return 0
+    fi
+  fi
+  mkdir -p "$_state_dir" 2>/dev/null || return 0
+  printf '%s\n' "$_page" > "$_page_file" 2>/dev/null || true
+}
+
+record_install_page
 
 add_to_path "$INSTALL_DIR"
 

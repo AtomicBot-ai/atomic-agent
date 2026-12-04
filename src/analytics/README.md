@@ -25,6 +25,10 @@ A file written before the desktop flag existed has only `appInstalledSent`; it r
 
 Writes merge the file's current flags first (a flag only goes from `false` to `true`) and keep keys this build does not know, because both surfaces may have the file open at once. Older builds rewrite the file with only the keys they know, so an older terminal can drop `appInstalledSentDesktop`; the desktop then reports once more.
 
+## `install_page` on `app_installed`
+
+`app_installed` also carries `install_page`: the atomicagent.io article the install came from, so we can tell which posts bring installs. It comes from `ATOMIC_AGENT_INSTALL_PAGE`, else the first line of `<stateDir>/install-page`, which `scripts/install.sh` / `install.ps1` write from the same variable (the first recorded page is kept). The only values that can leave the machine are `/blog/<slug>/` and `/compare/<slug>/`, slug `a-z`, `0-9` and `-`, 1 to 80 characters ([resolve-install-page.ts](resolve-install-page.ts) `parseInstallPage`: an `https://atomicagent.io` origin, a `?query` and a `#hash` are stripped first; anything else is dropped and nothing is sent). It is the only path-like value analytics sends: a narrow exception to ATO-419's "one fixed word" rule, approved by the product owner, because it can only ever be one of our own public article paths, never a URL, a host or anything the operator typed. `install_source` stays a fixed word list. It is sent on `app_installed` only, not stamped on every event, and goes out only when analytics is on.
+
 ## Team and CI tags
 
 Two tags mark runs that are not a person at a keyboard. Neither one stops events; `ATOMIC_AGENT_ANALYTICS=off` (or `DO_NOT_TRACK=1`) is the only way to send nothing.

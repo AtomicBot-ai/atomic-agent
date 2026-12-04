@@ -61,6 +61,12 @@ export type {
   InstallSourceTag,
 } from "./resolve-analytics-dimensions.js";
 export {
+  INSTALL_PAGE_ENV,
+  INSTALL_PAGE_FILE,
+  parseInstallPage,
+  resolveInstallPage,
+} from "./resolve-install-page.js";
+export {
   INSTALL_ID_FILE_ENV,
   isValidInstallId,
   resolveSharedInstallId,
