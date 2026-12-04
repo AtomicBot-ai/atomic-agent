@@ -43,12 +43,12 @@ export interface FallbackChainResolverDeps {
  */
 export function createFallbackChainResolver(
   deps: FallbackChainResolverDeps,
-): () => ResolvedFallbackChain {
+): (primary?: string) => ResolvedFallbackChain {
   const droppedFallbackLinks = new Set<string>();
   let keylessLinks = new Set<string>();
   let unavailableLinks = new Set<string>();
-  return () => {
-    const llm = deps.readLlmConfig();
+  return (primary) => {
+    const llm = withPrimary(deps.readLlmConfig(), primary);
     let resolved = resolveFallbackChain(llm);
     const listIds = deps.builtProviderIds();
     if (listIds) {
@@ -97,4 +97,17 @@ export function createFallbackChainResolver(
     }
     return resolved;
   };
+}
+
+/**
+ * The config as a running turn sees it: `primary` (the active provider
+ * the turn started on, ATO-3920) in place of the live active provider,
+ * so `resolveFallbackChain` puts it first and groups the tail by its
+ * class. A primary the config no longer has (removed mid-turn) is
+ * ignored: the chain cannot run a link it does not know.
+ */
+function withPrimary(llm: ResolvedLlmConfig, primary: string | undefined): ResolvedLlmConfig {
+  if (primary === undefined || primary === llm.activeTextProvider) return llm;
+  if (!llm.providers.some((p) => p.id === primary)) return llm;
+  return { ...llm, activeTextProvider: primary };
 }

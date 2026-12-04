@@ -31,6 +31,8 @@ import {
   type TrashedSessionSummary,
 } from "./session-trash-list.js";
 import { LIVE_SESSION_STATUSES } from "./session-retention.js";
+import { SESSION_LLM_METADATA_KEY } from "./session-llm.js";
+import { withStoredLlmStamp } from "./session-llm-carry.js";
 import type { SessionSummary } from "./session-summary.js";
 import {
   summaryPageParams,
@@ -242,6 +244,8 @@ interface StoredRow extends StoredTrashed {
   chatArchived: boolean;
   /** When the operator last archived or unarchived it, `null` when never. */
   chatArchivedSetAt: number | null;
+  /** ATO-3920: the row's `metadata.llm` as JSON text, `null` when none. */
+  llmJson: string | null;
 }
 
 /**
@@ -494,7 +498,8 @@ export class SessionStore {
               json_extract(payload, '$.metadata.${SESSION_ARCHIVED_METADATA_KEY}') AS chatArchived,
               json_extract(payload, '$.metadata.${SESSION_ARCHIVED_SET_AT_KEY}') AS chatArchivedSetAt,
               json_extract(payload, '$.metadata.${SESSION_TRASHED_METADATA_KEY}') AS chatTrashed,
-              json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt
+              json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt,
+              json_extract(payload, '$.metadata.${SESSION_LLM_METADATA_KEY}') AS llmJson
        FROM sessions WHERE id = ?`,
     );
     this.selectStoredBareStmt = this.db.prepare(
@@ -688,7 +693,9 @@ export class SessionStore {
         warnArchivedWriteSkipped(state.id);
         throw ROLLBACK;
       }
-      const row = this.serialize(withStoredTrashed(withStoredArchive(withStoredTitle(state, stored), stored), stored), archive);
+      // ATO-3920: a `/model` stamp saved mid-turn stays (session-llm-carry.ts).
+      const carried = withStoredLlmStamp(state, stored?.llmJson ?? null);
+      const row = this.serialize(withStoredTrashed(withStoredArchive(withStoredTitle(carried, stored), stored), stored), archive);
       const result = progressStatements.checkpoint.run({
         id: state.id,
         owner,
@@ -952,6 +959,7 @@ export class SessionStore {
           chatArchivedSetAt?: unknown;
           chatTrashed?: unknown;
           chatTrashedSetAt?: unknown;
+          llmJson?: unknown;
         }
       | undefined;
     try {
@@ -992,6 +1000,7 @@ export class SessionStore {
         Number.isFinite(row.chatTrashedSetAt)
           ? row.chatTrashedSetAt
           : null,
+      llmJson: typeof row.llmJson === "string" ? row.llmJson : null,
     };
   }
 

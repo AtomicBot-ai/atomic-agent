@@ -102,6 +102,7 @@ import { hasPricedCloudLink } from "./resolve-model-pricing.js";
 
 import { ProviderFallbackChain } from "../llm/fallback/index.js";
 import { createFallbackChainResolver } from "./fallback-chain-resolver.js";
+import { TurnPrimaryPins } from "./turn-primary-pins.js";
 import { isLocalLinkWithoutModel } from "./local-link-availability.js";
 import { explainLocalEngineState, readLocalEngineState } from "./local-engine-state.js";
 import { isCloudLink } from "./cloud-link.js";
@@ -484,6 +485,20 @@ export async function createAgentRuntime(
   const providers = await connectRuntimeProviders(config, logger, localProfile, connectedLocal);
   const { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveActiveModelName, resolveRouteVision } = providers;
   builtProviderIds = () => providerRegistry.listIds();
+  // ATO-3920: each running turn keeps the provider and model it started
+  // on; a switch applies from the next message.
+  const turnPrimaryPins = new TurnPrimaryPins({
+    registry: providerRegistry,
+    chain: fallbackChain,
+    liveChatModel: (id) => {
+      const entry = resolveLlmConfig(getConfig()).providers.find((p) => p.id === id);
+      return entry?.defaultChatModel ?? entry?.model ?? null;
+    },
+  });
+  // The provider the current turn builds its steps for when the active
+  // one moved since it started; undefined (the live active) otherwise.
+  const turnDivergedPrimary = (): string | undefined =>
+    turnPrimaryPins.divergedProviderFor(traces.turnContext.getStore()?.sessionId);
   fileIndexVision.attach({ registry: providerRegistry, readLlm: () => resolveLlmConfig(getConfig()), localModelsUrl: () => getConfig().localModels.url });
   // ATO-2394: Privacy Shield's opt-in local name pass (`privacy.shield.localNames`).
   installPrivacyNameDetector({ providerRegistry, sideCallSlotId: () => slotManager.sideCallSlotId(), logger });
@@ -577,7 +592,7 @@ export async function createAgentRuntime(
   const { prepareLocalLink, llmComplete, llmCompleteStream } = connectRuntimeFallback(options, {
     fallbackChain, resolveActiveLlmSlice, localBackend: connectedLocal.localBackend, profileManager,
     costAccumulator, turnUsageMeter, sessionUsage, dailySpend, resolveModelPricing, resolveCatalogContextWindow,
-    providerRegistry, usageHistory,
+    providerRegistry, usageHistory, turnPrimaryPins,
   });
   // Smart approval (ATO-465): off unless `agent.smartApproval`, read live.
   installRiskReviewer({
@@ -631,7 +646,8 @@ export async function createAgentRuntime(
   };
   const compactionPromptInput = (state: SessionState) => buildRuntimePromptInput(getConfig(), promptPreviewDeps, state);
   const compactionRoute = (id: string, pin?: string) => {
-    const providerId = pin ?? fallbackChain.standingOverrideFor(id) ?? providerRegistry.activeText.id;
+    const providerId = pin ?? fallbackChain.standingOverrideFor(id)
+      ?? turnPrimaryPins.divergedProviderFor(id) ?? providerRegistry.activeText.id;
     const slice = resolveActiveLlmSlice(providerId);
     // The entry's explicit output ceiling: a summary call's reasoning reserve stays under it.
     const outputCap = resolveLlmConfig(getConfig()).providers.find((p) => p.id === slice.provider.id)?.maxOutputTokens;
@@ -791,13 +807,19 @@ export async function createAgentRuntime(
     // A pinned turn (`RunTurnOptions.providerId`, a fusion worker on the
     // local leg) is built for the pinned link's wire shape, not the
     // active provider's that the four getters below describe.
-    contextProviderId: (sessionId: string) => fallbackChain.standingOverrideFor(sessionId) ?? undefined,
+    // ATO-3920: a turn whose active provider moved since it started is
+    // built (and priced) for the provider it started on.
+    contextProviderId: (sessionId: string) =>
+      fallbackChain.standingOverrideFor(sessionId) ?? turnPrimaryPins.divergedProviderFor(sessionId),
     // The task spend ceiling (ATO-1108) prices each step's completion the
     // way compaction prices its own: cache-aware, unpriced (local) = $0.
     priceCompletion: (result: CompletionResult, providerId: string | undefined) =>
       compactionCost(result, providerId ?? providerRegistry.activeText.id),
-    resolveLlmSlice: (providerId: string, model?: string) => {
+    resolveLlmSlice: (providerId: string, requestedModel?: string) => {
       const slice = resolveActiveLlmSlice(providerId);
+      // ATO-3920: sized for the model the running turn started on.
+      const model = requestedModel
+        ?? turnPrimaryPins.divergedModelFor(traces.turnContext.getStore()?.sessionId, providerId);
       // A per-turn cloud model (ATO-1148) is sized and flagged as that
       // model, not the entry's default one.
       const turnModel = model !== undefined && !slice.isLlamaServer ? model : undefined;
@@ -890,23 +912,23 @@ export async function createAgentRuntime(
   });
   Object.defineProperty(loopDeps, "toolTransport", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().transport,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).transport,
   });
   Object.defineProperty(loopDeps, "toolCallAdapter", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().adapter,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).adapter,
   });
   Object.defineProperty(loopDeps, "supportsSlotAffinity", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().slotAffinity,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).slotAffinity,
   });
   Object.defineProperty(loopDeps, "supportsParallelTools", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().parallelTools,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).parallelTools,
   });
   Object.defineProperty(loopDeps, "strictTools", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().strictTools,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).strictTools,
   });
   const loop = new AgentLoop(
     loopDeps as typeof loopDeps & {
@@ -999,7 +1021,7 @@ export async function createAgentRuntime(
   const turnService = createRuntimeTurnService(config, {
     sessions: { sessionStore, turnContext, turnRequests, turnPreviousReplies, turnsWithoutQuestions },
     execution: { loop, turnController, steeringInbox, shellJobs, slotManager, llmComplete },
-    inference: { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveRouteVision, resolveActiveModelName, fallbackChain,
+    inference: { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveRouteVision, resolveActiveModelName, fallbackChain, turnPrimaryPins,
       resolveLocalContextWindow: createLocalFirstWindowResolver({ liveWindow: () => connectedLocal.getLiveProfile().contextWindow,
         catalogWindow: (id) => resolveCatalogContextWindow(id), readConfig: () => getConfig() }),
       localFirst: { escalation: localFirstEscalation, todaySpendUsd: () => dailySpend.peek().usd } },
