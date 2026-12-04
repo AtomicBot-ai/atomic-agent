@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import { startCommandJob } from "./command-job.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, findBwrap, wrapWithOsSandbox } from "./os-sandbox.js";
+import { bwrapProtectedArgs } from "./bwrap-protected-args.js";
 import {
-  bwrapProtectedArgs,
   findProtectedPaths,
   SEATBELT_GIT_PATTERN,
   SEATBELT_GIT_WRITABLE_PATTERNS,

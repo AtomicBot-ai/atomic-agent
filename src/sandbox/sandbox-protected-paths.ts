@@ -24,7 +24,8 @@
  *   are. `.git` itself cannot be created, renamed or replaced.
  * - Linux: bwrap has no patterns, so the working folders are searched
  *   (depth 3, as Claude Code does) and each protected path that exists
- *   is bound back read-only, each `.git` whole (git commands that write
+ *   is bound back read-only at its real path (`bwrap-protected-args.ts`,
+ *   ATO-3027), each `.git` whole (git commands that write
  *   the repo fail inside the sandbox there, as in Codex), and the
  *   folders above each one are made mount points so they cannot be
  *   renamed away. A protected path that does not exist yet is not
@@ -36,8 +37,8 @@
  *   `commondir`, a bare repo; `git-dirs.ts`): on macOS like a `.git`, on
  *   Linux read-only whole.
  */
-import { existsSync, lstatSync, readdirSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { lstatSync, readdirSync, type Stats } from "node:fs";
+import { join } from "node:path";
 
 import { GIT_DATA_DIRS } from "./git-dirs.js";
 
@@ -199,7 +200,7 @@ function names(dir: string): string[] {
 /**
  * The protected paths that exist under the working folders (Linux).
  * Links are not followed into; a protected name that is a link is
- * listed itself (bwrap binds over what it points at).
+ * listed itself (`bwrapProtectedArgs` mounts at what it points to).
  */
 export function findProtectedPaths(
   roots: readonly string[],
@@ -233,49 +234,4 @@ export function findProtectedPaths(
     }
   }
   return [...new Set(out)];
-}
-
-function isInside(child: string, parent: string): boolean {
-  const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/**
- * The bwrap mounts for the protected paths. Each one that resolves to
- * something (a dangling link cannot be bound) is bound read-only, minus
- * those inside a hidden (denied) folder that is not opened again:
- * binding one back would show what the tmpfs hides.
- *
- * First, every folder between a working folder and a protected path is
- * bound onto itself, writable as before. That makes each a mount point
- * (as is each protected path), and a mount point cannot be renamed or
- * removed (`EBUSY`): otherwise moving the folder that holds a nested
- * repo (or `mv .git old && mkdir -p .git/hooks`) would leave a fresh,
- * unprotected `.git` in place for the user's next commit.
- */
-export function bwrapProtectedArgs(
-  paths: readonly string[],
-  roots: readonly string[],
-  hidden: readonly string[],
-  reopened: readonly string[],
-): string[] {
-  const keep = paths.filter((path) => {
-    if (!existsSync(path)) return false;
-    const covered = hidden.some((dir) => isInside(path, dir));
-    return !covered || reopened.some((dir) => isInside(path, dir));
-  });
-  const folders = new Set<string>();
-  for (const path of keep) {
-    const root = roots.find((r) => isInside(path, r) && r !== path);
-    if (root === undefined) continue;
-    for (let dir = dirname(path); dir !== root && isInside(dir, root); dir = dirname(dir)) {
-      folders.add(dir);
-    }
-  }
-  // Outer folders first, so an inner bind lands on top of an outer one.
-  const binds = [...folders].sort((a, b) => a.length - b.length);
-  return [
-    ...binds.flatMap((dir) => ["--bind", dir, dir]),
-    ...keep.flatMap((path) => ["--ro-bind", path, path]),
-  ];
 }
