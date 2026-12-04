@@ -75,6 +75,18 @@ describe("models list / pull and the engine a model needs (ATO-4069)", () => {
     expect(out.join("")).toContain("qwen-4-35b-a3b");
   });
 
+  it("in external server mode lists Qwen 4 with what engine it needs instead of hiding it", async () => {
+    writeUserConfigFileSync(getUserConfigPath(stateDir), {
+      ...USER_CONFIG_DEFAULTS,
+      localModels: { ...USER_CONFIG_DEFAULTS.localModels, mode: "external" },
+    });
+    resetConfigCache();
+    expect(await modelsCommand(["list"])).toBe(0);
+    const line = out.join("").split("\n").find((l) => l.startsWith("qwen-4-35b-a3b"));
+    expect(line).toBeDefined();
+    expect(line).toContain("(needs an engine based on llama.cpp b12969 or newer)");
+  });
+
   it("refuses to download Qwen 4 on an engine too old to load it, before any request", async () => {
     installEngine("b10298-2.1.0");
     const fetchSpy = vi.fn();

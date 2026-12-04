@@ -56,3 +56,14 @@ export function engineTooOldMessage(
   const have = engineTag ? `the installed engine is ${engineTag}` : "no engine is installed yet";
   return `${def.name} needs an engine based on llama.cpp b${def.minEngineBuild} or newer; ${have}. Update the engine (atomic-agent models update) and try again once a newer engine is released.`;
 }
+
+/**
+ * Review round 1: in external server mode the engine is the person's own
+ * llama-server, whose build this process cannot read. Such a model is
+ * shown, not hidden, with this note on what it needs; `undefined` for a
+ * model with no minimum.
+ */
+export function engineRequirementNote(def: EngineGated): string | undefined {
+  if (def.minEngineBuild === undefined) return undefined;
+  return `needs an engine based on llama.cpp b${def.minEngineBuild} or newer`;
+}

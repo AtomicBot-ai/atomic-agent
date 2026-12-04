@@ -218,6 +218,25 @@ describe("LocalModelsOrchestrator", () => {
       expect(ids).toContain("qwen-3.6-35b-a3b");
     });
 
+    it("in external mode keeps Qwen 4 with a note on the engine it needs (review round 1)", async () => {
+      writeUserConfig({ localModels: { mode: "external" } });
+      globalThis.fetch = (() => Promise.reject(new Error("offline"))) as typeof fetch;
+      const actions: EmittedAction[] = [];
+      const orchestrator = new LocalModelsOrchestrator({
+        emit(action: unknown) {
+          actions.push(action as EmittedAction);
+        },
+        subscribe: () => () => {},
+      });
+      await orchestrator.refresh();
+      const snapshot = actions.find(
+        (action): action is Extract<EmittedAction, { type: "local_models_snapshot_loaded" }> =>
+          action.type === "local_models_snapshot_loaded",
+      );
+      const row = snapshot?.rows.find((r) => r.id === "qwen-4-35b-a3b");
+      expect(row?.engineNote).toBe("needs an engine based on llama.cpp b12969 or newer");
+    });
+
     it("offers Qwen 4 on an engine based on b12969 or newer (ATO-4069)", async () => {
       expect(await rowIdsOnEngine("b12969-2.2.0")).toContain("qwen-4-35b-a3b");
     });

@@ -20,6 +20,7 @@ export { spotlightModelFor } from "./catalog/spotlight-model.js";
 export {
   engineRunsModel,
   engineTooOldMessage,
+  engineRequirementNote,
   engineUpstreamBuild,
   isOfferedOnEngine,
 } from "./catalog/engine-model-gate.js";

@@ -37,6 +37,7 @@ import {
   isOfferedOnEngine,
   engineRunsModel,
   engineTooOldMessage,
+  engineRequirementNote,
   isWindowsArm64,
   listLocalModels,
   AUTO_UPDATE_RECHECK_MS,
@@ -211,9 +212,13 @@ export async function runLocalModelsList(): Promise<number> {
         ? "*"
         : " ";
     // ATO-4069: a model this engine cannot load is left out until it can.
-    if (!isOfferedOnEngine(m, engineTag, downloaded || active === "*")) continue;
+    // External mode runs the person's own server, whose build is unknown:
+    // the model is listed with what engine it needs.
+    const external = cfg.localModels.mode === "external";
+    if (!external && !isOfferedOnEngine(m, engineTag, downloaded || active === "*")) continue;
+    const note = external ? engineRequirementNote(m) : undefined;
     process.stdout.write(
-      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}\n`,
+      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}${note ? ` (${note})` : ""}\n`,
     );
   }
   return 0;
@@ -250,8 +255,13 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
   // ATO-4069: no download of a model the installed engine cannot load.
   const engineTag = readBackendVersion(dataDir, getConfig().localModels.managed.engine)?.tag;
   if (!engineRunsModel(m, engineTag) && !isModelDownloaded(dataDir, m)) {
-    process.stderr.write(`${engineTooOldMessage(m, engineTag)}\n`);
-    return 1;
+    // External mode: the person's own server decides; say what it needs.
+    if (getConfig().localModels.mode === "external") {
+      process.stderr.write(`note: ${m.name} ${engineRequirementNote(m)}; check your server's build\n`);
+    } else {
+      process.stderr.write(`${engineTooOldMessage(m, engineTag)}\n`);
+      return 1;
+    }
   }
   const mode: DownloadJobMode =
     flags.has("--mmproj") && m.supportsVision ? "with-mmproj" : "gguf-only";

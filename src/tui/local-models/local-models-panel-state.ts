@@ -75,6 +75,11 @@ export interface LocalModelRow {
    * versa, although less common).
    */
   mmprojStatus: MmprojStatus;
+  /**
+   * External server mode (review round 1, ATO-4069): what engine build the
+   * model needs, shown because the person's own server's build is unknown.
+   */
+  engineNote?: string;
 }
 
 /**

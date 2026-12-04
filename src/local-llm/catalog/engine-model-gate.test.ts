@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  engineRequirementNote,
   engineRunsModel,
   engineTooOldMessage,
   engineUpstreamBuild,
@@ -58,5 +59,14 @@ describe("engineRunsModel / isOfferedOnEngine (ATO-4069)", () => {
     expect(text).toContain("b12969");
     expect(text).toContain("b10298-2.1.0");
     expect(engineTooOldMessage(qwen4, null)).toContain("no engine is installed yet");
+  });
+});
+
+describe("engineRequirementNote (review round 1)", () => {
+  it("names the build a gated model needs, and nothing for an ungated one", () => {
+    expect(engineRequirementNote({ minEngineBuild: 12969 })).toBe(
+      "needs an engine based on llama.cpp b12969 or newer",
+    );
+    expect(engineRequirementNote({})).toBeUndefined();
   });
 });

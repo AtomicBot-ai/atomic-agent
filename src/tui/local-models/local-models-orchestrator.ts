@@ -59,6 +59,7 @@ import {
   isMmprojDownloaded,
   isModelDownloaded,
   isOfferedOnEngine,
+  engineRequirementNote,
   buildCustomModelDef,
   buildLocalGgufModelDef,
   describeMissingLocalGguf,
@@ -575,8 +576,16 @@ export class LocalModelsOrchestrator {
             cfg.localModels.managed.modelId === def.id,
         }))
         // ATO-4069: a model this engine cannot load is not offered for
-        // download; one already on disk or active keeps its row.
-        .filter((row) => isOfferedOnEngine(row.def, ver?.tag, row.downloaded || row.active));
+        // download; one already on disk or active keeps its row. In
+        // external mode the server is the person's own and its build is
+        // unknown: the row stays, with what engine it needs.
+        .flatMap((row) => {
+          if (cfg.localModels.mode === "external") {
+            const engineNote = engineRequirementNote(row.def);
+            return [engineNote === undefined ? row : { ...row, engineNote }];
+          }
+          return isOfferedOnEngine(row.def, ver?.tag, row.downloaded || row.active) ? [row] : [];
+        });
       let updateAvailable: boolean | null = null;
       let latestTag: string | null = null;
       try {
