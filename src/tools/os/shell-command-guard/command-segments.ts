@@ -124,6 +124,18 @@ export function shortOptionLetters(
 }
 
 /**
+ * Whether the value-taking letter of a `+`/`-` bundle ends the word, so
+ * its value is the next word (`+o pipefail`), rather than being written
+ * in the same word (`+opipefail`).
+ */
+function optionValueIsNextWord(word: string, valueLetters: string): boolean {
+  for (let index = 1; index < word.length; index += 1) {
+    if (valueLetters.includes(word[index]!)) return index === word.length - 1;
+  }
+  return false;
+}
+
+/**
  * Whether `word` names the long option `name`, either exactly, as
  * `name=value`, or as an abbreviation of at least `minLength`
  * characters: git and GNU getopt both accept an unambiguous prefix
@@ -218,8 +230,8 @@ export function scanNestedShellOptions(
     }
     if (word.startsWith("+")) {
       if (!/^\+[A-Za-z]+$/.test(word)) break;
-      // `+o pipefail`: the value is the next word.
-      if (word.endsWith("o") || word.endsWith("O")) i += 1;
+      // `+o pipefail`: the value is the next word; `+opipefail` carries it.
+      if (optionValueIsNextWord(word, "oO")) i += 1;
       continue;
     }
     if (!word.startsWith("-")) break;
@@ -246,12 +258,15 @@ export function scanNestedShellOptions(
     if (letters.includes("c")) runsCommand = true;
     if (letters.includes("s")) explicitStdin = true;
     const last = letters.at(-1);
+    const attached = word.slice(letters.length + 1);
     if (program === "fish" && last === "C") {
-      if (args[i + 1] !== undefined) scripts.push(args[(i += 1)]!);
+      if (attached.length > 0) scripts.push(attached);
+      else if (args[i + 1] !== undefined) scripts.push(args[(i += 1)]!);
       continue;
     }
-    // `-o pipefail`: the value is the next word.
-    if (last === "o" || last === "O") i += 1;
+    // `-o pipefail`: the value is the next word. `-opipefail` (zsh) carries
+    // it in the same word, so the next word is still an option (`-c`).
+    if ((last === "o" || last === "O") && attached.length === 0) i += 1;
   }
   if (runsCommand && !inline && args[i] !== undefined) scripts.push(args[i]!);
   const readsStdin = !runsCommand && (explicitStdin || args[i] === undefined);
