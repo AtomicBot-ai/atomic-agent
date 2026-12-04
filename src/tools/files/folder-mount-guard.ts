@@ -3,9 +3,7 @@ import { stat } from "node:fs/promises";
 import type Database from "better-sqlite3";
 
 import { findMountPoint, isUnmounted, statDevice, type StatDevice } from "./folder-mount.js";
-
-/** Indexed files checked before an unmounted-looking folder is walked. */
-const KNOWN_FILE_SAMPLE = 5;
+import { readConfiguredMountPoints } from "./folder-mount-table.js";
 
 /**
  * Remembers the mount point of each added folder's volume
@@ -17,6 +15,7 @@ export class FolderMountGuard {
   constructor(
     private readonly db: Database.Database,
     private readonly dev: StatDevice = statDevice,
+    private readonly configured: () => Promise<ReadonlySet<string>> = readConfiguredMountPoints,
   ) {}
 
   /**
@@ -32,8 +31,11 @@ export class FolderMountGuard {
       // Not a mount point any more. Either the drive is out (keep the
       // index), or the path stopped being a separate volume for good:
       // the data now sits on the system disk at the same place. Only the
-      // second keeps the files the index already knows, so a sample of
-      // them all being there re-derives the mount point and walks.
+      // second keeps every file the index already knows (ATO-3972: a
+      // sample of the oldest ones passed on an old partial copy left
+      // under the mountpoint). A mount point the system is configured to
+      // mount is never "moved for good".
+      if ((await this.configured()).has(stored)) return true;
       if (!(await this.knownFilesPresent(folder))) return true;
       this.write(folder, await findMountPoint(folder, this.dev));
       return false;
@@ -44,15 +46,17 @@ export class FolderMountGuard {
   }
 
   /**
-   * `true` when the folder holds files and a few of the ones the index
-   * knows are all still on disk. A stray file under an unmounted
-   * mountpoint does not pass this; the moved data does. Cheap: at most
-   * `KNOWN_FILE_SAMPLE` stats per pass.
+   * `true` when the folder holds files and every one the index knows is
+   * still on disk. A stray file, or an old partial copy written under an
+   * unmounted mountpoint, does not pass this; data that moved does.
+   * Newest first, so a copy older than the index fails on the first stat;
+   * a full pass happens only when the data really is all there, after
+   * which the mount point is re-derived and this does not run again.
    */
   private async knownFilesPresent(folder: string): Promise<boolean> {
-    const rows = this.db
-      .prepare(`SELECT path FROM files WHERE folder = ? ORDER BY id LIMIT ?`)
-      .all(folder, KNOWN_FILE_SAMPLE) as { path: string }[];
+    const rows = this.db.prepare(`SELECT path FROM files WHERE folder = ? ORDER BY id DESC`).all(folder) as {
+      path: string;
+    }[];
     if (rows.length === 0) return false;
     for (const row of rows) {
       try {
