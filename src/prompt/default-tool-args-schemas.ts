@@ -1100,6 +1100,9 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
               profile: stringSchema,
               deliverable: stringSchema,
               files: stringArraySchema,
+              // ATO-4179: another connected model for this task.
+              model: stringSchema,
+              provider: stringSchema,
             },
             ["id", "instructions"],
           ),

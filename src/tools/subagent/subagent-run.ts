@@ -38,6 +38,7 @@ import {
   type WorkerTaskResult,
 } from "../fusion/worker-result.js";
 import { parseSubagentArgs } from "./subagent-args.js";
+import { resolveSubagentModels, type ConnectedModel } from "./subagent-model.js";
 import {
   SUBAGENT_MAX_CHILDREN_PER_TURN,
   SUBAGENT_MAX_DEPTH,
@@ -152,6 +153,12 @@ export interface SubagentRunDeps extends WorkerRunnerCoreDeps, SubagentLocalLegD
   resolveAgentProfiles?: (workingDir: string) => AgentProfileSet;
   /** The operator's request behind the turn, quoted into every brief. */
   resolveOriginalRequest?: (sessionId: string) => string | undefined;
+  /**
+   * Every configured provider, for a task that names another connected
+   * model (ATO-4179, `subagent-model.ts`). Absent: only the caller's own
+   * model can be named.
+   */
+  listConnectedModels?: () => readonly ConnectedModel[];
   /** Budget for the rendered result block. */
   outputCharCap: number;
   logger?: Pick<StructuredLogger, "info" | "warn">;
@@ -209,7 +216,7 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
   return {
     name: SUBAGENT_RUN_TOOL,
     description:
-      "Hand self-contained parts of the work to subagents: each task becomes a fresh worker turn on the current model that sees the user's request and its own instructions, and reports back. A task may name a `profile` (built-in: explore, review, research, all read-only; or one the user defined) for that profile's instructions and tool list. A task that lists `files` lets its subagent write in the directories of those files and in the working directory, after one question to the user for the call; without `files` a subagent cannot write, so make the edit yourself. A subagent cannot start subagents. Args: { tasks: [{ id, instructions, title?, profile?, deliverable?, files? }] }.",
+      "Hand self-contained parts of the work to subagents: each task becomes a fresh worker turn on the current model (or the connected model its `model` names, with `provider` to say which configured provider asks for it) that sees the user's request and its own instructions, and reports back. A task may name a `profile` (built-in: explore, review, research, all read-only; or one the user defined) for that profile's instructions and tool list. A task that lists `files` lets its subagent write in the directories of those files and in the working directory, after one question to the user for the call; without `files` a subagent cannot write, so make the edit yourself. A subagent cannot start subagents. Args: { tasks: [{ id, instructions, title?, profile?, deliverable?, files?, model?, provider? }] }.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
       const depth = callerDepth(
@@ -325,6 +332,28 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
       // profile names when `llm.runMode.fusion.roles` configures one,
       // resolved exactly as `fusion.delegate` resolves it.
       const legs = resolveTaskLegs(tasks, sessionLeg, mode.roles);
+      // A task that named another connected model runs there (ATO-4179),
+      // pinned to that provider like a Fusion worker leg; a name nothing
+      // configured answers to refuses the call before anyone is asked.
+      if (parsed.modelPicks.size > 0) {
+        const picked = resolveSubagentModels(
+          parsed.modelPicks,
+          sessionLeg,
+          deps.listConnectedModels?.() ?? [],
+          {
+            mixLocalModels: mode.roles?.mixLocalModels === true,
+            // Local mode keeps work on this computer: no cloud pick.
+            localOnly: mode.effective === "local",
+          },
+        );
+        if (!picked.ok) {
+          return error(`${SUBAGENT_RUN_TOOL}: ${picked.error}`, {
+            field: "tasks",
+            reason: picked.reason,
+          });
+        }
+        for (const [id, leg] of picked.legs) legs.set(id, leg);
+      }
       const groups = new Map<string, { leg: TaskLeg; tasks: DelegateTask[] }>();
       for (const task of tasks) {
         const leg = legs.get(task.id)!;
