@@ -21,6 +21,7 @@ import {
   SESSION_TRASHED_SET_AT_KEY,
   withSessionTrashed,
   withStoredTrashed,
+  parseStoredTrashPlace,
   type StoredTrashed,
 } from "./session-trashed.js";
 import {
@@ -30,6 +31,7 @@ import {
   type TrashedRow,
   type TrashedSessionSummary,
 } from "./session-trash-list.js";
+import { SESSION_TRASH_PLACE_METADATA_KEY, type TrashPlace } from "./session-trash-place.js";
 import { LIVE_SESSION_STATUSES } from "./session-retention.js";
 import { SESSION_LLM_METADATA_KEY } from "./session-llm.js";
 import { withStoredLlmStamp } from "./session-llm-carry.js";
@@ -499,7 +501,8 @@ export class SessionStore {
               json_extract(payload, '$.metadata.${SESSION_ARCHIVED_SET_AT_KEY}') AS chatArchivedSetAt,
               json_extract(payload, '$.metadata.${SESSION_TRASHED_METADATA_KEY}') AS chatTrashed,
               json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt,
-              json_extract(payload, '$.metadata.${SESSION_LLM_METADATA_KEY}') AS llmJson
+              json_extract(payload, '$.metadata.${SESSION_LLM_METADATA_KEY}') AS llmJson,
+              json_extract(payload, '$.metadata.${SESSION_TRASH_PLACE_METADATA_KEY}') AS chatTrashedPlace
        FROM sessions WHERE id = ?`,
     );
     this.selectStoredBareStmt = this.db.prepare(
@@ -960,6 +963,7 @@ export class SessionStore {
           chatTrashed?: unknown;
           chatTrashedSetAt?: unknown;
           llmJson?: unknown;
+          chatTrashedPlace?: unknown;
         }
       | undefined;
     try {
@@ -1001,6 +1005,8 @@ export class SessionStore {
           ? row.chatTrashedSetAt
           : null,
       llmJson: typeof row.llmJson === "string" ? row.llmJson : null,
+      // ATO-3925: the place travels with the flag (bare fallback: no payload read).
+      ...("chatTrashedPlace" in row ? { chatTrashedPlace: parseStoredTrashPlace(row.chatTrashedPlace) } : {}),
     };
   }
 
@@ -1081,16 +1087,18 @@ export class SessionStore {
    * ATO-2332: move a stored session to the desktop's Trash (`trashed: true`)
    * or out of it (`session-trashed.ts`); search leaves a chat in Trash out.
    * Returns the saved state, or `null` when there is no such session.
-   * `updatedAt` is left as it was, as for archive.
+   * `updatedAt` is left as it was, as for archive. ATO-3925: `place` is
+   * where the chat sat, kept on a move to Trash (`session-trash-place.ts`).
    */
   setSessionTrashed(
     id: string,
     trashed: boolean,
     now: number = Date.now(),
+    place?: TrashPlace,
   ): SessionState | null {
     const current = this.load(id);
     if (current === null) return null;
-    const next = withSessionTrashed(current, trashed, now);
+    const next = withSessionTrashed(current, trashed, now, place);
     this.save(next);
     return next;
   }
