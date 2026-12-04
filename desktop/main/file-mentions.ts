@@ -22,153 +22,36 @@
  *             real path after symlinks. The agent's own key and trust
  *             files are named but never inlined (mention-state-secrets.ts,
  *             ATO-2796), as in core.
+ *
+ * The listing lives in file-mention-index.ts and the block in
+ * file-mention-block.ts (ATO-3922); this file re-exports both.
  */
 
-import { execFile } from "node:child_process";
-import type { Dirent } from "node:fs";
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import fuzzysort from "fuzzysort";
-import { gitSafeArgs } from "./git-safe-args.js";
+import { appendMentionBlock, type MentionedFile } from "./file-mention-block.js";
+import type { MentionFileIndex } from "./file-mention-index.js";
 import { isAgentStateSecret, type IsProtectedPath } from "./mention-state-secrets.js";
 
-// ---------------------------------------------------------------- listing
-
-export interface FileIndexLimits {
-  /** Most paths kept. */
-  maxFiles: number;
-  /** Time budget for one listing, in milliseconds. */
-  budgetMs: number;
-  /** A list younger than this is reused as is. */
-  freshMs: number;
-}
-
-export const DEFAULT_FILE_INDEX_LIMITS: FileIndexLimits = {
-  maxFiles: 20_000,
-  budgetMs: 200,
-  freshMs: 15_000,
-};
-
-/** Folder names the walk never enters. */
-export const SKIPPED_DIRS: ReadonlySet<string> = new Set([
-  ".git", ".hg", ".svn", "node_modules", "dist", "build", "out", "target",
-  "coverage", ".next", ".nuxt", ".turbo", ".cache", ".venv", "venv",
-  "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".idea",
-  ".Trash", "Library", "vendor",
-]);
-
-export type ListFiles = (root: string, limits: FileIndexLimits) => Promise<string[]>;
-
-/** `git ls-files` (execFile, no shell); rejects outside a repository or past its timeout. */
-export function listGitFiles(root: string, limits: FileIndexLimits): Promise<string[]> {
-  return new Promise((done, fail) => {
-    execFile(
-      "git",
-      // The folder's own config must not run a program (ATO-2532).
-      [...gitSafeArgs(), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      // Git gets more than the walk's budget: in a big checkout it is
-      // still the faster and more correct of the two.
-      { cwd: root, timeout: limits.budgetMs * 10, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
-      (error, stdout) => {
-        if (error) return fail(error);
-        const paths = String(stdout).split("\0").filter((p) => p.length > 0);
-        done(paths.slice(0, limits.maxFiles));
-      },
-    );
-  });
-}
-
-/** Breadth-first walk of `root`, bounded by the file cap and the clock. */
-export async function walkFiles(
-  root: string,
-  limits: FileIndexLimits,
-  now: () => number = Date.now,
-): Promise<string[]> {
-  const deadline = now() + limits.budgetMs;
-  const out: string[] = [];
-  const queue: string[] = [""];
-  while (queue.length > 0 && out.length < limits.maxFiles && now() < deadline) {
-    const dir = queue.shift() ?? "";
-    let entries: Dirent[];
-    try {
-      entries = await readdir(join(root, dir), { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const rel = dir.length > 0 ? `${dir}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        if (!SKIPPED_DIRS.has(entry.name)) queue.push(rel);
-      } else if (entry.isFile()) {
-        out.push(rel);
-        if (out.length >= limits.maxFiles) break;
-      }
-    }
-  }
-  return out;
-}
-
-async function listDefault(root: string, limits: FileIndexLimits): Promise<string[]> {
-  try {
-    return await listGitFiles(root, limits);
-  } catch {
-    return walkFiles(root, limits);
-  }
-}
-
-export interface MentionFileIndex {
-  /** The cached list for `root`, refreshed when stale. */
-  list(root: string): Promise<readonly string[]>;
-}
-
-interface IndexEntry {
-  files: readonly string[];
-  at: number;
-  /** A listing has completed at least once. */
-  loaded: boolean;
-  pending: Promise<readonly string[]> | null;
-}
-
-export function createMentionFileIndex(
-  options: { limits?: FileIndexLimits; listFiles?: ListFiles; now?: () => number } = {},
-): MentionFileIndex {
-  const limits = options.limits ?? DEFAULT_FILE_INDEX_LIMITS;
-  const listFiles = options.listFiles ?? listDefault;
-  const now = options.now ?? Date.now;
-  const entries = new Map<string, IndexEntry>();
-
-  const refresh = (root: string, entry: IndexEntry): Promise<readonly string[]> => {
-    if (entry.pending) return entry.pending;
-    entry.pending = listFiles(root, limits)
-      .catch((): string[] => [])
-      .then((listed) => {
-        // A mention ends at whitespace, so a path with a space in it
-        // could be picked but never sent; it is left out of the list.
-        const files = listed.filter((p) => !/\s/.test(p));
-        entry.files = files;
-        entry.at = now();
-        entry.loaded = true;
-        entry.pending = null;
-        return files;
-      });
-    return entry.pending;
-  };
-
-  return {
-    list(root) {
-      let entry = entries.get(root);
-      if (!entry) {
-        entry = { files: [], at: 0, loaded: false, pending: null };
-        entries.set(root, entry);
-        return refresh(root, entry);
-      }
-      // Stale but present: answer with what we have, refresh behind it.
-      if (now() - entry.at >= limits.freshMs) void refresh(root, entry);
-      return !entry.loaded && entry.pending ? entry.pending : Promise.resolve(entry.files);
-    },
-  };
-}
+// The listing and the block live in their own files (ATO-3922); importers
+// keep reaching them through this one.
+export {
+  DEFAULT_FILE_INDEX_LIMITS,
+  SKIPPED_DIRS,
+  createMentionFileIndex,
+  listGitFiles,
+  walkFiles,
+} from "./file-mention-index.js";
+export type { FileIndexLimits, ListFiles, MentionFileIndex } from "./file-mention-index.js";
+export {
+  MENTION_BLOCK_CLOSE,
+  MENTION_BLOCK_OPEN,
+  appendMentionBlock,
+  describeMentionedFile,
+  formatBytes,
+} from "./file-mention-block.js";
+export type { MentionedFile } from "./file-mention-block.js";
 
 // ---------------------------------------------------------------- ranking
 
@@ -219,61 +102,6 @@ export async function searchMentions(
   if (!folder) return { ok: true, paths: [] };
   const files = await index.list(folder);
   return { ok: true, paths: rankMentionFiles(query, files, MAX_MENTION_RESULTS) };
-}
-
-// ---------------------------------------------------------------- the block
-
-export const MENTION_BLOCK_OPEN = "<mentioned-files>";
-export const MENTION_BLOCK_CLOSE = "</mentioned-files>";
-const INTRO = "Files the user referenced with @, read from the working directory:";
-const SEPARATOR = `\n\n${MENTION_BLOCK_OPEN}\n${INTRO}\n`;
-
-export interface MentionedFile {
-  /** The path as the user wrote it, relative to the working directory. */
-  path: string;
-  /** Size of the whole file on disk. */
-  bytes: number;
-  /** The text inlined into the message (possibly cut). */
-  content: string;
-  /** Set when `content` is only the head of the file. */
-  truncatedTo?: number;
-  /** Set when the file was not inlined at all (binary, over budget). */
-  skipped?: string;
-}
-
-/** Same rounding as the attachments block, so both read alike. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** One summary line: `src/app.ts (3 KB)`, with any cut said plainly. */
-export function describeMentionedFile(file: MentionedFile): string {
-  const size = formatBytes(file.bytes);
-  if (file.skipped !== undefined) return `${file.path} (${size}, not inlined: ${file.skipped})`;
-  if (file.truncatedTo !== undefined) {
-    return `${file.path} (${size}, truncated to the first ${formatBytes(file.truncatedTo)})`;
-  }
-  return `${file.path} (${size})`;
-}
-
-function fileSection(file: MentionedFile): string {
-  if (file.skipped !== undefined) return "";
-  const note =
-    file.truncatedTo !== undefined
-      ? `\n[truncated: showing the first ${formatBytes(file.truncatedTo)} of ${formatBytes(file.bytes)}; read the file itself for the rest]`
-      : "";
-  const body = file.content.endsWith("\n") ? file.content : `${file.content}\n`;
-  return `\n<file path=${JSON.stringify(file.path)}>\n${body}</file>${note}\n`;
-}
-
-/** `text` followed by the block for `files`; `text` alone when empty. */
-export function appendMentionBlock(text: string, files: readonly MentionedFile[]): string {
-  if (files.length === 0) return text;
-  const summary = files.map((f) => `- ${describeMentionedFile(f)}`).join("\n");
-  const sections = files.map(fileSection).join("");
-  return `${text}${SEPARATOR}${summary}\n${sections}${MENTION_BLOCK_CLOSE}`;
 }
 
 // ---------------------------------------------------------------- expanding
