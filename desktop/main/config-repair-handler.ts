@@ -9,7 +9,7 @@
  * otherwise, nothing touched).
  */
 
-import { repairConfigFile, type InvalidConfigField, type RepairResult } from "./config-repair.js";
+import { isRepairableRefusal, repairConfigFile, type InvalidConfigField, type RepairResult } from "./config-repair.js";
 import type { ConfigRefusalTracker } from "./config-refusal.js";
 
 export interface RepairHandlerDeps {
@@ -37,6 +37,11 @@ export function createRepairConfigHandler(deps: RepairHandlerDeps): (field: unkn
     if (!named || typeof field !== "string" || field !== named.field) return { ok: false, reason: "not_named" };
     const refusal = deps.refusals.claim(named);
     if (!refusal) return { ok: false, reason: "not_named" };
+    // ATO-3959: a clash between entries, or a value the file does not hold, is not removed.
+    if (!isRepairableRefusal(refusal, refusal.value)) {
+      deps.say(`[desktop] did not repair the settings file at ${field}: removing it would not fix ${refusal.reason}`);
+      return { ok: false, reason: "not_repairable" };
+    }
     inFlight = true;
     try {
       const res = repairConfigFile(deps.configPath(), field, deps.now?.() ?? new Date(), refusal.value);
