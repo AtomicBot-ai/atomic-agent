@@ -877,6 +877,8 @@ contextBridge.exposeInMainWorld("atomic", {
   fusionWorkerReasoning: (level: string) => ipcRenderer.invoke("cli:fusionWorkerReasoning", level),
   /** ATO-1754: one Fusion role's provider and model, providerId null clearing it (main/fusion-roles-ipc.ts). */
   fusionRole: (req: { role: string; providerId: string | null; model?: string }) => ipcRenderer.invoke("cli:fusionRole", req),
+  /** ATO-2818: llm.runMode.fusion.autoPlace / autoPlaceProvider, off removing the key (main/fusion-auto-place-ipc.ts). */
+  fusionAutoPlace: (req: { on?: boolean; providerId?: string | null }) => ipcRenderer.invoke("cli:fusionAutoPlace", req),
   composerEngine: (engine: string, leg?: string) => ipcRenderer.invoke("cli:composerEngine", engine, leg),
   fusionModel: (leg: string, model: string) => ipcRenderer.invoke("cli:fusionModel", leg, model),
   fusionWorkerModel: (id: string) => ipcRenderer.invoke("cli:fusionWorkerModel", id),
