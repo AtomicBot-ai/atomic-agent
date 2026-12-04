@@ -1,5 +1,5 @@
 import { getConfig } from "../../config/index.js";
-import { describeRunMode } from "../../llm/run-mode/index.js";
+import { describeAutoPlace, describeRunMode } from "../../llm/run-mode/index.js";
 import { resolveFusionMachineFacts } from "../../prompt/fusion-machine-facts.js";
 import {
   activateComposerSwitchRow,
@@ -30,7 +30,13 @@ export function runRunModeVerb(
     dispatch({
       type: "system_message",
       text: rm
-        ? describeRunMode(rm, resolveFusionMachineFacts(getConfig()))
+        ? [
+            describeRunMode(rm, resolveFusionMachineFacts(getConfig())),
+            // ATO-2817 / ATO-1591: Fusion's local-or-cloud switch, Fusion only.
+            describeAutoPlace(rm),
+          ]
+            .filter((line): line is string => line !== null)
+            .join("\n")
         : "run mode: not resolved yet — open Manage › LLM once",
     });
     return;

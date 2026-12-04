@@ -30,6 +30,7 @@ import { describeFusionRole, describeFusionRoles } from "./fusion-roles-lines.js
 import type { ProvidersOrchestrator } from "../providers/providers-orchestrator.js";
 import type { TuiAction } from "../tui-action.js";
 import { describeFusionIntro } from "./fusion-intro.js";
+import { applyAutoPlaceCommand } from "./run-mode-auto-place.js";
 
 export interface RunModeOrchestratorDeps {
   /** Fires `providerRegistry.setActive` — the hot-apply half. */
@@ -318,6 +319,15 @@ export class RunModeOrchestrator {
       type: "runtime_info",
       line: `fusion role ${describeFusionRole(this.current(), role)}`,
     });
+  }
+
+  /** `/runmode autoplace on [provider] | off` (ATO-2817), in `run-mode-auto-place.ts`. */
+  setAutoPlace(on: boolean, providerId?: string): void {
+    applyAutoPlaceCommand(
+      { bus: this.deps.bus, refresh: () => this.deps.providers.refresh(), current: () => this.current() },
+      on,
+      providerId,
+    );
   }
 
   /** `/runmode roles`: every role and the model it runs. */

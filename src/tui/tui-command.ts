@@ -791,6 +791,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onFusionRoleChangeRequested: (role, pin) =>
           orchestrator.runMode.setRole(role, pin),
         onFusionRolesListRequested: () => orchestrator.runMode.listRoles(),
+        onFusionAutoPlaceChangeRequested: (on, providerId) =>
+          orchestrator.runMode.setAutoPlace(on, providerId),
         onFusionLegsSwapRequested: () => void orchestrator.runMode.swapLegs(),
         // `/worker stop|escalate <id>` (ATO-66) and `/worker steer <id>
         // <note>` (ATO-568): one running fusion worker, through the

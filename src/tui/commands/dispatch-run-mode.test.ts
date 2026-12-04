@@ -89,3 +89,26 @@ describe("parseRunModeCommand: fusion roles", () => {
     expect(parseRunModeCommand("role review").error).toMatch(/^usage: \/runmode role/);
   });
 });
+
+describe("parseRunModeCommand: autoplace (ATO-2817)", () => {
+  it("parses on, on with a provider (case kept) and off", () => {
+    expect(parseRunModeCommand("autoplace on")).toEqual({ openSwitch: false, autoPlace: { on: true } });
+    expect(parseRunModeCommand("AutoPlace ON OpenRouter-Pro")).toEqual({
+      openSwitch: false,
+      autoPlace: { on: true, providerId: "OpenRouter-Pro" },
+    });
+    expect(parseRunModeCommand("autoplace off")).toEqual({ openSwitch: false, autoPlace: { on: false } });
+  });
+
+  it("anything else is a clear usage error, not a mode", () => {
+    for (const bad of ["autoplace", "autoplace foo", "autoplace off openrouter", "autoplace on a b"]) {
+      const cmd = parseRunModeCommand(bad);
+      expect(cmd.autoPlace).toBeUndefined();
+      expect(cmd.error).toMatch(/^usage: \/runmode autoplace on \[provider\], or \/runmode autoplace off/);
+    }
+  });
+
+  it("is in the command's usage line", () => {
+    expect(RUN_MODE_USAGE).toContain("/runmode autoplace on [provider] | off");
+  });
+});
