@@ -19619,20 +19619,44 @@ function projectTurnModel(sessionId, projectId) {
    chat's folder, and no global switch runs: other chats keep their model and
    nothing waits for them. False when it does not apply (not a single cloud
    route, a remote agent, a local provider), and the old global pick runs. */
-async function pickProjectModel(providerId, model) {
+async function pickProjectModel(providerId, model, opts) {
   if (typeof ProjectModels === 'undefined' || !BR || !BR.setProjectModel || !ProjectModels.state.loaded || ProjectModels.state.remote) return false;
   if (liveBackend() !== 'cloud' || !projectCloudEntry(llmProvider(providerId))) return false;
-  // ATO-2411: picked in the empty chat of a project, the model is the project folder's, the one the turn reads.
-  const pending = !S.agentSession && typeof projectPendingFolder === 'function' ? projectPendingFolder() : '';
-  const folder = ProjectModels.folderOf(S.agentSession || null, pending || workingDir());
+  const folder = projectPickFolder();
   if (!folder) return false;
-  closeSelector();
-  const res = await ProjectModels.set(BR, folder, {providerId, model});
+  if (!(opts && opts.stay)) closeSelector();
+  // ATO-3981: listedFor names whose model list the pick came from; main refuses it under another provider.
+  const res = await ProjectModels.set(BR, folder, opts && opts.listedFor ? {providerId, model, listedFor: opts.listedFor} : {providerId, model});
   if (!res || !res.ok) { toast('Could not select the model', (res && res.error) || '', 'bad'); render(); return true; }
   S.log.push({id:nid(), k:'system', text: esc('Model for this project (' + workingDirLabel(folder) + '): ' + stampWords(providerId, model) + '. Other projects keep theirs.')});
   render();
   if (typeof refreshContext === 'function') refreshContext();
   return true;
+}
+/* ATO-2411: picked in the empty chat of a project, the model is the project folder's, the one the turn reads. */
+function projectPickFolder() {
+  const pending = !S.agentSession && typeof projectPendingFolder === 'function' ? projectPendingFolder() : '';
+  return ProjectModels.folderOf(S.agentSession || null, pending || workingDir());
+}
+/* ATO-3981: in a chat whose project has its own model, a provider picked in
+   the composer is that project's, as the chip shows it: the pin moves to the
+   provider with its own model, and its model list opens to change it. A
+   provider with no model yet (or not a cloud one) drops the pin, and the
+   global pick runs and is what the chip and the turn use. False when no pin
+   applies or it was dropped: the global pick runs as before. */
+async function pickProjectProvider(providerId) {
+  if (!projectTurnModel(S.agentSession)) return false;
+  const entry = llmProvider(providerId);
+  const model = entry ? String(entry.defaultChatModel || entry.model || '') : '';
+  if (projectCloudEntry(entry) && BSW.readyLoaded && !BSW.readyIds.includes(providerId)) { bswOpenKey(providerId, savedKeyInvalid(entry)); return true; }
+  if (model && await pickProjectModel(providerId, model, {stay: true, listedFor: providerId})) {
+    const now = projectTurnModel(S.agentSession);
+    if (now && now.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); }
+    return true;
+  }
+  const folder = projectPickFolder();
+  if (folder) await ProjectModels.set(BR, folder, null);
+  return false;
 }
 
 function openSelector(kind) {
@@ -19868,11 +19892,18 @@ function selRows() {
   }
   // A local orchestrator has no cloud catalogue: the TUI's modelRows lists nothing there.
   if (selBackend() === 'fusion' && !selProviders().some((p) => p.id === selActiveProviderId())) return [];
-  const pid = selActiveProviderId();
+  const pid = selCloudListProvider();   // ATO-3981: the rows are the models of whoever's list is loaded
   const entry = selProviders().find((p) => p.id === pid);
   const project = projectTurnModel(S.agentSession);   // ATO-1148: the project's own model is the chosen row
   const rows = selCloudRows(pid, SEL.models, project && project.providerId === pid ? project.model : entry && entry.defaultChatModel);
   return selBackend() === 'cloud' ? selGroupedRows(pid, rows) : rows;
+}
+
+/* ATO-3981: whose catalogue SEL.models is, so a model row is never stored
+   under another provider (the chip can trail the list while a switch lands). */
+function selCloudListProvider() {
+  const loaded = SEL.modelsFor;
+  return loaded && selProviders().some((p) => p.id === loaded) ? loaded : selActiveProviderId();
 }
 
 /* The local model rows, ordered for this Mac (selRows' local branch). */
@@ -20040,6 +20071,7 @@ async function selActivate(row) {
     return;
   }
   if (row.type === 'provider') {
+    if (await pickProjectProvider(row.id)) return;   // ATO-3981: the project's own model follows the provider picked
     SEL.busy = true; SEL.err = null; BSW.line = 'switching…'; render();
     // r5 item 10: the provider chip names row.id from this frame on; the
     // model comes with it, because activating a provider selects its own.
@@ -20073,7 +20105,7 @@ async function selActivate(row) {
     // ATO-730: a row from another provider's group is that provider's model.
     const pid = row.provider || selActiveProviderId();
     // ATO-1148: on a cloud route the pick is this chat's project's own, for this folder only.
-    if (await pickProjectModel(pid, row.id)) return;
+    if (await pickProjectModel(pid, row.id, {listedFor: row.provider || pid})) return;
     /* r5 item 10. This row was ALREADY optimistic — and wrongly so: it
        mutated the live provider entry in place (`entry.defaultChatModel =
        row.id`) and never awaited, so the operator could send a message at

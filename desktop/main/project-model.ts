@@ -166,3 +166,16 @@ export function turnModelFor(
   if (!clean) return null;
   return isCloudProvider((providers ?? []).find((p) => p.id === clean.providerId)) ? clean : null;
 }
+
+/**
+ * ATO-3981: why a pick cannot be stored, or null. `listedFor` is the
+ * provider whose model list the window took the model from; a model from
+ * one provider's list stored under another is a pair no turn can run (the
+ * switcher once wrote OpenRouter with an AI/ML API model this way). A
+ * caller that does not say where the model came from is not refused.
+ */
+export function projectPickMismatch(providerId: unknown, listedFor: unknown): string | null {
+  if (typeof providerId !== "string" || typeof listedFor !== "string" || !listedFor.trim()) return null;
+  const from = listedFor.trim(), to = providerId.trim();
+  return from === to ? null : `this model is from ${from}'s list, not ${to}'s; pick a ${to} model`;
+}
