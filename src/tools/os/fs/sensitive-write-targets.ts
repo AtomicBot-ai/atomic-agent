@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
-import { isGitDirWrite } from "./git-dir-writes.js";
+import { isGitDirWrite, mentionsGitControlEntry } from "./git-dir-writes.js";
 
 /**
  * Files below the home folder whose change runs code or lets someone in
@@ -15,8 +15,9 @@ import { isGitDirWrite } from "./git-dir-writes.js";
  * credential folders of `SECRET_HOME_PATHS`. A write there asks at every
  * approval level, bypass included, the way a credential read does: the
  * file is the user's, not the project's, and it outlives the session.
- * A write inside any repository's `.git` folder counts too, wherever the
- * repository is (ATO-4120, `git-dir-writes.ts`).
+ * A write of any repository's git hooks or config counts too, wherever
+ * the repository is (ATO-4120, `git-dir-writes.ts`); the rest of `.git`
+ * is housekeeping and does not.
  *
  * Paths are compared case-folded (macOS and Windows home volumes ignore
  * case) and with `\` read as `/`. `homeDir` is a test seam.
@@ -239,7 +240,7 @@ export async function realSensitiveWriteTargets(
       continue;
     }
     const real = await realPathOf(resolve(cwd, path));
-    // A link into a repository's git folder (ATO-4120) is a write there.
+    // A link into a repository's hooks or config (ATO-4120) is a write there.
     if (isGitDirWrite(real) || homes.some((home) => isSensitive(home, real))) found.push(path);
   }
   return found;
@@ -251,8 +252,6 @@ const SENSITIVE_NAMES: readonly string[] = [
     ...SENSITIVE_HOME_ENTRIES.map((entry) => entry.replace(/\/$/, "")),
     "authorized_keys",
     "start menu/programs/startup",
-    // A repository's git folder (ATO-4120): hooks and config run later.
-    ".git",
   ]),
 ];
 
@@ -269,7 +268,8 @@ const SENSITIVE_NAME_RE = new RegExp(
  * is taken as a sensitive write, so the check fails closed.
  */
 export function mentionsSensitiveHomeEntry(line: string): boolean {
-  return SENSITIVE_NAME_RE.test(line.toLowerCase().replace(/\\/g, "/"));
+  // A repository's hooks or config (ATO-4120), not its housekeeping.
+  return SENSITIVE_NAME_RE.test(line.toLowerCase().replace(/\\/g, "/")) || mentionsGitControlEntry(line);
 }
 
 /** The line the approval card adds for such a write. */
