@@ -2,6 +2,7 @@ import type { LlmProvider } from "../llm-provider.js";
 import { OpenAiProvider } from "../openai/openai-provider.js";
 import type { LlmProviderConfigEntry } from "../registry/provider-types.js";
 import { CHATGPT_SERVICE, createChatgptTokenRefresher } from "./chatgpt-codex.js";
+import { chatgptModelFor, retiredChatgptModelNotice } from "./chatgpt-retired-models.js";
 import { createFileTokenStore, subscriptionTokenPath, type FileTokenStore } from "./credential-store.js";
 import {
   COPILOT_API_BASE_URL,
@@ -74,11 +75,16 @@ export function createSubscriptionOAuthProvider(
     store,
     fetch: options.formFetch ?? globalFormFetch,
   });
+  // ATO-4188: a model Codex retired goes to the successor Codex picks.
+  const saved = options.entry.defaultChatModel;
+  const choice = saved ? chatgptModelFor(saved) : null;
+  const notice = choice ? retiredChatgptModelNotice(options.entry.id, choice) : null;
+  if (notice) options.onWarning?.(notice);
   return new SubscriptionOAuthProvider({
     id: options.entry.id,
     store,
     refresher,
-    ...(options.entry.defaultChatModel ? { model: options.entry.defaultChatModel } : {}),
+    ...(choice ? { model: choice.model } : {}),
     // `entry.baseUrl` is ignored on purpose: the ChatGPT tokens are only
     // ever sent to the ChatGPT Codex backend, never to a URL a config
     // file names.
