@@ -4308,6 +4308,7 @@ function apprCard(m) {
              UI never shows (Auto stops asking for workspace writes, level 2;
              only Bypass skips the rest). The agent's level stays in the tooltip. */
           + (isTrust ? 'never allowed for longer than one call'
+            : apprEveryModeCap(m) ? esc(apprEveryModeCap(m)) /* ATO-3982 */
             : '<span title="approval level ' + esc(m.lvl) + '">' + (m.lvl <= 2 ? 'in Auto mode this runs without asking' : 'runs without asking only in Bypass mode') + '</span>') + '</span></dd>'
         + (m.reason ? '<dt>Reason</dt><dd>' + esc(apprHomePaths(m.reason)) + '</dd>' : '')
         // ATO-563: an edit's preview is a unified diff, its lines coloured (diff-lines.js).
