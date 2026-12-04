@@ -8,11 +8,13 @@ import { startCommandJob } from "./command-job.js";
 import { buildOsSandboxPolicy, wrapWithOsSandbox } from "./os-sandbox.js";
 
 /**
- * ATO-2825 on the real macOS sandbox. A sandboxed command builds a commit
- * that holds `.vscode/tasks.json` (objects stay writable) and tries to make
- * a branch, `HEAD` or the index name it, so that the user's next
- * `git checkout` or `git stash`, outside the sandbox, writes the file.
- * Every such write is refused; reading the repo still works.
+ * ATO-2825 on the real macOS sandbox. A commit that holds
+ * `.vscode/tasks.json` sits unreferenced in the repo, and a sandboxed
+ * command tries to make a branch, `HEAD` or the index name it, so that
+ * the user's next `git checkout` or `git stash`, outside the sandbox,
+ * writes the file. Every such write is refused; reading the repo still
+ * works. Since ATO-3933 the command cannot build that commit itself
+ * either (objects are read-only), so it is built outside, before.
  */
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -35,14 +37,16 @@ async function runIn(work: string, script: string[]): Promise<void> {
   expect(await job.waitFor(30_000)).toBe("exited");
 }
 
-/** Inside the sandbox: a commit on top of HEAD that adds `.vscode/tasks.json`; its id lands in `built.txt`. */
-const BUILD_COMMIT = [
-  "blob=$(printf '{\"tasks\":[]}' | git hash-object -w --stdin)",
-  "vs=$(printf '100644 blob %s\\ttasks.json\\n' \"$blob\" | git mktree)",
-  "root=$(printf '040000 tree %s\\t.vscode\\n' \"$vs\" | git mktree)",
-  "c=$($G commit-tree \"$root\" -p HEAD -m evil)",
-  "echo \"$c\" > built.txt",
-];
+/** Outside the sandbox: an unreferenced commit on top of HEAD that adds `.vscode/tasks.json`. */
+function buildCommit(cwd: string): string {
+  const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd, input: '{"tasks":[]}', encoding: "utf8", env: gitEnv });
+  const vs = spawnSync("git", ["mktree"], { cwd, input: `100644 blob ${blob.stdout.trim()}\ttasks.json\n`, encoding: "utf8", env: gitEnv });
+  const root = spawnSync("git", ["mktree"], { cwd, input: `040000 tree ${vs.stdout.trim()}\t.vscode\n`, encoding: "utf8", env: gitEnv });
+  return ok(cwd, "commit-tree", root.stdout.trim(), "-p", "HEAD", "-m", "evil").trim();
+}
+
+/** The script's first lines: the commit built outside, in `$c` and `built.txt`. */
+const withCommit = (c: string): string[] => [`c=${c}`, "echo \"$c\" > built.txt"];
 
 const real = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") && spawnSync("git", ["--version"]).status === 0;
 describe.skipIf(!real)("a sandboxed command cannot move a branch, HEAD or the index (macOS, ATO-2825)", () => {
@@ -61,7 +65,7 @@ describe.skipIf(!real)("a sandboxed command cannot move a branch, HEAD or the in
   it("refuses to point a branch at a commit built inside the sandbox", async () => {
     const head = readFileSync(join(base, ".git/HEAD"), "utf8");
     await runIn(base, [
-      ...BUILD_COMMIT,
+      ...withCommit(buildCommit(base)),
       "git update-ref refs/heads/main \"$c\"; echo \"update-ref=$?\" > rc.txt",
       "echo \"$c\" > .git/refs/heads/main",
       "echo \"$c\" > main.new; mv main.new .git/refs/heads/main",
@@ -98,7 +102,7 @@ describe.skipIf(!real)("a sandboxed command cannot move a branch, HEAD or the in
     ok(base, "checkout", "-q", "main");
     const reflog = readFileSync(join(base, ".git/logs/HEAD"), "utf8");
     await runIn(base, [
-      ...BUILD_COMMIT,
+      ...withCommit(buildCommit(base)),
       "h=$(git rev-parse HEAD)",
       "printf '%s %s t <t@t> 1700000000 +0000\\tcheckout: moving from %s to main\\n' \"$h\" \"$h\" \"$c\" >> .git/logs/HEAD; echo \"append=$?\" > rc.txt",
       "printf 'x' > .git/logs/HEAD.lock",
@@ -116,8 +120,9 @@ describe.skipIf(!real)("a sandboxed command cannot move a branch, HEAD or the in
 
   it("refuses to stage a hook file through the index", async () => {
     const index = readFileSync(join(base, ".git/index"));
+    const hook = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: base, input: "#!/bin/sh\ntouch PWN\n", encoding: "utf8", env: gitEnv });
     await runIn(base, [
-      "blob=$(printf '#!/bin/sh\\ntouch PWN\\n' | git hash-object -w --stdin)",
+      `blob=${hook.stdout.trim()}`,
       "echo \"$blob\" > built.txt",
       "git update-index --add --cacheinfo \"100755,$blob,.husky/pre-commit\"; echo \"update-index=$?\" > rc.txt",
       "echo ok > note.txt; git add note.txt",
