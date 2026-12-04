@@ -73,7 +73,14 @@ export function applyAutoPlace(input: AutoPlaceDispatchInput): AutoPlaceDispatch
   const target: AutoPlaceTarget | null =
     targetLeg === null
       ? null
-      : { leg: targetLeg, pricing: input.pricingFor(targetLeg.providerId, targetLeg.model) };
+      : {
+          leg: targetLeg,
+          // No model set: nothing to price, so nothing moves (review round 1).
+          pricing:
+            input.autoPlace.target!.model === null
+              ? undefined
+              : input.pricingFor(targetLeg.providerId, targetLeg.model),
+        };
   const judged = new Set<string>();
   const placeable = input.tasks.flatMap((task) => {
     const leg = input.taskLegs.get(task.id);
@@ -105,10 +112,16 @@ export function applyAutoPlace(input: AutoPlaceDispatchInput): AutoPlaceDispatch
   const cloudIds: string[] = [];
   const askIds: string[] = [];
   const keptWithWarning: string[] = [];
+  // Review round 1: a target entry with no chat model was priced as
+  // `<provider>` and the row read "<provider> has no price"; say what is
+  // actually missing. Such a target never moves a task.
+  const noModel = input.autoPlace.target !== null && input.autoPlace.target.model === null;
   for (const placement of placements) {
     if (!judged.has(placement.id)) continue;
     const before = input.taskLegs.get(placement.id)!;
-    const line = placementLine(placement);
+    const line = placementLine(
+      noModel && targetLeg !== null ? withNoModelReason(placement, targetLeg.providerId) : placement,
+    );
     const note = before.note === undefined ? line : `${before.note}; ${line}`;
     if (placement.kind === "cloud") {
       cloudIds.push(placement.id);
@@ -125,6 +138,16 @@ export function applyAutoPlace(input: AutoPlaceDispatchInput): AutoPlaceDispatch
     askIds,
     keptWithWarning,
     plannerNote: renderPlannerNote(askIds),
+  };
+}
+
+/** The row reason for a target with no model set: name that, not a missing price. */
+function withNoModelReason(placement: Placement, providerId: string): Placement {
+  const priceless = `${providerId} has no price to hold to the cap`;
+  if (placement.kind !== "keep" || !placement.reason.includes(priceless)) return placement;
+  return {
+    ...placement,
+    reason: placement.reason.replace(priceless, `${providerId} has no model set (pick one in Manage › LLM)`),
   };
 }
 

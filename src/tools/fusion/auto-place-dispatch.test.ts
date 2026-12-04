@@ -54,6 +54,16 @@ describe("applyAutoPlace (ATO-2816)", () => {
     expect(WORKER.note).toBeUndefined();
   });
 
+  it("a target with no model set moves nothing and its row says the model is missing, not a price", () => {
+    const i = input({ autoPlace: { target: { providerId: "openrouter", model: null } } });
+    const out = applyAutoPlace(i);
+    expect(out.cloudIds).toEqual([]);
+    expect(out.movedTo).toBeNull();
+    expect(i.taskLegs.get("big")).toMatchObject({ providerId: "local-llama" });
+    expect(i.taskLegs.get("big")!.note).toContain("stays local: openrouter has no model set");
+    expect(i.taskLegs.get("big")!.note).not.toContain("has no price");
+  });
+
   it("never judges a task the planner pinned to a model", () => {
     const t: DelegateTask[] = [{ id: "big", title: "Big", instructions: "x", outputTokens: 400, model: "qwen-27b" }];
     const i = input({ tasks: t, taskLegs: new Map([["big", WORKER]]) });
