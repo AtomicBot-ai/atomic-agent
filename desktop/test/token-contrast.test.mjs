@@ -81,3 +81,18 @@ test("known failures do not get worse, and leave the list once fixed", () => {
   for (const k of unmatched) bad.push(`knownFailures entry ${k.fg} on ${k.bg} (${k.theme}) matches no measured case`);
   assert.deepEqual(bad, []);
 });
+
+// ATO-2774: the confirm button's tokens are read from the rule itself, so
+// going back to white text on the dark theme's light red fails here.
+test(".guard .b-confirm keeps AA text contrast in every theme", () => {
+  const css = readFileSync(new URL("../renderer/styles.css", import.meta.url), "utf8");
+  const rule = css.match(/(?:^|\n)\.guard \.b-confirm\s*\{([^}]*)\}/)?.[1];
+  assert.ok(rule, ".guard .b-confirm rule is in styles.css");
+  const token = (prop) => rule.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*var\\((--[\\w-]+)\\)`))?.[1];
+  const fg = token("color"), bg = token("background");
+  assert.ok(fg && bg, ".guard .b-confirm sets color and background from tokens");
+  for (const [theme, map] of Object.entries(all)) {
+    const ratio = pairRatio(map, { fg, bg });
+    assert.ok(ratio >= MIN.text, `${fg} on ${bg} (${theme}) is ${ratio.toFixed(2)}:1, needs ${MIN.text}:1`);
+  }
+});

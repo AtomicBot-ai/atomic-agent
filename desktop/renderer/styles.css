@@ -340,7 +340,7 @@ body{scrollbar-color:color-mix(in srgb, var(--ink) 24%, transparent) transparent
   border:2px solid currentColor;border-color:var(--ink-3);border-right-color:transparent;animation:spin .8s linear infinite}
 .btn:focus-visible,.b:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .guard{display:inline-flex;align-items:center;gap:var(--s1)}
-.guard .b-confirm{background:var(--critical);color:var(--on-strong)}
+.guard .b-confirm{background:var(--critical);color:var(--on-fill)}
 
 /* ---- Keycap ---- */
 .kc,.tk-kbd{min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;
