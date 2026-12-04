@@ -2531,6 +2531,8 @@ function renderToolbar() {
     + (t ? '<div class="tb-title"><b title="' + esc(t) + '">' + esc(t) + '</b></div>' : '')
     + '<div class="tb-right">'
       + (typeof logbookChipHTML === 'function' ? logbookChipHTML() : '')   /* ATO-2534: ● Logbook (logbook-chip.js) */
+      /* ATO-2545: where this chat runs and how full its context is (sessionHTML). */
+      + (S.room === 'chat' ? '<button class="iconbtn' + (S.overlay === 'session' ? ' on' : '') + '" data-act="session" title="Session" aria-label="Session">' + ic('info') + '</button>' : '')
       /* ATO-1256: this chat's files in the panel beside it (chat-files.js, file-preview.js). */
       + (S.room === 'chat' ? '<button class="iconbtn' + (filesPanelOpen() ? ' on' : '') + '" data-act="toggle:files"'
         + ' aria-pressed="' + filesPanelOpen() + '"'
@@ -5668,6 +5670,7 @@ function overlaysHTML() {
   let html = '';
   if (S.overlay === 'palette') html += paletteHTML();
   if (S.overlay === 'context') html += contextHTML();
+  if (S.overlay === 'session') html += sessionHTML();   // ATO-2545
   if (S.overlay === 'modes') html += modesHTML();
   if (S.overlay === 'sesmenu') html += chatMenuHTML();
   if (S.overlay === 'fmenu' || S.overlay === 'fpick') html += folderMenuHTML();   // ATO-1034 (chat-folders.js)
@@ -6124,6 +6127,25 @@ function contextHTML() {
     /* ATO-259: summarize the older history now, as `/compact` does. Off while
        a turn runs or a compaction is already going, with the reason as its tip. */
     + compactButtonHTML() + '</div></div></div>';
+}
+
+/* ATO-2545: the Session popover, under its toolbar button. Environment is the
+   chat's own folder (GET /api/sessions/{id}, else the window's) and whether the
+   agent is this computer's; the Context line opens the breakdown above. */
+function sessionHTML() {
+  const b = document.querySelector('#toolbar [data-act="session"]'), r = b && b.getBoundingClientRect();
+  const at = 'position:fixed;top:' + Math.round(r ? r.bottom + 6 : 52) + 'px;right:' + Math.round(r ? Math.max(8, window.innerWidth - r.right) : 12) + 'px;left:auto;bottom:auto;width:320px;transform-origin:100% 0';
+  const pm = typeof ProjectModels !== 'undefined' ? ProjectModels : null;
+  const wd = pm ? pm.folderOf(S.agentSession || null, workingDir()) : workingDir();
+  const win = CTX.window, ctx = !CTX.tokens ? 'Not measured yet' : win
+    ? Math.min(100, Math.round(CTX.tokens / win * 100)) + '% used, ' + fmtTokens(CTX.tokens) + ' / ' + fmtTokens(win) : fmtTokens(CTX.tokens) + ' used';
+  const kv = (k, v, tip) => '<div class="seskv"><span class="seskey">' + esc(k) + '</span><span class="sesval"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + v + '</span></div>';
+  return '<div class="scrim" data-close="1" style="background:transparent">'
+    + '<div class="popover sespop tk-pop" role="dialog" aria-label="Session" style="' + at + '">'
+    + '<div class="seshd">Environment</div>' + kv('Folder', esc(wd ? workingDirLabel(wd) : 'Not chosen yet'), wd)
+    + kv('Runs on', pm && pm.state.remote ? 'Remote agent' : 'This computer')
+    + '<div class="seshd">Context</div><div class="seskv"><button class="btn btn-g xs" data-act="context" title="Show the context breakdown">' + esc(ctx) + '</button>' + compactButtonHTML() + '</div>'
+    + '</div></div>';
 }
 
 /* The kit dot for a chatDot()/taskDot() pair, in the Tactile status grammar:
@@ -7706,6 +7728,7 @@ function act(a) {
   if (a === 'palette:slash') { close(); S.overlay = 'palette'; S.q = ''; render(); toast('Slash commands', 'Type / in the composer for the in-context list'); return; }
   if (a === 'shortcuts') { close(); S.overlay = 'shortcuts'; render(); return; }
   if (a === 'context') { close(); S.overlay = 'context'; render(); return; }
+  if (a === 'session') { close(); S.overlay = 'session'; render(); return; }   // ATO-2545
   if (a === 'context:compact') { close(); render(); compactNow(); return; }
   if (a === 'modes') { close(); S.overlay = 'modes'; render(); return; }
   if (a === 'sel:add') { WIZ.phase = 'pick_kind'; WIZ.scope = null; WIZ.kindQ = ''; WIZ.alone = false; WIZ.row = null; WIZ.apiKey = ''; WIZ.baseUrl = ''; WIZ.error = null; WIZ.softError = null; WIZ.errorKind = null; WIZ.forId = null; SEL.err = null; SEL.addOpen = false; render(); return; }
@@ -20667,7 +20690,7 @@ async function refreshContext(stateDirOverride) {
  * session:new and when a slow catalogue answer lands seconds later.
  */
 function paintContext() {
-  if (S.overlay === 'context') { render(); return; }
+  if (S.overlay === 'context' || S.overlay === 'session') { render(); return; }   // ATO-2545: the Session popover shows the same figure
   repaintContextChip();
 }
 
