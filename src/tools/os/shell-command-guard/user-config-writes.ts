@@ -1,4 +1,5 @@
 import type { ShellWord } from "./shell-line-lexer.js";
+import { windowsPersistenceWrites } from "./windows-persistence-writes.js";
 
 /**
  * Commands that change the user's own setup without naming a file in
@@ -12,6 +13,8 @@ import type { ShellWord } from "./shell-line-lexer.js";
  * `--location=project` the project's, `--userconfig f` the file `f`);
  * `yarn config set|unset|delete` writes `~/.yarnrc` or `~/.yarnrc.yml`;
  * `pnpm` and `pip config set|unset|edit` change their user config.
+ * ATO-2823: the Windows ways to start a program later, a scheduled task
+ * and a registry Run key (`windows-persistence-writes.ts`).
  *
  * `undefined` for any other command, including a `git config` that
  * only reads (`--get`, `--list`, one key alone) or writes the repo's own
@@ -53,7 +56,7 @@ export function userConfigWrites(name: string, args: readonly ShellWord[]): User
   }
   if (name === "npm") return npmConfigWrites(args);
   if (name === "yarn" || name === "pnpm" || /^pip[0-9.]*$/.test(name)) return packageConfigWrites(name, args);
-  return undefined;
+  return windowsPersistenceWrites(name, args);
 }
 
 const NPM_VALUE_FLAGS = /^(?:-L|--location|--userconfig|--registry|--prefix|--cache|-w|--workspace)$/;
