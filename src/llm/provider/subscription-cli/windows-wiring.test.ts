@@ -155,7 +155,7 @@ describe("the Windows shim as both CLI paths use it", () => {
     expect(cliSpawns()).toHaveLength(1);
     const call = cliSpawns()[0];
     expect(call?.file).toBe("C:\\Windows\\System32\\cmd.exe");
-    expect(call?.args).toEqual(["/d", "/s", "/c", EXPECTED_COMMAND_LINE]);
+    expect(call?.args).toEqual(["/d", "/v:off", "/s", "/c", EXPECTED_COMMAND_LINE]);
     // `windowsHide` reads the same host seam as everything else, so the
     // faked win32 host produces the options production would.
     expect(call?.options).toMatchObject({
@@ -170,7 +170,7 @@ describe("the Windows shim as both CLI paths use it", () => {
     expect(cliSpawns()).toHaveLength(1);
     const call = cliSpawns()[0];
     expect(call?.file).toBe("C:\\Windows\\System32\\cmd.exe");
-    expect(call?.args).toEqual(["/d", "/s", "/c", EXPECTED_COMMAND_LINE]);
+    expect(call?.args).toEqual(["/d", "/v:off", "/s", "/c", EXPECTED_COMMAND_LINE]);
     expect(call?.options).toMatchObject({ windowsVerbatimArguments: true });
   });
 
