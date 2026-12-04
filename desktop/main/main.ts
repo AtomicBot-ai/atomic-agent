@@ -373,7 +373,8 @@ import { wireEditorOpenIpc } from "./editor-open-ipc.js";
 import { PreviewOpenedFiles, previewSaveScope, type PreviewSaveGuard } from "./preview-save-scope.js";
 import { previewSaveConfirmDialog } from "./preview-save-sensitive.js";
 import { slideOutcome, slidesRenderable } from "./slide-render.js";
-import { diskSpaceAt, modelsDirOf } from "./disk-space.js";
+import { diskSpaceAt, modelsDirOf, type DiskSpace } from "./disk-space.js";
+import { createLowDiskWatch } from "./low-disk.js";
 import { buildLocalGgufModelDef, resolveLocalGgufFile } from "./local-gguf.js";
 import { discoverLocalModels, registerDiscoveredModel } from "./local-models-found.js";
 // Analytics and error reporting (desktop/ANALYTICS.md): one-line hooks below, the logic in these folders.
@@ -469,6 +470,15 @@ const FAKE_FREE_DISK_GB = (() => {
   const n = hit ? Number(hit.slice("--fake-free-disk=".length)) : NaN;
   return Number.isFinite(n) && n >= 0 ? n : null;
 })();
+
+/** Free space at `dir`, or the `--fake-free-disk` reading (ATO-507, and the low disk banner ATO-2819). */
+async function measureDisk(dir: string): Promise<DiskSpace> {
+  if (FAKE_FREE_DISK_GB !== null) {
+    const freeBytes = Math.round(FAKE_FREE_DISK_GB * 1024 ** 3);
+    return { freeBytes, totalBytes: Math.max(freeBytes, 512 * 1024 ** 3), path: dir };
+  }
+  return diskSpaceAt(dir).catch(() => null);
+}
 
 /**
  * TEST ONLY — `--fake-update=<version>` (ATO-229, main/updater.ts): every
@@ -2751,12 +2761,19 @@ function wireIpc(client: AgentClient): void {
   // Null when it cannot be read; the window then blocks nothing.
   ipcMain.handle("app:diskSpace", async () => {
     const dir = modelsDirOf(managedDataDirNow());
-    if (FAKE_FREE_DISK_GB !== null) {
-      const freeBytes = Math.round(FAKE_FREE_DISK_GB * 1024 ** 3);
-      return { freeBytes, totalBytes: Math.max(freeBytes, 512 * 1024 ** 3), path: dir };
-    }
-    return diskSpaceAt(dir).catch(() => null);
+    return measureDisk(dir);
   });
+  // ATO-2819: the worse of the data and models disks, at start and every 10
+  // minutes; the window hears `disk:low` when the level changes and asks
+  // `app:diskLow` for the level it may have missed while loading.
+  const lowDisk = createLowDiskWatch({
+    dirs: () => [DESKTOP_STATE_DIR, modelsDirOf(managedDataDirNow())],
+    measure: measureDisk,
+    send: (report) => send("disk:low", report),
+  });
+  ipcMain.handle("app:diskLow", () => lowDisk.current());
+  lowDisk.start();
+  app.once("will-quit", () => lowDisk.stop());
 
   // Item 6 (sidebar): pin + read state, in userData — never in the agent config.
   // ATO-165: the row's right-click menu is the window's own now (renderer chatMenuHTML),
