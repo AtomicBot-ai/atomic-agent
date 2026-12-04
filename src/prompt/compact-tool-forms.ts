@@ -298,7 +298,7 @@ const FORMS: Record<string, CompactToolForm> = {
     tier: RARE,
   },
   "subagent.run": {
-    summary: "Hand a self-contained part of the work to a subagent on your model; call it alone.",
+    summary: "Hand a self-contained part of the work to a subagent on your model or another connected one; call it alone.",
     tier: RARE,
   },
   reply: {
