@@ -97,6 +97,14 @@ describe("sanitizeNextStep", () => {
     expect(sanitizeNextStep("")).toBeNull();
   });
 
+  it("drops text that still reads as a call or JSON (ATO-3945)", () => {
+    expect(sanitizeNextStep('emit_next_step({"next":"Покажи REPORT.md"')).toBeNull();
+    expect(sanitizeNextStep("emit_next_step(next=Покажи REPORT.md)")).toBeNull();
+    expect(sanitizeNextStep('{"next": "Покажи REPORT.md"')).toBeNull();
+    expect(sanitizeNextStep('```json\n{"next": "x"\n```')).toBeNull();
+    expect(sanitizeNextStep("Explain (briefly) the parser")).toBe("Explain (briefly) the parser");
+  });
+
   it("bounds the length", () => {
     const out = sanitizeNextStep("x".repeat(500));
     expect(out?.length).toBe(NEXT_STEP_MAX_CHARS);
@@ -111,6 +119,16 @@ describe("extractNextStepText", () => {
       toolCalls: [{ id: "1", type: "function", function: { name: "emit_next_step", arguments: '{"next":"Ship it"}' } }],
     } as never)).toBe("Ship it");
     expect(extractNextStepText({ content: "Ship it" })).toBe("Ship it");
+  });
+
+  // ATO-3945: openrouter/auto answered with the call written out in `content`.
+  it.each([
+    ["name({...})", 'emit_next_step({"next":"Покажи раздел REPORT.md"})'],
+    ["fenced call", '```\nemit_next_step({"next": "Покажи раздел REPORT.md"})\n```'],
+    ["<tool_call>", '<tool_call>{"name":"emit_next_step","arguments":{"next":"Покажи раздел REPORT.md"}}</tool_call>'],
+    ["bare JSON", '{"next": "Покажи раздел REPORT.md"}'],
+  ])("reads a call written out as prose: %s", (_form, content) => {
+    expect(sanitizeNextStep(extractNextStepText({ content }))).toBe("Покажи раздел REPORT.md");
   });
 });
 
@@ -140,6 +158,22 @@ describe("generateNextStep", () => {
     expect(request.slotId).toBe(-1);
     expect(request.maxTokens).toBe(NEXT_STEP_MAX_TOKENS);
     expect(request.tools?.[0]).toMatchObject({ function: { name: "emit_next_step" } });
+  });
+
+  it("turns a cloud answer that wrote the call as text into the suggestion (ATO-3945)", async () => {
+    const complete = vi.fn<NextStepDeps["complete"]>(async () => ({
+      content: 'emit_next_step({"next":"Ship it"})',
+    }));
+    expect(await generateNextStep(state, { complete, slotId: () => 4, toolTransport: "native_tools" })).toBe(
+      "Ship it",
+    );
+  });
+
+  it("shows nothing when the written-out call cannot be parsed (ATO-3945)", async () => {
+    const complete = vi.fn<NextStepDeps["complete"]>(async () => ({
+      content: 'emit_next_step({"next":"Ship it"',
+    }));
+    expect(await generateNextStep(state, { complete, slotId: () => 4, toolTransport: "native_tools" })).toBeNull();
   });
 
   it("returns null and reports, never throws, when the call fails", async () => {

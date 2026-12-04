@@ -128,4 +128,14 @@ describe("extractSideAnswerText", () => {
   it("drops a reasoning block from a prose answer", () => {
     expect(extractSideAnswerText({ content: "<think>x</think> The answer." })).toBe("The answer.");
   });
+
+  it("reads a call written out as the whole answer (ATO-3945)", () => {
+    const content = '<tool_call>{"name":"emit_side_answer","arguments":{"answer":"The answer."}}</tool_call>';
+    expect(extractSideAnswerText({ content })).toBe("The answer.");
+  });
+
+  it("leaves an answer that only mentions the call alone", () => {
+    const content = 'It calls emit_side_answer({"answer":"x"}) once.';
+    expect(extractSideAnswerText({ content })).toBe(content);
+  });
 });
