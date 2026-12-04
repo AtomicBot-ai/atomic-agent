@@ -36,6 +36,7 @@ import {
   shellCommandArgv,
   shellRuleSegments,
   shellRunsUnreadableScript,
+  shellHeredocScripts,
 } from "./shell-command-argv.js";
 import {
   checkBrowserBypassArgv,
@@ -394,7 +395,8 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // Where the command sends data (ATO-2116): shown on the card, and a
     // host nobody approved keeps a fan-out scope from settling the call.
     // A script fed to a shell counts as data to an unknown host.
-    const egress = shellEgress(commandSegments, cwd, { commandUnreadable, targetPaths });
+    const heredocScripts = shellHeredocScripts(cmd, execArgs, useShell);
+    const egress = shellEgress(commandSegments, cwd, { commandUnreadable, targetPaths, heredocScripts });
     const ruleCheck = {
       sessionId: ctx.sessionId,
       tool: "os.shell.run",
