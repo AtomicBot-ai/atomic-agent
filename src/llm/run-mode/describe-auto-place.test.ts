@@ -34,9 +34,31 @@ describe("describeAutoPlace (ATO-2817, ATO-1591)", () => {
   });
 
   it("without a spend cap, says tasks stay local", () => {
-    const line = describeAutoPlace({ ...fusion, autoPlace: { target: { providerId: "or-cloud", model: null } } });
-    expect(line).toContain("goes to or-cloud;");
+    const line = describeAutoPlace({ ...fusion, autoPlace: { target: { providerId: "or-cloud", model: "claude-sonnet" } } });
+    expect(line).toContain("goes to or-cloud (claude-sonnet);");
     expect(line).toContain("no turn spend cap is set, so tasks stay local");
+  });
+
+  it("a target with no model keeps tasks local and says so, not \"goes to\"", () => {
+    const line = describeAutoPlace({
+      ...fusion,
+      turnBudgetUsd: 1,
+      autoPlace: { target: { providerId: "or-cloud", model: null } },
+    });
+    expect(line).toBe("Auto place: on, but tasks stay local: or-cloud has no model set (pick one in Manage › LLM)");
+    expect(line).not.toContain("goes to");
+  });
+
+  it("a target whose model has no known price keeps tasks local and says so", () => {
+    const rm: ResolvedRunMode = {
+      ...fusion,
+      turnBudgetUsd: 1,
+      autoPlace: { target: { providerId: "or-cloud", model: "mystery-1" } },
+    };
+    const line = describeAutoPlace(rm, () => false);
+    expect(line).toContain("tasks stay local: mystery-1 on or-cloud has no known price");
+    expect(line).not.toContain("goes to");
+    expect(describeAutoPlace(rm, () => true)).toContain("goes to or-cloud (mystery-1)");
   });
 
   it("without a target, says nobody is guessed: you are asked", () => {

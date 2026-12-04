@@ -1,5 +1,6 @@
 import { describeAutoPlace, type ResolvedRunMode } from "../../llm/run-mode/index.js";
 import { setFusionAutoPlaceInConfig } from "../persist-fusion-auto-place.js";
+import { autoPlaceTargetPriced } from "./auto-place-pricing.js";
 import type { TuiAction } from "../tui-action.js";
 
 export interface AutoPlaceCommandDeps {
@@ -8,6 +9,8 @@ export interface AutoPlaceCommandDeps {
   refresh(): void;
   /** The run mode as the config now resolves it. */
   current(): ResolvedRunMode;
+  /** Whether the target's model has a known price; defaults to the live config. */
+  pricingKnown?: (providerId: string, model: string) => boolean;
 }
 
 /**
@@ -33,7 +36,7 @@ export function applyAutoPlaceCommand(
   const rm = deps.current();
   // Outside Fusion the rule never runs; the switch is still kept for when it does.
   const line =
-    describeAutoPlace({ ...rm, effective: "fusion" }) ??
+    describeAutoPlace({ ...rm, effective: "fusion" }, deps.pricingKnown ?? autoPlaceTargetPriced) ??
     (on ? "Auto place: on" : "Auto place: off");
   deps.bus.emit({
     type: "runtime_info",

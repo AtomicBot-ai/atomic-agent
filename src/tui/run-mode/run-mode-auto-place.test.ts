@@ -45,6 +45,17 @@ describe("applyAutoPlaceCommand (ATO-2817)", () => {
     expect(lines(h.emitted)[0]).toMatch(/^Auto place: on\. .*no turn spend cap is set, so tasks stay local/);
   });
 
+  it("an unpriced target says tasks stay local, not that they go there", () => {
+    const h = harness({
+      ...base,
+      turnBudgetUsd: 1,
+      autoPlace: { target: { providerId: "or-cloud", model: "mystery-1" } },
+    });
+    applyAutoPlaceCommand({ ...h.deps, pricingKnown: () => false }, true, "or-cloud");
+    expect(lines(h.emitted)[0]).toContain("tasks stay local: mystery-1 on or-cloud has no known price");
+    expect(lines(h.emitted)[0]).not.toContain("goes to");
+  });
+
   it("off says off", () => {
     const h = harness(base);
     applyAutoPlaceCommand(h.deps, false);
