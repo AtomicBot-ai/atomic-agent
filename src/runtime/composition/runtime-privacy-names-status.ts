@@ -8,14 +8,8 @@ import {
 } from "../../config/index.js";
 import { resolveLlmConfig } from "../../llm/provider/index.js";
 import type { PrivacyNamesStatus } from "../runtime-contract.js";
+import { isShieldedProviderEntry } from "./runtime-privacy-coverage.js";
 import { pickLocalNameEntry } from "./runtime-privacy-names.js";
-
-/**
- * Provider kinds that do not go through the OpenAI-compatible adapter,
- * where Privacy Shield lives (`openai-privacy-shield.ts`): they send the
- * text as it is.
- */
-const UNSHIELDED_KINDS: ReadonlySet<string> = new Set(["subscription-oauth", "subscription-cli"]);
 
 /**
  * What the Privacy tab says about names, addresses and organisations
@@ -33,7 +27,9 @@ const UNSHIELDED_KINDS: ReadonlySet<string> = new Set(["subscription-oauth", "su
  *  - `provider-not-shielded`: on, but the active chat provider is a
  *    ChatGPT sign-in or a vendor CLI (Claude Code, Codex). Privacy
  *    Shield does not wrap those, so nothing is masked for them; the
- *    status must not promise it.
+ *    status must not promise it. Which providers those are is decided
+ *    once, in `runtime-privacy-coverage.ts` (a Copilot sign-in is
+ *    covered: it is an OpenAI-compatible client, ATO-3029).
  */
 export function privacyNamesStatus(config: AtomicAgentConfig = getConfig()): PrivacyNamesStatus {
   const enabled = config.privacy?.shield.localNames === true;
@@ -43,7 +39,7 @@ export function privacyNamesStatus(config: AtomicAgentConfig = getConfig()): Pri
     entry === undefined ? null : { provider: entry.id, model: entry.model ?? entry.defaultChatModel ?? null };
   if (!enabled) return { enabled, state: "off", model };
   const active = llm.providers.find((p) => p.id === llm.activeTextProvider);
-  if (active !== undefined && UNSHIELDED_KINDS.has(active.kind)) {
+  if (active !== undefined && !isShieldedProviderEntry(active)) {
     return { enabled, state: "provider-not-shielded", model };
   }
   return { enabled, state: model === null ? "no-local-model" : "ready", model };

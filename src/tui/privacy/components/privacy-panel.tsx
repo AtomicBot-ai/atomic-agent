@@ -5,7 +5,7 @@ import type { SessionGrantsSnapshot } from "../../../approval/approval-gate.js";
 import { theme } from "../../theme/theme.js";
 import type { PrivacyPanelState } from "../privacy-panel-state.js";
 import { offlineEgressLine, type OfflinePanelState } from "../offline-mode.js";
-import { shieldCounterLine, type ShieldPanelState } from "../privacy-shield.js";
+import { shieldCounterLine, shieldUncoveredLine, type ShieldPanelState } from "../privacy-shield.js";
 import { PrivacyNamesSection } from "./privacy-names-section.js";
 
 export interface PrivacyPanelProps {
@@ -177,6 +177,7 @@ function ShieldSection({
     );
   }
   const counter = shieldCounterLine(shield);
+  const uncovered = shieldUncoveredLine(shield);
   return (
     <Box flexDirection="column">
       {header}
@@ -187,6 +188,14 @@ function ShieldSection({
         </Text>
         {busy ? <Text color={theme.colors.muted}>{"  "}…</Text> : null}
       </Box>
+      {uncovered ? (
+        <Box>
+          <Text color={theme.colors.warn}>
+            {"   "}
+            {uncovered}
+          </Text>
+        </Box>
+      ) : null}
       <Box>
         <Text color={theme.colors.muted}>
           {"   "}

@@ -244,6 +244,12 @@ export interface PrivacyShieldControl {
    */
   stats(sessionId?: string): PrivacyShieldStats;
   /**
+   * Whether the active chat provider goes through the shield at all
+   * (ATO-3029): a vendor CLI or a ChatGPT sign-in does not, and the
+   * Privacy tab must say so instead of promising masking.
+   */
+  coverage?(): PrivacyShieldCoverage;
+  /**
    * Names, addresses and organisations found by a local model
    * (ATO-2527, `privacy.shield.localNames`). `setEnabled` persists the
    * key; the pass reads it per request.
@@ -262,6 +268,14 @@ export interface PrivacyNamesStatus {
   state: "off" | "ready" | "no-local-model" | "provider-not-shielded";
   /** The local provider the pass would use, or `null` for none. */
   model: { provider: string; model: string | null } | null;
+}
+
+/** See `runtime-privacy-coverage.ts`. */
+export interface PrivacyShieldCoverage {
+  shielded: boolean;
+  /** The active chat provider's id, or `null` when none resolves. */
+  provider: string | null;
+  kind: string | null;
 }
 
 export interface PrivacyShieldStats {
