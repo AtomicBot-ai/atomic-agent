@@ -5,9 +5,8 @@ import type { WorkerPricing } from "./worker-result.js";
 
 /**
  * The "local or cloud" rule for Fusion tasks (ATO-1589, ATO-2815). Pure:
- * no I/O, no clock, no config read. Not wired into the fan-out yet
- * (ATO-2816): `fusion.delegate` still runs every task where
- * `resolveTaskLegs` put it.
+ * no I/O, no clock, no config read. `fusion.delegate` calls it through
+ * `auto-place-dispatch.ts` (ATO-2816).
  *
  * Decisions it follows:
  *  - 18.11 (ATO-1589, variant A): a task on the local worker leg that
@@ -92,6 +91,11 @@ export interface Placement {
 
 const TARGET_HINT = "set llm.runMode.fusion.autoPlaceProvider to send such tasks to the cloud";
 
+/** A measured speed as the row shows it: whole above 10, one decimal below. */
+function formatTps(tps: number): string {
+  return tps >= 10 ? String(Math.round(tps)) : String(Math.round(tps * 10) / 10);
+}
+
 /** Why the task must leave the local leg, or why it stays. */
 function mustMove(task: PlaceTask, input: AutoPlaceInput): { why: string } | { stay: string } {
   if (input.localLegStuck) return { why: "the local model is not answering" };
@@ -102,9 +106,13 @@ function mustMove(task: PlaceTask, input: AutoPlaceInput): { why: string } | { s
   const width = Math.max(1, Math.floor(input.concurrency));
   const ms = (tokens / tps) * 1000 * width;
   if (ms <= task.budgetMs) {
-    return { stay: `fits locally (~${formatEstimateMs(ms)} of ${formatEstimateMs(task.budgetMs)})` };
+    return {
+      stay: `fits locally (~${formatEstimateMs(ms)} of ${formatEstimateMs(task.budgetMs)} at ${formatTps(tps)} tok/s)`,
+    };
   }
-  return { why: `~${formatEstimateMs(ms)} locally, over its ${formatEstimateMs(task.budgetMs)} limit` };
+  return {
+    why: `~${formatEstimateMs(ms)} at ${formatTps(tps)} tok/s locally, over its ${formatEstimateMs(task.budgetMs)} limit`,
+  };
 }
 
 /** Decide where each task runs. Order of `tasks` is the order the cap is spent in. */
