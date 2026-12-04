@@ -207,6 +207,12 @@ function chatFilesOf(log, deps) {
       continue;
     }
     if (m.k === 'assistant' && !m.placeholder) {
+      // ATO-3944: each row of the turn's "Changed files" card (the frame's absolute diffstat path); a
+      // write's args are the label clipped to 120 chars, which can lose `path`. A listed path keeps its place.
+      for (const f of Array.isArray(m.changed) ? m.changed : []) {
+        const p = f && typeof f.path === 'string' ? cfAbsolute(f.path, d.workingDir, d.home) : '';
+        if (p && !seen.has(p)) add(p, 'agent');
+      }
       if (typeof d.replyPath === 'function') {
         const text = cfProseText(m.text);   // ATO-2412: a path in a fence is code, as the reply draws it
         const named = [];
