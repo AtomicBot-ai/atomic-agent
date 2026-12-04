@@ -9,8 +9,8 @@ import { FolderMountGuard } from "./folder-mount-guard.js";
 
 /**
  * ATO-3972: the stored mount point reads as a plain directory. Only a
- * folder that still holds every indexed file is treated as data that
- * moved; an old partial copy under the mountpoint, or a mount point the
+ * folder that still holds the indexed files (give or take one deleted
+ * since the last walk, review round 1) is treated as data that moved; an old partial copy under the mountpoint, or a mount point the
  * system is configured to mount, keeps the folder unavailable.
  */
 
@@ -56,11 +56,34 @@ describe("FolderMountGuard (ATO-3972)", () => {
     expect(await g.unmounted(drive)).toBe(true);
   });
 
-  it("keeps the folder unavailable when one file in the middle is missing", async () => {
+  it("one indexed file deleted since the last walk does not freeze the folder as drive out", async () => {
     const g = guard();
     await g.unmounted(drive);
     state.mounted = false;
     rmSync(join(drive, "f4.md"));
+    expect(await g.unmounted(drive)).toBe(false);
+    // The mount point was re-derived: later passes walk the folder.
+    expect(await g.unmounted(drive)).toBe(false);
+  });
+
+  it("re-derives a 3-file folder with one file gone, and keeps one with two gone unavailable", async () => {
+    db.exec(`DELETE FROM files WHERE id > 3`);
+    const g = guard();
+    await g.unmounted(drive);
+    state.mounted = false;
+    rmSync(join(drive, "f3.md"));
+    rmSync(join(drive, "f2.md"));
+    expect(await g.unmounted(drive)).toBe(true);
+    writeFileSync(join(drive, "f2.md"), "file 2");
+    expect(await g.unmounted(drive)).toBe(false);
+  });
+
+  it("keeps the folder unavailable when none of the indexed files is there", async () => {
+    db.exec(`DELETE FROM files WHERE id > 1`);
+    const g = guard();
+    await g.unmounted(drive);
+    state.mounted = false;
+    rmSync(join(drive, "f1.md"));
     expect(await g.unmounted(drive)).toBe(true);
   });
 
