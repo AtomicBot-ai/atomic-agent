@@ -551,8 +551,10 @@ function attUserBody(text) {
   const fm = typeof fmSplitBlock === 'function' ? fmSplitBlock(text) : null;
   const files = fm ? fmSentHTML(fm.files) : '';
   const split = attSplitMessage(text);
-  if (!split) return '<div class="prose usr bubble">' + esc(fm ? fm.typed : text) + '</div>' + files;
-  return (split.caption ? '<div class="prose usr bubble">' + esc(split.caption) + '</div>' : '') + files
+  // ATO-4206: "> " quote lines are drawn as quote blocks (quote-bubble.js).
+  const body = (t) => (typeof qrBubbleHTML === 'function' ? qrBubbleHTML(t) : esc(t));
+  if (!split) return '<div class="prose usr bubble">' + body(fm ? fm.typed : text) + '</div>' + files;
+  return (split.caption ? '<div class="prose usr bubble">' + body(split.caption) + '</div>' : '') + files
     + '<div class="attsent">' + split.items.map(attSentChipHTML).join('') + '</div>';
 }
 function attSentChipHTML(it) {

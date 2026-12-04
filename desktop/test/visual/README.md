@@ -22,7 +22,7 @@ first.
 chat, a chat with a fixed answer, the slash menu, Settings (General and
 Models), the model picker and the download card. Each in the light and the
 dark theme, at 1100x700, 1470x923 and 1920x1080, plus 1470x923 at 1.5x
-(`matrix.mjs`). That is 11 screens x 2 themes x 4 sizes = 88 shots.
+(`matrix.mjs`). The quote screens (ATO-4206) add the reply box over a selected passage and two quotes on the draft. That is 13 screens x 2 themes x 4 sizes = 104 shots.
 
 Narrow a run from the environment:
 

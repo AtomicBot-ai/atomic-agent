@@ -40,6 +40,9 @@ export const STUB_ANSWER = [
   'The first column is the size, the second is the path.',
 ].join('\n');
 
+/* ATO-4206: fixed passages for the quote screens. */
+const QUOTE_A = 'list the ten largest files';
+const QUOTE_B = 'sorted by size, biggest first';
 const call = (app, expr) => app.eval(`(() => { ${expr}; return true; })()`);
 
 /** Close the first-run flow if it is up. act() refuses everything while it is. */
@@ -131,6 +134,34 @@ export const SCREENS = [
       await app.waitFor("!!document.querySelector('#content .turn .prose pre, #content .turn .prose code')", 'the stubbed answer', { timeout: 8000 });
     },
     after: async (app) => { await call(app, 'window.__newSession()').catch(() => null); await backToChat(app); },
+  },
+  {
+    /* ATO-4206: the "Reply to this" box opened over the stubbed answer, through
+       the hook rather than a mouse drag, so the box sits at a fixed place. */
+    id: 'quote-popover', label: 'Reply to a selected passage', phase: 'app',
+    hooks: ['__newSession', '__pushUser', '__pushAssistant', '__qrOpen', '__qrClose'],
+    async run(app) {
+      await call(app, 'window.__newSession()');
+      await call(app, `window.__pushUser(${JSON.stringify(STUB_QUESTION)})`);
+      await call(app, `window.__pushAssistant(${JSON.stringify(STUB_ANSWER)})`);
+      await app.waitFor("!!document.querySelector('#content .turn .tk-asst .prose')", 'the stubbed answer', { timeout: 8000 });
+      await call(app, `window.__qrOpen(${JSON.stringify(QUOTE_A)})`);
+      await app.waitFor("!!document.querySelector('#qrpop')", 'the reply box', { timeout: 8000 });
+    },
+    after: async (app) => { await call(app, 'window.__qrClose()').catch(() => null); await call(app, 'window.__newSession()').catch(() => null); await backToChat(app); },
+  },
+  {
+    /* ATO-4206: two quotes with comments waiting above the message box. */
+    id: 'composer-quotes', label: 'Two quotes on the draft', phase: 'app',
+    hooks: ['__newSession', '__qrAdd', '__qrClear'],
+    async run(app) {
+      await call(app, 'window.__newSession()');
+      await call(app, `window.__qrAdd(${JSON.stringify(QUOTE_A)}, 'Why sort by size here?')`);
+      await call(app, `window.__qrAdd(${JSON.stringify(QUOTE_B)}, '')`);
+      await app.waitFor("document.querySelectorAll('#composer .qrchip').length === 2", 'two quote chips', { timeout: 8000 });
+    },
+    /* The quotes are kept per chat, and a new chat is the same '' draft: clear them, or every later shot has them. */
+    after: async (app) => { await call(app, 'window.__qrClear()').catch(() => null); await call(app, 'window.__newSession()').catch(() => null); await backToChat(app); },
   },
   {
     id: 'slash-menu', label: 'Slash command menu', phase: 'app',
