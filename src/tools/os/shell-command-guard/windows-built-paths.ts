@@ -1,7 +1,7 @@
 import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
 import type { ArgScanFinding } from "./arg-scan-finding.js";
 import { HOME_MENTION } from "./windows-credential-paths.js";
-import { STRING_BUILD } from "./windows-readers.js";
+import { READERS, STRING_BUILD } from "./windows-readers.js";
 import { powershellAssignmentsAnywhere, powershellUse } from "./powershell-variable-names.js";
 
 /**
@@ -45,6 +45,18 @@ const DOT_NAMES = SECRET_HOME_PATHS.map((entry) => entry.toLowerCase())
 const names = (list: readonly string[]): string => list.map(escapeRegex).join("|");
 const dotted = (list: readonly string[]): RegExp =>
   new RegExp(String.raw`(?:^|[\s"'/\\(,=])\.(?:${names(list)})(?=$|[/\\'"\s),;])`);
+/**
+ * A string method on the pipeline item handed straight to a reader as its
+ * path (ATO-3934): `'~/.sXh/id_rsa' | % { gc $_.Replace('X','s') }`.
+ * `STRING_BUILD` leaves a method on `$_` alone, since after a reader it
+ * changes content that was read (`gc a.txt | % { $_.Replace('a','b') }`);
+ * as the reader's own argument (options such as `-Path` may come first)
+ * it builds the path the reader opens.
+ */
+const READER_ITEM_BUILD = new RegExp(
+  String.raw`(?:^|[\s({;|&])(?:${names([...READERS])})(?:\s+-[a-z]+)*\s+\(?\$(?:_|psitem)\.(?:insert|substring|replace|remove|trim(?:start|end)?)\s*\(`,
+);
+
 /** The bare name as a whole quoted string: `'{0}ssh' -f '.'` has no dot folder to see. */
 const bare = (list: readonly string[]): RegExp => new RegExp(String.raw`['"](?:${names(list)})['"]`);
 
@@ -65,7 +77,7 @@ export function namesSecretPiece(text: string): boolean {
 /** `statement`: one statement of the line, lowercased; `reads`: the line reads something. */
 export function builtPathFinding(statement: string, reads: boolean): ArgScanFinding | null {
   if (!reads) return null;
-  const builds = STRING_BUILD.test(statement);
+  const builds = STRING_BUILD.test(statement) || READER_ITEM_BUILD.test(statement);
   if (builds && HOME_MENTION.test(statement)) {
     return {
       id: "dangerous.read_credentials",
