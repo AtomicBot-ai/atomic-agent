@@ -131,6 +131,20 @@ describe("PrivacyPanel", () => {
     expect(frame).toContain("Privacy Shield does not cover codex-cli. Messages to it go as written.");
   });
 
+  it("warns under the switch when a fallback link is not covered, only with the shield on (ATO-3947)", () => {
+    const shield = {
+      supported: true,
+      masked: 0,
+      sessionMasked: null,
+      uncovered: null,
+      uncoveredFallbacks: { active: "openrouter", links: ["claude-code"] },
+    };
+    const line =
+      "Privacy Shield does not cover claude-code (fallback). If openrouter fails, messages go to it unmasked.";
+    expect(renderFlat({ shield: { ...shield, enabled: true } })).toContain(line);
+    expect(renderFlat({ shield: { ...shield, enabled: false } })).not.toContain("does not cover");
+  });
+
   it("says Privacy Shield is not available without the agent's control", () => {
     const frame = renderFlat();
     expect(frame).toContain("Privacy Shield");

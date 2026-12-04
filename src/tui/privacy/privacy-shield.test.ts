@@ -88,4 +88,32 @@ describe("Privacy Shield in the Privacy tab (ATO-1082)", () => {
     });
     expect(snapshotPrivacyShield(throwing).uncovered).toBeNull();
   });
+
+  it("names a fallback link Privacy Shield does not cover behind a covered provider (ATO-3947)", () => {
+    const gap = control({
+      coverage: () => ({ shielded: false, provider: "openrouter", uncovered: ["claude-code"] }),
+    });
+    const snap = snapshotPrivacyShield(gap);
+    expect(snap.uncovered).toBeNull();
+    expect(shieldUncoveredLine(snap)).toBe(
+      "Privacy Shield does not cover claude-code (fallback). If openrouter fails, messages go to it unmasked.",
+    );
+    // Off: nothing is promised, so nothing to warn about.
+    expect(shieldUncoveredLine({ ...snap, enabled: false })).toBeNull();
+    const two = control({
+      coverage: () => ({ shielded: false, provider: "openrouter", uncovered: ["claude-code", "codex-cli"] }),
+    });
+    expect(shieldUncoveredLine(snapshotPrivacyShield(two))).toBe(
+      "Privacy Shield does not cover claude-code, codex-cli (fallbacks). If openrouter fails, messages go to them unmasked.",
+    );
+    // The active provider itself uncovered keeps its own line.
+    const cli = control({
+      coverage: () => ({ shielded: false, provider: "claude-code", uncovered: ["claude-code", "codex-cli"] }),
+    });
+    expect(shieldUncoveredLine(snapshotPrivacyShield(cli))).toBe(
+      "Privacy Shield does not cover claude-code. Messages to it go as written.",
+    );
+    const covered = control({ coverage: () => ({ shielded: true, provider: "openrouter", uncovered: [] }) });
+    expect(shieldUncoveredLine(snapshotPrivacyShield(covered))).toBeNull();
+  });
 });
