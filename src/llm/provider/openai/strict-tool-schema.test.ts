@@ -566,10 +566,10 @@ describe("toStrictJsonSchema", () => {
       "vision.describe",
     ]);
     expect(converted).toBe(DEFAULT_TOOL_NAMES.length - refused.length);
-    // 97 registered schemas, 86 of them strict. Pinned as a number so
+    // 98 registered schemas, 87 of them strict. Pinned as a number so
     // the sample cannot quietly shrink.
-    expect(DEFAULT_TOOL_NAMES.length).toBe(97);
-    expect(converted).toBe(86);
+    expect(DEFAULT_TOOL_NAMES.length).toBe(98);
+    expect(converted).toBe(87);
   });
 
   /**
@@ -696,7 +696,7 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "fusion.delegate",
   "verify.syntax",
   "verify.run",
-  // The eleven from `github-tool-args-schemas.ts`, spread into the same
+  // The twelve from `github-tool-args-schemas.ts`, spread into the same
   // registry. Left out of this list, a bound added to one of them would
   // have joined the refusal set silently — the exact surprise the pin
   // exists to prevent. Strict wire contracts: ../../docs/profiles.md.
@@ -711,6 +711,7 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "github.issue.comment",
   "github.pr.checks",
   "github.pr.autofix",
+  "github.pr.review.reply",
   "reply",
   "finish",
 ].sort();

@@ -116,6 +116,18 @@ export const GITHUB_TOOL_ARGS_SCHEMAS: readonly [string, Schema][] = [
     ),
   ],
   [
+    "github.pr.review.reply",
+    obj(
+      {
+        number: numberSchema,
+        commentId: numberSchema,
+        body: stringSchema,
+        repo: stringSchema,
+      },
+      ["number", "commentId", "body"],
+    ),
+  ],
+  [
     "github.pr.checks",
     obj(
       {
