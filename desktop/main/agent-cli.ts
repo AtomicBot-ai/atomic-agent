@@ -2911,8 +2911,8 @@ export function isKeylessLocalProviderEntry(entry: ProviderEntry): boolean {
 }
 
 /** src/llm/provider/openai/network-server-address.ts isOtherComputerOnNetworkUrl: a
-    private-network address (RFC 1918, link-local, unique-local, .local/.lan/.internal/
-    .home.arpa or a single-label name) that is not this machine. */
+    private-network address (RFC 1918, link-local, unique-local, Tailscale 100.64.0.0/10,
+    .local/.lan/.internal/.home.arpa/.ts.net or a single-label name) that is not this machine. */
 export function isOtherComputerOnNetworkUrl(url: string): boolean {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, ""); } catch { return false; }
@@ -2920,11 +2920,12 @@ export function isOtherComputerOnNetworkUrl(url: string): boolean {
   const v4 = host.split(".");
   if (v4.length === 4 && v4.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) {
     const [a, b] = v4.map(Number) as [number, number];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
   }
   if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
   if (!host.includes(".")) return true;
-  return [".local", ".lan", ".internal", ".home.arpa"].some((suffix) => host.endsWith(suffix));
+  return [".local", ".lan", ".internal", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix));
 }
 
 /** Ready to route to: a key, or a keyless local server (isCloudTextProviderReady) — and never a key the agent will refuse to send (backlog 32). */

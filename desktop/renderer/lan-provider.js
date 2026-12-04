@@ -29,8 +29,8 @@ function lanAddressToBaseUrl(raw) {
 }
 
 /** agent-cli.ts isOtherComputerOnNetworkUrl: a private-network address that is not
-    this machine (RFC 1918, link-local, unique-local, .local/.lan/.internal/.home.arpa
-    or a single-label name). Such a server needs no key unless it says so. */
+    this machine (RFC 1918, link-local, unique-local, Tailscale 100.64.0.0/10,
+    .local/.lan/.internal/.home.arpa/.ts.net or a single-label name). Such a server needs no key unless it says so. */
 function lanIsOtherComputerUrl(url) {
   let host;
   try { host = new URL(String(url || '')).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, ''); } catch (err) { return false; }
@@ -38,11 +38,12 @@ function lanIsOtherComputerUrl(url) {
   const v4 = host.split('.');
   if (v4.length === 4 && v4.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) {
     const a = Number(v4[0]), b = Number(v4[1]);
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
   }
   if (host.includes(':')) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
   if (!host.includes('.')) return true;
-  return ['.local', '.lan', '.internal', '.home.arpa'].some((suffix) => host.endsWith(suffix));
+  return ['.local', '.lan', '.internal', '.home.arpa', '.ts.net'].some((suffix) => host.endsWith(suffix));
 }
 
 /** The line the wizard shows when the model list failed for this row, or
