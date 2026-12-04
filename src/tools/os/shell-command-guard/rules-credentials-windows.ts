@@ -123,7 +123,7 @@ function hitsOf(command: string, pattern: RegExp): SecretHit[] {
       if (groups[1] !== undefined) entry = `appdata/roaming/${groups[1]}`;
       if (groups[2] !== undefined) entry = `appdata/local/${groups[2]}`;
     }
-    const text = match[0]!.replace(/^[\s"'=(,@:]/, "");
+    const text = match[0]!.replace(/^[\s"'=(,@:<]/, "");
     const before = command.slice(0, match.index! + match[0]!.length - text.length);
     hits.push({
       entry: (entry ?? "").replace(/[/\\]+/g, "/"),
