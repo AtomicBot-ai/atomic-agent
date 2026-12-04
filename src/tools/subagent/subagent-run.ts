@@ -27,6 +27,7 @@ import {
   workerRefusalFor,
 } from "../fusion/worker-tool-policy.js";
 import { runWorkerTasks, type WorkerRunnerDeps } from "../fusion/worker-runner.js";
+import { workerInheritsWorkspace } from "../fusion/worker-workspace.js";
 import { coreWorkerOptions, legWorkerWidth } from "../fusion/worker-leg-options.js";
 import type { WorkerRunnerCoreDeps } from "../fusion/worker-runner-core.js";
 import { subagentLocalLegHealth, type SubagentLocalLegDeps } from "./subagent-local-leg.js";
@@ -384,7 +385,16 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
         ...deps,
         localLegHealth,
         workingDir: ctx.workingDir,
-        ...(ctx.modelMode === "cloud" ? { inheritWorkspace: true } : {}),
+        // The rule fusion.delegate uses (ATO-1601, ATO-2783): a cloud
+        // subagent inherits the parent's workspace; a local one gets its
+        // own folder's skills once the session left the startup folder.
+        ...(workerInheritsWorkspace({
+          modelMode: ctx.modelMode,
+          sessionDir: ctx.workingDir,
+          startupDir: deps.workingDir,
+        })
+          ? { inheritWorkspace: true }
+          : {}),
       };
       // Rows that were final before the ceiling stop fired: those were
       // not cut by it, whatever their status.
