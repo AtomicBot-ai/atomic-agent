@@ -2,6 +2,7 @@ import { basenameCommand } from "./normalise.js";
 import { foldRegistryText, isRunKeyPath, mentionsRunKey } from "./registry-key-path.js";
 import type { ShellWord } from "./shell-line-lexer.js";
 import type { UserConfigWrites } from "./user-config-writes.js";
+import { serviceOrImportOnUnreadLine, windowsServiceWrites } from "./windows-service-writes.js";
 
 /**
  * Windows ways to make a program start again later, for
@@ -78,7 +79,8 @@ export function windowsPersistenceWrites(name: string, args: readonly ShellWord[
     return schedules ? other("a scheduled job (at)") : undefined;
   }
   if (writesRegistry(name, args) && args.some((arg) => isRunKeyPath(arg.text))) return other(LOGIN_ITEM);
-  return undefined;
+  // ATO-3449: a registry file import and a Windows service.
+  return windowsServiceWrites(name, args);
 }
 
 /**
@@ -107,7 +109,7 @@ export function scheduledTaskOnUnreadLine(line: string): string[] {
   return ["a scheduled task, on a line that cannot be read before it runs"];
 }
 
-/** The login items a line that cannot be read still names (ATO-3446, ATO-3448). */
+/** The login items a line that cannot be read still names (ATO-3446, ATO-3448, ATO-3449). */
 export function persistenceOnUnreadLine(line: string): string[] {
-  return [...runKeyWriteOnUnreadLine(line), ...scheduledTaskOnUnreadLine(line)];
+  return [...runKeyWriteOnUnreadLine(line), ...scheduledTaskOnUnreadLine(line), ...serviceOrImportOnUnreadLine(line)];
 }
