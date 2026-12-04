@@ -47,6 +47,12 @@ export const STRING_BUILD =
  */
 export const ASSIGNMENT =
   /(?:^|[\s"'(;{\]])(?:\$[a-z_][a-z_0-9:]*\s*=(?!=)|\$\{[^{}\s]*\}\s*=(?!=)|set\s+"?[a-z_][a-z_0-9]*=)|\b(?:set|new)-variable\b|(?:^|[\s(;&{|])[sn]v\s/;
+/**
+ * cmd's `for /f … in (<file>)` reads the file itself, with no reader word
+ * (ATO-3934). `in ('cmd')` runs a command and `in ("text")` reads text,
+ * unless `usebackq` swaps the quotes: every form counts, failing closed.
+ */
+const FOR_F_READ = /(?:^|[\s(&|@])for\s+\/f\b/;
 /** A PowerShell provider variable is the file's content: `${C:\Users\x\.ssh\id_rsa}`. */
 const PROVIDER_READ = /\$\{[^{}\s]*[/\\][^{}]*\}/;
 
@@ -90,12 +96,13 @@ export function stageRunsCode(command: string): boolean {
   return runsCode(words, words.map(program));
 }
 
-/** Whether one command reads a file it names: a reader word, code, a .NET read. */
+/** Whether one command reads a file it names: a reader word, code, a .NET read, `for /f`. */
 export function stageReads(command: string, words: readonly string[], programs: readonly string[]): boolean {
   return (
     runsCode(words, programs) ||
     DOTNET_READ.test(command) ||
     PROVIDER_READ.test(command) ||
+    FOR_F_READ.test(command) ||
     programs.some((name) => READERS.has(name))
   );
 }

@@ -51,6 +51,7 @@ import {
 } from "./worker-fit.js";
 import { describeReplan, renderReplanBlock } from "./replan.js";
 import { LocalLegHealth } from "./local-leg-health.js";
+import { applyAutoPlace } from "./auto-place-dispatch.js";
 import {
   renderMergeBlock,
   runIsolatedWave,
@@ -225,6 +226,13 @@ export interface FusionDelegateDeps extends WorkerRunnerDeps {
    * (`callerDepth`).
    */
   readSessionMetadata?: (sessionId: string) => Record<string, unknown> | undefined;
+  /**
+   * Whether a person can be asked on `sessionId` now (ATO-2816): with
+   * auto-place on and no cloud target set, a task that will not fit is
+   * then handed to the orchestrator as a question for them. Absent, or
+   * false: nobody to ask, the task stays local with a warning.
+   */
+  canAskOperator?: (sessionId: string) => boolean;
 }
 
 // Moved to `fanout-approval.ts` (ATO-2446), shared with `subagent.run`;
@@ -599,6 +607,52 @@ export function buildFusionDelegateTool(
       const localTokensPerSecond = Number.isFinite(poolSize)
         ? (deps.localTokensPerSecond?.() ?? null)
         : null;
+      const localBudgetMsFor = (t: DelegateTask): number =>
+        Math.max(
+          clampTaskBudget(t.timeoutMs, mode.workerTimeoutMs).value,
+          localTaskBudgetFloorMs(mode.workerTimeoutMs),
+        );
+      // Local or cloud (ATO-2816): with `autoPlace` on, a task that will
+      // not fit its local limit moves to the configured target, within
+      // what is left of the turn's spend cap. Off: returns at once.
+      const placed = applyAutoPlace({
+        autoPlace: mode.autoPlace,
+        tasks: parsed.tasks,
+        taskLegs,
+        tokensPerSecond: localTokensPerSecond,
+        concurrency: maxWorkers,
+        budgetMsFor: localBudgetMsFor,
+        budgetLeftUsd:
+          limits.usd === undefined
+            ? null
+            : Math.max(
+                0,
+                limits.usd -
+                  turnBudget.spentUsd(
+                    ctx.sessionId,
+                    deps.orchestratorTurnSpendUsd?.(ctx.sessionId) ?? 0,
+                  ),
+              ),
+        localLegStuck:
+          slotAffine && deps.localLegHealth?.isSuspect(workerProviderId) === true,
+        canAsk: deps.canAskOperator?.(ctx.sessionId) ?? false,
+        pricingFor: (providerId, model) =>
+          deps.resolveWorkerPricing?.(providerId, model),
+      });
+      if (placed.movedTo !== null && !roleLegs.has(legKey(placed.movedTo))) {
+        roleLegs.set(legKey(placed.movedTo), placed.movedTo);
+        if (!roleProviderIds.includes(placed.movedTo.providerId)) {
+          roleProviderIds.push(placed.movedTo.providerId);
+          try {
+            await deps.warmWorkerBackend(placed.movedTo.providerId);
+          } catch (err) {
+            deps.logger.warn("fusion: warming the auto-place target's backend failed", {
+              providerId: placed.movedTo.providerId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }
       // Will each task's stated output fit its time limit at that speed
       // (ATO-1363)? Advisory only: every task is dispatched. One over its
       // limit gets a warning on its row; one no allowed limit could hold
@@ -610,11 +664,7 @@ export function buildFusionDelegateTool(
         ),
         tokensPerSecond: localTokensPerSecond,
         concurrency: maxWorkers,
-        budgetMsFor: (t) =>
-          Math.max(
-            clampTaskBudget(t.timeoutMs, mode.workerTimeoutMs).value,
-            localTaskBudgetFloorMs(mode.workerTimeoutMs),
-          ),
+        budgetMsFor: localBudgetMsFor,
         maxBudgetMs: mode.workerTimeoutMs * WORKER_BUDGET_CEILING_FACTOR,
       });
       // One question for the whole fan-out, asked before a single worker
@@ -1754,7 +1804,11 @@ export function buildFusionDelegateTool(
       // Where each task ran (ATO-943): the model and role on the row, and
       // a note when it is not the worker leg or not where it asked to be.
       // Without roles and without a task naming a model, rows are as before.
-      if (mode.roles !== undefined || roleLegs.size > 0) {
+      if (
+        mode.roles !== undefined ||
+        roleLegs.size > 0 ||
+        mode.autoPlace !== undefined
+      ) {
         results = results.map((r) => {
           const leg = taskLegs.get(r.id);
           if (leg === undefined) return r;
@@ -1858,7 +1912,7 @@ export function buildFusionDelegateTool(
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
-          })}${hint}${fit.plannerNote ?? ""}${estimateNote}${
+          })}${hint}${fit.plannerNote ?? ""}${placed.plannerNote}${estimateNote}${
             escalationSpendUsd > 0
               ? `\n\nEscalations to ${escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
               : ""
@@ -1902,6 +1956,15 @@ export function buildFusionDelegateTool(
             ...(fit.oversized.length === 0
               ? {}
               : { oversizedTasks: fit.oversized }),
+            ...(mode.autoPlace === undefined
+              ? {}
+              : {
+                  autoPlace: {
+                    cloud: placed.cloudIds,
+                    ask: placed.askIds,
+                    keptWithWarning: placed.keptWithWarning,
+                  },
+                }),
             ...(profileReports.length === 0 ? {} : { profiles: profileReports }),
             ...(merges.length === 0 ? {} : { merges }),
             // The files the workers changed, summed per path (ATO-1700),

@@ -32,7 +32,7 @@ import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promi
 import { basename, join, relative, sep } from "node:path";
 import type { CommandResult } from "../sandbox/command-runner.js";
 import { withRepoFiltersOff } from "../tools/os/git/git-filters-off-exec.js";
-import { defaultSessionGitExec, type SessionGitExec } from "./session-worktree-git.js";
+import { defaultSessionGitExec, execWithFiltersOff, type SessionGitExec } from "./session-worktree-git.js";
 import type { SessionState } from "./session-state.js";
 
 export interface SessionWorktreeBinding {
@@ -202,7 +202,8 @@ export async function worktreeRemovalPreflight(
   if (!resolved.includes(binding.path)) return { ok: false, reason: "git does not list this folder as a worktree of the repository" };
   // `--ignored=matching` too: `git worktree remove` deletes ignored files
   // (.env, notes, build output) without asking, so they count as work.
-  const status = await exec(["status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching"], binding.path);
+  // The repo's clean filters stay off while status hashes changed files (ATO-3976).
+  const status = await execWithFiltersOff(exec, binding.path, ["status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching"]);
   if (!succeeded(status)) return { ok: false, reason: "git status failed in the worktree" };
   const entries = status.stdout.split("\0").filter(e => e !== "");
   if (entries.some(e => !e.startsWith("!! "))) return { ok: false, reason: "the worktree has uncommitted changes" };
@@ -256,7 +257,8 @@ export async function removeSessionWorktree(
   const preflight = await worktreeRemovalPreflight(binding, exec);
   if (!preflight.ok) return preflight.reason;
   if (!preflight.missing) {
-    const removed = await exec(["worktree", "remove", binding.path], binding.repoRoot);
+    // Its clean check is a child `git status`, which inherits the filters-off pairs.
+    const removed = await execWithFiltersOff(exec, binding.repoRoot, ["worktree", "remove", binding.path], binding.path);
     // Read before the check: `succeeded` narrows a failure to `null` (a timeout or a non-zero exit still has stderr).
     const refusal = removed?.stderr.trim() || "unknown error";
     if (!succeeded(removed)) return `git worktree remove refused: ${refusal}`;

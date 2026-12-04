@@ -99,8 +99,11 @@ describe("privacyNamesStatus (ATO-2527)", () => {
     expect(privacyNamesStatus(withNames(true, llm)).state).toBe("ready");
   });
 
-  it("does not count a llama-server on another computer", () => {
-    expect(privacyNamesStatus(withNames(true, undefined, "http://192.168.1.20:9931")).state).toBe("no-local-model");
+  it("does not count a llama-server on another computer, and does not cover it when it is the chat model", () => {
+    expect(privacyNamesStatus(withNames(true, withLocal, "http://192.168.1.20:9931")).state).toBe("ready");
+    expect(privacyNamesStatus(withNames(true, undefined, "http://192.168.1.20:9931")).state).toBe(
+      "provider-not-shielded",
+    );
     expect(privacyNamesStatus(withNames(true, undefined)).state).toBe("ready");
   });
 });

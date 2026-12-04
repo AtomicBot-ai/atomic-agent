@@ -5,9 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startCommandJob } from "./command-job.js";
-import { findGitDirs, gitDataDirs, looksLikeGitDir } from "./git-dirs.js";
+import { findGitDirs, looksLikeGitDir } from "./git-dirs.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, findBwrap, wrapWithOsSandbox } from "./os-sandbox.js";
-import { SEATBELT_GIT_REF_TREE_PATTERN, SEATBELT_GIT_STATE_FILE_PATTERN } from "./sandbox-protected-paths.js";
 
 /**
  * ATO-2471, review R2-1991.A: a git folder not named `.git` (a bare
@@ -63,94 +62,22 @@ describe("findGitDirs", () => {
     );
   });
 
-  it("lists the data folders of the git folder and of its worktrees", () => {
-    const data = gitDataDirs(join(root, ".bare"));
-    expect(data).toEqual(
-      expect.arrayContaining([join(root, ".bare/objects"), join(root, ".bare/worktrees/main/objects")]),
-    );
-    // ATO-2825: the refs are not data a sandboxed command may write, nor
-    // is the reflog (review G1-2192-1).
-    expect(data.some((p) => p.endsWith("/refs") || p.endsWith("/reftable"))).toBe(false);
-    expect(data.some((p) => p.endsWith("/logs"))).toBe(false);
-    expect(data.some((p) => p.endsWith("/hooks") || p.endsWith("/config"))).toBe(false);
-  });
-
   it("puts them into the policy, the Seatbelt rule and the bwrap binds", () => {
     const p = buildOsSandboxPolicy({ workspaceRoots: [root], network: true, home: "/home/op", tmp: "/var/tmp-op" });
-    expect(p.gitDirs?.map((g) => g.dir)).toEqual(expect.arrayContaining([join(root, ".bare"), join(root, "sep")]));
+    expect(p.gitDirs).toEqual(expect.arrayContaining([join(root, ".bare"), join(root, "sep")]));
     const mac = wrapWithOsSandbox("ls", [], p, { platform: "darwin", seatbeltAvailable: true });
     if (!mac.ok) throw new Error(mac.reason);
     const name = mac.args.find((a) => a.endsWith(`=${join(root, ".bare")}`))?.split("=")[0] ?? "";
     expect(name).toMatch(/^G[0-9]+$/);
-    expect(buildSeatbeltProfile(p)).toContain(`(deny file-write* (require-all (subpath (param "${name}"))`);
+    // ATO-3933: read-only whole, objects and state files included.
+    expect(buildSeatbeltProfile(p).split("\n")).toContain(`(deny file-write* (subpath (param "${name}")))`);
+    expect(mac.args.some((a) => /^G[0-9]+D[0-9]+=/.test(a))).toBe(false);
     const linux = wrapWithOsSandbox("ls", [], p, { platform: "linux", bwrap: "/usr/bin/bwrap" });
     if (!linux.ok) throw new Error(linux.reason);
     const bindRoot = linux.args.findIndex((a, i) => a === "--bind" && linux.args[i + 1] === root);
     const roBare = linux.args.findIndex((a, i) => a === "--ro-bind" && linux.args[i + 1] === join(root, ".bare"));
     expect(roBare).toBeGreaterThan(bindRoot);
     expect(linux.args.findIndex((a, i) => a === "--ro-bind" && linux.args[i + 1] === join(root, "sep"))).toBeGreaterThan(-1);
-  });
-
-  it("the macOS rule keeps hooks, config, commondir, new worktrees, refs, HEAD and the index read-only", () => {
-    const g = buildOsSandboxPolicy({ workspaceRoots: [root], network: true }).gitDirs?.find(
-      (e) => e.dir === join(root, ".bare"),
-    );
-    if (g === undefined) throw new Error("no .bare");
-    const inside = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
-    const denied = (rel: string) => {
-      const path = join(root, rel);
-      const stateFile =
-        new RegExp(SEATBELT_GIT_STATE_FILE_PATTERN).test(path) && !new RegExp(SEATBELT_GIT_REF_TREE_PATTERN).test(path);
-      return inside(path, g.dir) && !(stateFile || g.data.some((d) => inside(path, d)));
-    };
-    // The helper above is the rule the profile carries, one per git folder.
-    const profile = buildSeatbeltProfile(buildOsSandboxPolicy({ workspaceRoots: [root], network: true }));
-    expect(profile).toContain(
-      `(require-all (regex #"${SEATBELT_GIT_STATE_FILE_PATTERN}") (require-not (regex #"${SEATBELT_GIT_REF_TREE_PATTERN}")))`,
-    );
-    for (const rel of [
-      ".bare",
-      ".bare/hooks/pre-commit",
-      ".bare/config",
-      ".bare/config.worktree",
-      ".bare/info/attributes",
-      ".bare/commondir",
-      ".bare/worktrees/main/commondir",
-      ".bare/worktrees/main/gitdir",
-      ".bare/worktrees/evil",
-      ".bare/modules/new",
-      ".bare/rebase-merge/git-rebase-todo",
-      // ATO-2825: a moved branch or HEAD, or a staged file, is written
-      // to the work tree by the user's next checkout or stash.
-      ".bare/refs/heads/main",
-      ".bare/refs/heads/main.lock",
-      ".bare/refs/heads/ORIG_HEAD",
-      ".bare/refs",
-      ".bare/reftable/tables.list",
-      ".bare/packed-refs",
-      ".bare/packed-refs.lock",
-      ".bare/packed-refs.new",
-      ".bare/HEAD",
-      ".bare/HEAD.lock",
-      ".bare/index",
-      ".bare/index.lock",
-      ".bare/worktrees/main/index",
-      ".bare/worktrees/main/index.lock",
-      ".bare/worktrees/main/HEAD",
-      ".bare/worktrees/main/refs/bisect/bad",
-      // Review G1-2192-1: the reflog too.
-      ".bare/logs/refs/heads/main",
-      ".bare/worktrees/main/logs/HEAD",
-    ]) {
-      expect(denied(rel), rel).toBe(true);
-    }
-    for (const rel of [
-      ".bare/objects/ab/cd",
-      ".bare/ORIG_HEAD",
-      ".bare/worktrees/main/ORIG_HEAD",
-    ]) {
-      expect(denied(rel), rel).toBe(false);
-    }
   });
 });
 

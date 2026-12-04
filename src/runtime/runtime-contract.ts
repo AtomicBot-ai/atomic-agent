@@ -272,10 +272,17 @@ export interface PrivacyNamesStatus {
 
 /** See `runtime-privacy-coverage.ts`. */
 export interface PrivacyShieldCoverage {
+  /** True when no link of the effective chain, primary included, is uncovered. */
   shielded: boolean;
   /** The active chat provider's id, or `null` when none resolves. */
   provider: string | null;
+  /** The active chat provider's kind, or `null` when none resolves. */
   kind: string | null;
+  /**
+   * Ids of the chain's links Privacy Shield does not wrap, in chain order
+   * (ATO-3947): the active provider first when it is one, then fallbacks.
+   */
+  uncovered: string[];
 }
 
 export interface PrivacyShieldStats {
@@ -953,9 +960,10 @@ export interface AgentRuntime {
    * Live approval level (1 = every gated action asks … 5 = approve
    * everything). Reads the gate, not the boot-time config snapshot, so
    * it reflects `--no-approval` boots and later `setApprovalLevel`
-   * calls.
+   * calls. With a `sessionId`, the level that chat runs at: its own
+   * (ATO-4205) when it chose one, else the standing level.
    */
-  getApprovalLevel(): ApprovalLevel;
+  getApprovalLevel(sessionId?: string): ApprovalLevel;
   /**
    * Move the approval ladder without a restart, in either direction.
    * Out-of-range input is clamped to [1, 5]. Level 2 stops asking for
@@ -967,9 +975,11 @@ export interface AgentRuntime {
    * outright at every level (they fire before the gate). Persisting
    * `agent.approvalLevel` to `config.json` is the caller's
    * responsibility. Idempotent; pending prompts
-   * are not resolved retroactively.
+   * are not resolved retroactively. With a `sessionId`, moves only that
+   * chat's own level (ATO-4205, the desktop's per-chat mode chip); the
+   * standing level and every other chat are untouched.
    */
-  setApprovalLevel(level: number): void;
+  setApprovalLevel(level: number, sessionId?: string): void;
   /**
    * Plan mode: read-only until further notice.
    *
@@ -980,10 +990,12 @@ export interface AgentRuntime {
    * every read-only tool still runs. See `agent/plan-mode.ts`.
    *
    * Session state rather than config: a "look but do not touch" that
-   * survived a restart would be a mystery rather than a memory.
+   * survived a restart would be a mystery rather than a memory. With a
+   * `sessionId`, the flag that chat chose for itself (ATO-4205); a chat
+   * that chose none follows the standing flag.
    */
-  getPlanMode(): boolean;
-  setPlanMode(on: boolean): void;
+  getPlanMode(sessionId?: string): boolean;
+  setPlanMode(on: boolean, sessionId?: string): void;
   /**
    * ATO-1688: the host is about to stop (before `serve` drops its
    * connections, which aborts the turns on them). A turn that ends

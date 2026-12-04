@@ -193,7 +193,7 @@ export async function askFanoutWrite(
   // a command under an earlier quiet fan-out this turn, nor when the chat
   // read outside content.
   const approvalLevel =
-    q.allowQuiet === true ? q.approvals.getLevel?.() : undefined;
+    q.allowQuiet === true ? q.approvals.getLevel?.(q.sessionId) : undefined;
   const quiet =
     q.allowQuiet === true &&
     q.approvalRequired &&

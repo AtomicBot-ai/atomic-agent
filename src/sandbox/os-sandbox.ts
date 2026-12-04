@@ -18,8 +18,7 @@
  *   config, tokens); a working folder inside one is opened by itself;
  * - for a process that keeps its network (an MCP server), the
  *   ssh-agent socket can be hidden too (`hideSshAgent`);
- * - no writes to `.git` or a git folder with another name (but git's
- *   own data on macOS), hook folders
+ * - no writes to `.git` or a git folder with another name, hook folders
  *   (`core.hooksPath` too), shell rc files, `.envrc`, git's config or
  *   editor configs (`.vscode`, `.idea`) even inside the working folder:
  *   they run code later, outside the sandbox (`sandbox-protected-paths.ts`,
@@ -57,7 +56,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { findGitDirs, gitDataDirs, inDotGit } from "./git-dirs.js";
+import { findGitDirs, inDotGit } from "./git-dirs.js";
 import { gitHookTargets } from "./git-hooks-path.js";
 import { bwrapProtectedArgs } from "./bwrap-protected-args.js";
 import {
@@ -131,10 +130,11 @@ export interface OsSandboxPolicy {
   protectedPaths?: readonly string[];
   /**
    * Git folders inside the writable roots that the `.git` name does not
-   * cover (a `.git` file's `gitdir:`, its `commondir`, a bare repo), with
-   * their data folders (`git-dirs.ts`, review R2-1991.A). Resolved paths.
+   * cover (a `.git` file's `gitdir:`, its `commondir`, a bare repo),
+   * read-only whole (`git-dirs.ts`, review R2-1991.A, ATO-3933).
+   * Resolved paths.
    */
-  gitDirs?: readonly { dir: string; data: readonly string[] }[];
+  gitDirs?: readonly string[];
   /**
    * Folders and files the command may not read (credential stores,
    * agent state). Each one is listed both as named and, when it is a
@@ -384,9 +384,7 @@ export function buildOsSandboxPolicy(
     writableRoots.some((root) => isInside(p, root)),
   );
   // Git folders with another name (`.bare`, `--separate-git-dir`).
-  const gitDirs = findGitDirs(work)
-    .filter((dir) => writableRoots.some((root) => isInside(dir, root)))
-    .map((dir) => ({ dir, data: gitDataDirs(dir) }));
+  const gitDirs = findGitDirs(work).filter((dir) => writableRoots.some((root) => isInside(dir, root)));
   return {
     writableRoots,
     ...(narrowedRoots.length > 0 ? { narrowedRoots } : {}),
@@ -531,10 +529,10 @@ export function buildSeatbeltProfile(policy: OsSandboxPolicy): string {
   // stay read-only inside the writable roots (ATO-2471). After every
   // rule that allows a write (the reopened folders included).
   lines.push(seatbeltProtectedWriteRule((policy.protectedPaths ?? []).map((_, i) => `P${i}`)));
-  const gitDirNames = seatbeltGitDirs(policy).map((g) => g.names);
+  const gitDirNames = seatbeltGitDirs(policy).map((g) => g.name);
   lines.push(...seatbeltGitDirRules(gitDirNames));
   // No new git folder: no `HEAD` outside the known ones (F1991-R3.2).
-  lines.push(...seatbeltNewGitDirRules(gitDirNames.map((n) => n.dir)));
+  lines.push(...seatbeltNewGitDirRules(gitDirNames));
   const sockets = policy.denySockets ?? [];
   if (policy.hideSshAgent === true || sockets.length > 0) {
     // After the reopen rules, so nothing reopens them. Fixed patterns,
@@ -564,12 +562,7 @@ export function buildSeatbeltProfile(policy: OsSandboxPolicy): string {
  * not inside a `.git` (the fixed `.git` rule covers those already).
  */
 function seatbeltGitDirs(policy: OsSandboxPolicy) {
-  return (policy.gitDirs ?? [])
-    .filter((g) => !inDotGit(g.dir))
-    .map((g, n) => ({
-      names: { dir: `G${n}`, data: g.data.map((_, i) => `G${n}D${i}`) },
-      paths: g,
-    }));
+  return (policy.gitDirs ?? []).filter((dir) => !inDotGit(dir)).map((dir, n) => ({ name: `G${n}`, dir }));
 }
 
 function seatbeltArgs(
@@ -584,10 +577,7 @@ function seatbeltArgs(
   reopenAncestors(policy).forEach((dir, i) => params.push("-D", `A${i}=${dir}`));
   (policy.denySockets ?? []).forEach((path, i) => params.push("-D", `S${i}=${path}`));
   (policy.protectedPaths ?? []).forEach((path, i) => params.push("-D", `P${i}=${path}`));
-  for (const { names, paths } of seatbeltGitDirs(policy)) {
-    params.push("-D", `${names.dir}=${paths.dir}`);
-    names.data.forEach((name, i) => params.push("-D", `${name}=${paths.data[i]}`));
-  }
+  for (const { name, dir } of seatbeltGitDirs(policy)) params.push("-D", `${name}=${dir}`);
   return [...params, "-p", buildSeatbeltProfile(policy), command, ...args];
 }
 
@@ -653,7 +643,7 @@ function bwrapArgs(
         ...findProtectedPaths(policy.workRoots ?? []),
         ...(policy.protectedPaths ?? []),
         // Review R2-1991.A: a git folder with another name, whole.
-        ...(policy.gitDirs ?? []).map((g) => g.dir),
+        ...(policy.gitDirs ?? []),
       ],
       policy.workRoots ?? [],
       policy.denyRead,

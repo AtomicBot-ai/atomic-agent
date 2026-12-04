@@ -101,6 +101,7 @@ function stateToColor(state: string): string {
       return theme.colors.error;
     case "starting":
     case "needs_auth":
+    case "reconnecting":
       return theme.colors.warn;
     case "disabled":
       return theme.colors.muted;

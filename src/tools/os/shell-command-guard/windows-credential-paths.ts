@@ -73,7 +73,12 @@ const BELOW_LOCAL = alternation(
 );
 /** What is named below the credential entry. */
 const END = String.raw`((?:[/\\][^"'|;&<>\s{}]*)?)(?=$|["'|;&<>\s),{}])`;
-const LEFT = String.raw`(?:^|[\s"'=(,@:])`;
+/**
+ * What may stand right before a path. `<` counts (ATO-3934): cmd reads
+ * `sort <%USERPROFILE%\.ssh\id_rsa` and `set /p K=<…` with no space
+ * after the redirect.
+ */
+const LEFT = String.raw`(?:^|[\s"'=(,@:<])`;
 
 /** A credential path below the home folder: groups 1-3 the entry, 4 the rest. */
 export const SECRET_PATH = new RegExp(

@@ -1,5 +1,6 @@
 import { FanoutScopeRegistry, isInside } from "./fanout-scope.js";
 import { ReadScopeGrants } from "./read-scope-grants.js";
+import { SessionLevels } from "./session-stance.js";
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import {
@@ -460,6 +461,14 @@ export class ApprovalGate {
    */
   readonly readScopeGrants = new ReadScopeGrants();
 
+  /**
+   * The approval level each chat picked for itself (ATO-4205, the desktop's
+   * per-chat mode chip). A session without one runs at the standing level;
+   * a fusion worker runs at its orchestrator's (see `levelFor`). Dropped
+   * by `clearSessionGrants` with the rest of the session's state.
+   */
+  private readonly sessionLevels = new SessionLevels();
+
   /** Saved allow / ask / deny rules (`approval-rules.ts`); none until `setRules`. */
   private rules: ApprovalRulesSource | undefined;
   /** Admin policy check (`src/policy/`, ATO-587); none until `setOrgPolicy`. */
@@ -769,9 +778,43 @@ export class ApprovalGate {
     this.level = clampApprovalLevel(level);
   }
 
-  /** Current approval level (live value, not the constructor arg). */
-  getLevel(): ApprovalLevel {
-    return this.level;
+  /**
+   * Current approval level (live value, not the constructor arg). With a
+   * `sessionId`, the level that session's requests are judged at: its
+   * own (`setSessionLevel`) when it chose one, else the standing level.
+   */
+  getLevel(sessionId?: string): ApprovalLevel {
+    return sessionId === undefined ? this.level : this.levelFor(sessionId);
+  }
+
+  /**
+   * Give one session its own approval level (ATO-4205): the desktop's mode
+   * chip picks a stance for the chat it sits in, not for every chat. `null`
+   * drops it, so the session follows the standing level again. The
+   * standing level, and every other session, are untouched. The hard
+   * limits do not move with it: `askEveryLevel`, an egress hold and
+   * `trust_config` hold exactly as they do at the standing level.
+   */
+  setSessionLevel(sessionId: string, level: number | null): void {
+    this.sessionLevels.set(sessionId, level);
+  }
+
+  /** The level a session chose for itself, or `undefined` when it follows the standing level. */
+  sessionLevel(sessionId: string): ApprovalLevel | undefined {
+    return this.sessionLevels.get(sessionId);
+  }
+
+  /**
+   * The level `sessionId`'s requests are judged at: its own, else the one
+   * its orchestrator chose when it is a fusion worker (the link
+   * `followDeclined` records), else the standing level.
+   */
+  private levelFor(sessionId: string): ApprovalLevel {
+    const own = this.sessionLevels.get(sessionId);
+    if (own !== undefined) return own;
+    const parent = this.declinedParentBySession.get(sessionId);
+    const inherited = parent !== undefined ? this.sessionLevels.get(parent) : undefined;
+    return inherited ?? this.level;
   }
 
   /**
@@ -781,11 +824,13 @@ export class ApprovalGate {
    * reset — the per-session keying already isolates other sessions). The
    * standing level is untouched: it is a durable posture, grants are not.
    * What the session's user declined this turn (`declinedInTurn`), and a
-   * worker's link to its parent's (`followDeclined`), go with them.
+   * worker's link to its parent's (`followDeclined`), go with them, and
+   * so does the level the session chose for itself (`setSessionLevel`).
    */
   clearSessionGrants(sessionId?: string): void {
     this.readScopeGrants.clear(sessionId);
     this.egressHosts.clear(sessionId);
+    this.sessionLevels.clear(sessionId);
     if (sessionId === undefined) {
       this.grantsBySession.clear();
       this.declinedBySession.clear();
@@ -900,7 +945,7 @@ export class ApprovalGate {
       const sources = rule?.decision === "allow" ? null : this.taintedSources(request);
       if (sources !== null) return this.requestAfterTaint(request, sources, signal);
       // A grant is logged for the turn summary; the standing level is not.
-      if (!isAutoApprovedAt(this.level, request.category)) {
+      if (!isAutoApprovedAt(this.levelFor(request.sessionId), request.category)) {
         recordAutoApproval("grant", request.category, auto.replace(/^auto-approved \((.*)\)$/, "$1"));
       }
       return Promise.resolve({ approvalId, approved: true, reason: auto });
@@ -1172,8 +1217,9 @@ export class ApprovalGate {
    */
   private autoApproval(request: ApprovalRequest): string | null {
     if (request.askEveryLevel === true) return null;
-    if (isAutoApprovedAt(this.level, request.category)) {
-      return `auto-approved (level ${this.level})`;
+    const level = this.levelFor(request.sessionId);
+    if (isAutoApprovedAt(level, request.category)) {
+      return `auto-approved (level ${level})`;
     }
     if (!isGrantableCategory(request.category)) return null;
     const grants = this.grantsBySession.get(request.sessionId);

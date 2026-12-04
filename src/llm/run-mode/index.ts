@@ -18,4 +18,5 @@ export {
   type WorkerLegEntry,
 } from "./subscription-cli-worker.js";
 export { describeRunMode, runModeLabel } from "./run-mode-summary.js";
+export { describeAutoPlace } from "./describe-auto-place.js";
 export type { RunModeWorkerFacts } from "./run-mode-summary.js";

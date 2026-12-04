@@ -75,6 +75,7 @@ import {
   type McpToolMeta,
 } from "./mcp-types.js";
 import { isMcpToolEnabled } from "./mcp-tool-filter.js";
+import { isMcpSessionExpired } from "./mcp-session-expiry.js";
 import { isModelVisibleTool, mcpAppsClientExtension, parseToolUiMeta } from "./mcp-apps.js";
 
 /**
@@ -142,6 +143,19 @@ export interface McpClientDeps {
   toolSecrets?: ToolSecretSource;
   /** Which servers may use them: the person's own, not a plugin's. Omitted: every server. */
   mayUseToolSecrets?: (config: McpServerConfig) => boolean;
+  /**
+   * ATO-4082: the transport closed without `close()` (a stdio server
+   * exited, a remote connection went away). The catalog is kept so the
+   * server's tools stay registered; the manager starts reconnecting.
+   */
+  onConnectionLost?: (reason: string) => void;
+  /**
+   * ATO-4056: a new session replaced one the server forgot, and the
+   * catalog was read again. The manager re-registers the tools.
+   */
+  onSessionRenewed?: () => void;
+  /** What a call made while disconnected is told (the manager's reconnect status). */
+  describeUnavailable?: () => string | undefined;
 }
 
 /** Defaults — agent identity advertised to servers in `initialize`. */
@@ -188,6 +202,10 @@ export class McpClient {
   private oauthCandidate: string | null = null;
   /** Why the last `close()` happened, told to a call it cut short. */
   private closeReason: string | null = null;
+  /** Transport of the live connection; read to tell an expired HTTP session. */
+  private transport: Transport | null = null;
+  /** A session renewal in flight, shared by every call that hit the 404. */
+  private renewing: Promise<void> | null = null;
   /** `elicitation/create` requests from this server still waiting on a person. */
   private pendingElicitations = 0;
   /** Deadlines of this client's in-flight requests; held while an elicitation is pending. */
@@ -257,6 +275,8 @@ export class McpClient {
         { name: CLIENT_NAME, version: CLIENT_VERSION },
         { capabilities: clientCapabilities(this.deps) },
       );
+      // ATO-4082: a close we did not ask for is a lost connection.
+      client.onclose = () => this.handleTransportClosed(client);
 
       if (this.deps.samplingHandler) {
         this.installSamplingHandler(client);
@@ -282,6 +302,7 @@ export class McpClient {
       });
 
       this.client = client;
+      this.transport = transport;
       await this.refreshCatalog();
     } catch (err) {
       throw err instanceof McpConnectError
@@ -321,6 +342,70 @@ export class McpClient {
       this.config.name,
       maskSecrets(tail ? `${base} · server stderr: ${tail}` : base),
     );
+  }
+
+  /**
+   * The SDK closed the connection on its own: the stdio child exited or
+   * a remote transport went away. Our own `close()` and a session
+   * renewal clear `this.client` first, so they never land here. The
+   * catalog stays so the server's tools stay registered while the
+   * manager reconnects (ATO-4082); a call cut short by the drop is told
+   * so instead of the SDK's bare "Connection closed".
+   */
+  private handleTransportClosed(client: Client): void {
+    if (this.client !== client) return;
+    this.client = null;
+    this.transport = null;
+    this.closeReason = this.deps.onConnectionLost
+      ? "the connection to the server was lost; it is reconnecting, try the call again in a moment"
+      : "the connection to the server was lost";
+    this.deps.onConnectionLost?.("the server closed the connection");
+  }
+
+  /**
+   * Send `send` on the live client; when a Streamable HTTP server says
+   * it no longer knows our session (404, ATO-4056), open a new session
+   * and send once more. The server never ran the first request.
+   */
+  private async withSession<T>(send: (client: Client) => Promise<T>): Promise<T> {
+    const client = this.requireClient();
+    const transport = this.transport;
+    const hadSession =
+      transport instanceof StreamableHTTPClientTransport && transport.sessionId !== undefined;
+    try {
+      return await send(client);
+    } catch (err) {
+      if (!isMcpSessionExpired(err, hadSession)) throw err;
+      await this.renewSession(client);
+      return send(this.requireClient());
+    }
+  }
+
+  /**
+   * Replace a session the server forgot. Concurrent calls that all got
+   * the 404 share one renewal. A failed renewal is a lost connection:
+   * the manager takes over with its reconnect backoff.
+   */
+  private async renewSession(stale: Client): Promise<void> {
+    if (this.renewing) return this.renewing;
+    if (this.client !== stale) return;
+    this.renewing = (async () => {
+      this.client = null;
+      this.transport = null;
+      stale.close().catch(() => {});
+      try {
+        await this.connect();
+      } catch (err) {
+        this.deps.onConnectionLost?.(
+          err instanceof McpConnectError ? err.message : scrubErrorMessage(err),
+        );
+        throw err;
+      }
+      this.deps.onSessionRenewed?.();
+    })().finally(() => {
+      this.renewing = null;
+    });
+    return this.renewing;
   }
 
   /**
@@ -440,20 +525,23 @@ export class McpClient {
     signal: AbortSignal,
     timeoutMs = DEFAULT_TOOL_CALL_TIMEOUT_MS,
   ): Promise<Record<string, unknown>> {
-    const client = this.requireClient();
+    let client = this.requireClient();
     try {
-      const res = await this.request(
-        (options) =>
-          client.callTool({ name: rawName, arguments: args }, undefined, options),
-        timeoutMs,
-        signal,
-        () =>
-          new McpRequestError(
-            this.config.name,
-            `tools/call:${rawName}`,
-            `tool call timeout after ${timeoutMs}ms`,
-          ),
-      );
+      const res = await this.withSession((live) => {
+        client = live;
+        return this.request(
+          (options) =>
+            live.callTool({ name: rawName, arguments: args }, undefined, options),
+          timeoutMs,
+          signal,
+          () =>
+            new McpRequestError(
+              this.config.name,
+              `tools/call:${rawName}`,
+              `tool call timeout after ${timeoutMs}ms`,
+            ),
+        );
+      });
       const isError = (res as { isError?: boolean }).isError === true;
       if (isError) {
         throw new McpRequestError(
@@ -486,9 +574,8 @@ export class McpClient {
     uri: string,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const client = this.requireClient();
     try {
-      const res = await this.request(
+      const res = await this.withSession((client) => this.request(
         (options) => client.readResource({ uri }, options),
         DEFAULT_TOOL_CALL_TIMEOUT_MS,
         signal,
@@ -498,7 +585,7 @@ export class McpClient {
             `resources/read:${uri}`,
             "read timeout",
           ),
-      );
+      ));
       return res as Record<string, unknown>;
     } catch (err) {
       throw new McpRequestError(
@@ -514,9 +601,8 @@ export class McpClient {
     args: Record<string, string> | undefined,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const client = this.requireClient();
     try {
-      const res = await this.request(
+      const res = await this.withSession((client) => this.request(
         (options) =>
           client.getPrompt({ name, ...(args ? { arguments: args } : {}) }, options),
         DEFAULT_TOOL_CALL_TIMEOUT_MS,
@@ -527,7 +613,7 @@ export class McpClient {
             `prompts/get:${name}`,
             "get timeout",
           ),
-      );
+      ));
       return res as Record<string, unknown>;
     } catch (err) {
       throw new McpRequestError(
@@ -546,15 +632,18 @@ export class McpClient {
    */
   async close(reason?: string): Promise<void> {
     const client = this.client;
-    if (!client) return;
-    this.client = null;
-    this.closeReason = reason ?? null;
+    // Cleared even when the connection is already gone: a server whose
+    // transport dropped keeps its catalog until the manager stops it.
     this.catalog = {
       server: this.config.name,
       tools: [],
       resources: [],
       prompts: [],
     };
+    if (!client) return;
+    this.client = null;
+    this.transport = null;
+    this.closeReason = reason ?? null;
     try {
       await client.close();
     } catch {
@@ -564,7 +653,10 @@ export class McpClient {
 
   private requireClient(): Client {
     if (!this.client) {
-      throw new McpConnectError(this.config.name, "client is not connected");
+      throw new McpConnectError(
+        this.config.name,
+        this.deps.describeUnavailable?.() ?? "client is not connected",
+      );
     }
     return this.client;
   }
