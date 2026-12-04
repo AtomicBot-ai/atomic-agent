@@ -124,15 +124,26 @@ export function shortOptionLetters(
 }
 
 /**
- * Whether the value-taking letter of a `+`/`-` bundle ends the word, so
- * its value is the next word (`+o pipefail`), rather than being written
- * in the same word (`+opipefail`).
+ * How many of the following words a `+`/`-` option bundle takes as the
+ * values of its `-o` / `-O` letters. The shells disagree:
+ *
+ *  - zsh reads the rest of the word as the value (`-opipefail`, `-eo
+ *    pipefail`), so only an `o` that ends the word takes the next word.
+ *  - bash, dash, ksh and sh take the NEXT word for every `o` / `O` in the
+ *    bundle and keep reading its letters (bash `parse_shell_options`:
+ *    `case 'o': o_option = argv[next_arg]; next_arg++`), so `-oe pipefail`
+ *    and `-oc pipefail` are `-o pipefail` plus `-e` / `-c`.
+ *
+ * A program we do not know is read the bash way, which is how the guard
+ * read every shell before ATO-3978.
  */
-function optionValueIsNextWord(word: string, valueLetters: string): boolean {
-  for (let index = 1; index < word.length; index += 1) {
-    if (valueLetters.includes(word[index]!)) return index === word.length - 1;
+function optionValueWords(word: string, program: string): number {
+  const letters = [...word.slice(1)];
+  if (program === "zsh") {
+    const at = letters.findIndex((letter) => letter === "o" || letter === "O");
+    return at === letters.length - 1 ? 1 : 0;
   }
-  return false;
+  return letters.filter((letter) => letter === "o" || letter === "O").length;
 }
 
 /**
@@ -230,8 +241,8 @@ export function scanNestedShellOptions(
     }
     if (word.startsWith("+")) {
       if (!/^\+[A-Za-z]+$/.test(word)) break;
-      // `+o pipefail`: the value is the next word; `+opipefail` carries it.
-      if (optionValueIsNextWord(word, "oO")) i += 1;
+      // `+o pipefail`: the value is the next word; zsh `+opipefail` carries it.
+      i += optionValueWords(word, program);
       continue;
     }
     if (!word.startsWith("-")) break;
@@ -253,7 +264,10 @@ export function scanNestedShellOptions(
       continue;
     }
     if (word.startsWith("--")) continue;
-    const letters = shortOptionLetters(word, program === "fish" ? "oOC" : "oO");
+    // zsh and fish stop at the value letter (its value may follow in the
+    // same word); the other shells read every letter of the bundle.
+    const valueLetters = program === "fish" ? "oOC" : program === "zsh" ? "oO" : "";
+    const letters = shortOptionLetters(word, valueLetters);
     if (letters === null) continue;
     if (letters.includes("c")) runsCommand = true;
     if (letters.includes("s")) explicitStdin = true;
@@ -264,9 +278,14 @@ export function scanNestedShellOptions(
       else if (args[i + 1] !== undefined) scripts.push(args[(i += 1)]!);
       continue;
     }
-    // `-o pipefail`: the value is the next word. `-opipefail` (zsh) carries
-    // it in the same word, so the next word is still an option (`-c`).
-    if ((last === "o" || last === "O") && attached.length === 0) i += 1;
+    if (program === "fish") {
+      if ((last === "o" || last === "O") && attached.length === 0) i += 1;
+      continue;
+    }
+    // `-o pipefail`: the value is the next word. zsh `-opipefail` carries it
+    // in the same word, so the next word is still an option (`-c`); bash
+    // `-oe pipefail` takes the next word and still reads `-e`.
+    i += optionValueWords(word, program);
   }
   if (runsCommand && !inline && args[i] !== undefined) scripts.push(args[i]!);
   const readsStdin = !runsCommand && (explicitStdin || args[i] === undefined);

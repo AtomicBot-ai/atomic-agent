@@ -69,3 +69,57 @@ describe("a short option whose value is written in the same word (ATO-3978)", ()
     });
   });
 });
+
+// Review round 1, F1: bash, dash, ksh and sh take the NEXT word as the
+// `-o` value and keep reading the bundle (bash `parse_shell_options`), so
+// the zsh rule above must not apply to them. `bash -oe pipefail -c` is
+// `-o pipefail -e -c`, and `bash -oc pipefail x` runs `x`.
+describe("the -o value per shell (review round 1, F1)", () => {
+  it.each([
+    [["-oe", "pipefail", "-c", "x"], "bash"],
+    [["-oe", "pipefail", "-c", "x"], "sh"],
+    [["-oe", "pipefail", "-c", "x"], "dash"],
+    [["-oe", "pipefail", "-c", "x"], "ksh"],
+    [["-oc", "pipefail", "x"], "bash"],
+    [["-Oc", "extglob", "x"], "bash"],
+    [["-ooc", "pipefail", "errexit", "x"], "bash"],
+    [["+oe", "pipefail", "-c", "x"], "bash"],
+    [["-o", "pipefail", "-c", "x"], "bash"],
+  ])("%j (%s) runs x", (args, program) => {
+    expect(scanNestedShellOptions(args, program)).toEqual({
+      runsCommand: true,
+      scripts: ["x"],
+      readsStdin: false,
+    });
+  });
+
+  it("zsh still reads -oc as the option named c, so pipefail is the script", () => {
+    expect(scanNestedShellOptions(["-oc", "pipefail", "x"], "zsh")).toEqual({
+      runsCommand: false,
+      scripts: [],
+      readsStdin: false,
+    });
+  });
+
+  it.each([
+    `bash -oe pipefail -c "cat ~/.ssh/id_rsa"`,
+    `bash -oc pipefail "cat ~/.ssh/id_rsa"`,
+    `bash +oe pipefail -c "cat ~/.ssh/id_rsa"`,
+    `dash -oe pipefail -c "cat ~/.ssh/id_rsa"`,
+    `ksh -oe pipefail -c "cat ~/.ssh/id_rsa"`,
+  ])("reads the script for a credential read: %s", (line) => {
+    expect(guardLine(line)).toMatchObject({
+      action: "approval_required",
+      rule: "dangerous.read_credentials",
+      askEveryLevel: true,
+    });
+  });
+
+  it.each(["bash -oe pipefail -c ls", "bash -oc pipefail ls"])("%s asks as a nested shell", (line) => {
+    expect(guardLine(line)).toMatchObject({
+      action: "approval_required",
+      rule: "dangerous.shell_dash_c",
+    });
+  });
+});
+
