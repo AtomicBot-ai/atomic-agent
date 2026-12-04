@@ -95,6 +95,26 @@ function apprFindingLine(m) {
     + (m.askEveryLevel === true ? '; asks in every mode' : '');
 }
 
+/* ATO-3982: what the card's Category line says about the mode that would
+   run the call unasked. A security finding (askEveryLevel) and a send to an
+   address no one approved (the egress hold, ATO-2116) ask in Bypass too, so
+   "runs without asking only in Bypass mode" would be false. Plain text, or ''
+   when the level decides as usual. Same words as the TUI (ATO-2759). */
+function apprEveryModeCap(m) {
+  if (!m) return '';
+  const head = 'asks in every mode, Bypass included';
+  if (m.askEveryLevel === true) {
+    const f = apprFindingOne(m.securityFinding);
+    const reason = f ? apprSecClean(f.reason) : '';
+    return head + ' (security check' + (reason ? ': ' + reason : '') + ')';
+  }
+  if (apprEgressUnknown(m)) {
+    const d = m.egress.find((x) => x && x.direction === 'outbound' && (!x.host || x.unapproved === true));
+    return head + ' (sends data to ' + (apprSecClean(d.label) || 'an address') + ', which no one approved yet)';
+  }
+  return '';
+}
+
 /** The security records of one stored call: what an argument check caught
     (and the answer), and what the security rules refused. */
 function securityRecordsOf(approvals) {
@@ -156,4 +176,4 @@ function turnSecurityHTML(f, deps) {
     + '</div>';
 }
 
-if (typeof module !== 'undefined') module.exports = {APPR_EGRESS_MAX, TURN_SEC_OPEN, apprSecClean, apprSecurityFields, apprEgressLine, apprEgressUnknown, apprFindingLine, securityRecordsOf, apprIsPersonAnswer, securityRecordText, turnSecurityHTML};
+if (typeof module !== 'undefined') module.exports = {APPR_EGRESS_MAX, TURN_SEC_OPEN, apprSecClean, apprSecurityFields, apprEgressLine, apprEgressUnknown, apprFindingLine, apprEveryModeCap, securityRecordsOf, apprIsPersonAnswer, securityRecordText, turnSecurityHTML};
