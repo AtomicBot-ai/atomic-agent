@@ -18,6 +18,7 @@ import {
   INTERVIEW_INVITE_EVENTS,
   detectOtherSurfaceInstalled,
   resolveAnalyticsDimensions,
+  resolveInstallPage,
   type AnalyticsDisabledVia,
   type LocalEngineFailedContext,
   type UiActionVia,
@@ -63,16 +64,23 @@ export function createRuntimeObservability(
   );
   // `surface` picks the "sent" flag: desktop and terminal share the state
   // file but each reports its own `app_installed` once (ATO-1227).
-  const appInstalledContext = () => ({
-    installChannel: analyticsDimensions.installChannel,
-    surface: analyticsDimensions.surface,
-    otherSurfaceInstalled: detectOtherSurfaceInstalled(
-      analyticsDimensions.surface,
-      undefined,
-      undefined,
-      config.paths.stateDir,
-    ),
-  });
+  // `installPage` (which atomicagent.io article the install came from) is
+  // read on every attempt, so a retry after a failed delivery sees the
+  // marker as it is now. Sent on `app_installed` only.
+  const appInstalledContext = () => {
+    const installPage = resolveInstallPage(config.paths.stateDir);
+    return {
+      installChannel: analyticsDimensions.installChannel,
+      ...(installPage !== undefined ? { installPage } : {}),
+      surface: analyticsDimensions.surface,
+      otherSurfaceInstalled: detectOtherSurfaceInstalled(
+        analyticsDimensions.surface,
+        undefined,
+        undefined,
+        config.paths.stateDir,
+      ),
+    };
+  };
   // Both clients are `let` (not `const`) so `setAnalyticsEnabled` can
   // hot-swap them without a process restart. The `runTurn` / `onEvent` /
   // `shutdown` closures read these variables at call time, so a reassign
