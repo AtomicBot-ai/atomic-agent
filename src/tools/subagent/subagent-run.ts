@@ -340,12 +340,16 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
           parsed.modelPicks,
           sessionLeg,
           deps.listConnectedModels?.() ?? [],
-          { mixLocalModels: mode.roles?.mixLocalModels === true },
+          {
+            mixLocalModels: mode.roles?.mixLocalModels === true,
+            // Local mode keeps work on this computer: no cloud pick.
+            localOnly: mode.effective === "local",
+          },
         );
         if (!picked.ok) {
           return error(`${SUBAGENT_RUN_TOOL}: ${picked.error}`, {
             field: "tasks",
-            reason: "unknown-model",
+            reason: picked.reason,
           });
         }
         for (const [id, leg] of picked.legs) legs.set(id, leg);

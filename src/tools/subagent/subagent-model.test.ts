@@ -11,7 +11,7 @@ const SESSION = { providerId: "openrouter", model: "x-ai/grok-4-6" };
 
 const CONNECTED: ConnectedModel[] = [
   { providerId: "openrouter", model: "x-ai/grok-4-6", models: ["anthropic/claude-opus-5.5"], local: false },
-  { providerId: "anthropic", model: "claude-opus-5.5", local: false },
+  { providerId: "anthropic", model: "claude-opus-5.5", models: ["claude-haiku-5"], local: false },
   { providerId: "local-llama", model: "qwen-3.5-4b", local: true },
 ];
 
@@ -67,6 +67,36 @@ describe("resolveSubagentModels (ATO-4179)", () => {
       turnModel: "claude-haiku-5",
       isWorkerLeg: false,
     });
+  });
+
+  it("refuses a model the named provider is not configured with, listing the allowed ones", () => {
+    const out = resolveSubagentModels(
+      picks([["t", { provider: "openrouter", model: "nope-9" }]]),
+      SESSION,
+      CONNECTED,
+    );
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.reason).toBe("unknown-model");
+    expect(out.error).toContain(`model "nope-9" is not one of provider "openrouter"'s configured models`);
+    expect(out.error).toContain("`x-ai/grok-4-6`, `anthropic/claude-opus-5.5`");
+  });
+
+  it("in Local mode refuses a pick that would run in the cloud, and keeps local picks", () => {
+    const local = { providerId: "local-llama", model: "qwen-3.5-4b" };
+    const out = resolveSubagentModels(picks([["a", { model: "claude-opus-5.5" }]]), local, CONNECTED, {
+      localOnly: true,
+    });
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.reason).toBe("local-mode");
+    expect(out.error).toContain(
+      "Local mode keeps work on this computer; switch to Cloud or Fusion to use claude-opus-5.5",
+    );
+    const own = resolveSubagentModels(picks([["a", { model: "qwen-3.5-4b" }]]), local, CONNECTED, {
+      localOnly: true,
+    });
+    expect(own.ok).toBe(true);
   });
 
   it("reads the caller's own model as the usual leg", () => {

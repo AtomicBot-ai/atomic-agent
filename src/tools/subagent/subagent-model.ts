@@ -16,6 +16,14 @@ import type { TaskLeg, WorkerLegRef } from "../fusion/role-models.js";
  * picked leg then runs exactly like a Fusion worker leg: every turn of
  * the subagent is pinned to that provider (`RunTurnOptions.providerId`)
  * and never falls over to another one.
+ *
+ * Review round 1: a `provider` with a `model` is held to that entry's
+ * configured models too (its chat model or its `userModels`), so a
+ * subagent never runs on an id the person never set up and that has no
+ * price. In run mode Local a cloud pick is refused outright: Local mode
+ * promises the work stays on this computer, and the brief quotes the
+ * request. Precedent: Claude Code's Task tool takes only the model
+ * aliases the account has; LM Studio's offline mode never reaches out.
  */
 
 /** One configured provider, as the picker sees it. */
@@ -37,9 +45,14 @@ export interface SubagentModelPick {
 
 export type SubagentModelLegs =
   | { ok: true; legs: Map<string, TaskLeg> }
-  | { ok: false; error: string };
+  | { ok: false; error: string; reason: "unknown-model" | "local-mode" };
 
 /** Where the user connects another model, named in every refusal. */
+/** Why a cloud pick is refused in run mode Local. */
+export function localModeRefusal(model: string): string {
+  return `Local mode keeps work on this computer; switch to Cloud or Fusion to use ${model}`;
+}
+
 export const CONNECT_MODEL_HINT =
   "Connect it first (terminal: Manage > LLM; desktop: Settings > Models), or leave `model` out to use the current model.";
 
@@ -76,6 +89,12 @@ function pickLeg(
       return { reason: `provider "${pick.provider}" is not connected` };
     }
     const model = pick.model ?? entry.model;
+    if (!knows(entry, model)) {
+      const allowed = [entry.model, ...(entry.models ?? [])].map((m) => `\`${m}\``).join(", ");
+      return {
+        reason: `model "${model}" is not one of provider "${entry.providerId}"'s configured models (allowed: ${allowed})`,
+      };
+    }
     return {
       leg: {
         providerId: entry.providerId,
@@ -127,6 +146,8 @@ function pickLeg(
  * Legs for the tasks that named a model or provider, keyed by task id.
  * Tasks absent from `picks` are left to the usual resolution. Pure.
  *
+ * `localOnly` (run mode Local) refuses any pick that is not local.
+ *
  * A second local model (a llama-server entry other than the caller's,
  * while the caller is local too) needs its own server and memory this
  * process cannot measure; as in Fusion, without `mixLocalModels` such a
@@ -136,10 +157,11 @@ export function resolveSubagentModels(
   picks: ReadonlyMap<string, SubagentModelPick>,
   sessionLeg: WorkerLegRef,
   connected: readonly ConnectedModel[],
-  options: { mixLocalModels?: boolean } = {},
+  options: { mixLocalModels?: boolean; localOnly?: boolean } = {},
 ): SubagentModelLegs {
   const legs = new Map<string, TaskLeg>();
   const problems: string[] = [];
+  const localRefusals: string[] = [];
   const sessionLocal =
     connected.find((c) => c.providerId === sessionLeg.providerId)?.local ?? false;
   const sessionDefault = (note?: string): TaskLeg => ({
@@ -157,6 +179,10 @@ export function resolveSubagentModels(
       continue;
     }
     const { leg } = picked;
+    if (options.localOnly === true && !leg.local) {
+      localRefusals.push(`task "${taskId}": ${localModeRefusal(leg.model)}`);
+      continue;
+    }
     if (
       leg.providerId === sessionLeg.providerId &&
       (leg.turnModel ?? "") === (sessionLeg.turnModel ?? "")
@@ -188,7 +214,15 @@ export function resolveSubagentModels(
   if (problems.length > 0) {
     return {
       ok: false,
-      error: `validation: ${problems.join("; ")}. Connected models: ${describeConnected(sessionLeg, connected)}. ${CONNECT_MODEL_HINT}`,
+      reason: "unknown-model",
+      error: `validation: ${[...problems, ...localRefusals].join("; ")}. Connected models: ${describeConnected(sessionLeg, connected)}. ${CONNECT_MODEL_HINT}`,
+    };
+  }
+  if (localRefusals.length > 0) {
+    return {
+      ok: false,
+      reason: "local-mode",
+      error: `${localRefusals.join("; ")}. Leave \`model\` out, or name a local model, to run here.`,
     };
   }
   return { ok: true, legs };

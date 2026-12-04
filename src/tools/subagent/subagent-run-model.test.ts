@@ -20,7 +20,8 @@ import type { ConnectedModel } from "./subagent-model.js";
 
 const CONNECTED: ConnectedModel[] = [
   { providerId: "session-provider", model: "session-model", local: false },
-  { providerId: "anthropic", model: "claude-opus-5.5", local: false },
+  { providerId: "anthropic", model: "claude-opus-5.5", models: ["claude-haiku-5"], local: false },
+  { providerId: "local-llama", model: "qwen-3.5-4b", local: true },
 ];
 
 type Call = { providerId?: string; model?: string };
@@ -136,6 +137,42 @@ describe("subagent.run on another connected model (ATO-4179)", () => {
     expect(result.details).toMatchObject({ reason: "unknown-model" });
     expect(result.summary).toContain("gemini-4-pro");
     expect(result.summary).toContain("Settings > Models");
+    expect(calls).toHaveLength(0);
+    expect(asked).toHaveLength(0);
+  });
+
+  it("refuses a provider-named model that provider is not configured with", async () => {
+    const { deps, calls } = harness();
+    const result = await buildSubagentRunTool(deps).run(
+      { tasks: [{ id: "t", instructions: "x", provider: "anthropic", model: "claude-ultra-9" }] },
+      ctx(),
+    );
+    expect(result.status).toBe("error");
+    expect(result.details).toMatchObject({ reason: "unknown-model" });
+    expect(result.summary).toContain("claude-ultra-9");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("in Local mode refuses a cloud model and runs nothing", async () => {
+    const { deps, calls, asked } = harness({
+      resolveRunMode: () =>
+        ({
+          effective: "local",
+          workerMaxSteps: 6,
+          workerTimeoutMs: 60_000,
+          cloudWorkers: 4,
+        }) as unknown as ResolvedRunMode,
+      resolveSessionLeg: () => ({ providerId: "local-llama", model: "qwen-3.5-4b" }),
+    });
+    const result = await buildSubagentRunTool(deps).run(
+      { tasks: [{ id: "t", instructions: "x", model: "claude-opus-5.5" }] },
+      ctx(),
+    );
+    expect(result.status).toBe("error");
+    expect(result.details).toMatchObject({ reason: "local-mode" });
+    expect(result.summary).toContain(
+      "Local mode keeps work on this computer; switch to Cloud or Fusion to use claude-opus-5.5",
+    );
     expect(calls).toHaveLength(0);
     expect(asked).toHaveLength(0);
   });
