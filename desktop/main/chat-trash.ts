@@ -68,10 +68,16 @@ export type SessionRoute = (id: string, path: string, method: "POST", body: unkn
  * done, else why not, and then the caller changes nothing. A 404 goes ahead:
  * a chat the agent does not hold has nothing to search, and an agent from
  * before the route ("No route for") cannot be told.
+ *
+ * ATO-3932: a move to Trash also sends where the chat sat (`place`, core
+ * #2183 keeps it as `metadata.trashedPlace`), so the terminal's
+ * `/sessions --restore` can put it back too. The pin is the window's own:
+ * only this call tells the agent. An agent from before #2183 ignores it.
  */
-export async function stampTrashed(route: SessionRoute, id: string, trashed: boolean): Promise<string | null> {
+export async function stampTrashed(route: SessionRoute, id: string, trashed: boolean, place?: TrashPlace): Promise<string | null> {
+  const sent = trashed ? coercePlace(place) : {};
   try {
-    const res = await route(id, "trashed", "POST", { trashed });
+    const res = await route(id, "trashed", "POST", Object.keys(sent).length ? { trashed, place: sent } : { trashed });
     if (res.status === 200 || res.status === 404) return null;
     const msg = (res.body as { error?: { message?: unknown } } | null)?.error?.message;
     return typeof msg === "string" && msg ? msg : `HTTP ${res.status}`;

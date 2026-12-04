@@ -121,7 +121,8 @@ test("ATO-2747: Trash IPC answers in plain words, never the raw message, status 
   assert.match(empty, /failed: out\.failed, total: out\.total/);
   const restore = ipc.slice(ipc.indexOf('ipcMain.handle("chatTrash:restore"'), ipc.indexOf('ipcMain.handle("chatTrash:forget"'));
   assert.match(restore, /entry: before\.find/, "restore answers with where the chat sat");
-  assert.match(ipc, /trashPut\(readTrash\(trashPath\(\)\), id, title, Date\.now\(\), coercePlace\(payload\)\)/);
+  assert.match(ipc, /trashPut\(readTrash\(trashPath\(\)\), id, title, Date\.now\(\), place\)/);
+  assert.match(ipc, /const place = coercePlace\(payload\);/);
   assert.match(src("../preload/preload.ts"), /ipcRenderer\.invoke\("chatTrash:put", \{ \.\.\.\(place \|\| \{\}\), id, title \}\)/);
 });
 

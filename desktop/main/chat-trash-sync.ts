@@ -58,6 +58,8 @@ export type FollowResult = {
   migrated: boolean;
   /** Ids that left the list because the agent says they are out of Trash. */
   dropped: string[];
+  /** ATO-3932: those entries as they were, place fields included, for the window to put the pin back. */
+  restored: TrashEntry[];
   /** Ids that joined the list from the agent's mark. */
   adopted: string[];
 };
@@ -98,6 +100,7 @@ export async function followAgentTrash(
     entries: coerceTrash([...kept, ...joined]),
     migrated,
     dropped,
+    restored: entries.filter((e) => dropped.includes(e.id)),
     adopted: joined.map((e) => e.id),
   };
 }

@@ -135,12 +135,26 @@ function chatTrashHide(list) {
   for (let i = list.length - 1; i >= 0; i--) if (list[i] && ids.has(list[i].id)) list.splice(i, 1);
 }
 
+/* ATO-3932: chats restored in the terminal (`/sessions --restore`) since the
+   last read. The terminal put their folder back in chat-folders.json, so the
+   folders are read again before anything saves this window's copy over it.
+   The pin is the window's own (the terminal cannot set it): it comes back here. */
+async function chatTrashFollowRestored(restored) {
+  await loadFolders();
+  let pinned = false;
+  for (const e of restored) {
+    if (e && e.pinned && trashPutBack(e.id, {pinned: true}, PREFS, FOLDERS.state, {archiveSet, folderById, folderPut}).prefs) pinned = true;
+  }
+  if (pinned) savePrefs();
+}
+
 /** Read main's list (main purges what is past 30 days first); boot calls it. */
 async function chatTrashLoad() {
   if (!BR || !BR.chatTrashList) return;
   const res = await BR.chatTrashList();
   TRASH.entries = res && Array.isArray(res.entries) ? res.entries.slice() : [];
   TRASH.loaded = true;
+  if (res && Array.isArray(res.restored) && res.restored.length) await chatTrashFollowRestored(res.restored);   // ATO-3932
   chatTrashHide(SESSIONS);   // a list read before this one still drew them
   render(); nameVisibleSessions();
 }
