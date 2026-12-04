@@ -39,7 +39,7 @@ describe("Privacy Shield coverage of the active provider (ATO-2808, ATO-3029)", 
       kind: "subscription-oauth",
       uncovered: [],
     });
-    expect(isShieldedProviderEntry({ kind: "subscription-oauth" })).toBe(true);
+    expect(isShieldedProviderEntry({ id: "c", kind: "subscription-oauth" }, undefined)).toBe(true);
   });
 
   it("covers an OpenAI-compatible provider and a Copilot sign-in (an OpenAiProvider)", () => {
@@ -91,5 +91,44 @@ describe("Privacy Shield coverage of the fallback chain (ATO-3947)", () => {
       kind: "openai-compatible",
       uncovered: [],
     });
+  });
+});
+
+describe("Privacy Shield coverage of a llama-server off this machine (review round 1, F7)", () => {
+  const llama = { id: "local-llama", kind: "llama-server" };
+  function withLlama(localModelsUrl: string, entry: Record<string, unknown> = llama): AtomicAgentConfig {
+    const config = activeIs(openai);
+    return {
+      ...config,
+      localModels: { ...config.localModels, url: localModelsUrl },
+      llm: { ...config.llm, providers: [openai, entry], fallback: { chain: ["openai", "local-llama"] } },
+    } as unknown as AtomicAgentConfig;
+  }
+
+  it("covers a llama-server on this machine (the shield has nothing to mask for it)", () => {
+    expect(privacyShieldCoverage(withLlama("http://127.0.0.1:19091")).uncovered).toEqual([]);
+  });
+
+  it("names a llama-server on a rented GPU: it is never masked and the prompt leaves the machine", () => {
+    expect(privacyShieldCoverage(withLlama("http://203.0.113.7:8080"))).toEqual({
+      shielded: false,
+      provider: "openai",
+      kind: "openai-compatible",
+      uncovered: ["local-llama"],
+    });
+  });
+
+  it("names a llama-server on the local network, and one whose own URL is remote", () => {
+    expect(privacyShieldCoverage(withLlama("http://192.168.1.20:8080")).uncovered).toEqual(["local-llama"]);
+    expect(
+      privacyShieldCoverage(withLlama("http://127.0.0.1:19091", { ...llama, url: "http://gpu-box:8080" })).uncovered,
+    ).toEqual(["local-llama"]);
+  });
+
+  it("names an OpenAI-compatible server on the local network, which the shield treats as local", () => {
+    const lan = { id: "lan", kind: "openai-compatible", baseUrl: "http://192.168.1.20:1234/v1", model: "m" };
+    expect(isShieldedProviderEntry(lan, undefined)).toBe(false);
+    expect(isShieldedProviderEntry({ ...lan, baseUrl: "http://localhost:1234/v1" }, undefined)).toBe(true);
+    expect(isShieldedProviderEntry(openai, undefined)).toBe(true);
   });
 });
