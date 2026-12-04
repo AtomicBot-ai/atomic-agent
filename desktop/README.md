@@ -1057,9 +1057,10 @@ Honestly degraded, and labelled as such in the UI:
   the most precise 4-bit-or-more quant that fits and answers at 20 tok/s or
   more, moved to the front so both pick lists open on it as "Recommended".
   **Experts in RAM (ATO-2455).** The agent sees the GPU, so main reads its
-  `models recommend --json` once in the background (`main/moe-fit.ts`, never
-  on a Mac): a mixture-of-experts model that overflows a GPU with memory of
-  its own gets "Fits, experts in RAM" on its Local models row (with the
+  `models recommend --json` once in the background (`main/moe-fit.ts`): a
+  mixture-of-experts model that overflows a GPU with memory of its own, or on
+  a Mac the share of RAM the GPU may use while RAM still holds it all
+  (ATO-3939, core #2206), gets "Fits, experts in RAM" on its Local models row (with the
   agent's speed estimate in the tooltip) and on its Hugging Face quants
   (`withDedicatedGpu`, the agent's rule copied). Advanced › Engine has
   "Experts on CPU: Auto / Off / 8 / 16 / 32" (`renderer/local-cpu-moe.js`,

@@ -23,7 +23,9 @@ test('Auto, Off and three counts; a pin from the terminal gets its own choice', 
   assert.deepEqual(lit(cmoeOptions('off', false)), ['off']);
   assert.deepEqual(values(cmoeOptions(24, false)), ['auto', 'off', 8, 16, 24, 32]);
   assert.deepEqual(lit(cmoeOptions(24, false)), [24]);
-  assert.match(cmoeOptions('auto', true)[0].tip, /Mac/);
+  // ATO-3939: on a Mac Auto moves experts too (core #2206), past the memory the GPU may use.
+  assert.match(cmoeOptions('auto', true)[0].tip, /memory the GPU may use/);
+  assert.doesNotMatch(cmoeOptions('auto', true)[0].tip, /keeps the whole model together/);
 });
 
 test('only what the agent accepts is written', () => {
