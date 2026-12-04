@@ -10,6 +10,8 @@
  * plumbing.
  */
 
+import { errnoOf } from "../../error-reporting/disk-errno.js";
+
 /**
  * Why an attempt died, as far as retrying is concerned.
  *
@@ -160,16 +162,6 @@ function isFatalCode(code: string): boolean {
   return (
     FATAL_CODES.has(code) || FATAL_CODE_PREFIXES.some((p) => code.startsWith(p))
   );
-}
-
-function errnoOf(err: unknown): string | null {
-  let cur: unknown = err;
-  for (let depth = 0; depth < 4 && cur && typeof cur === "object"; depth += 1) {
-    const code = (cur as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-    cur = (cur as { cause?: unknown }).cause;
-  }
-  return null;
 }
 
 export function createAbortError(): Error {
