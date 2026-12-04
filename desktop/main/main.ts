@@ -195,7 +195,8 @@ import { STARTER_MODEL_ID, starterStillWanted, starterVerdict } from "./starter-
 import { localPickTakenLive, parseRecommendJson, parseUpgradeDeclined, upgradeDownloadLabel, upgradeStillWanted, upgradeVerdict, type UpgradeModel } from "./upgrade-model.js";
 import { cleanRemoteUrl, readRemoteAgent, writeRemoteAgent, type KeyBox } from "./remote-agent.js";
 import { createBinCache, envPath, fsIsExecutable, withSkillBins } from "./skill-bins.js";
-import { quitsOnLastWindow, readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { CloseWhileWorking, lastWindowAction } from "./close-while-working.js";
 import { blockerWanted, KEEP_AWAKE_MODES, KEEP_AWAKE_POLL_MS, KeepAwakeBlocker, readKeepAwakeMode, workRunning, writeKeepAwakeMode, type KeepAwakeMode } from "./keep-awake.js";
 import {
   activateProvider,
@@ -1529,6 +1530,7 @@ const SWITCH_BUSY_CHECK_MS = 5_000;
 function wireIpc(client: AgentClient): void {
   // Analytics: chat_turn_ui, one per turn (analytics/chat-turns.ts).
   const chatTurns = new A.ChatTurnTracker((summary) => { A.turnEnded(); A.track("chat_turn_ui", { ...summary }); });
+  chatTurnsNow = chatTurns;   // ATO-1699: the closed window's wait asks which chats wait for an answer
   /* B01 QA, ATO-198: the turns main is streaming, for a page that loads
      while they run (the window closed with ⌘W and opened again from the
      Dock, a reload, a renderer brought back after a crash). The page that
@@ -1554,6 +1556,7 @@ function wireIpc(client: AgentClient): void {
     if (ev.kind === "done" || ev.kind === "aborted" || (ev.kind === "error" && !p)) {
       liveTurns.delete(rec.turnId);
       appUpdater()?.turnsChanged();   // ATO-229: a Restart that waits for this turn
+      closeWhileWorking.turnsChanged();   // ATO-1699: the last one's end quits a closed app
       void syncKeepAwake();   // ATO-592: and drops it after the last one
     }
   });
@@ -2036,6 +2039,7 @@ function wireIpc(client: AgentClient): void {
 
   // ATO-2755: a notification (and the phone push) when a chat waits for your OK (approval-notify-ipc.ts).
   const approvalNote = wireApprovalNotify(client, { mainWindow: () => win, showMainWindow: openWindowAgain, quiet: SMOKE || FIRST_RUN_PROBE });
+  approvalNoteNow = approvalNote;   // ATO-1699: the closed window's ask is skipped while one of these is up
   /* ATO-2391: the desktop pet answers through this same function when no window card takes its click. */
   const approveFromUi = async (payload: unknown) => {
     const { approvalId, decision, reason } = payload as {
@@ -4360,7 +4364,7 @@ function wireIpc(client: AgentClient): void {
   client.on("mcpElicitationClosed", (event) => send("agent:mcpElicitationClosed", event));
   // Analytics and error reporting: counts, enums and exit codes only.
   client.on("chat", (event) => chatTurns.observe(event));
-  client.on("approval", (event) => chatTurns.approval(event));
+  client.on("approval", (event) => { chatTurns.approval(event); closeWhileWorking.turnsChanged(); });   // ATO-1699: a closed window's wait says so at once
   client.on("status", (status: { state?: string }) => A.agentStatus(status));
   client.on("start-failed", (detail) => A.agentStartFailed(detail));
   client.on("orphan-reaped", () => A.noteOrphanReaped());
@@ -11745,6 +11749,7 @@ void app.whenReady().then(async () => {
 
 /** The window again, once it was closed: the Dock (activate), the tray icon (ATO-598). */
 function openWindowAgain(): void {
+  closeWhileWorking.cancel();   // ATO-1699: back in the window, the pending quit is dropped
   if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore();
     win.show();
@@ -11833,6 +11838,67 @@ function watchKeepAwake(): void {
   });
 }
 
+/* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
+   the executable's icon is the fallback. getFileIcon on Linux often answers
+   a blank image, and a blank tray icon cannot be clicked. */
+async function trayIcon(): Promise<ReturnType<typeof nativeImage.createEmpty>> {
+  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
+  return bundled && existsSync(bundled)
+    ? nativeImage.createFromPath(bundled)
+    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+}
+
+/* ATO-1699 review round 1: the chats parked on an approval card and the
+   approval notifier, set by wireIpc; Electron drops a click handler of a
+   notification nobody holds. */
+let chatTurnsNow: { waitingOnAnswer(): number } | null = null;
+let approvalNoteNow: { showingAny(): boolean } | null = null;
+const heldWaitNotes = new Set<Notification>();
+
+/* ATO-1699: the window closed with chats still working and Keep Running off:
+   the app waits in the tray for them, then quits (close-while-working.ts). */
+const closeWhileWorking = new CloseWhileWorking({
+  makeTray: async () => {
+    const icon = await trayIcon();
+    if (icon.isEmpty()) return null;
+    const t = new Tray(icon.resize({ width: 16, height: 16 }));
+    t.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Atomic Agent", click: () => openWindowAgain() },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]));
+    if (process.platform !== "darwin") t.on("click", () => openWindowAgain());
+    return t;
+  },
+  working: () => workingChatCount(liveTurnRecords()),
+  // The turns this window does not stream (a scheduled task, a Telegram or Discord reply), as the quit's question counts them.
+  // No answer at all is null, "unknown", not 0: a loaded agent is the one whose /health is slow (review round 1).
+  background: async () => {
+    const client = agent;
+    if (!client || client.isRemote) return 0;   // no local agent, or one this quit does not stop
+    if (client.status.state !== "connected") return null;
+    const sample = await sampleAgentBusy({ tasks: () => client.runningTaskCount(), health: () => client.turnsHealth() });
+    if (sample.tasks === null && sample.busyTurns === null && !sample.origins) return null;
+    const work = backgroundQuitWork(workingChatCount(liveTurnRecords()), sample);
+    return work.tasks + work.background;
+  },
+  agentAlive: () => !!agent && (agent.status.state === "connected" || agent.status.state === "starting"),
+  // A chat parked on an approval card: nobody can answer it with the window closed.
+  waitingForYou: () => chatTurnsNow?.waitingOnAnswer() ?? 0,
+  askForAnswer: () => {
+    if (SMOKE || FIRST_RUN_PROBE || approvalNoteNow?.showingAny()) return;   // ATO-2755 already raised one for this request
+    if (!Notification.isSupported()) { openWindowAgain(); return; }
+    const n = new Notification({ title: "Atomic Agent is waiting for your answer", body: "A chat needs your OK before it can finish. Click to open it." });
+    heldWaitNotes.add(n);
+    n.on("click", () => { heldWaitNotes.delete(n); openWindowAgain(); });
+    n.on("close", () => { heldWaitNotes.delete(n); });
+    n.show();
+  },
+  windowOpen: () => !!win && !win.isDestroyed(),
+  quit: () => app.quit(),
+  every: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return () => clearInterval(t); },
+});
+
 /** The tray icon while Keep Running is on, none while it is off. */
 async function syncTray(): Promise<void> {
   const userData = app.getPath("userData");
@@ -11842,13 +11908,7 @@ async function syncTray(): Promise<void> {
     return;
   }
   if (tray) return;
-  /* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
-     the executable's icon is the fallback. getFileIcon on Linux often answers
-     a blank image, and a blank tray icon cannot be clicked. */
-  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
-  const icon = bundled && existsSync(bundled)
-    ? nativeImage.createFromPath(bundled)
-    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+  const icon = await trayIcon();
   // Turned off, or made by another call, while the icon was read.
   if (tray || !readBackgroundPrefs(userData).keepRunning) return;
   // No image to show: no tray, so window-all-closed quits as before rather than leave an app nobody can reach.
@@ -11873,7 +11933,15 @@ app.on("window-all-closed", () => {
   fileTranscriber.kill();
   // ATO-598: unless Keep Running is on, closing the last window quits off macOS;
   // and with no tray icon to come back through, it quits anyway.
-  if (quitsOnLastWindow(process.platform, readBackgroundPrefs(app.getPath("userData"))) || (process.platform !== "darwin" && !tray)) app.quit();
+  // ATO-1699: unless chats or background turns still run: the app waits in the tray for them, then quits.
+  const action = lastWindowAction({
+    platform: process.platform,
+    prefs: readBackgroundPrefs(app.getPath("userData")),
+    keepRunningTray: tray !== null,
+  });
+  // A smoke run or the first-run probe ends on its own terms: no wait.
+  if (action === "quit-when-done" && (SMOKE || FIRST_RUN_PROBE)) app.quit();
+  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
@@ -11924,7 +11992,8 @@ app.on("before-quit", (event) => {
      and its Quit is a choice like the Dock's: asked there too. */
   const windowUp = !!win && !win.isDestroyed();
   const installing = appUpdater()?.state().phase === "installing";
-  const inTray = tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning;
+  // ATO-1699: so is the Quit of the icon a closed window left while its chats finish.
+  const inTray = (tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning) || closeWhileWorking.active();
   if (!SMOKE && !FIRST_RUN_PROBE && !quitShutdown && !queuedQuitAsked && !installing && (windowUp || process.platform === "darwin" || inTray)) {
     /* ATO-1696: a turn still running asks too (in the chat on screen or one
        left in the background); one dialog when there are both. */
@@ -11958,6 +12027,7 @@ app.on("before-quit", (event) => {
       queuedQuitAsked = true;
     }
   }
+  closeWhileWorking.cancel();   // ATO-1699: the quit goes; the waiting icon goes with it
   // Item 2 (voice input): BEFORE the guard below. `if (!agent) return` skips
   // everything after it whenever the agent is not running, which is exactly
   // the degraded state in which someone is most likely to be poking at the
