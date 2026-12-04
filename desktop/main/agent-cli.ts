@@ -25,6 +25,7 @@ import { BUNDLED_CORE_VERSION } from "./core-bundle.js";
 export { managedDataDir } from "./local-llama-key.js";
 // r7 models — the description + RAM figures `atag models list` cannot print.
 import { curatedMeta } from "./model-catalog.js";
+import { describeQuant, type ModelQuant } from "./model-quant.js";   // ATO-3986
 import { projectorOnDisk } from "./pull-projector.js";
 import { pruneIncompleteProviders } from "./provider-hygiene.js";
 // ATO-1639: keys in the OS keychain, saved and read through the agent.
@@ -533,12 +534,20 @@ export interface CatalogModel {
   purpose?: string;
   /** ATO-492: mixture of experts (catalogue `moe`). */
   moe?: boolean;
+  /** ATO-3986: how the catalogue's weights file is quantized (model-quant.ts). */
+  quant?: ModelQuant;
   /** ATO-2455: fits this machine with experts in RAM (moe-fit.ts, from the agent). */
   expertsInRam?: { tier: "fits" | "tight"; speed: string | null };
   tag?: string;
   uncensored?: boolean;
   /** A launch's model: the chat's "New: <name>" card (catalogue `spotlight`). */
   spotlight?: boolean;
+}
+
+/** ATO-3986: the catalogue file's quant, as a spreadable field; nothing when the name names none. */
+function quantOf(filename: string): { quant?: ModelQuant } {
+  const quant = describeQuant(filename);
+  return quant === null ? {} : { quant };
 }
 
 /**
@@ -583,6 +592,7 @@ export async function modelsList(): Promise<{ ok: boolean; models?: CatalogModel
             ...(meta.recommendRank ? { recommendRank: meta.recommendRank } : {}),
             ...(meta.purpose ? { purpose: meta.purpose } : {}),
             ...(meta.moe ? { moe: true } : {}),
+            ...quantOf(meta.filename),
             ...(meta.tag ? { tag: meta.tag } : {}),
             ...(meta.uncensored ? { uncensored: true } : {}),
             ...(meta.spotlight ? { spotlight: true } : {}),

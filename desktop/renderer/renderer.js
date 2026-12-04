@@ -15732,6 +15732,8 @@ function modelTechChips(model) {
   if (ctx && ctx !== '-') out.push({word: ctx + ' context', title: 'How much text it can read at once: ' + ctx + ' tokens.'});
   if (model.vision) out.push({word: 'Reads images', title: 'It can look at pictures and screenshots.'});
   if (modelIsMoe(model)) out.push({word: 'MoE', title: 'Mixture of experts: only part of the model works on each word, so it stays quick for its size.'});
+  // ATO-3986: how its weights are stored, and the engine it runs in (model-quant-quality.js).
+  if (typeof modelQuantChips === 'function') out.push(...modelQuantChips(model, {localEngine: modelRunsOnLocalEngine(llmLocalModels())}));
   return out;
 }
 function modelTechChipsHTML(model, cls) {
@@ -29883,6 +29885,8 @@ function hfChoiceBadgesHTML(c) {
   return ' <span class="llm-hf-rate">'
     + (c.recommended ? '<span class="tk-chip tk-chip--sm llm-badge" data-badge="recommended" title="The best quant for this computer">Recommended</span> ' : '')
     + '<span class="tk-chip tk-chip--sm llm-badge' + tone + '" data-badge="' + esc(c.fit.tier) + '">' + esc(c.fit.label) + '</span>'
+    // ATO-3986: the quant's quality in plain words, from the bits rateRepoChoices read off its name.
+    + (typeof quantQualityWord === 'function' && quantQualityWord(c.bits) ? ' <span class="llm-hf-speed" data-badge="quality" title="' + esc('Stored at about ' + c.bits + ' bits per weight: ' + quantQuality(c.bits).text + '.') + '">' + esc(quantQualityWord(c.bits)) + '</span>' : '')
     + (c.speed ? ' <span class="llm-hf-speed" title="Estimated from this computer\'s memory speed; real speed varies">' + esc(c.speed.label) + '</span>' : '')
     + '</span>';
 }

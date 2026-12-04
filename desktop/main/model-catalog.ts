@@ -29,55 +29,9 @@
  * does not know (every `custom-…` model added from Hugging Face is one).
  */
 
-/** ATO-492: the four "what for" chips, Atomic Chat's words. */
-export type ModelPurpose = "everyday" | "vision" | "coding" | "reasoning";
+import type { CuratedModelMeta } from "./model-catalog-meta.js";
 
-export interface CuratedModelMeta {
-  /** Catalogue id, the join key against `atag models list`. */
-  id: string;
-  /** `name` — the catalogue's human title. */
-  name: string;
-  /** `description` — the one-line blurb the picker shows under the id. */
-  description: string;
-  /** `minRamGb` — below this the model does not run here at all. */
-  minRamGb: number;
-  /** `recommendedRamGb` — at or above this it runs comfortably. */
-  recommendedRamGb: number;
-  /** `fileSizeGb` — the weights download, in GB. */
-  sizeGb: number;
-  /** `contextLabel`. */
-  contextLabel: string;
-  /** `mmprojFileSizeGb` — the projector a vision model's pull also fetches. */
-  mmprojSizeGb?: number;
-  /** `supportsVision` — it reads images (a projector rides along). */
-  vision: boolean;
-  /** `recommendRank` — recommendation order, 1 first; unset = never auto-recommended. */
-  recommendRank?: number;
-  /**
-   * ATO-492 (Nadya, 15.10, as in Atomic Chat): what the model is for, the
-   * coloured chip a person chooses on. Desktop only: the agent's catalogue
-   * has no such field yet, so it is not part of the verbatim copy above.
-   */
-  purpose?: ModelPurpose;
-  /**
-   * ATO-492: a mixture-of-experts model (only part of it works on each
-   * word). Desktop only, like `purpose`; set by hand from the model's
-   * name (-A3B / -A4B), because the id does not always carry it
-   * (`qwen-3.5-35b` is Qwen 3.5 35B-A3B).
-   */
-  moe?: boolean;
-  /** `tag`, when the catalogue sets one. */
-  tag?: string;
-  /** `uncensored` — reduced-refusal weights; never auto-recommended. */
-  uncensored?: boolean;
-  /**
-   * `spotlight` — mirrors the agent catalogue's field of the same name: a new
-   * family's launch. Marked rows put the "New: <name>" card on the chat
-   * (renderer/model-spotlight.js). Set on launch day, removed when the launch
-   * is over.
-   */
-  spotlight?: boolean;
-}
+export type { CuratedModelMeta, ModelPurpose } from "./model-catalog-meta.js";
 
 export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
   {
@@ -89,6 +43,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 6,
     recommendedRamGb: 8,
     sizeGb: 4.22,
+    filename: "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.99,
     contextLabel: "128K",
     vision: true,
@@ -102,6 +57,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 8,
     recommendedRamGb: 12,
     sizeGb: 6.72,
+    filename: "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.175,
     contextLabel: "256K",
     vision: true,
@@ -116,6 +72,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 16,
     recommendedRamGb: 20,
     sizeGb: 14.25,
+    filename: "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 1.19,
     contextLabel: "256K",
     vision: true,
@@ -130,6 +87,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 24,
     sizeGb: 17.29,
+    filename: "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 1.2,
     contextLabel: "256K",
     vision: true,
@@ -144,6 +102,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 28,
     sizeGb: 17.9,
+    filename: "Qwen3.8-27B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
@@ -158,6 +117,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 28,
     sizeGb: 17.6,
+    filename: "Qwen3.6-27B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
@@ -172,9 +132,24 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 36,
     sizeGb: 22.4,
+    filename: "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.9,
     contextLabel: "256K",
     vision: true,
+  },
+  {
+    id: "qwen-4-35b-a3b",
+    moe: true,
+    purpose: "coding",
+    name: "Qwen 4 35B-A3B GGUF",
+    description: "Newest Qwen, quick for its size, text only, 48 GB and up",
+    minRamGb: 40,
+    recommendedRamGb: 48,
+    sizeGb: 36.24,
+    filename: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    contextLabel: "1M",
+    vision: false,
+    tag: "New",
   },
   {
     id: "qwen-3.5-2b",
@@ -184,6 +159,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 4,
     recommendedRamGb: 6,
     sizeGb: 1.34,
+    filename: "Qwen3.5-2B-UD-Q4_K_XL.gguf",
     contextLabel: "256K",
     vision: false,
   },
@@ -196,6 +172,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 6,
     recommendedRamGb: 8,
     sizeGb: 2.7,
+    filename: "Qwen3.5-4B-Q4_K_M.gguf",
     mmprojSizeGb: 0.67,
     contextLabel: "256K",
     vision: true,
@@ -209,6 +186,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 10,
     recommendedRamGb: 16,
     sizeGb: 5.3,
+    filename: "Qwen3.5-9B-Q4_K_M.gguf",
     mmprojSizeGb: 0.92,
     contextLabel: "256K",
     vision: true,
@@ -223,6 +201,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 36,
     sizeGb: 22.0,
+    filename: "Qwen3.5-35B-A3B-Q4_K_M.gguf",
     mmprojSizeGb: 0.9,
     contextLabel: "256K",
     vision: true,
@@ -237,6 +216,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 48,
     recommendedRamGb: 64,
     sizeGb: 46.07,
+    filename: "Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
     contextLabel: "256K",
     vision: false,
   },
@@ -249,6 +229,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 32,
     sizeGb: 19.65,
+    filename: "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-AD-IQ4_NL.gguf",
     contextLabel: "256K",
     vision: false,
     tag: "New",
@@ -261,6 +242,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 32,
     sizeGb: 15.9,
+    filename: "Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 2.05,
     contextLabel: "128K",
     vision: true,
@@ -274,6 +256,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 32,
     sizeGb: 16.5,
+    filename: "Qwen3.8-27B-Uncensored-noMTP-Q4_K_M.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
