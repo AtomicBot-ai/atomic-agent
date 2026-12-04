@@ -45,6 +45,11 @@ export interface CuratedModelMeta {
   recommendedRamGb: number;
   /** `fileSizeGb` — the weights download, in GB. */
   sizeGb: number;
+  /**
+   * `filename` — the weights file. ATO-3986: its quant (method, bits) is
+   * what the model rows show as their quality chip (model-quant.ts).
+   */
+  filename: string;
   /** `contextLabel`. */
   contextLabel: string;
   /** `mmprojFileSizeGb` — the projector a vision model's pull also fetches. */
@@ -89,6 +94,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 6,
     recommendedRamGb: 8,
     sizeGb: 4.22,
+    filename: "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.99,
     contextLabel: "128K",
     vision: true,
@@ -102,6 +108,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 8,
     recommendedRamGb: 12,
     sizeGb: 6.72,
+    filename: "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.175,
     contextLabel: "256K",
     vision: true,
@@ -116,6 +123,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 16,
     recommendedRamGb: 20,
     sizeGb: 14.25,
+    filename: "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 1.19,
     contextLabel: "256K",
     vision: true,
@@ -130,6 +138,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 24,
     sizeGb: 17.29,
+    filename: "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 1.2,
     contextLabel: "256K",
     vision: true,
@@ -144,6 +153,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 28,
     sizeGb: 17.9,
+    filename: "Qwen3.8-27B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
@@ -158,6 +168,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 28,
     sizeGb: 17.6,
+    filename: "Qwen3.6-27B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
@@ -172,6 +183,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 36,
     sizeGb: 22.4,
+    filename: "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 0.9,
     contextLabel: "256K",
     vision: true,
@@ -184,6 +196,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 4,
     recommendedRamGb: 6,
     sizeGb: 1.34,
+    filename: "Qwen3.5-2B-UD-Q4_K_XL.gguf",
     contextLabel: "256K",
     vision: false,
   },
@@ -196,6 +209,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 6,
     recommendedRamGb: 8,
     sizeGb: 2.7,
+    filename: "Qwen3.5-4B-Q4_K_M.gguf",
     mmprojSizeGb: 0.67,
     contextLabel: "256K",
     vision: true,
@@ -209,6 +223,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 10,
     recommendedRamGb: 16,
     sizeGb: 5.3,
+    filename: "Qwen3.5-9B-Q4_K_M.gguf",
     mmprojSizeGb: 0.92,
     contextLabel: "256K",
     vision: true,
@@ -223,6 +238,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 36,
     sizeGb: 22.0,
+    filename: "Qwen3.5-35B-A3B-Q4_K_M.gguf",
     mmprojSizeGb: 0.9,
     contextLabel: "256K",
     vision: true,
@@ -237,6 +253,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 48,
     recommendedRamGb: 64,
     sizeGb: 46.07,
+    filename: "Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
     contextLabel: "256K",
     vision: false,
   },
@@ -249,6 +266,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 24,
     recommendedRamGb: 32,
     sizeGb: 19.65,
+    filename: "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-AD-IQ4_NL.gguf",
     contextLabel: "256K",
     vision: false,
     tag: "New",
@@ -261,6 +279,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 32,
     sizeGb: 15.9,
+    filename: "Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
     mmprojSizeGb: 2.05,
     contextLabel: "128K",
     vision: true,
@@ -274,6 +293,7 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     minRamGb: 20,
     recommendedRamGb: 32,
     sizeGb: 16.5,
+    filename: "Qwen3.8-27B-Uncensored-noMTP-Q4_K_M.gguf",
     mmprojSizeGb: 0.93,
     contextLabel: "256K",
     vision: true,
