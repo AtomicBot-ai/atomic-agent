@@ -40,6 +40,7 @@ export async function* shieldChatgptTurn(
     vault,
     () => responsesInputAsMessages(buildChatgptResponsesBody(request, { model }).input),
     request.signal,
+    request.sessionId,
   );
   return yield* shieldResponsesStream(send(vault), vault);
 }
