@@ -50,7 +50,7 @@ test('the window sends it, preload passes it and main lets it win for that turn'
   const renderer = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
   const preload = readFileSync(new URL('../preload/preload.ts', import.meta.url), 'utf8');
   const main = readFileSync(new URL('../main/main.ts', import.meta.url), 'utf8');
-  assert.match(renderer, /BR\.chat\(\[\{role:'user', content:text\}\], session, forProject, reasoningTurnLevel\(session\), projectTurnModel\(session, forProject\), OWNCMD\.turnModelFor\(text\)\)/);
+  assert.match(renderer, /BR\.chat\(\[\{role:'user', content:text\}\], session, forProject, reasoningTurnLevel\(session\), projectTurnModel\(session, forProject\), OWNCMD\.turnModelFor\(text\), chatModeForNewTurn\(\)\)/);
   assert.match(preload, /\.\.\.\(commandModel \? \{ commandModel \} : \{\}\)/);
   assert.match(main, /commandModel: commandModelRaw/);
   assert.match(main, /const turnModel = commandModel \?\? \(askedModel/);

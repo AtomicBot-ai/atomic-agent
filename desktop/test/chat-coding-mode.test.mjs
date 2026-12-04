@@ -78,7 +78,7 @@ test('renderer: every mode call carries the open chat, and a chat switch reads i
   assert.doesNotMatch(r, /(?<![\w$])BR\.codingMode\(/, 'no bare call that would set the stance for every chat');
   assert.match(r, /  S\.sessionId = id;\n  chatModeReset\(\); loadCodingMode\(\);/);
   assert.match(r, /S\.sessionId = '';[^\n]*\n\s+chatModeReset\(\); loadCodingMode\(\);/);
-  assert.match(r, /projectTurnModel\(session, forProject\), chatModeForNewTurn\(\)\)/);
+  assert.match(r, /projectTurnModel\(session, forProject\), OWNCMD\.turnModelFor\(text\), chatModeForNewTurn\(\)\)/);
 });
 
 test('main: the chat id travels to the agent, every chat is restored after a restart, a fresh chat gets its id first', () => {
