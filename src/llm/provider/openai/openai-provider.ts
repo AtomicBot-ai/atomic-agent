@@ -61,6 +61,7 @@ import { normalizeOpenAiBaseUrl } from "./normalize-openai-base-url.js";
 import { openAiChatPathPrefix } from "./openai-chat-path.js";
 import type { ApiKeySource } from "./api-key-command.js";
 import { describeImageViaOpenAi } from "./openai-describe-image.js";
+import { describeShielded } from "./openai-privacy-shield-vision.js";
 import { needsThinkTagSafe } from "./think-tag-safe.js";
 import { describeAudioViaOpenAi } from "./openai-describe-audio.js";
 import { isAnthropicHost, isAnthropicModel } from "./prompt-cache-control.js";
@@ -1251,10 +1252,13 @@ export class OpenAiProvider implements LlmProvider {
       );
     }
     try {
-      return await describeImageViaOpenAi(
+      // Privacy Shield (ATO-3948): the prompt goes out masked with the
+      // chat's vault and the description comes back unmasked.
+      const vault = shieldVaultFor(request.sessionId, this.localServer);
+      return await describeShielded(vault, request, (sent) => describeImageViaOpenAi(
         this.http,
         model,
-        request,
+        sent,
         this.chatPathPrefix,
         this.providerPreferences,
         {
@@ -1264,7 +1268,7 @@ export class OpenAiProvider implements LlmProvider {
             : {}),
           ...(this.bodyOptions.thinkTagSafe ? { thinkTagSafe: true } : {}),
         },
-      );
+      ));
     } catch (error) {
       // Only a model nobody described learns from a rejection: an
       // operator's `supportsVision` or a catalogue row is not overruled
@@ -1297,10 +1301,12 @@ export class OpenAiProvider implements LlmProvider {
         `openai-compatible provider "${this.name}" has no defaultChatModel configured`,
       );
     }
-    return describeAudioViaOpenAi(
+    // Privacy Shield (ATO-3948), as on the image describe call.
+    const vault = shieldVaultFor(request.sessionId, this.localServer);
+    return describeShielded(vault, request, (sent) => describeAudioViaOpenAi(
       this.http,
       model,
-      request,
+      sent,
       this.chatPathPrefix,
       this.providerPreferences,
       {
@@ -1310,7 +1316,7 @@ export class OpenAiProvider implements LlmProvider {
           : {}),
         ...(this.bodyOptions.thinkTagSafe ? { thinkTagSafe: true } : {}),
       },
-    );
+    ));
   }
 
   async listModels(): Promise<readonly string[]> {
