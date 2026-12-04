@@ -140,9 +140,26 @@ export function keepBrokenCopy(configPath: string, at: Date): string {
   throw new Error("no free name for the copy");
 }
 
+/**
+ * ATO-3959: whether removing the value at the refused path can fix the file.
+ * Two refusals it cannot:
+ *  - a clash between entries ("duplicate provider id ..."): the value at the
+ *    path is valid, the problem is that another entry holds the same one, so
+ *    removing it breaks a real entry and the next start refuses it as empty;
+ *  - nothing at that path in the file (`value` null): the value the agent
+ *    refused came from somewhere else (an environment override, a migration,
+ *    a default), so removing would change nothing or something else.
+ * Those get only Open settings file, as VS Code offers for a settings error
+ * it will not fix on its own.
+ */
+export function isRepairableRefusal(bad: InvalidConfigField, value: string | null): boolean {
+  if (value === null) return false;
+  return !/\bduplicate\b/i.test(bad.reason);
+}
+
 export type RepairResult =
   | { ok: true; backup: string }
-  | { ok: false; reason: "unreadable" | "not_json" | "no_such_value" | "changed" | "write_failed" };
+  | { ok: false; reason: "unreadable" | "not_json" | "no_such_value" | "changed" | "write_failed" | "not_repairable" };
 
 /**
  * Keeps a dated copy of config.json, then removes the value at `field` from it.

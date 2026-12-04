@@ -10478,7 +10478,8 @@ function autoRestartApply(n) {
     const cause = typeof n.cause === 'string' && n.cause ? ' ' + esc(n.cause) : '';
     /* ATO-2769: a setting the agent refused gets Repair settings and Open settings (main/config-repair-ipc.ts). */
     const cfgField = typeof n.configField === 'string' ? n.configField : '';
-    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', cfgField, text: esc(AGENT_GAVE_UP_LINE) + cause});
+    const cfgRepair = n.configRepair !== false;   // ATO-3959: a clash or a value the file does not hold gets only Open settings
+    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', cfgField, cfgRepair, text: esc(AGENT_GAVE_UP_LINE) + cause});
   } else return;
   render();
 }
@@ -23993,7 +23994,7 @@ function sysRowHTML(m, times) {
     + (m.act === 'restart-agent' ? ' <button class="btn btn-p sysact agent-restart-btn" data-act="agent:restart">Restart agent</button>'
       // ATO-1285: the support report (agent.log tail, settings with keys taken out), the same as Help › Save report for support.
       + ' <button class="btn btn-s sysact agent-logs-btn" data-act="dump">Collect logs</button>'
-      + (m.cfgField ? ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '"' + (S.cfgRepairing ? ' disabled' : '') + ' title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>'
+      + (m.cfgField ? (m.cfgRepair === false ? '' : ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '"' + (S.cfgRepairing ? ' disabled' : '') + ' title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>')
         + ' <button class="btn btn-s sysact" data-act="agent:openConfig">Open settings file</button>' : '') : '')
     + '</span></div></div>';
   // Fusion's first-switch intro is a block of its own (the tree mark, then paragraphs).

@@ -4338,6 +4338,7 @@ function wireIpc(client: AgentClient): void {
     armed: !SMOKE,
     cause: agentExitCause,
     configField: () => agentInvalidConfig()?.field ?? null,
+    configRepairable: () => configRefusals.repairable(),   // ATO-3959
   });
   client.on("chat", (event) => send("agent:chat", event));
   client.on("chat", (event) => turnNotifier.observe(event));

@@ -245,3 +245,25 @@ test("the give-up notice carries the settings field the agent refused", async ()
   assert.equal(last.kind, "gave_up");
   assert.equal(last.configField, "tui.mouse");
 });
+
+// ATO-3959: a refusal Repair cannot fix keeps its field for Open settings but says no Repair.
+test("the give-up notice says when Repair settings cannot fix the refused field", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "llm.providers[1].id";
+  r.deps.configRepairable = () => false;
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  const last = f.notices.at(-1);
+  assert.equal(last.kind, "gave_up");
+  assert.equal(last.configField, "llm.providers[1].id");
+  assert.equal(last.configRepair, false);
+});
+
+test("a repairable refused field carries no configRepair flag", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "tui.mouse";
+  r.deps.configRepairable = () => true;
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  assert.equal("configRepair" in f.notices.at(-1), false);
+});
