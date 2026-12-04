@@ -10,6 +10,7 @@
 
 import { setDotenvKey } from "../config/dotenv-writer.js";
 import { applySavedSecretToEnv } from "../config/apply-saved-secret.js";
+import { looksLikeSecretRef } from "../config/secret-refs.js";
 import {
   ensureUserConfigFileSync,
   parseUserConfigFile,
@@ -112,12 +113,30 @@ export class IntegrationSecretError extends Error {
   }
 }
 
+/** What `writeFieldValue` left for the caller to finish. */
+export interface WrittenField {
+  /**
+   * Set only with `deferSecretRefs`: the saved text was a reference
+   * (`op://…`, `bw://…`, `vault://…`, `cmd://…`) and is in `.env`, but
+   * not yet read into the environment. The caller reads it without
+   * blocking (`applySavedSecretToEnvAsync`), because `op` can wait up to
+   * 30 s on Touch ID (ATO-3131).
+   */
+  pendingSecretRef?: { envVar: string; value: string };
+}
+
+export interface WriteFieldOptions {
+  /** Leave a reference unread and return it as `pendingSecretRef`. */
+  deferSecretRefs?: boolean;
+}
+
 /**
  * Persist a field value, or clear it when `value` is `null`.
  *
  * `process.env` is updated in the same breath so the live process sees
  * the change without a restart — otherwise the hub would report a key
- * as saved while every consumer still read the old one.
+ * as saved while every consumer still read the old one. A reference is
+ * the exception when the caller asks for `deferSecretRefs`.
  */
 export function writeFieldValue(
   stateDir: string,
@@ -125,7 +144,8 @@ export function writeFieldValue(
   value: string | null,
   env: NodeJS.ProcessEnv = process.env,
   userConfigFile?: string,
-): void {
+  options: WriteFieldOptions = {},
+): WrittenField {
   let trimmed: string | null = null;
   if (value !== null) {
     trimmed = value.trim();
@@ -148,11 +168,11 @@ export function writeFieldValue(
       );
     }
     writeConfigPath(userConfigFile, field.configPath, trimmed === "on");
-    return;
+    return {};
   }
 
   // Acted on by the orchestrator, never written anywhere.
-  if (field.store === "transient") return;
+  if (field.store === "transient") return {};
   if (field.kind === "list") {
     if (!userConfigFile || !field.configPath) {
       throw new IntegrationSecretError(
@@ -164,7 +184,7 @@ export function writeFieldValue(
       field.configPath,
       parseList(field, trimmed),
     );
-    return;
+    return {};
   }
 
   if (field.store === "config") {
@@ -174,7 +194,7 @@ export function writeFieldValue(
       );
     }
     writeConfigPath(userConfigFile, field.configPath, trimmed);
-    return;
+    return {};
   }
 
   const envVar = field.envVar;
@@ -186,11 +206,15 @@ export function writeFieldValue(
   if (trimmed === null) {
     setDotenvKey(stateDir, envVar, null);
     delete env[envVar];
-    return;
+    return {};
   }
   setDotenvKey(stateDir, envVar, trimmed);
+  if (options.deferSecretRefs === true && looksLikeSecretRef(trimmed)) {
+    return { pendingSecretRef: { envVar, value: trimmed } };
+  }
   // A reference is resolved before it reaches the environment (ATO-2530).
   applySavedSecretToEnv(stateDir, envVar, trimmed, { env });
+  return {};
 }
 
 /**

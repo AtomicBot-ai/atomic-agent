@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
@@ -222,6 +222,29 @@ describe("saveProviderWizardToConfig", () => {
 
     // Not only .env: the running session must resolve the new key too.
     expect(process.env.GROQ_API_KEY).toBe("gsk-new");
+  });
+
+  // ATO-3133: the key gate already read the reference; the save stores that
+  // value instead of reading the reference a second time (a second Touch ID
+  // prompt for op://). A cmd:// reference with no helper configured stands
+  // in for op here: read again, it fails and the variable stays unset.
+  it("stores the value the key gate already read instead of reading the reference again", () => {
+    const wizard = {
+      ...createProvidersWizardState("add"),
+      kind: "openrouter" as const,
+      phase: "pick_embedding" as const,
+      apiKeyBuffer: "cmd://openrouter",
+      selectedChatModelId: "openai/gpt-5.5",
+      selectedEmbeddingChoiceId: LOCAL_EMBEDDING_CHOICE_ID,
+    };
+
+    saveProviderWizardToConfig(wizard, { resolvedKey: "sk-or-read-once" });
+
+    expect(process.env.OPENROUTER_API_KEY).toBe("sk-or-read-once");
+    // .env keeps the reference, never the value.
+    expect(readFileSync(join(stateDir, ".env"), "utf8")).toContain(
+      "OPENROUTER_API_KEY=cmd://openrouter",
+    );
   });
 
   it("refuses an empty key for a service that requires one", () => {
