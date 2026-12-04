@@ -58,7 +58,8 @@ import { registerVideoTools, VIDEO_GENERATE_TOOL, VIDEO_RENDER_HTML_TOOL } from 
 import { AUDIO_TRANSCRIBE_TOOL, registerAudioListenTools, registerAudioTools } from "../../tools/audio/index.js";
 import { captureImageGenerated, captureVideoGenerated } from "../../analytics/analytics-events.js";
 import type { AnalyticsClient } from "../../analytics/analytics-client.js";
-import { buildFusionDelegateTool, readSlotOccupancy, servedModelName, type FusionDelegateDeps } from "../../tools/fusion/index.js";
+import { buildFusionDelegateTool, readSlotOccupancy, servedModelName, turnCanAsk, type FusionDelegateDeps } from "../../tools/fusion/index.js";
+import type { TurnOrigin } from "../turn-controller.js";
 import { MintedSessionMetadata, buildSubagentRunTool } from "../../tools/subagent/index.js";
 import { confineReads } from "../../tools/read-scope/index.js";
 import { McpManager, buildMcpPromptGetTool, buildMcpPromptListTool, buildMcpResourceListTool, buildMcpResourceReadTool, buildMcpToolDescriptors, createMcpSamplingHandler, mergeMcpDescriptors, applyMcpToolNameRule, buildMcpToolNameRule } from "../../mcp/index.js";
@@ -1001,11 +1002,13 @@ export function registerRuntimeFusionAndReadScope(input: {
   orchestratorTurnSpendUsd?: FusionDelegateDeps["orchestratorTurnSpendUsd"];
   runCheckpoints?: FusionDelegateDeps["runCheckpoints"];
   outcomeLog?: FusionDelegateDeps["outcomeLog"];
+  /** Where the turn running on a session came from (`TurnController.busyTurns`), for auto-place's question (ATO-2816). */
+  turnOriginOf?: (sessionId: string) => TurnOrigin | undefined;
 }): void {
   const { config, toolRegistry, runTurn, createEphemeralSession, resolveOriginalRequest, declaredInputs,
     prepareLocalLink, emitAgentLoopEventFor, resolveCurrentRunMode, providerRegistry,
     llama, approvals, dangerous, slotManager, workingDir, logger, turnBudget,
-    orchestratorTurnSpendUsd, liveWorkers, steerWorker, runCheckpoints, sessionUsage, outcomeLog, costAccumulator } = input;
+    orchestratorTurnSpendUsd, liveWorkers, steerWorker, runCheckpoints, sessionUsage, outcomeLog, costAccumulator, turnOriginOf } = input;
   // Every worker session minted here, by id, so subagent.run reads the
   // caller's own depth stamp (ATO-1670). Worker sessions are never stored.
   const mintedSessions = new MintedSessionMetadata();
@@ -1077,6 +1080,8 @@ export function registerRuntimeFusionAndReadScope(input: {
       // so the speed a worker's time limit is sized from is the speed
       // its own completions run at.
       localTokensPerSecond: () => llama.measuredTokensPerSecond(),
+      // Auto-place asks a person only on a turn one started (ATO-2813).
+      canAskOperator: (sessionId) => turnCanAsk(turnOriginOf?.(sessionId)),
       ...localLegSeams,
       // ATO-1562: a llama.cpp server that is not this agent's own serves
       // whatever it loaded; its worker rows are labelled with that name.

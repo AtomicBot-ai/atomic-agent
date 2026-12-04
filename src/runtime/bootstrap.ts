@@ -1083,6 +1083,7 @@ export async function createAgentRuntime(
     outcomeLog: fusionOutcomes,
     steerWorker: (sessionId, text) => steeringInbox.push(sessionId, text),
     orchestratorTurnSpendUsd: (sessionId) => turnUsageMeter.peekCostUsd(sessionId),
+    turnOriginOf: (sessionId) => turnController.busyTurns().find((t) => t.sessionId === sessionId)?.origin,
   });
 
   const mailTrigger = createRuntimeMailTrigger({

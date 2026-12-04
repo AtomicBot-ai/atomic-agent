@@ -440,3 +440,13 @@ describe("a cap's abort reason (ATO-1677)", () => {
     }
   });
 });
+
+describe("FusionTurnBudget.spentUsd (ATO-2816)", () => {
+  it("is planning since the turn began plus the workers, the figure check() holds to the cap", () => {
+    const budget = new FusionTurnBudget(() => 0);
+    budget.begin("s", 0.4);
+    budget.addWorkerSpend("s", 0.25);
+    expect(budget.spentUsd("s", 0.5)).toBeCloseTo(0.35);
+    expect(budget.spentUsd("s", 0.1)).toBeCloseTo(0.25);
+  });
+});
