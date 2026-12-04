@@ -1,0 +1,12 @@
+/* ATO-2820: the low disk banner above the chat (low-disk.js draws it).
+   Colours from the warning and error notice tokens, whose ink pairs are
+   already in test/contrast-pairs.json. */
+#lowdisk{flex:none;margin:0 12px 8px}
+#lowdisk[hidden]{display:none}
+.lowdisk{box-shadow:none}
+.lowdisk--low{background:var(--warn-wash)}
+.lowdisk--low > svg{color:var(--amber-text)}
+.lowdisk--critical{background:var(--critical-wash)}
+.lowdisk--critical > svg{color:var(--critical)}
+.lowdisk .btn{flex:none}
+.lowdisk-x{flex:none}

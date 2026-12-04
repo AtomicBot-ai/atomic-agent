@@ -48,7 +48,9 @@ this hardware. Production never passes it, and `model-picks.drive.mjs` proves
 the real 68 GB pass without it. `--fake-free-disk=<gb>` (ATO-507)
 makes `app:diskSpace` answer that many free gigabytes on the models disk, so
 the greyed Download and its "Needs 19.7 GB, 12.1 GB free on this disk." line
-can be driven on a machine with room to spare.
+can be driven on a machine with room to spare. The same reading feeds the low disk
+banner (ATO-2819/2820): `--fake-free-disk=1.4` shows "Your disk is almost
+full", `--fake-free-disk=0.1` the red "Your disk is full" one.
 
 **Build the agent first.** `npm run scenarios` builds the desktop only. Run
 `npm run build` at the repo ROOT before it, or the window runs whatever `atag`

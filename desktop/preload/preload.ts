@@ -282,6 +282,10 @@ contextBridge.exposeInMainWorld("atomic", {
   keyEnv: () => ipcRenderer.invoke("app:keyEnv"),
   // ATO-507: free space on the models disk, {freeBytes, totalBytes, path} | null
   diskSpace: () => ipcRenderer.invoke("app:diskSpace"),
+  // ATO-2819: the low disk level the window may have missed while loading
+  // ({freeBytes, level, path} | null), then every change of it.
+  diskLow: () => ipcRenderer.invoke("app:diskLow"),
+  onDiskLow: (cb: (payload: unknown) => void) => on("disk:low", cb),
   // ATO-577 / ATO-579: Settings › Diagnostics' Doctor and Data rows.
   doctorRun: (fix: boolean) => ipcRenderer.invoke("doctor:run", fix === true),
   // ATO-41: every config.json key with value, default and description (`atag config list --json`).

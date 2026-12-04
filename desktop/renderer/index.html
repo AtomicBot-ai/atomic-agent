@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="css/shell.css">
+<link rel="stylesheet" href="css/low-disk.css">
 <link rel="stylesheet" href="css/overlays.css">
 <link rel="stylesheet" href="css/agent-hub.css">
 <link rel="stylesheet" href="css/workboard.css">
@@ -74,6 +75,8 @@
   <div id="stage">
     <div id="window">
       <div id="toolbar"></div>
+      <!-- ATO-2820: "Your disk is almost full" (low-disk.js draws it, render() never does). -->
+      <div id="lowdisk" hidden></div>
       <div id="main">
         <aside id="sidebar"></aside>
         <section id="content"></section>
@@ -299,6 +302,7 @@
 <!-- ATO-2530: where a saved key comes from (from 1Password); renderer.js draws it in Settings › Models. -->
 <script src="secret-source.js"></script>
 <script src="disk-space.js"></script>
+<script src="low-disk.js"></script>
 <!-- ATO-2413: the cloud model list's deadline, cache and self-start in Settings › Models -->
 <script src="llm-model-list.js"></script>
 <!-- ATO-2012: the note under a llama.cpp address that answers but has no model. -->
