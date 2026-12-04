@@ -3,14 +3,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dotGitFileTarget, gitDataDirs } from "./git-dirs.js";
+import { dotGitFileTarget } from "./git-dirs.js";
 import { findRepo } from "./git-hooks-path.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile } from "./os-sandbox.js";
-import {
-  SEATBELT_GIT_PATTERN,
-  SEATBELT_GIT_WRITABLE_PATTERNS,
-  SEATBELT_PROTECTED_PATTERNS,
-} from "./sandbox-protected-paths.js";
+import { SEATBELT_GIT_PATTERN, SEATBELT_PROTECTED_PATTERNS } from "./sandbox-protected-paths.js";
 import {
   SEATBELT_GIT_HEAD_FOLDER_PATTERNS,
   SEATBELT_GIT_HEAD_PATTERN,
@@ -23,10 +19,9 @@ import {
  */
 
 const test = (re: string, path: string) => new RegExp(re).test(path);
-// The two `.git` rules of `seatbeltProtectedWriteRule`, as in its own test.
+// The two rules of `seatbeltProtectedWriteRule`, as in its own test.
 const protectedOnMac = (path: string) =>
-  SEATBELT_PROTECTED_PATTERNS.some((re) => test(re, path)) ||
-  (test(SEATBELT_GIT_PATTERN, path) && !SEATBELT_GIT_WRITABLE_PATTERNS.some((re) => test(re, path)));
+  SEATBELT_PROTECTED_PATTERNS.some((re) => test(re, path)) || test(SEATBELT_GIT_PATTERN, path);
 // The `HEAD` rule of `seatbeltNewGitDirRules`, without `-D` folders.
 const headDenied = (path: string) => test("/HEAD$", path) && !test(SEATBELT_GIT_HEAD_PATTERN, path);
 const folderLocked = (path: string) => SEATBELT_GIT_HEAD_FOLDER_PATTERNS.some((re) => test(re, path));
@@ -45,11 +40,6 @@ describe("F1991-R3.1: the sequencer state", () => {
       expect(protectedOnMac(path), path).toBe(true);
     }
   });
-
-  it("is not a data folder of a git folder with another name", () => {
-    expect(gitDataDirs("/w/.bare")).not.toContain("/w/.bare/sequencer");
-    expect(gitDataDirs("/w/.bare")).toContain("/w/.bare/objects");
-  });
 });
 
 describe("Low items of the same rules", () => {
@@ -63,14 +53,15 @@ describe("Low items of the same rules", () => {
     ]) {
       expect(protectedOnMac(path), path).toBe(true);
     }
-    // The submodule's own objects stay writable; its refs do not (ATO-2825).
+    // Its refs (ATO-2825) and, since ATO-3933, its objects too.
     expect(protectedOnMac("/w/.git/modules/lib/refs/refs/heads/main")).toBe(true);
-    expect(protectedOnMac("/w/.git/modules/lib/objects/info/packs")).toBe(false);
+    expect(protectedOnMac("/w/.git/modules/lib/objects/info/packs")).toBe(true);
   });
 
   it("keep packed-refs.new read-only with packed-refs: a branch moves through it (ATO-2825)", () => {
     expect(protectedOnMac("/w/.git/packed-refs.new")).toBe(true);
-    expect(protectedOnMac("/w/.git/gc.pid")).toBe(false);
+    // ATO-3933: the state files too.
+    expect(protectedOnMac("/w/.git/gc.pid")).toBe(true);
   });
 
   it("read a .git file the way git does: spaces kept, `gitdir: ` exact", () => {
@@ -84,21 +75,6 @@ describe("Low items of the same rules", () => {
       expect(dotGitFileTarget(join(base, "w/.git"))).toBeNull();
       writeFileSync(join(base, "w/.git"), "x\ngitdir: ./g\n");
       expect(dotGitFileTarget(join(base, "w/.git"))).toBeNull();
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("list a submodule's data folders in a git folder with another name", () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "atomic-gitmods-")));
-    try {
-      mkdirSync(join(base, ".bare/modules/sub"), { recursive: true });
-      writeFileSync(join(base, ".bare/modules/sub/HEAD"), "ref: refs/heads/main\n");
-      const data = gitDataDirs(join(base, ".bare"));
-      expect(data).toContain(join(base, ".bare/modules/sub/objects"));
-      // The reflog is not a data folder since review G1-2192-1.
-      expect(data).not.toContain(join(base, ".bare/modules/sub/logs"));
-      expect(data).not.toContain(join(base, ".bare/modules/sub/refs"));
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
