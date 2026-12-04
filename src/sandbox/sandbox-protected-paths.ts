@@ -17,16 +17,15 @@
  *
  * - macOS: fixed Seatbelt regexes, at any depth (no outside text goes
  *   into the profile). Seatbelt matches resolved paths, so a link to a
- *   hook does not get around it. Nothing inside a `.git` is writable
- *   except objects and the state files of an operation in progress
- *   (`ORIG_HEAD`, `MERGE_MSG`, ..., their locks), so `config`,
- *   `commondir`, `hooks`, `info` and a worktree's `gitdir` stay as they
- *   are. Refs, `HEAD`, `packed-refs`, the index (ATO-2825) and the reflog
- *   in `logs` are read-only too: a command that moves a branch to a
- *   commit of its own, logs one, or stages a file, has the user's next
- *   `git checkout` (`git checkout -`) or `git stash` write that file
- *   outside the sandbox. `git add`, `commit`, `branch`,
- *   `checkout` and `stash` fail inside it, as on Linux; the `os.git.*`
+ *   hook does not get around it. A `.git` is read-only whole, as on
+ *   Linux and in Codex's `workspace-write` (ATO-3933). ATO-2825 had left
+ *   objects and the state files of an operation in progress writable,
+ *   but those still let a command plant files for the user's next git
+ *   outside the sandbox: an object rewritten under its own name (or an
+ *   `objects/info/alternates`) that `git checkout` writes out unchecked,
+ *   and a `MERGE_AUTOSTASH` naming a commit the user's `git merge
+ *   --abort` applies. `git add`, `commit`, `branch`, `checkout`, `stash`,
+ *   `fetch` and `merge` fail inside it, as on Linux; the `os.git.*`
  *   tools run outside it. `.git` itself cannot be created, renamed or
  *   replaced.
  * - Linux: bwrap has no patterns, so the working folders are searched
@@ -46,8 +45,6 @@
  */
 import { lstatSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
-
-import { GIT_DATA_DIRS, GIT_REF_DIRS } from "./git-dirs.js";
 
 /** Protected file names, wherever they are. */
 export const PROTECTED_FILE_NAMES: readonly string[] = [
@@ -93,16 +90,6 @@ export const SEATBELT_PROTECTED_PATTERNS: readonly string[] = [
   `/(${PROTECTED_FILE_NAMES.map(escape).join("|")})$`,
   `/\\.config/(${PROTECTED_XDG_DIRS.join("|")})(/.*)?$`,
   `/(${PROTECTED_DIR_NAMES.map(escape).join("|")})(/.*)?$`,
-  // A submodule whose name ends in a data folder's name (`lib/objects`):
-  // `.git/modules/lib/objects/hooks/pre-commit` also reads as submodule
-  // `lib`'s objects, which the git rule below leaves writable. What runs
-  // code stays read-only under `modules/` whatever the reading, and so
-  // do the refs (ATO-2825): `modules/sub/refs/heads/objects` also reads
-  // as the objects of a submodule named `sub/refs/heads`. The reflog too
-  // (review round 2): `modules/vendor/lfs/logs/HEAD` also reads as the
-  // `lfs` data of a submodule named `vendor`. Costs git-lfs its error log
-  // in a submodule's `lfs/logs`.
-  `/\\.git/modules/.+/(hooks(/.*)?|config|config\\.worktree|commondir|gitdir|sequencer(/.*)?|rebase-merge(/.*)?|rebase-apply(/.*)?|logs(/.*)?|(${GIT_REF_DIRS.join("|")})(/.*)?)$`,
 ];
 
 /** `.git` itself (create, rename, replace, delete) and all inside it. */
@@ -112,44 +99,6 @@ export const SEATBELT_GIT_PATTERN = "/\\.git(/.*)?$";
 export const GIT_PREFIX = "/\\.git/(modules/.+/|worktrees/[^/]+/)?";
 
 /**
- * State files git writes in a git folder (each with its `.lock`). Not
- * `HEAD`, `packed-refs`, `packed-refs.new` or the index (ATO-2825): they
- * name the commit, or hold the files, a later checkout writes.
- */
-const GIT_STATE_FILES = [
-  "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE",
-  "MERGE_RR", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
-  "BISECT_[A-Z_]+", "NOTES_MERGE_REF", "COMMIT_EDITMSG", "TAG_EDITMSG",
-  "SQUASH_MSG", "NOTES_EDITMSG", "shallow", "gc\\.pid", "gc\\.log",
-  // Review round 2 (false blocks): `git add -e`'s patch, `merge --autostash`,
-  // gitk's cache. Data, never a program.
-  "ADD_EDIT\\.patch", "MERGE_AUTOSTASH", "gitk\\.cache",
-];
-
-/** The name of a state file git writes in a git folder, at the end of a path. */
-export const SEATBELT_GIT_STATE_FILE_PATTERN = `/(${GIT_STATE_FILES.join("|")})(\\.lock)?$`;
-
-/** In or under a ref folder (`refs`, `reftable`), at any depth. */
-export const SEATBELT_GIT_REF_TREE_PATTERN = `/(${GIT_REF_DIRS.join("|")})(/.*)?$`;
-
-/**
- * Inside a `.git`, objects and the state files, and only those.
- * `config`, `config.worktree`, `commondir`, `gitdir`, `hooks`, `info`,
- * the refs, `HEAD`, `packed-refs`, the index (ATO-2825), the reflog in
- * `logs` (review G1-2192-1) and anything new stay read-only, and so do
- * `rebase-merge` and `rebase-apply` (review R2-1991.B: their todo list
- * takes `exec <command>` lines, which `git rebase --continue` runs
- * outside the sandbox; `git rebase` fails inside it instead) and
- * `sequencer` (review F1991-R3.1: its `opts` names a merge strategy that
- * `git cherry-pick --continue` runs; a cherry-pick or revert of several
- * commits fails inside it).
- */
-export const SEATBELT_GIT_WRITABLE_PATTERNS: readonly string[] = [
-  `${GIT_PREFIX}(${GIT_DATA_DIRS.join("|")})(/.*)?$`,
-  `${GIT_PREFIX}${SEATBELT_GIT_STATE_FILE_PATTERN.slice(1)}`,
-];
-
-/**
  * The Seatbelt rules; they go after every rule that allows a write.
  * `extraParams` names `-D` parameters holding more protected folders
  * and files (`core.hooksPath`, included git config files).
@@ -157,37 +106,18 @@ export const SEATBELT_GIT_WRITABLE_PATTERNS: readonly string[] = [
 export function seatbeltProtectedWriteRule(extraParams: readonly string[] = []): string {
   const regexes = SEATBELT_PROTECTED_PATTERNS.map((re) => `(regex #"${re}")`);
   const extra = extraParams.map((name) => ` (subpath (param "${name}"))`).join("");
-  const gitData = SEATBELT_GIT_WRITABLE_PATTERNS.map((re) => `(regex #"${re}")`);
   return [
     `(deny file-write* ${regexes.join(" ")}${extra})`,
-    `(deny file-write* (require-all (regex #"${SEATBELT_GIT_PATTERN}") (require-not (require-any ${gitData.join(" ")}))))`,
+    `(deny file-write* (regex #"${SEATBELT_GIT_PATTERN}"))`,
   ].join("\n");
-}
-
-/** The `-D` parameter names of one git folder not named `.git` (`git-dirs.ts`). */
-export interface SeatbeltGitDirParams {
-  /** The git folder. */
-  dir: string;
-  /** Its data folders (and its worktrees' and submodules'). */
-  data: readonly string[];
 }
 
 /**
  * The rules for git folders not named `.git` (review R2-1991.A), one per
- * folder: the same as for a `.git`, writes inside it only to its data
- * folders and to a state file git writes (`ORIG_HEAD`, ...). Paths come
- * as parameters; the state-file regex is fixed and only matches the
- * last name, so it does not count under a ref folder (ATO-2825:
- * `refs/heads/ORIG_HEAD` would be a new branch).
+ * `-D` parameter: read-only whole, like a `.git` (ATO-3933).
  */
-export function seatbeltGitDirRules(dirs: readonly SeatbeltGitDirParams[]): string[] {
-  return dirs.map(({ dir, data }) => {
-    const keep = [
-      `(require-all (regex #"${SEATBELT_GIT_STATE_FILE_PATTERN}") (require-not (regex #"${SEATBELT_GIT_REF_TREE_PATTERN}")))`,
-      ...data.map((name) => `(subpath (param "${name}"))`),
-    ];
-    return `(deny file-write* (require-all (subpath (param "${dir}")) (require-not (require-any ${keep.join(" ")}))))`;
-  });
+export function seatbeltGitDirRules(dirParams: readonly string[]): string[] {
+  return dirParams.map((name) => `(deny file-write* (subpath (param "${name}")))`);
 }
 
 export interface ProtectedScanLimits {
