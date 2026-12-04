@@ -9,7 +9,8 @@ import { Database as DatabaseCtor } from "../../native/load-better-sqlite3.js";
  * apart from memory and sessions: it can grow large and be rebuilt from
  * the folders at any time, so deleting it loses nothing the person wrote.
  *
- *   - `folders`: the folders the person added.
+ *   - `folders`: the folders the person added, with the mount point of the
+ *     volume each lives on (`mount_point`, ATO-2477).
  *   - `files`: every supported file seen in them, with the mtime and size
  *     it was read at, whether it is pending, indexed, failed or skipped,
  *     and how many scanned pages OCR read (`ocr_pages`, ATO-2501).
@@ -94,6 +95,7 @@ function migrate(db: Database.Database): void {
   }
   db.exec(DDL);
   addOcrPagesColumn(db);
+  addMountPointColumn(db);
   db.pragma(`user_version = ${FILE_INDEX_SCHEMA_VERSION}`);
 }
 
@@ -106,6 +108,16 @@ function migrate(db: Database.Database): void {
 function addOcrPagesColumn(db: Database.Database): void {
   const columns = db.prepare(`PRAGMA table_info(files)`).all() as { name: string }[];
   if (!columns.some((column) => column.name === "ocr_pages")) db.exec(`ALTER TABLE files ADD COLUMN ocr_pages INTEGER`);
+}
+
+/**
+ * `folders.mount_point` (ATO-2477): the mount point of the volume a folder
+ * lives on (`folder-mount.ts`), null on the system volume or until first
+ * seen mounted. No schema bump, for the same reason as `ocr_pages`.
+ */
+function addMountPointColumn(db: Database.Database): void {
+  const columns = db.prepare(`PRAGMA table_info(folders)`).all() as { name: string }[];
+  if (!columns.some((column) => column.name === "mount_point")) db.exec(`ALTER TABLE folders ADD COLUMN mount_point TEXT`);
 }
 
 export function float32ToBuffer(vector: Float32Array): Buffer {
