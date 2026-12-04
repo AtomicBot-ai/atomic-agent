@@ -44,7 +44,7 @@ import type { createExperienceReviewer } from "./runtime-experience-review.js";
 import { routeTurnProvider } from "./runtime-turn-router.js";
 import { localFirstSessionSize } from "./local-first-fit.js";
 import { localFirstTurnPolicy, type LocalFirstEscalation, type LocalFirstTurnPolicy } from "./local-first-escalation.js";
-import { continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
+import { armIdlePrompt, continueOnStopHooks, startTurnHooks, subagentStopHooks } from "./runtime-session-hooks.js";
 import type { SessionHookEngine } from "../../hooks/session-hook-engine.js";
 import type { PluginMonitorStarter } from "./runtime-plugin-monitors.js";
 import { answerChannelForOrigin, type AnswerChannel } from "../../prompt/answer-style.js";
@@ -159,7 +159,7 @@ export interface RuntimeTurnDependencies {
    */
   experienceReview?: Pick<ReturnType<typeof createExperienceReviewer>, "maybeReview">;
   /** SessionStart / UserPromptSubmit / Stop hooks (ATO-2198), SubagentStop / SessionEnd (ATO-2462). Absent: none run. */
-  sessionHooks?: Pick<SessionHookEngine, "beforeTurn" | "afterTurn"> & Partial<Pick<SessionHookEngine, "afterSubagentTurn" | "endSession">>;
+  sessionHooks?: Pick<SessionHookEngine, "beforeTurn" | "afterTurn"> & Partial<Pick<SessionHookEngine, "afterSubagentTurn" | "endSession" | "turnIdle">>;
   /** Plugin monitors start with a session's turn (ATO-2438). Absent: none start. */
   pluginMonitors?: PluginMonitorStarter;
   /**
@@ -799,6 +799,8 @@ export function createRuntimeTurnService(
           runOptions.signal,
           (state, message) => runLoop(state, message),
         );
+        // ATO-2462: the `idle_prompt` Notification after 60 s with no new message.
+        armIdlePrompt(sessionHooks, result, runOptions.origin, runOptions.signal);
         // Stamp the turn's window occupancy so the stored session can
         // restore the TUI's context gauge when it is reopened. A turn
         // that built no prompt (failed before step 1) leaves whatever

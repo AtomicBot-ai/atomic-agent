@@ -9,6 +9,7 @@ export interface SessionHookVerdict {
    * UserPromptSubmit: the prompt is refused with this reason.
    * Stop / SubagentStop: the agent keeps working, with this reason as its instruction.
    * PermissionRequest: the request is refused without asking the person.
+   * TaskCompleted: the step is not marked done; the reason goes to the model.
    * Never set for the events that only observe (SessionStart, PreCompact,
    * SessionEnd, FileChanged, Notification).
    */
@@ -35,14 +36,15 @@ function stdoutIsContext(event: SessionHookEvent): boolean {
 
 /** Events that may block: refuse the prompt or the request, or make the agent go on. */
 function canBlock(event: SessionHookEvent): boolean {
-  return event === "UserPromptSubmit" || event === "Stop" || event === "SubagentStop" || event === "PermissionRequest";
+  return event === "UserPromptSubmit" || event === "Stop" || event === "SubagentStop" || event === "PermissionRequest" || event === "TaskCompleted";
 }
 
 /**
  * One session-event hook run, read the way Claude Code reads it:
  *
  * - exit 2: UserPromptSubmit refuses the prompt, Stop / SubagentStop make
- *   the agent go on, PermissionRequest refuses the request; stderr is the
+ *   the agent go on, PermissionRequest refuses the request, TaskCompleted
+ *   keeps the step from being marked done; stderr is the
  *   reason. The other events cannot block, so their stderr is only logged.
  * - exit 0: SessionStart / UserPromptSubmit plain stdout is context; JSON
  *   may carry `decision: "block"` + `reason`, `continue: false` +
@@ -87,6 +89,10 @@ export function sessionVerdictFromJson(event: SessionHookEvent, json: Record<str
     // `continue: false` means "stop for good", which is what a Stop already does.
     if (json.continue === false) return {};
     return json.decision === "block" ? { block: str(json.reason) ?? `a ${event} hook asked to keep working` } : {};
+  }
+  // Claude Code's `continue: false` stops a teammate; here it refuses the completion.
+  if (event === "TaskCompleted" && json.continue === false) {
+    return { block: str(json.stopReason) ?? str(json.reason) ?? "a TaskCompleted hook refused this" };
   }
   if (event === "UserPromptSubmit") {
     if (json.continue === false) return { block: str(json.stopReason) ?? str(json.reason) ?? "a hook stopped this prompt" };
