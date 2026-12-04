@@ -7086,7 +7086,9 @@ function diagEngineRow(backend) {
       fix: engfModelFix() || (ENGF.f.retryable === false ? null : {act:'engf:retry', label:'Download again'})});
   }
   if (DWATCH && DWATCH.kind === 'gave_up') {
-    return Object.assign(row, {tone:'bad', value:'The local model server keeps stopping', fix:{act:'diag:startModel', label:'Start model'}});
+    // ATO-1751: the reason and Restart, as VS Code's "terminated unexpectedly 3 times" notice.
+    const value = 'The local model server stopped ' + (DWATCH.deaths || 3) + ' times: ' + (DWATCH.why || 'no reason found in its log');
+    return Object.assign(row, {tone:'bad', value, title:DWATCH.fault || value, fix:{act:'diag:startModel', label:'Restart model server'}});
   }
   if (DWATCH && (DWATCH.kind === 'restarting' || DWATCH.kind === 'restart_failed')) {
     return Object.assign(row, {tone:'wait', value:'Restarting the local model server…'});
@@ -9770,7 +9772,7 @@ function dwatchApply(n) {
   if (n.kind === 'restarting') appSay('The local model server stopped — starting it again', 'caution');
   else if (n.kind === 'restarted') appSay('The local model server is back');
   else if (n.kind === 'restart_failed') appSay('The local model server did not come back' + (n.fault ? ': ' + n.fault : '') + ' — trying again', 'caution');
-  else if (n.kind === 'gave_up') appSay('The local model server stopped ' + (n.deaths || 3) + ' times within a minute of starting — automatic restarts are off until you start it again', 'caution');
+  else if (n.kind === 'gave_up') appSay('The local model server stopped ' + (n.deaths || 3) + ' times within a minute of starting' + (n.why ? ': ' + n.why : '') + ' — automatic restarts are off until you restart it', 'caution');
   render();
   if (llmVisible()) llmRepaint();
 }
