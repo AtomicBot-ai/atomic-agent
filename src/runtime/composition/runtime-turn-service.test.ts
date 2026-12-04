@@ -24,6 +24,7 @@ import { resolveModelMode } from "../../llm/model-mode.js";
 import { resolveLlmConfig } from "../../llm/provider/registry/provider-types.js";
 import type { TurnProgress } from "../../session/turn-progress.js";
 import { INTERRUPTED_TURN_ENDING } from "../../session/session-store.js";
+import { DISK_FULL_CHAT_LINE } from "../../session/disk-full-turn-error.js";
 import { currentBrowserScope, onBrowserWorkerEnd, runInBrowserScope, type BrowserRunScope } from "../../tools/browser/browser-run-scope.js";
 import { EMPTY_CONTEXT_USAGE } from "../../session/context-usage.js";
 import { estimateTokens } from "../../prompt/token-budget.js";
@@ -138,6 +139,24 @@ describe("runtime turn ownership recipes", () => {
     expect(fixture.events).toEqual(["recorder", "pin", "begin", "loop", "finish", "shell-turn", "clear:session", "unpin:session"]);
     expect(fixture.turnRequests.size).toBe(0);
     expect(fixture.rows.get("session")).toBe(output.session);
+  });
+
+  // ATO-2821: the save at the turn's end hit a full disk.
+  it("ends a turn whose save hit a full disk on one plain sentence, and leaves other write errors as they are", async () => {
+    const fail = (code: string, message: string) => {
+      fixture.sessionStore.finishTurn = () => { throw Object.assign(new Error(message), { code }); };
+    };
+    for (const [code, message] of [["SQLITE_FULL", "database or disk is full"], ["ENOSPC", "ENOSPC: no space left on device, write"]] as const) {
+      fail(code, message);
+      const thrown = await fixture.service.executeTurn(session(code), "request").catch((err: unknown) => err);
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(DISK_FULL_CHAT_LINE);
+      expect((thrown as Error).message).not.toContain(message);
+      expect(fixture.events).toContain("release:failed");
+    }
+    fail("EACCES", "EACCES: permission denied, open 'sessions.sqlite'");
+    const other = await fixture.service.executeTurn(session("eacces"), "request").catch((err: unknown) => err);
+    expect((other as Error).message).toBe("EACCES: permission denied, open 'sessions.sqlite'");
   });
 
   it("loop budgets retain ceiling/leg distinction, option order and the supplied signal", async () => {
