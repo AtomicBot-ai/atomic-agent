@@ -97,4 +97,29 @@ describe("FileIndex with an unmounted drive (ATO-2477)", () => {
     expect(fileIndex.listFolders()[0]?.unavailable).toBeUndefined();
     expect(fileIndex.status().lastError).toBeUndefined();
   });
+
+  // ATO-3972: the five oldest files were all an old copy under the
+  // mountpoint needed to pass the previous sample.
+  it("keeps the index when an old partial copy under the mountpoint holds only the oldest files", async () => {
+    const fileIndex = open();
+    await fileIndex.addFolder(docs);
+    await fileIndex.idle();
+    // Two later passes, so d/e and then f/g/h get the newest ids.
+    for (const batch of [["d.md", "e.md"], ["f.md", "g.md", "h.md"]]) {
+      for (const name of batch) writeFileSync(join(docs, name), `# ${name}\nmore text`);
+      fileIndex.start();
+      await fileIndex.idle();
+    }
+    expect(fileIndex.status()).toMatchObject({ found: 8, indexed: 8 });
+
+    // Unmounted; what is left under the mountpoint is a copy made before
+    // the three newest files existed.
+    state.mounted = false;
+    for (const name of ["f.md", "g.md", "h.md"]) rmSync(join(docs, name));
+    fileIndex.start();
+    await fileIndex.idle();
+
+    expect(fileIndex.status()).toMatchObject({ found: 8, indexed: 8 });
+    expect(fileIndex.listFolders()[0]?.unavailable).toBe(true);
+  });
 });
