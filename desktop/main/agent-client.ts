@@ -247,6 +247,19 @@ export interface CommandListing {
   hiddenProjectCommands: number;
   errors: string[];
 }
+/**
+ * ATO-2441: the agent's `POST /api/commands/render` answer. ATO-2285: an own
+ * command's `model:` comes back resolved as `turnModel` (the fields for
+ * `POST /v1/chat/completions`, that one turn only) or as `modelRefused`
+ * (why it cannot be used; the turn runs on the current model).
+ */
+export interface CommandRendered {
+  text: string;
+  source: string;
+  model?: string;
+  turnModel?: { provider_id: string; provider_model: string };
+  modelRefused?: string;
+}
 export interface ProjectTrustAnswerBody {
   sessionId?: string;
   workingDir?: string;
@@ -2066,7 +2079,7 @@ export class AgentClient extends EventEmitter {
    * stream, so this waits as long as they do (at most 10 lines of 60 s).
    * A line that was not allowed answers `code: "command_refused"`.
    */
-  async commandRender(body: { name: string; args?: string; sessionId?: string }): Promise<{ ok: true; data: { text: string; source: string; model?: string } } | { ok: false; code?: string; error: string }> {
+  async commandRender(body: { name: string; args?: string; sessionId?: string }): Promise<{ ok: true; data: CommandRendered } | { ok: false; code?: string; error: string }> {
     try {
       const res = await fetch(`${this.base()}/api/commands/render`, {
         method: "POST",
@@ -2080,7 +2093,7 @@ export class AgentClient extends EventEmitter {
         try { code = (JSON.parse(text) as { error?: { code?: string } }).error?.code; } catch { /* not JSON */ }
         return { ok: false, ...(typeof code === "string" ? { code } : {}), error: errorMessage(text, res.status) };
       }
-      return { ok: true, data: JSON.parse(text) as { text: string; source: string; model?: string } };
+      return { ok: true, data: JSON.parse(text) as CommandRendered };
     } catch (err) {
       return { ok: false, error: requestErrorText(err) };
     }

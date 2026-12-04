@@ -54,7 +54,7 @@ export function folderKey(dir: string, platform: NodeJS.Platform = process.platf
   return posix || "/";
 }
 
-function validPick(value: unknown): ProjectModelPick | null {
+export function validPick(value: unknown): ProjectModelPick | null {
   if (!value || typeof value !== "object") return null;
   const { providerId, model } = value as { providerId?: unknown; model?: unknown };
   if (typeof providerId !== "string" || typeof model !== "string") return null;

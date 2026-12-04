@@ -8335,6 +8335,9 @@ async function submitOwnCommand(text) {
   if (!res.ok) { toast('/' + name + ' was not sent', res.why, 'bad'); return; }
   if (key !== skillContextKey()) { toast('/' + name + ' was not sent', 'You opened another chat while it ran', 'bad'); return; }
   if (draft !== S.draft) { toast('/' + name + ' was not sent', 'The message box changed while it ran. Your text stays there', 'bad'); return; }
+  // ATO-2285: its `model:` runs this one message (startLiveTurn reads OWNCMD.turnModelFor), or why it cannot.
+  if (res.modelRefused) toast('/' + name + ' runs on the current model', 'It asks for model ' + (res.model || '') + ', which cannot be used: ' + res.modelRefused, 'bad');
+  else if (res.turnModel) toast('/' + name + ' runs on ' + res.turnModel.providerId + '/' + res.turnModel.model, 'For this message only');
   submit(res.text);
 }
 
@@ -8370,6 +8373,7 @@ function submit(preparedSkillText, opts) {
   const withFiles = !rawSlash && !(opts && opts.plain);
   if (withFiles && attPreparing()) { toast('Attachments are still being prepared', 'Send once every chip is ready. Your message stays in the box', 'bad'); return; }
   const text = withFiles ? attComposeMessage(typed) : typed;
+  if (typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined') OWNCMD.rekeyTurnModel(typed, text);   // ATO-2285: an attachment chip keeps the command's model
   if (!text) return;
   // Lane B — backend switch: a turn is waiting on the local gate's disk
   // snapshot; the draft stays where it is until that one has been decided.
@@ -10716,7 +10720,7 @@ function startLiveTurn(text) {
   // ATO-1146: a new chat New project opened says its project, so main files it there before the turn.
   // ATO-490: the chat's reasoning level rides along (absent for Auto); ATO-1148: so does its project's cloud model.
   const forProject = session ? undefined : projectForNewTurn();
-  BR.chat([{role:'user', content:text}], session, forProject, reasoningTurnLevel(session), projectTurnModel(session, forProject)).then((res) => {
+  BR.chat([{role:'user', content:text}], session, forProject, reasoningTurnLevel(session), projectTurnModel(session, forProject), OWNCMD.turnModelFor(text)).then((res) => {   // ATO-2285: an own command's model
     if (!res || !res.ok) {
       S.busy = false; clearInterval(ticker);
       S.log.push({id:nid(), k:'system', text:'could not start the turn: ' + esc((res && res.error) || 'unknown error')});

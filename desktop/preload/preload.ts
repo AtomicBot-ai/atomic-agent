@@ -139,10 +139,12 @@ contextBridge.exposeInMainWorld("atomic", {
   // ATO-42: `projectId` puts a NEW chat (no sessionId yet) in that project from its first turn.
   /** ATO-490: `reasoning` is the chat's level (low | medium | high); absent for Auto. */
   /** ATO-1148: `turnModel` is the chat's project cloud model; absent for the agent's own. */
+  /** ATO-2285: `commandModel` is an own slash command's `model:` as the agent resolved it; it wins for this turn. */
   chat: (messages: Array<{ role: string; content: string }>, sessionId?: string, projectId?: string, reasoning?: string,
-    turnModel?: { providerId: string; model: string } | null) =>
+    turnModel?: { providerId: string; model: string } | null, commandModel?: { providerId: string; model: string } | null) =>
     ipcRenderer.invoke("agent:chat", {
       messages, sessionId, ...(projectId ? { projectId } : {}), ...(reasoning ? { reasoning } : {}), ...(turnModel ? { turnModel } : {}),
+      ...(commandModel ? { commandModel } : {}),
     }),
   /** ATO-1148: each working folder's own cloud model (main/project-model.ts). */
   projectModels: () => ipcRenderer.invoke("app:projectModels"),
