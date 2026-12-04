@@ -155,6 +155,7 @@ export const INTERNAL_ENV_NAMES: ReadonlyMap<string, string> = new Map([
   ["ATOMIC_AGENT_SESSION_PARENT_PID", "set by the desktop app on every agent process it starts"],
   ["ATOMIC_AGENT_USER_PATH_B64", "used internally by the Windows uninstaller"],
   ["ATOMIC_AGENT_INSTALL_SOURCE", "set by the install scripts for analytics"],
+  ["ATOMIC_AGENT_INSTALL_PAGE", "set by the install scripts for analytics: the atomicagent.io article the install came from"],
   ["ATOMIC_AGENT_KEYCHAIN_PROBE", "a throwaway keychain account name, not a variable"],
   ["ATOMIC_AGENT_INK_INCREMENTAL", "a one-off switch for the session-swap render measurement, not a user setting"],
   ["ATOMIC_AGENT_TOKEN", "set by `atag launch` on the CLI it starts (Codex, OpenCode) to carry the serve key"],
