@@ -20,9 +20,22 @@
  * would shoot without waiting for the page to go quiet; no screen needs it
  * today (a title card opened by __obOpen arms no auto-advance timer, only
  * openOnboarding does).
+ *
+ * The screens added for ATO-3923 live in screens-settings.mjs,
+ * screens-mcp.mjs and screens-chat.mjs; their fixed data in fixtures.mjs,
+ * the files they read in seed.mjs. A screen may also name `globals`:
+ * top-level names of the renderer scripts it reads (not window
+ * properties). `run(app, {variant})` may return `{target, viewport}` to
+ * shoot another window (second-window.mjs); `after(app, ret)` gets it back.
  */
 
 import { sleep } from '../drive.mjs';
+import { CHAT_SCREENS } from './screens-chat.mjs';
+import { MCP_SCREENS } from './screens-mcp.mjs';
+import { openModelsPane, SETTINGS_SCREENS } from './screens-settings.mjs';
+import { backToChat, call, leaveOnboarding, walkToApiKey, walkToProviders, walkToSetup } from './screen-helpers.mjs';
+
+export { backToChat, leaveOnboarding };
 
 /** A fixed assistant reply: prose, a list and a code block, so the
     markdown styles are in the picture. Never a live model. */
@@ -40,43 +53,7 @@ export const STUB_ANSWER = [
   'The first column is the size, the second is the path.',
 ].join('\n');
 
-const call = (app, expr) => app.eval(`(() => { ${expr}; return true; })()`);
-
-/** Close the first-run flow if it is up. act() refuses everything while it is. */
-export async function leaveOnboarding(app) {
-  await app.eval('window.__ob && window.__ob().open ? window.__obClose() : null').catch(() => null);
-  await sleep(200);
-}
-
-/** The plain chat, nothing open over it. */
-export async function backToChat(app) {
-  await app.eval(`(() => {
-    try { if (window.__sel && window.__sel().open) window.__selClose(); } catch (e) {}
-    try { if (window.__settingsPane && window.__settingsPane()) window.__settingsClose(); } catch (e) {}
-    try { if (window.__dl && window.__dl().running) window.__dlClear(); } catch (e) {}
-    try { if (window.__ctxDraft) window.__ctxDraft(''); } catch (e) {}
-    try { if (window.__quiesce) window.__quiesce(); } catch (e) {}
-    return true;
-  })()`).catch(() => null);
-  await sleep(200);
-}
-
-async function walkToSetup(app) {
-  await app.eval("window.__obOpen('intro')");
-  await app.waitFor("window.__ob().step === 'intro'", 'the title card', { timeout: 8000 });
-  // Reached by a real keypress, as visual.drive.mjs does.
-  await app.press('Space');
-  await app.waitFor("window.__ob().step === 'choose'", 'the setup step', { timeout: 20000 });
-}
-
-async function walkToProviders(app) {
-  await walkToSetup(app);
-  await app.clickText('Cloud models');
-  await app.clickSel('#onboarding .ob-foot .btn-p'); // select, then Continue
-  await app.waitFor("!!document.querySelector('.prow')", 'the provider list', { timeout: 20000 });
-}
-
-export const SCREENS = [
+const BASE_SCREENS = [
   {
     id: 'onboarding-title', label: 'First run: title card', phase: 'onboarding',
     hooks: ['__ob', '__obOpen', '__obClose'],
@@ -104,12 +81,7 @@ export const SCREENS = [
   {
     id: 'onboarding-api-key', label: 'First run: API key', phase: 'onboarding',
     hooks: ['__ob', '__obOpen', '__obClose'],
-    async run(app) {
-      await walkToProviders(app);
-      await app.clickSel('.prow', { nth: 0, timeout: 12000 });
-      await app.clickSel('#onboarding .ob-foot .btn-p');
-      await app.waitFor("!!document.querySelector('#wiz-key')", 'the key screen', { timeout: 20000 });
-    },
+    run: walkToApiKey,
     after: leaveOnboarding,
   },
   {
@@ -156,11 +128,9 @@ export const SCREENS = [
   {
     id: 'settings-models', label: 'Settings: Models', phase: 'app',
     hooks: ['__settingsOpen', '__settingsPane', '__settingsClose'],
-    async run(app) {
-      await app.eval("window.__settingsOpen('llm')");
-      await app.waitFor("window.__settingsPane() === 'llm'", 'Settings, Models', { timeout: 8000 });
-      await app.waitSteady('#settings .setbody', { quietMs: 800 });
-    },
+    /* Waits for every section the pane reads on its own (screens-settings.mjs
+       openModelsPane): a slow runner used to shoot it half drawn (PR #2160). */
+    run: openModelsPane,
     after: backToChat,
   },
   {
@@ -191,16 +161,22 @@ export const SCREENS = [
   },
 ];
 
+/** Every screen, in the order one theme walks them. */
+export const SCREENS = [...BASE_SCREENS, ...SETTINGS_SCREENS, ...MCP_SCREENS, ...CHAT_SCREENS];
+
 /**
- * Split the list into screens that can run and screens whose hooks are
- * missing from this build. Pure: `present` is the set of hook names found.
+ * Split the list into screens that can run and screens whose hooks (window
+ * functions) or globals (top-level names of the renderer scripts) are
+ * missing from this build. Pure: `present` is the set of names found, both
+ * kinds together.
  */
 export function partitionByHooks(screens, present) {
   const runnable = [];
   const dropped = [];
   for (const s of screens) {
-    const missing = (s.hooks || []).filter((h) => !present.has(h));
-    if (missing.length) dropped.push({ id: s.id, label: s.label, reason: `hook${missing.length > 1 ? 's' : ''} not in this build: ${missing.map((h) => `window.${h}`).join(', ')}` });
+    const missing = (s.hooks || []).filter((h) => !present.has(h)).map((h) => `window.${h}`)
+      .concat((s.globals || []).filter((g) => !present.has(g)));
+    if (missing.length) dropped.push({ id: s.id, label: s.label, reason: `${missing.length > 1 ? 'names' : 'name'} not in this build: ${missing.join(', ')}` });
     else runnable.push(s);
   }
   return { runnable, dropped };
@@ -209,4 +185,9 @@ export function partitionByHooks(screens, present) {
 /** Every hook any screen needs, for one look at the page. */
 export function hooksNeeded(screens) {
   return [...new Set(screens.flatMap((s) => s.hooks || []))].sort();
+}
+
+/** Every renderer global any screen reads by bare name. */
+export function globalsNeeded(screens) {
+  return [...new Set(screens.flatMap((s) => s.globals || []))].sort();
 }
