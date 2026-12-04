@@ -1784,10 +1784,16 @@ function wireIpc(client: AgentClient): void {
      switch's restart puts it back on the new agent before the turns waiting
      for that restart go (restartsAgent below). */
   let lastCodingMode: string | null = null;
-  ipcMain.handle("agent:codingMode", async (_event, mode: unknown) => {
+  /* ATO-4205: the mode each chat picked; a restart puts every one back (restartsAgent below). */
+  const chatCodingModes = new Map<string, string>();
+  ipcMain.handle("agent:codingMode", async (_event, mode: unknown, sessionId: unknown) => {
     const want = typeof mode === "string" ? mode : undefined;
-    const res = await client.codingMode(want);
-    if (want !== undefined && res.ok) lastCodingMode = res.mode ?? want;
+    const sid = typeof sessionId === "string" && sessionId ? sessionId : undefined;
+    const res = await client.codingMode(want, sid);
+    if (want !== undefined && res.ok) {
+      if (sid) chatCodingModes.set(sid, res.mode ?? want);
+      else lastCodingMode = res.mode ?? want;
+    }
     if (res.ok) chatTurns.setCodingMode(res.mode ?? want);
     return res;
   });
@@ -1876,7 +1882,7 @@ function wireIpc(client: AgentClient): void {
   });
   registerChatWorktreeIpc(ipcMain, chatWorktrees);
   ipcMain.handle("agent:chat", async (_event, payload: unknown) => {
-    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel, commandModel: commandModelRaw } = payload as {
+    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel, commandModel: commandModelRaw, codingMode: askedMode } = payload as {
       messages?: Array<{ role: string; content: string }>;
       sessionId?: string;
       /** ATO-42: the project a NEW chat starts in (a stored chat's own project wins). */
@@ -1886,6 +1892,8 @@ function wireIpc(client: AgentClient): void {
       turnModel?: unknown;
       /** ATO-2285: an own slash command's `model:`, resolved by the agent (renderer/own-commands.js). */
       commandModel?: unknown;
+      /** ATO-4205: the mode picked on a fresh chat before it had an id. */
+      codingMode?: unknown;
     };
     // ATO-561: a chat open in its own window takes turns from that window only.
     { const owned = chatPopoutTurnRefused(sessionId, _event.sender); if (owned) return { ok: false, error: owned }; }
@@ -1909,8 +1917,9 @@ function wireIpc(client: AgentClient): void {
       : turnModelFor(askedModel, (await readWholeConfig().catch(() => null))?.config?.llm?.providers, { remote: client.isRemote }));
     // A turn on a project's cloud model never needs the local model Studio holds.
     const held = !turnModel && chatRouteIsLocal() ? await gpuShare.chatTurn().catch(() => null) : null;
-    if (held) return holdForStudio(held, clean, sessionId, queuedAt, projectId, reasoning);
-    return startTurn(randomUUID(), clean, sessionId, queuedAt, false, projectId, reasoning, turnModel);
+    const newChatMode = typeof askedMode === "string" && askedMode ? askedMode : undefined;
+    if (held) return holdForStudio(held, clean, sessionId, queuedAt, projectId, reasoning, newChatMode);
+    return startTurn(randomUUID(), clean, sessionId, queuedAt, false, projectId, reasoning, turnModel, undefined, newChatMode);
   });
 
   async function startTurn(
@@ -1924,6 +1933,8 @@ function wireIpc(client: AgentClient): void {
     turnModel: ProjectModelPick | null = null,
     /** ATO-1173: a worker chat works in its own copy of the project folder (project-workers-ipc.ts). */
     workDir?: string,
+    /** ATO-4205: the mode a fresh chat picked before it had an id, applied to that chat before its first turn. */
+    newChatMode?: string,
   ): Promise<{ ok: true; turnId: string } | { ok: false; error: string }> {
     /* Backlog 18 (its second review): a restart a switch held back for the
        turns runs as the last one ends (backend-switch restartAfterSwitch), and
@@ -1967,6 +1978,15 @@ function wireIpc(client: AgentClient): void {
       const pid = proj.project.id;
       updateProjects(DESKTOP_STATE_DIR, (d) => assignChat(d, chatId, pid), () => send("projects:changed"));
     }
+    if (newChatMode) {
+      // The chat's id is fixed here so its own mode is set before the turn runs in it.
+      chatId ??= newChatSessionId();
+      // Noted first, so a switch's restart that lands meanwhile puts it back too.
+      chatCodingModes.set(chatId, newChatMode);
+      await client.codingMode(newChatMode, chatId);
+      // The turn still starts with no await after the last look (see above).
+      for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) await r;
+    }
     /* W2 QA: a chat in a project with no disk folder (a chat folder, which the
        sidebar draws as a project, and where it wins over a project by path)
        takes that one's instructions. */
@@ -1988,6 +2008,7 @@ function wireIpc(client: AgentClient): void {
     queuedAt: number,
     projectId?: unknown,
     reasoning?: ReasoningLevel,
+    newChatMode?: string,
   ): { ok: true; turnId: string } {
     const turnId = randomUUID();
     const known = typeof sessionId === "string" && sessionId ? sessionId : null;
@@ -2012,7 +2033,7 @@ function wireIpc(client: AgentClient): void {
       heldForStudio.delete(turnId);
       if (dropped) return;
       client.emit("chat", { turnId, kind: "provider_recovered", payload: { waited_ms: Date.now() - queuedAt, studio: true } });
-      const res = await startTurn(turnId, clean, sessionId, queuedAt, true, projectId, reasoning);
+      const res = await startTurn(turnId, clean, sessionId, queuedAt, true, projectId, reasoning, null, undefined, newChatMode);
       if (!res.ok) client.emit("chat", { turnId, kind: "error", error: res.error });
     });
     return { ok: true, turnId };
@@ -2943,6 +2964,10 @@ function wireIpc(client: AgentClient): void {
          at once. So main puts back the last mode the window set first, and the
          turns waiting for this restart (agent:chat) go after it. */
       if (lastCodingMode && !quitting && client.status.state === "connected") await client.codingMode(lastCodingMode);
+      for (const [sid, mode] of chatCodingModes) {
+        if (quitting || client.status.state !== "connected") break;
+        await client.codingMode(mode, sid);
+      }
     },
     /* ATO-1021: the route as the file now names it, taken live by the running
        agent. Only a single-mode cloud route: a local one moves a daemon, and

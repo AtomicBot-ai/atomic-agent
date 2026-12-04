@@ -1114,7 +1114,7 @@ const SWXBR = {
   selectLocalModel: (id) => { SWX.route = 'selectLocalModel'; return BR.selectLocalModel(id); },
   // A model found on this computer (main/local-models-found.ts): registered in place, then the same local pick.
   useLocalModel: (path) => { SWX.route = 'selectLocalModel'; return BR.useLocalModel(path); },
-  codingMode: (id) => { SWX.route = 'codingMode'; return BR.codingMode(id); },
+  codingMode: (id) => { SWX.route = 'codingMode'; return chatModePost(BR, id, chatModeTarget(S), MODE); },   // ATO-4205: this chat's mode only
   // Run mode — Fusion: the TUI's RunModeOrchestrator writes (main/backend-switch.ts).
   enterFusion: (pins) => { SWX.route = 'enterFusion'; return BR.enterFusion(pins || {}); },
   swapFusionLegs: () => { SWX.route = 'swapFusionLegs'; return BR.swapFusionLegs(); },
@@ -7835,6 +7835,7 @@ function act(a) {
                              clearPlanOffer();   // Item 1: the plan belonged to the thread being left (see openSession)
                              S.room = 'chat';
                              S.sessionId = '';   // item 6: a fresh thread has no row of its own yet, so no row is highlighted
+                             chatModeReset(); loadCodingMode();   // ATO-4205: a new chat starts at the default mode
                              /* r5 item 6: the settings window is a full-bleed dim backdrop over the
                                 composer, so a new chat started from ⌘N or the palette with it open
                                 would put the caret behind it. `room:chat` already clears it for the
@@ -8091,7 +8092,7 @@ function act(a) {
                              if (wasOpen) { S.sessionId = ''; S.agentSession = null; S.log = []; S.history = []; S.busy = false;
                                             forgetApprovalCard(); clearPlanOffer(); S.room = 'chat'; FOCUS.entry = true; }
                              close(); render(); toast('Moved to Trash', gone, '', {label: 'Undo', act: 'trash:restore:' + v});   // ATO-2747
-                             if (wasOpen) { refreshContext(); refreshSkillList(); }
+                             if (wasOpen) { refreshContext(); refreshSkillList(); chatModeReset(); loadCodingMode(); }   // ATO-4205: the new chat's own mode
                            });
                            return; }
   // ATO-455: the row menu's Rename opens the inline box over the row's name (chat-rename.js).
@@ -10727,7 +10728,7 @@ function startLiveTurn(text) {
   // ATO-1146: a new chat New project opened says its project, so main files it there before the turn.
   // ATO-490: the chat's reasoning level rides along (absent for Auto); ATO-1148: so does its project's cloud model.
   const forProject = session ? undefined : projectForNewTurn();
-  BR.chat([{role:'user', content:text}], session, forProject, reasoningTurnLevel(session), projectTurnModel(session, forProject), OWNCMD.turnModelFor(text)).then((res) => {   // ATO-2285: an own command's model
+  BR.chat([{role:'user', content:text}], session, forProject, reasoningTurnLevel(session), projectTurnModel(session, forProject), OWNCMD.turnModelFor(text), chatModeForNewTurn()).then((res) => {   // ATO-2285: an own command's model
     if (!res || !res.ok) {
       S.busy = false; clearInterval(ticker);
       S.log.push({id:nid(), k:'system', text:'could not start the turn: ' + esc((res && res.error) || 'unknown error')});
@@ -20998,7 +20999,7 @@ function cancelModeReassert() {
 function loadCodingMode() {
   if (!BR) return Promise.resolve();
   const seq = ++MODE.seq;
-  return BR.codingMode().then((res) => {
+  return chatModeRead(BR, chatModeTarget(S), MODE).then((res) => {   // ATO-4205: the open chat's own mode
     if (!res) return;
     if (seq !== MODE.seq || (res && res.superseded)) return;
     MODE.supported = res.supported;
@@ -21010,7 +21011,7 @@ function loadCodingMode() {
     // The stance is process state in the agent, and the desktop restarts
     // the agent on a backend switch — so re-assert what this window last
     // chose rather than showing the boot stance as if it were the choice.
-    if (res.ok && LAST_MODE && res.mode !== LAST_MODE) reassertCodingMode(LAST_MODE);
+    if (res.ok && LAST_MODE && res.mode !== LAST_MODE && chatModeReassertHere(CCM.lastSid, chatModeTarget(S))) reassertCodingMode(LAST_MODE);
   });
 }
 
@@ -21033,7 +21034,7 @@ function reassertCodingMode(id) {
   // POST for a stance the window has moved on from.
   cancelModeReassert();
   const seq = ++MODE.seq;
-  BR.codingMode(id).then((res) => {
+  chatModePost(BR, id, chatModeTarget(S), MODE).then((res) => {
     // cancelModeReassert only cancels a re-assert still waiting for a turn;
     // this is the same guard for one already in flight. An explicit click
     // that landed while this POST was travelling owns the stance now, and
@@ -22367,6 +22368,7 @@ async function openSession(id) {
   liveLeave();   // Item 38: a turn whose rows are on screen keeps its view for when its chat is back
   if (S.sessionId !== id) dropChatToasts();   // ATO-186: "New session" and the like were about the chat being left
   S.sessionId = id;
+  chatModeReset(); loadCodingMode();   // ATO-4205: the chip shows this chat's own mode
   refreshSkillList();
   // Backlog 24: and until the answer lands, the composer holds what is sent here.
   const opening = {id, failed:false};
