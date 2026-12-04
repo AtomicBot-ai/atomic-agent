@@ -224,7 +224,7 @@ test("the script, the stylesheet, the bridge, the route and the Settings row are
   assert.ok(ipc.includes('ipcMain.handle("cli:fusionRole"'));
   // The compare-and-swap write of the whole file (ATO-416), as the worker reasoning level.
   assert.ok(ipc.includes("rewriteWholeConfig((cfg) => planFusionRole(cfg, req))"));
-  assert.ok(src("../renderer/renderer.js").includes("llmWorkersHTML(rm) + fzrSettingsHTML(rm) + fzRolesSettingsHTML(rm)"));
+  assert.ok(src("../renderer/renderer.js").includes("llmWorkersHTML(rm) + fzrSettingsHTML(rm) + fzaSettingsHTML() + fzRolesSettingsHTML(rm)"));
 });
 
 test("Default names the planner's model on the planner's provider, as the agent runs it", () => {
