@@ -509,6 +509,9 @@ export function runSlashCommand(
     callbacks.onFusionRoleChangeRequested?.(result.runModeRole.role, result.runModeRole.pin);
   }
   if (result.runModeListRoles) callbacks.onFusionRolesListRequested?.();
+  if (result.runModeAutoPlace !== undefined) {
+    callbacks.onFusionAutoPlaceChangeRequested?.(result.runModeAutoPlace.on, result.runModeAutoPlace.providerId);
+  }
   if (result.compactionVerb) callbacks.onCompactionRequested?.(result.compactionVerb, result.compactionInstructions);
   if (result.mcpAuthVerb) {
     callbacks.onMcpAuthRequested?.(result.mcpAuthVerb.name, result.mcpAuthVerb.action);

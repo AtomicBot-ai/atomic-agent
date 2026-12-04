@@ -264,6 +264,8 @@ export interface SlashDispatchResult {
   /** `/runmode role ...` / `/runmode roles`: set or list the fusion roles. */
   readonly runModeRole?: import("./dispatch-run-mode.js").RunModeCommand["role"];
   readonly runModeListRoles?: boolean;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817). */
+  readonly runModeAutoPlace?: import("./dispatch-run-mode.js").RunModeCommand["autoPlace"];
   /**
    * `/status` (ATO-965): print a status snapshot of the running turn. It
    * is built from `TuiState`, which this pure dispatcher cannot see, so
@@ -710,6 +712,7 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
         return pureActions([], { runModeWorkers: cmd.workers });
       if (cmd.role !== undefined) return pureActions([], { runModeRole: cmd.role });
       if (cmd.listRoles) return pureActions([], { runModeListRoles: true });
+      if (cmd.autoPlace !== undefined) return pureActions([], { runModeAutoPlace: cmd.autoPlace });
       if (cmd.swap) return pureActions([], { runModeVerb: "swap" });
       return pureActions([], { runModeVerb: cmd.status ? "status" : cmd.mode });
     }
@@ -881,6 +884,7 @@ function pureActions(
     runModeWorkers: undefined,
     runModeRole: undefined,
     runModeListRoles: undefined,
+    runModeAutoPlace: undefined,
     ...overrides,
   };
 }

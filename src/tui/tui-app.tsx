@@ -743,6 +743,8 @@ export interface TuiAppCallbacks {
   ): void;
   /** `/runmode roles`: list the fusion roles and the model each runs. */
   onFusionRolesListRequested?(): void;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817): Fusion's local-or-cloud switch. */
+  onFusionAutoPlaceChangeRequested?(on: boolean, providerId?: string): void;
   /**
    * `/worker stop|escalate <id>` and `/worker steer <id> <note>`: the
    * person's action on one running fusion worker of `sessionId` (ATO-66,
