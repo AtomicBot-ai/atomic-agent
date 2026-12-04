@@ -76,6 +76,7 @@ export function buildOsGitCommitTool(
           workingDir: ctx.workingDir,
           args: ["add", "-A"],
           signal: ctx.signal,
+          allowRepoHooks: true,
         });
         requireGitSuccess("os.git.commit", add);
       } else if (paths.length > 0) {
@@ -84,6 +85,7 @@ export function buildOsGitCommitTool(
           workingDir: ctx.workingDir,
           args: ["add", "--", ...paths],
           signal: ctx.signal,
+          allowRepoHooks: true,
         });
         requireGitSuccess("os.git.commit", add);
       }
@@ -98,6 +100,9 @@ export function buildOsGitCommitTool(
         args: commitArgs(message),
         signal: ctx.signal,
         timeoutMs: 30_000,
+        // Approved write: pre-commit / commit-msg hooks run as they would
+        // in the operator's terminal; whether they should is ATO-3447.
+        allowRepoHooks: true,
       });
       if (
         commit.exitCode !== 0 &&
@@ -194,6 +199,8 @@ async function describeStaging(
       args,
       signal: ctx.signal,
       timeoutMs: 10_000,
+      // Runs before the approval prompt: no repo filter may run here.
+      filtersOff: true,
     });
     if (status.exitCode !== 0) return "(could not read git status)";
     const lines = status.stdout

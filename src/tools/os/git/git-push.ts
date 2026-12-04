@@ -107,6 +107,8 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
         env: invocation.env,
         signal: ctx.signal,
         timeoutMs: 120_000,
+        // Approved write: pre-push runs as in the operator's terminal (ATO-3447).
+        allowRepoHooks: true,
       });
       if (result.exitCode !== 0) {
         // Git echoes the remote and sometimes the header on failure;
