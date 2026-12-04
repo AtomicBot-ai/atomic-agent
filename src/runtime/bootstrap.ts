@@ -1042,6 +1042,7 @@ export async function createAgentRuntime(
     sessionHooks,
     pluginMonitors: createPluginMonitorStarter({
       shellJobs, stateDir: config.paths.stateDir, logger, envPassthrough: () => getConfig().tools.shell.envPassthrough,
+      tools: toolRegistry, // ATO-3921: `on-skill-invoke` monitors start on the skill's first use
     }),
   });
   const { steer, controlGoal } = turnService;
