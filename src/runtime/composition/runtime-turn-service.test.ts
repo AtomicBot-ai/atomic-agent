@@ -421,7 +421,11 @@ describe("runtime turn ownership recipes", () => {
     fixture.deps.inference.localFirst = { escalation, todaySpendUsd: () => 0 };
     const service = createRuntimeTurnService(fixture.config, fixture.deps);
     await service.executeTurn(session("lf"), "request");
-    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).toMatchObject({ taskMaxCostUsd: 0.5 });
+    // The stop message names the cap that fired, not agent.task.maxCostUsd (ATO-2802).
+    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).toMatchObject({
+      taskMaxCostUsd: 0.5,
+      taskMaxCostSetting: "llm.fallback.localFirstMaxTurnUsd",
+    });
     expect(escalation.begin).toHaveBeenCalledWith("lf", "local");
     // Dropped before routing and again when the turn is over.
     expect(escalation.end).toHaveBeenCalledTimes(2);
@@ -431,6 +435,7 @@ describe("runtime turn ownership recipes", () => {
     escalation.begin.mockClear();
     await service.executeTurn(session("plain"), "request");
     expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).not.toHaveProperty("taskMaxCostUsd");
+    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).not.toHaveProperty("taskMaxCostSetting");
     expect(escalation.begin).not.toHaveBeenCalled();
   });
 
