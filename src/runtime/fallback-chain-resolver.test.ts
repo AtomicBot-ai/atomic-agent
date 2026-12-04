@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ResolvedLlmConfig } from "../llm/provider/registry/provider-types.js";
+import { isPrivacyShieldEnabled, setPrivacyShieldEnabled } from "../privacy/index.js";
 import { createFallbackChainResolver } from "./fallback-chain-resolver.js";
 
 function llm(providers: ResolvedLlmConfig["providers"]): ResolvedLlmConfig {
@@ -137,6 +138,85 @@ describe("createFallbackChainResolver", () => {
       ]);
       pulled = true;
       expect(resolve().chain).toEqual(["claude-cli", "local-llama"]);
+    });
+  });
+
+  describe("a fallback link Privacy Shield does not cover (ATO-3947)", () => {
+    const field: ResolvedLlmConfig = {
+      activeTextProvider: "openrouter",
+      activeEmbeddingProvider: "local-llama",
+      toolTransport: "auto",
+      providers: [
+        { id: "openrouter", kind: "openrouter", apiKey: "sk-or" },
+        { id: "claude-code", kind: "subscription-cli", subscriptionCli: { cli: "claude" } },
+        { id: "local-llama", kind: "llama-server" },
+      ],
+      fallback: { chain: ["openrouter", "claude-code"], appendLocal: true },
+    } as unknown as ResolvedLlmConfig;
+    const built = () => ["openrouter", "claude-code", "local-llama"];
+
+    it("is skipped while the shield is on, and logged once", () => {
+      const warn = vi.fn();
+      const resolve = createFallbackChainResolver({
+        readLlmConfig: () => field,
+        builtProviderIds: built,
+        shieldEnabled: () => true,
+        logger: { warn },
+      });
+      expect(resolve().chain).toEqual(["openrouter", "local-llama"]);
+      expect(resolve().chain).toEqual(["openrouter", "local-llama"]);
+      expect(warn.mock.calls).toEqual([
+        ["llm: fallback link skipped (Privacy Shield does not cover it)", { id: "claude-code" }],
+      ]);
+    });
+
+    it("stays in the chain while the shield is off", () => {
+      const resolve = createFallbackChainResolver({
+        readLlmConfig: () => field,
+        builtProviderIds: built,
+        shieldEnabled: () => false,
+        logger: { warn: vi.fn() },
+      });
+      expect(resolve().chain).toEqual(["openrouter", "claude-code", "local-llama"]);
+    });
+
+    it("never drops an unshielded primary: the user picked it", () => {
+      const resolve = createFallbackChainResolver({
+        readLlmConfig: () => ({ ...field, activeTextProvider: "claude-code" }),
+        builtProviderIds: built,
+        shieldEnabled: () => true,
+        logger: { warn: vi.fn() },
+      });
+      expect(resolve().chain[0]).toBe("claude-code");
+      expect(resolve().chain).not.toContain(undefined);
+    });
+
+    it("reads the process switch the providers mask on when none is injected", () => {
+      const before = isPrivacyShieldEnabled();
+      try {
+        setPrivacyShieldEnabled(true);
+        const resolve = createFallbackChainResolver({
+          readLlmConfig: () => field,
+          builtProviderIds: built,
+          logger: { warn: vi.fn() },
+        });
+        expect(resolve().chain).toEqual(["openrouter", "local-llama"]);
+      } finally {
+        setPrivacyShieldEnabled(before);
+      }
+    });
+
+    it("follows the shield switch live", () => {
+      let on = false;
+      const resolve = createFallbackChainResolver({
+        readLlmConfig: () => field,
+        builtProviderIds: built,
+        shieldEnabled: () => on,
+        logger: { warn: vi.fn() },
+      });
+      expect(resolve().chain).toContain("claude-code");
+      on = true;
+      expect(resolve().chain).not.toContain("claude-code");
     });
   });
 });

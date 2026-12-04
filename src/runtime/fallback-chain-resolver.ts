@@ -7,7 +7,9 @@ import {
   type ResolvedFallbackChain,
 } from "../llm/fallback/index.js";
 import type { ResolvedLlmConfig } from "../llm/provider/registry/provider-types.js";
+import { isPrivacyShieldEnabled } from "../privacy/index.js";
 import type { StructuredLogger } from "../tracing/structured-logger.js";
+import { isShieldedProviderEntry } from "./composition/runtime-privacy-coverage.js";
 
 export interface FallbackChainResolverDeps {
   /** The live LLM config, read again on every resolve so hot-swaps land. */
@@ -24,6 +26,14 @@ export interface FallbackChainResolverDeps {
    * Absent, no link is judged unavailable.
    */
   linkUnavailable?: (llm: ResolvedLlmConfig, id: string) => boolean;
+  /**
+   * Whether Privacy Shield is on (ATO-3947). While it is, a fallback link
+   * the shield does not wrap (`isShieldedProviderEntry`: a vendor CLI) is
+   * skipped, so a turn never falls over onto a link that sends the prompt
+   * as written. Read on every resolve; defaults to the process switch the
+   * providers mask on (`isPrivacyShieldEnabled`), so the live toggle lands.
+   */
+  shieldEnabled?: () => boolean;
   logger: Pick<StructuredLogger, "warn">;
 }
 
@@ -32,8 +42,11 @@ export interface FallbackChainResolverDeps {
  * and every advance: the configured chain (`resolveFallbackChain`), minus
  * the links that cannot serve a turn at all. That is a link the registry
  * did not build, a link with no API key for a service that wants one
- * (`lacksRequiredApiKey`), and a link the host says cannot serve here
- * (`linkUnavailable`); the primary is never dropped.
+ * (`lacksRequiredApiKey`), a link the host says cannot serve here
+ * (`linkUnavailable`), and, while Privacy Shield is on, a link the shield
+ * does not wrap (`shieldEnabled`); the primary is never dropped. An
+ * unshielded primary is the Privacy tab's coverage warning, not a drop:
+ * the user picked it.
  *
  * Separate from bootstrap so the whole path from a config to the links a
  * turn walks can be driven by a test with fake providers. A dropped link
@@ -47,6 +60,8 @@ export function createFallbackChainResolver(
   const droppedFallbackLinks = new Set<string>();
   let keylessLinks = new Set<string>();
   let unavailableLinks = new Set<string>();
+  let unshieldedLinks = new Set<string>();
+  const shieldEnabled = deps.shieldEnabled ?? isPrivacyShieldEnabled;
   return () => {
     const llm = deps.readLlmConfig();
     let resolved = resolveFallbackChain(llm);
@@ -95,6 +110,29 @@ export function createFallbackChainResolver(
       );
       unavailableLinks = unavailableNow;
     }
+    const unshieldedNow = new Set<string>();
+    if (shieldEnabled()) {
+      // Fail closed, like a VPN kill switch: a link that would carry the
+      // prompt unmasked is not a fallback while the shield is on. Logged
+      // once, and again if the shield goes off and on.
+      const kindById = new Map(llm.providers.map((p) => [p.id, p.kind]));
+      resolved = withoutUnavailableLinks(
+        resolved,
+        (id) => {
+          const kind = kindById.get(id);
+          return kind !== undefined && !isShieldedProviderEntry({ kind });
+        },
+        (id) => {
+          unshieldedNow.add(id);
+          if (unshieldedLinks.has(id)) return;
+          deps.logger.warn(
+            "llm: fallback link skipped (Privacy Shield does not cover it)",
+            { id },
+          );
+        },
+      );
+    }
+    unshieldedLinks = unshieldedNow;
     return resolved;
   };
 }
