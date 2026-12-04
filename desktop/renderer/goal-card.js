@@ -189,8 +189,9 @@ function goalFormHTML(deps) {
     + '<span class="gf-hint">The agent works in rounds until every item is met, or it needs you.</span></div>'
     + '<textarea id="goal-criteria" rows="3" placeholder="One criterion per line, e.g.&#10;the tests pass&#10;the README explains the new flag">'
     + esc(GOAL_FORM.text) + '</textarea>'
+    // ATO-3943: the notice is a full-width line of its own above the buttons, never squeezed between them.
+    + (GOAL_FORM.error ? '<p class="gf-err" role="alert">' + esc(GOAL_FORM.error) + '</p>' : '')
     + '<div class="gf-row"><label class="gf-rounds">Rounds <input id="goal-rounds" inputmode="numeric" placeholder="10" value="' + esc(GOAL_FORM.rounds) + '"></label>'
-    + (GOAL_FORM.error ? '<span class="gf-err">' + esc(GOAL_FORM.error) + '</span>' : '')
     + '<span class="gl-grow"></span>'
     + '<button class="btn btn-g xs" data-goal-form="cancel">Cancel</button>'
     + '<button class="btn xs" data-goal-form="start"' + (GOAL_FORM.busy ? ' disabled' : '') + '>Start goal</button></div></div>';

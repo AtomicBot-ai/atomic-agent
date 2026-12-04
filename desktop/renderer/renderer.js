@@ -20859,7 +20859,7 @@ function codingModeChip() {
     : look.word + ' — ' + look.detail;
   return '<button class="cchip cmodechip' + tone + cchipOpen('modes') + '" data-act="modes" data-id="' + esc(look.id) + '"'
     + ' title="' + esc(title) + '" aria-label="Mode: ' + esc(look.word) + '">'
-    + ic('shield') + esc(look.word) + ic('chevD', 'chev') + '</button>';
+    + ic('shield') + '<span class="cval">' + esc(look.word) + '</span>' + ic('chevD', 'chev') + '</button>';   // ATO-3943: .cval lets a narrow row draw the shield alone (composer-fit.css)
 }
 
 function modesHTML() {

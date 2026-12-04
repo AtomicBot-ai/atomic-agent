@@ -22,7 +22,8 @@
  * openOnboarding does).
  *
  * The screens added for ATO-3923 live in screens-settings.mjs,
- * screens-mcp.mjs and screens-chat.mjs; their fixed data in fixtures.mjs,
+ * screens-mcp.mjs and screens-chat.mjs (ATO-3943's narrow composer in
+ * screens-composer.mjs); their fixed data in fixtures.mjs,
  * the files they read in seed.mjs. A screen may also name `globals`:
  * top-level names of the renderer scripts it reads (not window
  * properties). `run(app, {variant})` may return `{target, viewport}` to
@@ -31,6 +32,7 @@
 
 import { sleep } from '../drive.mjs';
 import { CHAT_SCREENS } from './screens-chat.mjs';
+import { COMPOSER_SCREENS } from './screens-composer.mjs';
 import { MCP_SCREENS } from './screens-mcp.mjs';
 import { openModelsPane, SETTINGS_SCREENS } from './screens-settings.mjs';
 import { backToChat, call, leaveOnboarding, walkToApiKey, walkToProviders, walkToSetup } from './screen-helpers.mjs';
@@ -162,7 +164,7 @@ const BASE_SCREENS = [
 ];
 
 /** Every screen, in the order one theme walks them. */
-export const SCREENS = [...BASE_SCREENS, ...SETTINGS_SCREENS, ...MCP_SCREENS, ...CHAT_SCREENS];
+export const SCREENS = [...BASE_SCREENS, ...SETTINGS_SCREENS, ...MCP_SCREENS, ...CHAT_SCREENS, ...COMPOSER_SCREENS];
 
 /**
  * Split the list into screens that can run and screens whose hooks (window
