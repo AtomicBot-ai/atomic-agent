@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { basename, join, relative, sep } from "node:path";
+import { FILTER_CONFIG_ARGS, filterOffArgs } from "./git-filter-off.js";
 
 export interface GitResult { code: number; stdout: string; stderr: string }
 /** Runs git in `cwd`; null when git could not be started at all. */
@@ -110,7 +111,16 @@ export async function addWorktree(
     branch = `atomic/session-${name}-${n}`;
     path = join(parent, `${name}-${n}`);
   }
-  const added = await git(["worktree", "add", "-b", branch, path, baseCommit], repoRoot);
+  // ATO-3676 (decision 03.12, option A in ATO-3675): the copy is written with the repository's own
+  // clean/smudge filters off, the standard Git LFS filter and the user's global filters kept
+  // (git-filter-off.ts). A repo with git-crypt gets its files as they are stored. A config that cannot
+  // be read means no copy, never a `worktree add` with the repo's filters on.
+  const off = await filterOffArgs(repoRoot, async (dir) => {
+    const r = await git([...FILTER_CONFIG_ARGS], dir);
+    return r ? { code: r.code, out: r.stdout } : null;
+  });
+  if (!off.ok) return { error: `git worktree add refused: ${off.reason}` };
+  const added = await git([...off.args, "worktree", "add", "-b", branch, path, baseCommit], repoRoot);
   // Not `!ok(added)`: the guard would narrow `added` to null here and hide its stderr.
   if (added === null || added.code !== 0) return { error: `git worktree add failed: ${(added?.stderr || "").trim().split("\n").at(-1) || "unknown error"}` };
   return { repoRoot, path: await realpath(path), branch, baseBranch, baseCommit };
