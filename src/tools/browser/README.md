@@ -161,7 +161,7 @@ One honest, fixed identity for the browser the agent launches and for the curl t
 
 ## Rendering for os.web.fetch
 
-`renderHtml` (`playwright-backend.ts`) and `render-page.ts` serve the `os.web.fetch` page-read ladder (ATO-968): a page that answered curl with a bot wall is loaded in a throwaway context of the agent's own browser behind the guard proxy ([render-html-pinned.ts](render-html-pinned.ts), ATO-2795: every connection checked and pinned like the curl path, cookies copied in and back), its rendered HTML read once the challenge has cleared (polled, at most the fetch timeout) and the tab closed. The tab is left out of the tab list and is never the active page. It is not available with `browser.connect: "user-chrome"`, and the domain lists apply as for `browser.navigate` (a host outside a non-empty allow-list is skipped, not asked about).
+`renderHtml` (`playwright-backend.ts`) and `render-page.ts` serve the `os.web.fetch` page-read ladder (ATO-968): a page that answered curl with a bot wall is loaded in a throwaway context of the agent's own browser behind the guard proxy ([render-html-pinned.ts](render-html-pinned.ts), ATO-2795: every connection checked and pinned like the curl path, through the user's own proxy by IP when one is set, ATO-3672; a clean profile with no cookies copied in or back, ATO-3673), its rendered HTML read once the challenge has cleared (polled, at most the fetch timeout) and the tab closed. The tab is left out of the tab list and is never the active page. It is not available with `browser.connect: "user-chrome"`, and the domain lists apply as for `browser.navigate` (a host outside a non-empty allow-list is skipped, not asked about).
 
 ## Your own Chrome
 
