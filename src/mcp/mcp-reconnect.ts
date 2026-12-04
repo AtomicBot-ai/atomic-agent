@@ -12,15 +12,28 @@
  * the messaging channels use (`src/channels/reconnect-backoff.ts`,
  * copied here because a domain folder may not import from `channels/`).
  *
+ * A server that comes back is not forgiven at once: its attempt count
+ * is kept until it has stayed up for `MCP_RECONNECT_STABLE_UP_MS`, the
+ * rule the Telegram poller follows (`RECONNECT_STABLE_UP_MS`). A server
+ * that finishes its handshake and crashes a few seconds later therefore
+ * reaches `down` after the cap instead of looping forever.
+ *
+ * `cancel` aborts an attempt that is connecting right now and resolves
+ * once it has settled, so a restart or an enable that follows never
+ * races the attempt for the same client.
+ *
  * Timers are one-shot and `unref`'d, one per reconnecting server, and
  * every one is cancelled by `cancel` / `cancelAll` (stop, restart,
- * remove, shutdown). Nothing ticks while every server is healthy.
+ * remove, shutdown). Nothing ticks while every server is healthy past
+ * its stable window.
  */
 
 /** Attempts before the server is left `down` for a manual restart. */
 export const MCP_RECONNECT_MAX_ATTEMPTS = 6;
 /** Backoff ceiling for one wait. */
 export const MCP_RECONNECT_MAX_DELAY_MS = 30_000;
+/** How long a reconnected server must stay up before its attempt count starts over. */
+export const MCP_RECONNECT_STABLE_UP_MS = 60_000;
 
 /** Full-jitter exponential backoff: attempt 1 waits up to ~2.5 s, then doubles to the cap. */
 export function mcpReconnectDelayMs(attempt: number, random: () => number = Math.random): number {
@@ -48,8 +61,11 @@ export function formatMcpUnavailableWhileReconnecting(attempt: number, msUntilNe
 export type McpReconnectOutcome = "up" | "retry" | "stop";
 
 export interface McpReconnectHooks {
-  /** Try to connect once. Throwing counts as `"retry"`. */
-  attempt(server: string): Promise<McpReconnectOutcome>;
+  /**
+   * Try to connect once. Throwing counts as `"retry"`. `signal` aborts
+   * when the server is stopped, restarted or removed mid-attempt.
+   */
+  attempt(server: string, signal: AbortSignal): Promise<McpReconnectOutcome>;
   /** An attempt was scheduled `delayMs` from now. */
   scheduled(server: string, attempt: number, delayMs: number): void;
   /** Every attempt failed; the server stays down. */
@@ -59,6 +75,8 @@ export interface McpReconnectHooks {
 export interface McpReconnectOptions {
   maxAttempts?: number;
   delayMs?: (attempt: number) => number;
+  /** How long a reconnected server must stay up before its count resets. */
+  stableUpMs?: number;
   now?: () => number;
 }
 
@@ -66,12 +84,18 @@ interface Pending {
   attempt: number;
   nextAt: number;
   timer: ReturnType<typeof setTimeout> | null;
+  /** Up again, inside the stable window: the count is kept, nothing is pending. */
+  stable: boolean;
+  /** The attempt connecting right now, if any. */
+  inFlight: Promise<void> | null;
+  abort: AbortController | null;
 }
 
 export class McpReconnectController {
   private readonly pending = new Map<string, Pending>();
   private readonly maxAttempts: number;
   private readonly delayMs: (attempt: number) => number;
+  private readonly stableUpMs: number;
   private readonly now: () => number;
 
   constructor(
@@ -80,33 +104,65 @@ export class McpReconnectController {
   ) {
     this.maxAttempts = options.maxAttempts ?? MCP_RECONNECT_MAX_ATTEMPTS;
     this.delayMs = options.delayMs ?? ((attempt) => mcpReconnectDelayMs(attempt));
+    this.stableUpMs = options.stableUpMs ?? MCP_RECONNECT_STABLE_UP_MS;
     this.now = options.now ?? (() => Date.now());
   }
 
-  /** Start reconnecting `server`. A server already reconnecting is left as is. */
+  /**
+   * Start reconnecting `server`. A server already reconnecting is left
+   * as is; one that came back less than the stable window ago carries
+   * on from its previous count, and gives up when that count is spent.
+   */
   begin(server: string): void {
-    if (this.pending.has(server)) return;
-    const entry: Pending = { attempt: 0, nextAt: 0, timer: null };
+    const existing = this.pending.get(server);
+    if (existing && !existing.stable) return;
+    if (existing) {
+      if (existing.timer) clearTimeout(existing.timer);
+      existing.timer = null;
+      existing.stable = false;
+      if (existing.attempt >= this.maxAttempts) {
+        this.pending.delete(server);
+        this.hooks.gaveUp(server, existing.attempt);
+        return;
+      }
+      this.schedule(server, existing);
+      return;
+    }
+    const entry: Pending = {
+      attempt: 0,
+      nextAt: 0,
+      timer: null,
+      stable: false,
+      inFlight: null,
+      abort: null,
+    };
     this.pending.set(server, entry);
     this.schedule(server, entry);
   }
 
-  /** Stop reconnecting `server` (stopped, restarted, removed). */
-  cancel(server: string): void {
+  /**
+   * Stop reconnecting `server` (stopped, restarted, removed). An attempt
+   * that is connecting right now is aborted; the returned promise
+   * resolves once it has settled, so the caller owns the client after.
+   */
+  cancel(server: string): Promise<void> {
     const entry = this.pending.get(server);
-    if (!entry) return;
+    if (!entry) return Promise.resolve();
     if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = null;
     this.pending.delete(server);
+    entry.abort?.abort();
+    return entry.inFlight ?? Promise.resolve();
   }
 
   cancelAll(): void {
-    for (const name of [...this.pending.keys()]) this.cancel(name);
+    for (const name of [...this.pending.keys()]) void this.cancel(name);
   }
 
   /** Current attempt and when it runs, or `undefined` when not reconnecting. */
   status(server: string): { attempt: number; msUntilNext: number } | undefined {
     const entry = this.pending.get(server);
-    if (!entry) return undefined;
+    if (!entry || entry.stable) return undefined;
     return { attempt: entry.attempt, msUntilNext: Math.max(0, entry.nextAt - this.now()) };
   }
 
@@ -123,16 +179,30 @@ export class McpReconnectController {
   private async fire(server: string, entry: Pending): Promise<void> {
     if (this.pending.get(server) !== entry) return;
     entry.timer = null;
+    const abort = new AbortController();
+    entry.abort = abort;
+    let settle: () => void = () => {};
+    entry.inFlight = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
     let outcome: McpReconnectOutcome;
     try {
-      outcome = await this.hooks.attempt(server);
+      outcome = await this.hooks.attempt(server, abort.signal);
     } catch {
       outcome = "retry";
+    } finally {
+      entry.abort = null;
+      entry.inFlight = null;
+      settle();
     }
     // Cancelled (stop / restart / remove) while the attempt was running.
-    if (this.pending.get(server) !== entry) return;
-    if (outcome !== "retry") {
+    if (this.pending.get(server) !== entry || abort.signal.aborted) return;
+    if (outcome === "stop") {
       this.pending.delete(server);
+      return;
+    }
+    if (outcome === "up") {
+      this.holdStable(server, entry);
       return;
     }
     if (entry.attempt >= this.maxAttempts) {
@@ -141,5 +211,15 @@ export class McpReconnectController {
       return;
     }
     this.schedule(server, entry);
+  }
+
+  /** Keep the count until the server has stayed up for the stable window. */
+  private holdStable(server: string, entry: Pending): void {
+    entry.stable = true;
+    const timer = setTimeout(() => {
+      if (this.pending.get(server) === entry && entry.stable) this.pending.delete(server);
+    }, this.stableUpMs);
+    timer.unref?.();
+    entry.timer = timer;
   }
 }

@@ -26,7 +26,7 @@ import type { McpServerConfig, McpServerState } from "./mcp-types.js";
 /** The parts of a managed server a reconnect reads and writes. */
 export interface McpReconnectTarget {
   readonly config: McpServerConfig;
-  readonly client: { connect(): Promise<void>; close(): Promise<void> };
+  readonly client: { connect(signal?: AbortSignal): Promise<void>; close(): Promise<void> };
   state: McpServerState;
   lastError?: string;
   /** Why the connection was lost, while reconnecting. */
@@ -53,14 +53,18 @@ export class McpServerReconnector {
   constructor(
     private readonly host: McpReconnectHost,
     delayMs?: (attempt: number) => number,
+    stableUpMs?: number,
   ) {
     this.controller = new McpReconnectController(
       {
-        attempt: (name) => this.attempt(name),
+        attempt: (name, signal) => this.attempt(name, signal),
         scheduled: (name, attempt, ms) => this.scheduled(name, attempt, ms),
         gaveUp: (name, attempts) => this.gaveUp(name, attempts),
       },
-      delayMs ? { delayMs } : {},
+      {
+        ...(delayMs ? { delayMs } : {}),
+        ...(stableUpMs !== undefined ? { stableUpMs } : {}),
+      },
     );
   }
 
@@ -80,9 +84,13 @@ export class McpServerReconnector {
     return formatMcpUnavailableWhileReconnecting(status.attempt, status.msUntilNext);
   }
 
-  /** Stopped, restarted or removed: no more attempts. */
-  cancel(name: string): void {
-    this.controller.cancel(name);
+  /**
+   * Stopped, restarted or removed: no more attempts. An attempt that is
+   * connecting right now is aborted and awaited, so the caller's own
+   * connect never meets "connect() already in flight".
+   */
+  async cancel(name: string): Promise<void> {
+    await this.controller.cancel(name);
     const s = this.host.find(name);
     if (s) s.lostReason = undefined;
   }
@@ -99,7 +107,7 @@ export class McpServerReconnector {
     this.host.emitStatus(s);
   }
 
-  private async attempt(name: string): Promise<McpReconnectOutcome> {
+  private async attempt(name: string, signal: AbortSignal): Promise<McpReconnectOutcome> {
     const s = this.host.find(name);
     if (!s || !s.config.enabled || s.state !== "reconnecting") return "stop";
     // Same admin allowlist every other connect asks (ATO-587).
@@ -111,8 +119,9 @@ export class McpServerReconnector {
       return "stop";
     }
     try {
-      await s.client.connect();
+      await s.client.connect(signal);
     } catch (err) {
+      if (signal.aborted) return "stop";
       if (err instanceof McpAuthRequiredError) {
         s.lastError = err.message;
         this.host.dropTools(s);
@@ -123,8 +132,12 @@ export class McpServerReconnector {
       return "retry";
     }
     // Stopped or restarted while this attempt was connecting: that path
-    // owns the server now. A stop already closed the client, so the
-    // connection this attempt just opened is closed too.
+    // owns the server now and waits for this attempt to settle, so the
+    // connection it just opened is closed before the caller connects.
+    if (signal.aborted) {
+      await s.client.close().catch(() => {});
+      return "stop";
+    }
     if (s.state !== "reconnecting") {
       if (s.state === "down" || s.state === "disabled") void s.client.close().catch(() => {});
       return "stop";

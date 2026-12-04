@@ -103,6 +103,8 @@ export interface McpManagerDeps extends McpClientDeps {
   onCatalogChanged?: (server: string) => void;
   /** Test seam: the wait before reconnect attempt `n`. */
   reconnectDelayMs?: (attempt: number) => number;
+  /** Test seam: how long a reconnected server must stay up before its count resets. */
+  reconnectStableUpMs?: number;
 }
 
 /**
@@ -139,6 +141,7 @@ export class McpManager {
         ...(deps.logger ? { logger: deps.logger } : {}),
       },
       deps.reconnectDelayMs,
+      deps.reconnectStableUpMs,
     );
     for (const cfg of configs) {
       this.addServer(cfg);
@@ -409,7 +412,7 @@ export class McpManager {
   }
 
   private async startOne(s: ManagedServer): Promise<void> {
-    this.reconnects.cancel(s.config.name);
+    await this.reconnects.cancel(s.config.name);
     if (!s.config.enabled) {
       this.transition(s, "disabled");
       return;
@@ -456,7 +459,7 @@ export class McpManager {
   }
 
   private async stopOne(s: ManagedServer, reason?: string): Promise<void> {
-    this.reconnects.cancel(s.config.name);
+    await this.reconnects.cancel(s.config.name);
     this.unregisterToolsFor(s);
     try {
       await s.client.close(reason);

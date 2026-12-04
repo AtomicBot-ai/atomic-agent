@@ -14,7 +14,9 @@ import type {
 // Fake McpClient that keeps the per-server hooks the manager hands it,
 // so a test can drop the connection the way the SDK's `onclose` does.
 interface Fake {
-  connect: () => Promise<void>;
+  connect: (signal?: AbortSignal) => Promise<void>;
+  /** Mirrors the real client's guard: a second connect while one runs throws. */
+  connecting: boolean;
   catalog: McpServerCatalog;
   connects: number;
   closes: number;
@@ -34,10 +36,16 @@ vi.mock("./mcp-client.js", () => {
     get name() {
       return this.config.name;
     }
-    async connect(): Promise<void> {
+    async connect(signal?: AbortSignal): Promise<void> {
       const f = FAKES.get(this.config.name)!;
+      if (f.connecting) throw new Error("connect() already in flight");
+      f.connecting = true;
       f.connects += 1;
-      await f.connect();
+      try {
+        await f.connect(signal);
+      } finally {
+        f.connecting = false;
+      }
     }
     async close(): Promise<void> {
       FAKES.get(this.config.name)!.closes += 1;
@@ -65,6 +73,7 @@ function meta(rawName: string): McpToolMeta {
 function fake(tools: string[]): Fake {
   const f: Fake = {
     connect: async () => {},
+    connecting: false,
     catalog: { server: "docs", tools: tools.map(meta), resources: [], prompts: [] },
     connects: 0,
     closes: 0,
@@ -181,6 +190,73 @@ describe("McpManager auto-reconnect (ATO-4082)", () => {
     expect(mgr.listStatuses()[0]!.state).toBe("up");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(f.connects).toBe(2);
+  });
+
+  it("a server that crashes right after every reconnect still ends down after the cap", async () => {
+    const f = fake(["search"]);
+    const { mgr, tools } = await started(f);
+    for (let i = 0; i < 10; i += 1) {
+      f.deps.onConnectionLost!("the server closed the connection");
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    const status = mgr.listStatuses()[0]!;
+    expect(status.state).toBe("down");
+    expect(status.lastError).toContain("gave up after 6 reconnect attempts");
+    expect(f.connects).toBe(7);
+    expect(tools.has("mcp.docs.search")).toBe(false);
+  });
+
+  it("a server that stayed up past the stable window gets a fresh count", async () => {
+    const f = fake(["search"]);
+    const { mgr } = await started(f);
+    for (let i = 0; i < 5; i += 1) {
+      f.deps.onConnectionLost!("the server closed the connection");
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.deps.onConnectionLost!("the server closed the connection");
+    expect(mgr.listStatuses()[0]!.lastError).toContain("attempt 1 of 6");
+  });
+
+  function slowConnect(ms: number) {
+    return (signal?: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new Error("aborted"));
+        });
+      });
+  }
+
+  it("a restart while an attempt is connecting aborts it and comes up", async () => {
+    const f = fake(["search"]);
+    const { mgr } = await started(f);
+    f.connect = slowConnect(500);
+    f.deps.onConnectionLost!("the server closed the connection");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.connects).toBe(2);
+    f.connect = async () => {};
+    await mgr.restartServer("docs");
+    const status = mgr.listStatuses()[0]!;
+    expect(status.state).toBe("up");
+    expect(status.lastError).toBeUndefined();
+    expect(f.connects).toBe(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mgr.listStatuses()[0]!.state).toBe("up");
+    expect(f.connects).toBe(3);
+  });
+
+  it("an enable while an attempt is connecting aborts it and comes up", async () => {
+    const f = fake(["search"]);
+    const { mgr } = await started(f);
+    f.connect = slowConnect(500);
+    f.deps.onConnectionLost!("the server closed the connection");
+    await vi.advanceTimersByTimeAsync(1000);
+    f.connect = async () => {};
+    await mgr.setServerEnabled("docs", true);
+    expect(mgr.listStatuses()[0]!.state).toBe("up");
+    expect(mgr.listStatuses()[0]!.lastError).toBeUndefined();
   });
 
   it("ignores a lost connection on a server that was not serving", async () => {

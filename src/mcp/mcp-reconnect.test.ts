@@ -6,6 +6,7 @@ import {
   formatMcpUnavailableWhileReconnecting,
   MCP_RECONNECT_MAX_ATTEMPTS,
   MCP_RECONNECT_MAX_DELAY_MS,
+  MCP_RECONNECT_STABLE_UP_MS,
   McpReconnectController,
   mcpReconnectDelayMs,
   type McpReconnectOutcome,
@@ -99,6 +100,66 @@ describe("McpReconnectController (ATO-4082)", () => {
     h.controller.begin("docs");
     h.controller.begin("docs");
     expect(h.scheduled).toHaveLength(1);
+  });
+
+  it("keeps the count when the server crashes again inside the stable window, then gives up", async () => {
+    const h = harness(["up", "up", "up"], 3);
+    h.controller.begin("docs");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.controller.status("docs")).toBeUndefined();
+    h.controller.begin("docs");
+    expect(h.scheduled.at(-1)).toEqual({ attempt: 2, delayMs: 2000 });
+    await vi.advanceTimersByTimeAsync(2000);
+    h.controller.begin("docs");
+    expect(h.scheduled.at(-1)).toEqual({ attempt: 3, delayMs: 3000 });
+    await vi.advanceTimersByTimeAsync(3000);
+    h.controller.begin("docs");
+    expect(h.attempts).toHaveLength(3);
+    expect(h.gaveUp).toEqual([3]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.attempts).toHaveLength(3);
+  });
+
+  it("starts the count over once the server stayed up for the stable window", async () => {
+    const h = harness(["up", "up"], 3);
+    h.controller.begin("docs");
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(MCP_RECONNECT_STABLE_UP_MS);
+    h.controller.begin("docs");
+    expect(h.scheduled.at(-1)).toEqual({ attempt: 1, delayMs: 1000 });
+  });
+
+  it("cancel aborts a running attempt and resolves once it settled", async () => {
+    let seen: AbortSignal | undefined;
+    let settled = false;
+    const controller = new McpReconnectController(
+      {
+        attempt: (_name, signal) =>
+          new Promise<McpReconnectOutcome>((resolve) => {
+            seen = signal;
+            signal.addEventListener("abort", () => {
+              setTimeout(() => {
+                settled = true;
+                resolve("stop");
+              }, 50);
+            });
+          }),
+        scheduled: () => {},
+        gaveUp: () => {},
+      },
+      { delayMs: () => 10 },
+    );
+    controller.begin("docs");
+    await vi.advanceTimersByTimeAsync(10);
+    const done = controller.cancel("docs");
+    expect(seen?.aborted).toBe(true);
+    let resolved = false;
+    void done.then(() => { resolved = true; });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(resolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(settled).toBe(true);
+    expect(resolved).toBe(true);
   });
 
   it("reports the attempt and the time to the next one", () => {
