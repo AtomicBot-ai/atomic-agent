@@ -322,6 +322,46 @@ describe("runtime turn ownership recipes", () => {
     expect(fixture.loop.runTurn.mock.calls[1]?.[1]).not.toHaveProperty("providerId");
   });
 
+  it("pins an unpinned turn to the provider it started on until it ends, thrown or not, and never a pinned turn (ATO-3920)", async () => {
+    const order: string[] = [];
+    const begin = vi.fn((id: string, primary: { providerId: string; chatModel: string | null }) => {
+      order.push(`pin:${id}:${primary.providerId}`);
+      return () => { order.push(`unpin:${id}`); };
+    });
+    fixture.deps.inference.turnPrimaryPins = { begin };
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      order.push("loop");
+      return result(value, options);
+    });
+    const active = resolveLlmConfig(fixture.config).activeTextProvider;
+
+    await fixture.service.executeTurn(session(), "request");
+    expect(order).toEqual([`pin:session:${active}`, "loop", "unpin:session"]);
+
+    fixture.loop.runTurn.mockRejectedValueOnce(new Error("boom"));
+    await expect(fixture.service.executeTurn(session("thrown"), "request")).rejects.toThrow("boom");
+    expect(order.slice(-2)).toEqual([`pin:thrown:${active}`, "unpin:thrown"]);
+
+    await fixture.service.executeTurn(session("pinned"), "request", { providerId: active });
+    expect(begin).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a provider stamp `/model` wrote mid-turn instead of writing the turn's start stamp over it (ATO-3920)", async () => {
+    const picked = { providerId: "picked-mid-turn", chatModel: "model-b" };
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      // What `stampChatSession` does while the turn runs.
+      fixture.rows.set(value.id, { ...value, metadata: { ...value.metadata, llm: picked } });
+      return result(value, options);
+    });
+    await fixture.service.executeTurn(session(), "request");
+    expect(fixture.rows.get("session")?.metadata.llm).toEqual(picked);
+
+    // No stamp in between: the turn's own start stamp lands as before.
+    const active = resolveLlmConfig(fixture.config).activeTextProvider;
+    await fixture.service.executeTurn(session("quiet"), "request");
+    expect((fixture.rows.get("quiet")?.metadata.llm as { providerId: string }).providerId).toBe(active);
+  });
+
   it("hands the router the session's size and the local window (ATO-2537)", async () => {
     const route = vi.mocked(routeTurnProvider);
     route.mockClear();
