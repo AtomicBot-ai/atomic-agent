@@ -76,13 +76,13 @@ function Header({ panel }: { panel: McpPanelState }): ReactElement {
   const hint =
     panel.addModal !== null
       ? panel.addModal.picker !== null
-        ? "j/k move · Enter pick · p paste your own · Esc cancel"
-        : "Enter submit · Esc cancel · paste JSON of one MCP server"
+        ? "j/k move · enter pick · p paste your own · esc cancel"
+        : "enter submit · esc cancel · paste JSON of one MCP server"
       : panel.removeConfirm !== null
-        ? "y / Enter confirm · n / Esc cancel"
+        ? "y / enter confirm · n / esc cancel"
         : panel.mode === "list"
           ? "j/k · Enter open · n add · d remove · e on/off · R restart · r refresh · a auto"
-          : "Esc back · 1/2/3 tabs · [ ] cycle · d remove · e on/off · R restart · r refresh";
+          : "esc back · 1/2/3 tabs · [ ] cycle · d remove · e on/off · R restart · r refresh";
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text color={theme.colors.muted}>{status}</Text>

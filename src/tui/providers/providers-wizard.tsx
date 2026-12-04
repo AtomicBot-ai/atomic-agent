@@ -277,7 +277,7 @@ function CompatChatModelStep(props: {
         cli === "claude"
           ? CLAUDE_CLI_DEFAULT_CHAT_MODEL
           : "(empty — the CLI resolves the model)",
-      hint: "Enter to save · Esc back · no API key: the CLI uses its own session",
+      hint: "enter to save · esc back · no API key: the CLI uses its own session",
       error: w.error,
     });
   }
@@ -296,7 +296,7 @@ function CompatChatModelStep(props: {
       ...(props.route === undefined ? {} : { route: props.route }),
       moveHint: "↑/↓ move",
       actionsHint: listActionsHint(
-        "PgUp/PgDn jump · Enter select · type to enter an id by hand · Esc back",
+        "PgUp/PgDn jump · enter select · type to enter an id by hand · esc back",
         w.submitting,
       ),
       ...(props.maxRows === undefined ? {} : { maxRows: props.maxRows }),
@@ -310,14 +310,14 @@ function CompatChatModelStep(props: {
   const hint = w.submitting
     ? CHECKING_KEY_HINT
     : !canList
-      ? "Enter to save · Esc back"
+      ? "enter to save · esc back"
       : status.loading
         ? isGemini
           ? "listing models from Gemini…"
           : `listing models from ${baseUrl}/v1/models…`
         : status.error
           ? `${explainModelListError(status.error, w)} · type the id · Enter to save`
-          : "Enter to save · Backspace to empty for the model list · Esc back";
+          : "enter to save · backspace to empty for the model list · esc back";
   return renderLineField({
     title: "Chat model id",
     value: w.chatModelLine,
@@ -401,10 +401,10 @@ function CatalogChatModelStep(props: {
   const hints = pickListHints(
     w.search,
     w.search === null
-      ? `PgUp/PgDn jump · Enter select · p price: ${w.pricingFilter}`
-      : "PgUp/PgDn jump · Enter select",
-    "Esc back",
-    "Esc clears search, again backs out",
+      ? `PgUp/PgDn jump · enter select · p price: ${w.pricingFilter}`
+      : "PgUp/PgDn jump · enter select",
+    "esc back",
+    "esc clears search, again backs out",
   );
   const rows = visibleRowsForPhase(w);
   return renderPickList({
@@ -469,9 +469,9 @@ export function ProvidersWizard(props: {
       ...route,
       ...pickListHints(
         w.search,
-        "Enter pick",
-        "Esc cancel",
-        "Esc clears search, again cancels",
+        "enter pick",
+        "esc cancel",
+        "esc clears search, again cancels",
       ),
       search: w.search,
       ...maxRows,
@@ -506,7 +506,7 @@ export function ProvidersWizard(props: {
         </PasteFieldTarget>
         {w.error ? <Text color={theme.colors.error}>! {w.error}</Text> : null}
         <Text color={theme.colors.muted}>
-          Enter to continue · Esc back · Backspace edit
+          enter to continue · esc back · backspace edit
           {w.submitting ? ` · ${CHECKING_KEY_HINT}` : ""}
         </Text>
       </Box>
@@ -530,9 +530,9 @@ export function ProvidersWizard(props: {
     // save — and the save is what runs the key check.
     const hints = pickListHints(
       w.search,
-      "PgUp/PgDn jump · Enter finish",
-      "Esc back",
-      "Esc clears search, again backs out",
+      "PgUp/PgDn jump · enter finish",
+      "esc back",
+      "esc clears search, again backs out",
     );
     const embeddingRows = visibleRowsForPhase(w);
     return renderPickList({
@@ -565,8 +565,8 @@ export function ProvidersWizard(props: {
       placeholder: OPENAI_COMPAT_DEFAULT_BASE_URL,
       // ATO-1066: a model on another computer is this row too.
       hint: endpointHint
-        ? `${endpointHint} · Enter to continue · Esc back`
-        : "Enter to continue · Esc back · another computer: its address, e.g. 192.168.1.20:8080 or box.tailnet.ts.net:8080",
+        ? `${endpointHint} · enter to continue · esc back`
+        : "enter to continue · esc back · another computer: its address, e.g. 192.168.1.20:8080 or box.tailnet.ts.net:8080",
       error: w.error,
     });
   }

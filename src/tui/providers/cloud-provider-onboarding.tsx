@@ -189,7 +189,7 @@ export function CloudProviderOnboarding(props: {
         Cloud LLM provider setup
       </Text>
       <Text color={theme.colors.muted}>
-        Configure a cloud text provider now. Esc returns to backend choice.
+        Configure a cloud text provider now. esc returns to backend choice.
       </Text>
       <ProvidersWizard
         wizard={{ ...wizard, submitting }}
