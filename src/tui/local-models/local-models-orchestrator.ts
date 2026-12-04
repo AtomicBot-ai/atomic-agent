@@ -58,6 +58,7 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  isOfferedOnEngine,
   buildCustomModelDef,
   buildLocalGgufModelDef,
   describeMissingLocalGguf,
@@ -562,16 +563,20 @@ export class LocalModelsOrchestrator {
       // The full model list — curated catalog plus the operator's own
       // Hugging Face additions — so a model added on first run has a
       // panel row to be marked active, re-pulled or deleted from.
-      const rows = listLocalModels().map((def) => ({
-        id: def.id,
-        def,
-        downloaded: isModelDownloaded(dataDir, def),
-        mmprojStatus: resolveMmprojStatus(dataDir, def),
-        active:
-          cfg.localModels.mode === "managed" &&
-          cfg.localModels.managed.modelId === def.id,
-      }));
       const ver = readBackendVersion(dataDir, getConfig().localModels.managed.engine);
+      const rows = listLocalModels()
+        .map((def) => ({
+          id: def.id,
+          def,
+          downloaded: isModelDownloaded(dataDir, def),
+          mmprojStatus: resolveMmprojStatus(dataDir, def),
+          active:
+            cfg.localModels.mode === "managed" &&
+            cfg.localModels.managed.modelId === def.id,
+        }))
+        // ATO-4069: a model this engine cannot load is not offered for
+        // download; one already on disk or active keeps its row.
+        .filter((row) => isOfferedOnEngine(row.def, ver?.tag, row.downloaded || row.active));
       let updateAvailable: boolean | null = null;
       let latestTag: string | null = null;
       try {
