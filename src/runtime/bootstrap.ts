@@ -415,6 +415,14 @@ export async function createAgentRuntime(
   const shellJobs = new ShellJobRegistry({
     jobMaxMs: config.tools.shell.jobMaxMs,
     maxJobs: config.tools.shell.maxJobs,
+    // A Safe Mode job that planted a protected path after its last
+    // result (ATO-3028): no tool result will say so, so it is logged.
+    onProtectedLeft: (record, left) =>
+      logger.warn("a stopped shell job left protected paths that can run code outside the sandbox", {
+        sessionId: record.sessionId,
+        jobId: record.id,
+        paths: left.paths,
+      }),
   });
   // Full outputs of clipped local tool results, one temp folder per
   // session (ATO-663): removed with the session, and folders left by
