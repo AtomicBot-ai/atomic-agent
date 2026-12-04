@@ -39,10 +39,16 @@ export const ENGINE_EXIT_LOG_BYTES = 64 * 1024;
  * loads anything. Memory comes before the file and GPU checks, since a GPU
  * that ran out of memory also prints CUDA or Metal errors and a load that
  * ran out of memory can end in "failed to load model". A missing file comes
- * before a corrupt one, whose read errors can follow it. A damaged file comes
- * before an unsupported one: "unknown model architecture" also names a good
- * file newer than the engine, so it is never read as damage (ATO-2535, the
- * desktop's `main/engine-exit-words.ts` split it the same way). Patterns are the ones
+ * before a corrupt one, whose read errors can follow it. A tensor type the
+ * engine does not know comes before a damaged file: llama.cpp prints
+ * "tensor 'x' has invalid ggml type N" and then the generic "failed to read
+ * tensor info", and the second line alone reads as damage, while the file is
+ * good and the engine is too old for its quant type (ATO-2786). Parsing stops
+ * at that line, so no bounds error from the same file can follow it. A
+ * damaged file still comes before an unknown architecture: that line also
+ * follows a truncated file's bounds error, and the bounds error is the cause
+ * (ATO-2535, the desktop's `main/engine-exit-words.ts` split it the same
+ * way). Patterns are the ones
  * already used to judge Core's load failures (`core-cpu-backend-fallback.ts`)
  * and the server's own faults (`server-fault.ts`).
  */
@@ -56,11 +62,12 @@ const PATTERNS: ReadonlyArray<readonly [EngineExitReason, RegExp]> = [
     "model_file_missing",
     /failed to open gguf file[^\n]*(?:no such file|not found|cannot find)|no such file or directory|model (?:file )?(?:not found|does not exist)/i,
   ],
+  ["model_unsupported", /unknown (?:tensor|ggml) type|invalid ggml type/i],
   [
     "model_file_corrupt",
     /invalid (?:gguf|magic)|not a gguf|failed to read (?:magic|header|key|tensor)|tensor [^\n]*(?:out of|not within) [^\n]*bounds|wrong number of tensors|corrupt/i,
   ],
-  ["model_unsupported", /unknown (?:model )?architecture|unknown (?:tensor|ggml) type|invalid ggml type/i],
+  ["model_unsupported", /unknown (?:model )?architecture/i],
   [
     "gpu_driver",
     /cuda driver version is insufficient|no cuda-capable device|ggml_cuda_init: failed|cuda error|cudaerror|vk_error|errordevicelost|device lost|failed to initialize vulkan|vulkan error|ggml_metal_init: error|failed to create metal|no gpu found|failed to load (?:cuda|vulkan|nvcuda)/i,
