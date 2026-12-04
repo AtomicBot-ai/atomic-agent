@@ -25,11 +25,11 @@ import { pickLocalNameEntry } from "./runtime-privacy-names.js";
  *  - `no-local-model`: on, but no provider runs on this machine
  *    (loopback only); only the regex masks apply.
  *  - `provider-not-shielded`: on, but the active chat provider is a
- *    ChatGPT sign-in or a vendor CLI (Claude Code, Codex). Privacy
- *    Shield does not wrap those, so nothing is masked for them; the
- *    status must not promise it. Which providers those are is decided
- *    once, in `runtime-privacy-coverage.ts` (a Copilot sign-in is
- *    covered: it is an OpenAI-compatible client, ATO-3029).
+ *    vendor CLI (Claude Code, Codex). Privacy Shield does not wrap
+ *    those, so nothing is masked for them; the status must not promise
+ *    it. Which providers those are is decided once, in
+ *    `runtime-privacy-coverage.ts` (ChatGPT and Copilot sign-ins are
+ *    covered, ATO-3029, ATO-3034).
  */
 export function privacyNamesStatus(config: AtomicAgentConfig = getConfig()): PrivacyNamesStatus {
   const enabled = config.privacy?.shield.localNames === true;

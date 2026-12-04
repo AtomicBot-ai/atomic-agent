@@ -23,17 +23,21 @@ const chatgpt = { id: "chatgpt-sub", kind: "subscription-oauth", subscriptionOau
 const copilot = { id: "copilot", kind: "subscription-oauth", subscriptionOauth: { service: "copilot" } };
 
 describe("Privacy Shield coverage of the active provider (ATO-2808, ATO-3029)", () => {
-  it("does not cover a vendor CLI or a ChatGPT sign-in", () => {
+  it("does not cover a vendor CLI", () => {
     expect(privacyShieldCoverage(activeIs(claudeCli))).toEqual({
       shielded: false,
       provider: "claude-code",
       kind: "subscription-cli",
     });
+  });
+
+  it("covers a ChatGPT sign-in, which masks its Responses body (ATO-3034)", () => {
     expect(privacyShieldCoverage(activeIs(chatgpt))).toEqual({
-      shielded: false,
+      shielded: true,
       provider: "chatgpt-sub",
       kind: "subscription-oauth",
     });
+    expect(isShieldedProviderEntry({ kind: "subscription-oauth" })).toBe(true);
   });
 
   it("covers an OpenAI-compatible provider and a Copilot sign-in (an OpenAiProvider)", () => {
@@ -43,10 +47,6 @@ describe("Privacy Shield coverage of the active provider (ATO-2808, ATO-3029)", 
       provider: "copilot",
       kind: "subscription-oauth",
     });
-  });
-
-  it("reads a subscription-oauth entry without a service as ChatGPT, the factory default", () => {
-    expect(isShieldedProviderEntry({ kind: "subscription-oauth" })).toBe(false);
   });
 
   it("is on the runtime control, whatever the names switch says", () => {

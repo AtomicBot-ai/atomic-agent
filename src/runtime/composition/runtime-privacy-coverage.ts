@@ -7,26 +7,18 @@ import type { PrivacyShieldCoverage } from "../runtime-contract.js";
  * (ATO-2808, ATO-3029). The shield lives on the OpenAI-compatible wire
  * (`openai-privacy-shield.ts`), so every `OpenAiProvider` is covered,
  * GitHub Copilot sign-in included (`create-subscription-oauth-provider.ts`
- * builds it as one). Not covered:
+ * builds it as one), and the ChatGPT sign-in masks its Responses body the
+ * same way (`chatgpt-privacy-shield.ts`, ATO-3034). Not covered:
  *
  *  - `subscription-cli` (Claude Code, Codex CLI): the vendor's program
  *    owns the transport, reads files and runs commands itself, so a
  *    masked prompt would still not keep the data out of its cloud.
- *  - `subscription-oauth` with the ChatGPT service: the Responses
- *    request is built by `chatgpt-responses.ts` and sent as written.
  *
  * One list for the main switch's coverage line and for the names status,
  * so the two can never disagree.
  */
-export function isShieldedProviderEntry(entry: {
-  kind: string;
-  subscriptionOauth?: { service?: string } | undefined;
-}): boolean {
-  if (entry.kind === "subscription-cli") return false;
-  if (entry.kind === "subscription-oauth") {
-    return entry.subscriptionOauth?.service === "copilot";
-  }
-  return true;
+export function isShieldedProviderEntry(entry: { kind: string }): boolean {
+  return entry.kind !== "subscription-cli";
 }
 
 /**

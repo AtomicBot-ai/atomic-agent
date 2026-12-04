@@ -34,7 +34,7 @@ export interface ShieldPanelState {
   names?: NamesPanelState;
   /**
    * The active chat provider when Privacy Shield does not wrap it (a
-   * vendor CLI, a ChatGPT sign-in, ATO-2808), else `null`: an older
+   * vendor CLI such as Claude Code or Codex, ATO-2808), else `null`: an older
    * agent, or one whose coverage could not be read, promises nothing.
    */
   uncovered: string | null;
