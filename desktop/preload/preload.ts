@@ -130,16 +130,19 @@ contextBridge.exposeInMainWorld("atomic", {
   worktreeNewChat: (projectId: string) => ipcRenderer.invoke("worktree:newChat", projectId),
   worktreeList: (projectId: string) => ipcRenderer.invoke("worktree:list", projectId),
   worktreeRemove: (projectId: string, path: string) => ipcRenderer.invoke("worktree:remove", projectId, path),
-  codingMode: (mode?: string) => ipcRenderer.invoke("agent:codingMode", mode),
+  /** ATO-4205: with `sessionId`, the mode of that chat only. */
+  codingMode: (mode?: string, sessionId?: string) => ipcRenderer.invoke("agent:codingMode", mode, sessionId),
 
   /** One turn of the agent loop, streamed back over `onChat`. */
   // ATO-42: `projectId` puts a NEW chat (no sessionId yet) in that project from its first turn.
   /** ATO-490: `reasoning` is the chat's level (low | medium | high); absent for Auto. */
   /** ATO-1148: `turnModel` is the chat's project cloud model; absent for the agent's own. */
+  /** ATO-4205: `codingMode` is the mode a fresh chat picked before it had an id. */
   chat: (messages: Array<{ role: string; content: string }>, sessionId?: string, projectId?: string, reasoning?: string,
-    turnModel?: { providerId: string; model: string } | null) =>
+    turnModel?: { providerId: string; model: string } | null, codingMode?: string | null) =>
     ipcRenderer.invoke("agent:chat", {
       messages, sessionId, ...(projectId ? { projectId } : {}), ...(reasoning ? { reasoning } : {}), ...(turnModel ? { turnModel } : {}),
+      ...(codingMode ? { codingMode } : {}),
     }),
   /** ATO-1148: each working folder's own cloud model (main/project-model.ts). */
   projectModels: () => ipcRenderer.invoke("app:projectModels"),
