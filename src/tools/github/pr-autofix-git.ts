@@ -36,7 +36,11 @@ function fail(what: string, stderr: string): never {
   throw new Error(scrubGithubToken(`${TOOL}: ${what}: ${stderr.trim() || "(no output)"}`));
 }
 
-/** `filtersOff`: the repo's clean/smudge filters stay off, real Git LFS excepted (ATO-3675). */
+/**
+ * `filtersOff`: the repo's clean/smudge filters stay off, real Git LFS
+ * excepted (ATO-3675); on for every call that writes or hashes working
+ * tree files (worktree add, merge, merge --abort, status, diff: ATO-3976).
+ */
 async function git(dir: string, args: string[], ctx: Ctx, filtersOff = false) {
   return runGit({ workingDir: dir, args, signal: ctx.signal, timeoutMs: LOCAL_TIMEOUT_MS, filtersOff });
 }
@@ -98,7 +102,7 @@ export async function prepareAutofixWorktree(
     // An unfinished base merge (ATO-2516) would block the fast-forward:
     // "prepare" is how the model starts over, so it is dropped first.
     if (await mergeInProgress(input.dir, ctx)) {
-      await git(input.dir, ["merge", "--abort"], ctx);
+      await git(input.dir, ["merge", "--abort"], ctx, true);
     }
     const ff = await git(input.dir, ["merge", "--ff-only", remoteRef], ctx, true);
     if (ff.exitCode !== 0) {
@@ -147,7 +151,7 @@ export async function mergeBaseIntoWorktree(
       `${TOOL}: a merge is already in progress in ${input.dir}; resolve the conflicts and commit (os.git.commit with repo "${input.dir}" and all: true), or call action "prepare" to start over`,
     );
   }
-  const status = await git(input.dir, ["status", "--porcelain", "--untracked-files=no"], ctx);
+  const status = await git(input.dir, ["status", "--porcelain", "--untracked-files=no"], ctx, true);
   if (status.exitCode !== 0) fail("git status failed", status.stderr);
   if (status.stdout.trim().length > 0) {
     throw new Error(`${TOOL}: the worktree has uncommitted changes; commit or drop them before merging ${baseRef}`);
@@ -166,17 +170,18 @@ export async function mergeBaseIntoWorktree(
     input.dir,
     ["-c", "commit.gpgsign=false", "merge", "--no-edit", "-m", `Merge branch '${baseRef}' into ${input.headRef}`, remoteRef],
     ctx,
+    true,
   );
   const after = await git(input.dir, ["rev-parse", "HEAD"], ctx);
   const headSha = after.stdout.trim();
   if (merge.exitCode === 0) {
     return { status: headSha === before.stdout.trim() ? "up-to-date" : "merged", conflicted: [], headSha };
   }
-  const unmerged = await git(input.dir, ["diff", "--name-only", "--diff-filter=U"], ctx);
+  const unmerged = await git(input.dir, ["diff", "--name-only", "--diff-filter=U"], ctx, true);
   const conflicted = unmerged.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
   if (conflicted.length === 0) {
     // Not a conflict (identity missing, a hook refused): leave nothing half done.
-    await git(input.dir, ["merge", "--abort"], ctx);
+    await git(input.dir, ["merge", "--abort"], ctx, true);
     fail(`merging ${baseRef} failed`, merge.stderr || merge.stdout);
   }
   return { status: "conflict", conflicted, headSha };
@@ -197,7 +202,7 @@ export async function inspectAutofixWorktree(
       `${TOOL}: the worktree at ${input.dir} is not on ${want} (found ${branch.stdout.trim() || "a detached HEAD"}); call action "prepare" again`,
     );
   }
-  const status = await git(input.dir, ["status", "--porcelain", "--untracked-files=no"], ctx);
+  const status = await git(input.dir, ["status", "--porcelain", "--untracked-files=no"], ctx, true);
   if (status.exitCode !== 0) fail("git status failed", status.stderr);
   if (status.stdout.trim().length > 0) {
     throw new Error(
