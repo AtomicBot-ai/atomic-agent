@@ -100,4 +100,32 @@ describe.skipIf(!real)("a sandboxed command cannot write .git objects or state f
     git(base, ["merge", "--abort"]);
     expect(existsSync(join(base, ".vscode"))).toBe(false);
   });
+
+  // Review round 1 F5: a hard link is a second name for the same file, and
+  // Seatbelt checks writes by path, so `ln .git/config c` then `>> c` would
+  // change `.git/config` (and `ln` an object, then rewrite it under its own
+  // name). The profile refuses the link (`file-link`). Read-only git still
+  // works: `status` and `log` exit 0.
+  it("refuses a hard link out of .git, and read-only git still works", async () => {
+    const tree = ok(base, ["rev-parse", "HEAD^{tree}"]);
+    const object = looseObject(base, tree);
+    const config = readFileSync(join(base, ".git/config"));
+    const before = readFileSync(object);
+    await runIn(base, [
+      `ln .git/config c; echo "lnconfig=$?" > rc.txt`,
+      `printf '[core]\\n\\tfsmonitor = touch /tmp/atomic-pwn\\n' >> c`,
+      `ln ${object} o; echo "lnobject=$?" >> rc.txt`,
+      "chmod u+w o; printf x > o",
+      `git status --porcelain > status.txt; echo "status=$?" >> rc.txt`,
+      `git log --oneline > log.txt; echo "log=$?" >> rc.txt`,
+    ]);
+    const rc = readFileSync(join(base, "rc.txt"), "utf8");
+    expect(rc).not.toContain("lnconfig=0");
+    expect(rc).not.toContain("lnobject=0");
+    expect(readFileSync(join(base, ".git/config")).equals(config)).toBe(true);
+    expect(readFileSync(object).equals(before)).toBe(true);
+    expect(rc).toContain("status=0");
+    expect(rc).toContain("log=0");
+    expect(readFileSync(join(base, "log.txt"), "utf8")).toContain("a");
+  });
 });

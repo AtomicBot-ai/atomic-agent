@@ -109,6 +109,13 @@ export function seatbeltProtectedWriteRule(extraParams: readonly string[] = []):
   return [
     `(deny file-write* ${regexes.join(" ")}${extra})`,
     `(deny file-write* (regex #"${SEATBELT_GIT_PATTERN}"))`,
+    // A hard link out of a read-only file would be a second, writable
+    // name for it (`ln .git/config c; echo … >> c`): Seatbelt checks
+    // writes by path, and `link(2)` creates `c` outside the denied path.
+    // `file-link` is checked against the file being linked, so this
+    // refuses the link itself (review round 1 F5, ATO-3933). Symlinks
+    // are not affected: a write through one is checked at its target.
+    `(deny file-link ${regexes.join(" ")}${extra} (regex #"${SEATBELT_GIT_PATTERN}"))`,
   ].join("\n");
 }
 
@@ -117,7 +124,13 @@ export function seatbeltProtectedWriteRule(extraParams: readonly string[] = []):
  * `-D` parameter: read-only whole, like a `.git` (ATO-3933).
  */
 export function seatbeltGitDirRules(dirParams: readonly string[]): string[] {
-  return dirParams.map((name) => `(deny file-write* (subpath (param "${name}")))`);
+  if (dirParams.length === 0) return [];
+  const subpaths = dirParams.map((name) => `(subpath (param "${name}"))`);
+  return [
+    ...subpaths.map((subpath) => `(deny file-write* ${subpath})`),
+    // No hard link out of them either (see `seatbeltProtectedWriteRule`).
+    `(deny file-link ${subpaths.join(" ")})`,
+  ];
 }
 
 export interface ProtectedScanLimits {

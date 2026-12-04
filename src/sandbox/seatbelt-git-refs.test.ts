@@ -118,6 +118,10 @@ describe("ATO-2825: refs, HEAD, packed-refs and the index in a .git", () => {
     const rule = seatbeltProtectedWriteRule();
     expect(rule.split("\n")[1]).toBe(`(deny file-write* (regex #"${SEATBELT_GIT_PATTERN}"))`);
     expect(rule).not.toContain("require-not");
+    // Review round 1 F5: no hard link out of the read-only .git either.
+    const link = rule.split("\n")[2]!;
+    expect(link.startsWith("(deny file-link ")).toBe(true);
+    expect(link).toContain(`(regex #"${SEATBELT_GIT_PATTERN}")`);
     const profile = buildSeatbeltProfile(
       buildOsSandboxPolicy({ workspaceRoots: ["/w"], network: true, home: "/home/op", tmp: "/var/tmp-op" }),
     );
@@ -142,6 +146,8 @@ describe("a git folder with another name (.bare), ATO-3933", () => {
     expect(seatbeltGitDirRules(["G0", "G1"])).toEqual([
       '(deny file-write* (subpath (param "G0")))',
       '(deny file-write* (subpath (param "G1")))',
+      '(deny file-link (subpath (param "G0")) (subpath (param "G1")))',
     ]);
+    expect(seatbeltGitDirRules([])).toEqual([]);
   });
 });
