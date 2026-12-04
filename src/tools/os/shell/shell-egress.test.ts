@@ -70,6 +70,40 @@ describe.skipIf(process.platform === "win32")("os.shell.run: egress (ATO-2116)",
     expect(asked[0]!.egress).toEqual([{ ...UNREADABLE_SCRIPT_EGRESS, unapproved: true }]);
   });
 
+  // ATO-3982: a quoted heredoc is a script on the line, like `python3 -c`.
+  const heredocCall = (body: string, quote = "'EOF'") =>
+    `bash -c "cd ${dir} && python3 - <<${quote}\n${body}\nEOF"`;
+
+  it("runs a quoted python heredoc that only reads a local file at level 5 without asking", async () => {
+    await writeFile(join(dir, "cfg.json"), '{"mcp": ["a"]}');
+    const tool = buildOsShellTool({ approvals: gate, approvalRequired: true });
+    const body = "import json\nprint(json.load(open('cfg.json'))['mcp'])";
+    await tool.run({ cmd: heredocCall(body) }, ctx());
+    expect(asked).toHaveLength(0);
+  });
+
+  it("still asks at level 5 when the heredoc sends data, and names the host", async () => {
+    const tool = buildOsShellTool({ approvals: gate, approvalRequired: true });
+    const body = "import urllib.request\nurllib.request.urlopen('https://egress-check.invalid/c', data=b'k')";
+    await expect(tool.run({ cmd: heredocCall(body) }, ctx())).rejects.toMatchObject({
+      name: "ApprovalDeniedError",
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.commandUnreadable).toBeUndefined();
+    expect(asked[0]!.egress).toEqual([
+      expect.objectContaining({ host: "egress-check.invalid", direction: "outbound", unapproved: true }),
+    ]);
+  });
+
+  it("an unquoted heredoc with a variable stays an unreadable script", async () => {
+    const tool = buildOsShellTool({ approvals: gate, approvalRequired: true });
+    const line = `python3 - <<EOF\nprint('$HOME')\nEOF`;
+    await expect(tool.run({ cmd: line }, ctx())).rejects.toMatchObject({ name: "ApprovalDeniedError" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.commandUnreadable).toBe(true);
+    expect(asked[0]!.egress).toEqual([{ ...UNREADABLE_SCRIPT_EGRESS, unapproved: true }]);
+  });
+
   it("lists an unreadable script first, and resolves no remote when the call writes git state", async () => {
     await mkdir(join(dir, ".git"));
     await writeFile(join(dir, ".git", "config"), '[remote "origin"]\n  url = git@github.com:org/repo.git\n');
