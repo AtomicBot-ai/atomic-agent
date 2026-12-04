@@ -6,6 +6,8 @@ import { AssistantBubble } from "./assistant-bubble.js";
 import { ChatCopyButton } from "./chat-copy-button.js";
 import { ChatLinkButtons } from "./chat-link-buttons.js";
 import { ChatTryAgainButton } from "./chat-try-again-button.js";
+import { ChatVersionSwitcher } from "./chat-version-switcher.js";
+import type { VersionSwitcher } from "../message-versions/message-version-views.js";
 import { PlanHandoff } from "../coding-mode/plan-handoff.js";
 import { ReasoningBubble } from "./reasoning-bubble.js";
 import { ChatCheckKeyButton } from "./chat-check-key-button.js";
@@ -49,6 +51,8 @@ export interface FinalisedMessageProps {
   turnOpen?: boolean;
   /** `/verbose` (ATO-34): a plain note under each tool card. */
   verbose?: boolean;
+  /** ATO-3924: "‹ 2/3 ›" at the start of the footer row, when the message has other versions. */
+  versionSwitcher?: VersionSwitcher | null;
 }
 
 /** One finalised chat message with its footer row, by role. */
@@ -60,13 +64,16 @@ export function FinalisedMessage({
   fold = null,
   turnOpen = false,
   verbose = false,
+  versionSwitcher = null,
 }: FinalisedMessageProps): ReactElement {
+  const versions = versionSwitcher ? <ChatVersionSwitcher switcher={versionSwitcher} /> : null;
   if (message.role === "user") {
     const steered = message.steered === true;
     return (
       <Box flexDirection="column">
         <UserBubble text={message.text} fusion={fusion} steered={steered} />
         <Box flexDirection="row">
+          {versions}
           <ChatCopyButton text={message.text} />
           {/*
             No `[try again]` on a steer. It was a correction to the turn
@@ -128,6 +135,7 @@ export function FinalisedMessage({
             bubbles are TUI runtime output, and their occasional URL is
             documentation, not a destination. */}
         <Box flexDirection="row">
+          {versions}
           <ChatCopyButton text={message.text} />
           <ChatLinkButtons text={message.text} toolCards={message.toolCards} />
         </Box>
@@ -144,6 +152,7 @@ export function FinalisedMessage({
     <Box flexDirection="column">
       <SystemBubble text={message.text} warn={message.variant === "warn"} />
       <Box flexDirection="row">
+        {versions}
         <ChatCopyButton text={message.text} />
         {/*
           Only the stopped and failed turn notices set `retryText`, and
