@@ -19645,11 +19645,14 @@ function projectPickFolder() {
    global pick runs and is what the chip and the turn use. False when no pin
    applies or it was dropped: the global pick runs as before. */
 async function pickProjectProvider(providerId) {
-  if (!projectTurnModel(S.agentSession)) return false;
+  const pinned = projectTurnModel(S.agentSession);
+  if (!pinned) return false;
+  // The pinned provider again: its model stays, its list opens to change it.
+  if (pinned.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); return true; }
   const entry = llmProvider(providerId);
   const model = entry ? String(entry.defaultChatModel || entry.model || '') : '';
   if (projectCloudEntry(entry) && BSW.readyLoaded && !BSW.readyIds.includes(providerId)) { bswOpenKey(providerId, savedKeyInvalid(entry)); return true; }
-  if (model && await pickProjectModel(providerId, model, {stay: true, listedFor: providerId})) {
+  if (model && await pickProjectModel(providerId, model, {stay: true})) {
     const now = projectTurnModel(S.agentSession);
     if (now && now.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); }
     return true;
@@ -19905,6 +19908,11 @@ function selCloudListProvider() {
   const loaded = SEL.modelsFor;
   return loaded && selProviders().some((p) => p.id === loaded) ? loaded : selActiveProviderId();
 }
+/* Whose list a model row is from as it stands now: another group's own, or
+   the loaded one, so a row drawn from a list since replaced is refused in main. */
+function selModelRowListedFor(row) {
+  return row.listedFor || selCloudListProvider();
+}
 
 /* The local model rows, ordered for this Mac (selRows' local branch). */
 function selLocalRows(custom) {
@@ -19976,7 +19984,7 @@ function selGroupedRows(current, currentRows) {
       // Another route's local models: only the downloaded ones, none of them current.
       : g.id === LOCAL_GROUP ? selLocalRows(false).filter((r) => r.downloaded).map((r) => Object.assign(r, {active: false}))
       : selCloudRows(g.id, (SEL_GROUPS.get(g.id) || {}).models, null);
-    for (const r of rows) { r.group = g.id; out.push(r); }
+    for (const r of rows) { r.group = g.id; if (g.id !== current) r.listedFor = g.id; out.push(r); }
   }
   const pin = typeof modelFavPin === 'function' ? modelFavPin(groups, out) : {groups, rows: out};   // ATO-2169: Favorites first
   SEL.groups = pin.groups;
@@ -20105,7 +20113,7 @@ async function selActivate(row) {
     // ATO-730: a row from another provider's group is that provider's model.
     const pid = row.provider || selActiveProviderId();
     // ATO-1148: on a cloud route the pick is this chat's project's own, for this folder only.
-    if (await pickProjectModel(pid, row.id, {listedFor: row.provider || pid})) return;
+    if (await pickProjectModel(pid, row.id, {listedFor: selModelRowListedFor(row)})) return;
     /* r5 item 10. This row was ALREADY optimistic — and wrongly so: it
        mutated the live provider entry in place (`entry.defaultChatModel =
        row.id`) and never awaited, so the operator could send a message at

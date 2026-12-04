@@ -73,8 +73,8 @@ async function switcher({ pin = { providerId: 'openrouter', model: 'deepseek/dee
     + 'function selLoadModels(id) { loads.push(id); }\n'
     + 'function bswOpenKey(id, bad) { keys.push([id, !!bad]); }\n'
     + 'function toast(t, d) { toasts.push(t + ': ' + d); }\n'
-    + ['selActiveProviderId', 'projectTurnModel', 'pickProjectModel', 'projectPickFolder', 'pickProjectProvider', 'selCloudListProvider', 'selCloudRows'].map(fn).join('')
-    + 'Object.assign(globalThis, {selActiveProviderId, projectTurnModel, pickProjectModel, pickProjectProvider, selCloudListProvider, selCloudRows});', c);
+    + ['selActiveProviderId', 'projectTurnModel', 'pickProjectModel', 'projectPickFolder', 'pickProjectProvider', 'selCloudListProvider', 'selModelRowListedFor', 'selCloudRows'].map(fn).join('')
+    + 'Object.assign(globalThis, {selActiveProviderId, projectTurnModel, pickProjectModel, pickProjectProvider, selCloudListProvider, selModelRowListedFor, selCloudRows});', c);
   return { c, calls, folders: () => folders };
 }
 
@@ -151,8 +151,42 @@ test('the switcher\'s provider row asks the project first, and a model row says 
   const branch = source.slice(at, source.indexOf("if (row.type === 'cloudModel')", at));
   const project = branch.indexOf('pickProjectProvider(row.id)');
   assert.ok(project >= 0 && project < branch.indexOf('SWXBR.activateProvider'), 'the pin moves before any global switch');
-  assert.match(source, /pickProjectModel\(pid, row\.id, \{listedFor: row\.provider \|\| pid\}\)/);
+  assert.match(source, /pickProjectModel\(pid, row\.id, \{listedFor: selModelRowListedFor\(row\)\}\)/);
+  assert.match(source, /if \(g\.id !== current\) r\.listedFor = g\.id;/);
   assert.match(source, /const pid = selCloudListProvider\(\);/);
   assert.match(readFileSync(new URL('../preload/preload.ts', import.meta.url), 'utf8'), /listedFor: pick\?\.listedFor \?\? null/);
   assert.match(readFileSync(new URL('../main/main.ts', import.meta.url), 'utf8'), /projectPickMismatch\(providerId, listedFor\)/);
+});
+
+// Review round 1 (F4): clicking the provider that is already pinned only opens its list.
+test('the pinned provider picked again keeps the project\'s model and opens its model list', async () => {
+  const { c, calls } = await switcher({ pin: { providerId: 'openrouter', model: 'anthropic/claude-x' } });
+  assert.equal(await c.pickProjectProvider('openrouter'), true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(c.projectTurnModel('chat-1'))), { providerId: 'openrouter', model: 'anthropic/claude-x' });
+  assert.equal(c.SEL.kind, 'model');
+  assert.deepEqual([...c.loads], ['openrouter']);
+});
+
+// Review round 1 (F5): a model row's list owner is read when it is clicked, not when it was drawn.
+test('a model row drawn from a list since replaced is refused, and the pin stays', async () => {
+  const { c, folders } = await switcher();
+  c.SEL.modelsFor = 'openrouter';
+  c.SEL.models = [{ id: 'deepseek-chat-v4' }];
+  const [row] = c.selCloudRows(c.selCloudListProvider(), c.SEL.models, null);
+  assert.equal(row.provider, 'openrouter');
+  c.SEL.modelsFor = 'aimlapi';   // another provider's list landed before the click
+  assert.equal(c.selModelRowListedFor(row), 'aimlapi');
+  assert.equal(await c.pickProjectModel(row.provider, row.id, { listedFor: c.selModelRowListedFor(row) }), true);
+  assert.deepEqual(folders()['/work/site'], { providerId: 'openrouter', model: 'deepseek/deepseek-v4.1-flash' });
+  assert.equal(c.toasts.length, 1);
+});
+
+test('a row from another provider\'s group says that provider, whatever list is loaded', async () => {
+  const { c, folders } = await switcher();
+  c.SEL.modelsFor = 'openrouter';
+  const row = Object.assign(c.selCloudRows('aimlapi', [{ id: 'gpt-x' }], null)[0], { group: 'aimlapi', listedFor: 'aimlapi' });
+  assert.equal(c.selModelRowListedFor(row), 'aimlapi');
+  assert.equal(await c.pickProjectModel(row.provider, row.id, { listedFor: c.selModelRowListedFor(row) }), true);
+  assert.deepEqual(folders()['/work/site'], { providerId: 'aimlapi', model: 'gpt-x' });
 });
