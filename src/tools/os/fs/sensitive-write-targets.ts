@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
+import { isGitDirWrite } from "./git-dir-writes.js";
 
 /**
  * Files below the home folder whose change runs code or lets someone in
@@ -14,6 +15,8 @@ import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
  * credential folders of `SECRET_HOME_PATHS`. A write there asks at every
  * approval level, bypass included, the way a credential read does: the
  * file is the user's, not the project's, and it outlives the session.
+ * A write inside any repository's `.git` folder counts too, wherever the
+ * repository is (ATO-4120, `git-dir-writes.ts`).
  *
  * Paths are compared case-folded (macOS and Windows home volumes ignore
  * case) and with `\` read as `/`. `homeDir` is a test seam.
@@ -63,7 +66,10 @@ export function sensitiveWriteTargets(
   homeDir: string = homedir(),
 ): string[] {
   const home = resolve(homeDir).toLowerCase();
-  return paths.filter((path) => isSensitive(home, resolve(cwd, path)));
+  return paths.filter((path) => {
+    const absolute = resolve(cwd, path);
+    return isSensitive(home, absolute) || isGitDirWrite(absolute);
+  });
 }
 
 /**
@@ -86,6 +92,7 @@ function isSensitive(home: string, absolute: string): boolean {
 export function sensitiveTreeTargets(trees: readonly string[], homeDir: string = homedir()): string[] {
   const home = resolve(homeDir).toLowerCase();
   return trees.filter((tree) => {
+    if (isGitDirWrite(resolve(tree))) return true;
     const rel = below(home, resolve(tree).toLowerCase());
     if (rel === null) return false;
     return isSensitive(home, resolve(tree)) || SENSITIVE_HOME_ENTRIES.some((entry) => entry.startsWith(`${rel}/`));
@@ -232,7 +239,8 @@ export async function realSensitiveWriteTargets(
       continue;
     }
     const real = await realPathOf(resolve(cwd, path));
-    if (homes.some((home) => isSensitive(home, real))) found.push(path);
+    // A link into a repository's git folder (ATO-4120) is a write there.
+    if (isGitDirWrite(real) || homes.some((home) => isSensitive(home, real))) found.push(path);
   }
   return found;
 }
@@ -243,6 +251,8 @@ const SENSITIVE_NAMES: readonly string[] = [
     ...SENSITIVE_HOME_ENTRIES.map((entry) => entry.replace(/\/$/, "")),
     "authorized_keys",
     "start menu/programs/startup",
+    // A repository's git folder (ATO-4120): hooks and config run later.
+    ".git",
   ]),
 ];
 
