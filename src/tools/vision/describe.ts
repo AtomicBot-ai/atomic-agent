@@ -229,6 +229,7 @@ export function buildVisionDescribeTool(
             mimeType,
           })),
           signal: ctx.signal,
+          sessionId: ctx.sessionId,
         });
         return compressToolResult(
           {

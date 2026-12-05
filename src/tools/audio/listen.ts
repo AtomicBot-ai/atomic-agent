@@ -92,6 +92,7 @@ export function buildAudioListenTool(options: AudioListenToolOptions): ToolDefin
           prompt,
           audio: { bytes: loaded.bytes, format: loaded.format },
           signal: ctx.signal,
+          sessionId: ctx.sessionId,
         });
         return compressToolResult(
           {
