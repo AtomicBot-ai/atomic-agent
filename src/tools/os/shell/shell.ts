@@ -21,6 +21,7 @@ import {
   withSandboxCacheEnv,
 } from "../../../sandbox/sandbox-cache-env.js";
 import { withoutLocalSocketEnv } from "../../../sandbox/os-sandbox-sockets.js";
+import { watchNewProtected } from "./shell-sandbox-protected.js";
 import { quoteCmdArg } from "../../../sandbox/shell-invocation.js";
 import {
   requireApproval,
@@ -596,6 +597,10 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       }
       spawnCommand = wrapped.command;
       spawnArgs = wrapped.args;
+      // Linux (ATO-3028): the protected paths noted now, so each result
+      // can say which ones the command made (bwrap cannot refuse them).
+      const newProtected = watchNewProtected(policy.workRoots ?? []);
+      if (newProtected !== undefined) facts.newProtected = newProtected;
       // Linux without network: the seccomp program bwrap reads on fd 3 (ATO-2469).
       sandboxFd3 = wrapped.fd3Input;
       // Package caches go to a private folder under temp, never the
