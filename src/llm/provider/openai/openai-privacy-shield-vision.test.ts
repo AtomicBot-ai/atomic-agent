@@ -53,7 +53,7 @@ describe("describeShielded (ATO-3948)", () => {
 
   it("sends the request as it is without a vault", async () => {
     const request = { prompt: `Is ${EMAIL} on the badge?` };
-    const send = vi.fn(async () => ({ text: "ok", durationMs: 1 }));
+    const send = vi.fn(async (_sent: typeof request) => ({ text: "ok", durationMs: 1 }));
     await describeShielded(null, request, send);
     expect(send.mock.calls[0]![0]).toBe(request);
   });
