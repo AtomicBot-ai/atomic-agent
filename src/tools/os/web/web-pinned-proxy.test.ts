@@ -147,6 +147,9 @@ describe("startPinnedProxy (ATO-2795)", () => {
     });
     const { port } = new URL(proxy.url);
     const held = netConnect({ host: "127.0.0.1", port: Number(port) });
+    // Closing the proxy may reset this socket (ECONNRESET); that is the
+    // point of the test, not an uncaught error.
+    held.on("error", () => undefined);
     await new Promise<void>((r) => held.once("connect", () => r()));
     const closed = new Promise<void>((r) => held.once("close", () => r()));
     await proxy.close();
