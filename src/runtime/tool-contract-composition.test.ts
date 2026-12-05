@@ -75,9 +75,9 @@ describe("runtime tool contract composition", () => {
       if (protectionStart === undefined) throw new Error("Bootstrap did not install read protection");
       const native = registrations.slice(0, protectionStart);
       const replacements = registrations.slice(protectionStart);
-      // Skill history (ATO-580) registers the file tools a second time, with the same metadata.
+      // Skill history (ATO-580) registers the file tools a second time, TaskCompleted hooks (ATO-2462) plan.update, with the same metadata.
       const trackedAgain = native.filter((definition, index) => native.findIndex((candidate) => candidate.name === definition.name) !== index);
-      expect(trackedAgain.map((definition) => definition.name).every((name) => (SKILL_EDIT_TOOLS as readonly string[]).includes(name))).toBe(true);
+      expect(trackedAgain.map((definition) => definition.name).every((name) => ([...SKILL_EDIT_TOOLS, "plan.update"] as readonly string[]).includes(name))).toBe(true);
       for (const definition of trackedAgain) {
         const first = native.find((candidate) => candidate.name === definition.name)!;
         expect({ ...definition, run: first.run }).toEqual(first);
