@@ -160,6 +160,14 @@ export const CHAT_SCREENS = [
       const win = target || await attachWindow(app, /mini-chat\.html/, { timeout: 1500 }).catch(() => null);
       if (win) { await win.eval('window.close()').catch(() => null); detachWindow(win); }
       await sleep(300);
+      /* The chat window told the main window its chat id (mini:session), and
+         the main window drew a waiting "(empty)" row for it in Chats
+         (mini-chat-handoff.js mchoStandIn). No chat is stored under that id
+         and no turn runs to re-read the list, so the row would stay in every
+         later shot: take it out. */
+      await call(app, `if (typeof MCHO_KNOWN !== 'undefined') MCHO_KNOWN.delete(${json(CHAT_WINDOW_ID)});
+        if (typeof PENDING_CHATS !== 'undefined') PENDING_CHATS.delete(${json(CHAT_WINDOW_ID)});
+        if (typeof render === 'function') render()`).catch(() => null);
       await backToChat(app);
     },
   },
