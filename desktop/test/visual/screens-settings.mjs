@@ -150,11 +150,21 @@ export const SETTINGS_SCREENS = [
       /* A fixed day (seed.mjs wrote it), never "today": that is the agent's real clock. */
       await call(app, `logbookTimelineOpen(${json(LOGBOOK_DAY)})`);
       await app.waitFor("!!document.querySelector('#lbt-root .lbt-list .lbt-row')", 'the day feed', { timeout: 15000 });
-      await app.waitSteady('#lbt-root', { quietMs: 600 });
+      /* #lbt-root itself is a 0x0 fixed box (css/logbook.css) that waitSteady
+         never counts as on screen; the sheet inside it is what is drawn. */
+      await app.waitSteady('#lbt-root .lbt-sheet', { quietMs: 600 });
     },
     after: async (app) => {
-      await app.clickSel('#lbt-root [data-lbt="close"]', { timeout: 2000 }).catch(() => app.press('Escape').catch(() => null));
+      /* The header's X, not the first [data-lbt="close"]: that is the scrim,
+         and at 1100x700 the sheet with four notes covers the scrim's centre,
+         so the click landed on the sheet, the timeline stayed open over
+         everything and later screens (wizard-key-error) could not be reached. */
+      await app.clickSel('#lbt-root .lbt-head [data-lbt="close"]', { timeout: 2000, scroll: false }).catch(() => null);
       await sleep(150);
+      if (await app.eval("!!document.querySelector('#lbt-root .lbt-sheet')").catch(() => false)) {
+        await app.press('Escape').catch(() => null);
+        await sleep(150);
+      }
       await backToChat(app);
     },
   },
