@@ -1,4 +1,11 @@
 import type { SessionState } from "./session-state.js";
+import {
+  coerceTrashPlace,
+  readTrashPlace,
+  isEmptyTrashPlace,
+  withTrashPlaceMetadata,
+  type TrashPlace,
+} from "./session-trash-place.js";
 
 /*
  * ATO-2332: a chat the operator moved to the desktop's Trash. Delete… on a
@@ -51,13 +58,26 @@ export function withTrashedMetadata(
   return next;
 }
 
-/** `state` moved to Trash (`trashed`) or out of it at `now`. */
+/**
+ * `state` moved to Trash (`trashed`) or out of it at `now`.
+ *
+ * ATO-3925: a move to Trash keeps `place`, where the chat sat
+ * (`session-trash-place.ts`); a chat already in Trash keeps the place it
+ * went in with, as the desktop's entry keeps its first date and place. A
+ * move out drops it: the caller reads it first (`readTrashPlace`) when it
+ * means to put the chat back.
+ */
 export function withSessionTrashed(
   state: SessionState,
   trashed: boolean,
   now: number = Date.now(),
+  place: TrashPlace = {},
 ): SessionState {
-  return { ...state, metadata: withTrashedMetadata(state.metadata, trashed, now) };
+  const flagged = withTrashedMetadata(state.metadata, trashed, now);
+  if (!trashed) return { ...state, metadata: withTrashPlaceMetadata(flagged, null) };
+  const kept = readSessionTrashed(state.metadata) ? readTrashPlace(state.metadata) : {};
+  const metadata = isEmptyTrashPlace(kept) ? withTrashPlaceMetadata(flagged, place) : flagged;
+  return { ...state, metadata };
 }
 
 /** What the stored row says about Trash (`SessionStore` reads it before each write). */
@@ -65,6 +85,24 @@ export interface StoredTrashed {
   chatTrashed: boolean;
   /** When the flag was last set or cleared, `null` when never. */
   chatTrashedSetAt: number | null;
+  /**
+   * Where the chat sat when it went to Trash (ATO-3925), as stored.
+   * Absent when the caller did not read it; then `next`'s place stays.
+   */
+  chatTrashedPlace?: TrashPlace;
+}
+
+/**
+ * The stored `trashedPlace` as `json_extract` hands it back (JSON text
+ * for an object), `{}` for anything else.
+ */
+export function parseStoredTrashPlace(raw: unknown): TrashPlace {
+  if (typeof raw !== "string") return coerceTrashPlace(raw);
+  try {
+    return coerceTrashPlace(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -72,6 +110,10 @@ export interface StoredTrashed {
  * replace them: a copy with no stamp, or one older than the stored stamp,
  * was read before the last move to or out of Trash. `setSessionTrashed`'s
  * own write carries the newest stamp and goes through as it is.
+ *
+ * The place the chat went in with (ATO-3925) travels with the flag: a
+ * stale copy saved after the move would otherwise drop it, and a restore
+ * would bring the chat back unfiled.
  */
 export function withStoredTrashed(
   next: SessionState,
@@ -80,8 +122,8 @@ export function withStoredTrashed(
   if (stored === undefined || stored.chatTrashedSetAt === null) return next;
   const nextAt = readSessionTrashedSetAt(next.metadata);
   if (nextAt !== null && nextAt >= stored.chatTrashedSetAt) return next;
-  return {
-    ...next,
-    metadata: withTrashedMetadata(next.metadata, stored.chatTrashed, stored.chatTrashedSetAt),
-  };
+  const flagged = withTrashedMetadata(next.metadata, stored.chatTrashed, stored.chatTrashedSetAt);
+  if (stored.chatTrashedPlace === undefined) return { ...next, metadata: flagged };
+  const place = stored.chatTrashed ? stored.chatTrashedPlace : null;
+  return { ...next, metadata: withTrashPlaceMetadata(flagged, place) };
 }

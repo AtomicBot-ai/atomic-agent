@@ -4,6 +4,7 @@ import {
   arrangeSessionRail,
   computeDroppedLayout,
   pinnedBlockLength,
+  pinSessionInLayout,
   togglePinned,
 } from "./session-rail-pin.js";
 
@@ -184,5 +185,29 @@ describe("computeDroppedLayout", () => {
     expect(computeDroppedLayout(layout, displayed, "zzz", 0)).toBeNull();
     expect(computeDroppedLayout(layout, displayed, "p-1", 0)).toBeNull();
     expect(computeDroppedLayout(layout, displayed, "u-2", 9)).toBeNull();
+  });
+});
+
+// ATO-3925: a chat restored from Trash that was pinned goes back in the block.
+describe("pinSessionInLayout", () => {
+  it("adds an id that is not pinned, keeping the order", () => {
+    expect(pinSessionInLayout({ order: ["a", "b"], pinned: ["a"] }, "c")).toEqual({
+      order: ["a", "b"],
+      pinned: ["a", "c"],
+    });
+  });
+
+  it("changes nothing for an id that is already pinned", () => {
+    expect(pinSessionInLayout({ order: [], pinned: ["a"] }, "a")).toBeNull();
+  });
+
+  it("places a pinned id the order has never seen at the end of the block", () => {
+    const layout = pinSessionInLayout({ order: ["a"], pinned: ["a"] }, "c")!;
+    const rows = [
+      { sessionId: "x", updatedAt: 3 },
+      { sessionId: "c", updatedAt: 2 },
+      { sessionId: "a", updatedAt: 1 },
+    ];
+    expect(ids(arrangeSessionRail(rows, layout))).toEqual(["a", "c", "x"]);
   });
 });

@@ -1,3 +1,6 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import { startTestHarness, type Harness } from "./test-harness.js";
@@ -35,8 +38,32 @@ describe("POST /api/sessions/{id}/trashed", () => {
     await setTrashed(harness, session.id, { trashed: true });
     const response = await setTrashed(harness, session.id, { trashed: false });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ id: session.id, trashed: false });
+    expect(await response.json()).toEqual({ id: session.id, trashed: false, place: {} });
     expect(harness.runtime.sessionStore.load(session.id)?.metadata?.trashed).toBeUndefined();
+  });
+
+  // ATO-3925: where the chat sat goes into Trash with it and comes back on restore.
+  it("keeps the folder, archive flag and the client's pin, and answers them on restore", async () => {
+    harness = await startTestHarness();
+    const session = harness.runtime.createSession();
+    harness.runtime.sessionStore.setSessionArchived(session.id, true);
+    writeFileSync(
+      join(harness.runtime.config.paths.stateDir, "chat-folders.json"),
+      JSON.stringify({ version: 1, folders: [{ id: "fwork", name: "Work", collapsed: false }], chats: { [session.id]: "fwork" } }),
+    );
+    await setTrashed(harness, session.id, { trashed: true, place: { pinned: true, folder: "not a folder id" } });
+    expect(harness.runtime.sessionStore.load(session.id)?.metadata?.trashedPlace).toEqual({
+      pinned: true,
+      archived: true,
+      folder: "fwork",
+    });
+    const response = await setTrashed(harness, session.id, { trashed: false });
+    expect(await response.json()).toEqual({
+      id: session.id,
+      trashed: false,
+      place: { pinned: true, archived: true, folder: "fwork" },
+    });
+    expect(harness.runtime.sessionStore.load(session.id)?.metadata?.trashedPlace).toBeUndefined();
   });
 
   // ATO-2474: the list says which chats are in Trash and since when.
