@@ -35,6 +35,16 @@ function ownCommandResolve(slashRows, word) {
   return row ? row[0] : null;
 }
 
+/* ATO-2285: an own command's `model:` as the agent resolved it (render's
+   `turnModel: {provider_id, provider_model}`), in BR.chat's turnModel shape,
+   or null when it keeps the current model. */
+function ownCommandTurnModel(data) {
+  const t = data && data.turnModel;
+  if (!t || typeof t.provider_id !== 'string' || typeof t.provider_model !== 'string') return null;
+  const providerId = t.provider_id.trim(), model = t.provider_model.trim();
+  return providerId && model ? {providerId, model} : null;
+}
+
 /* The line under the menu when the folder has command files that wait for trust. */
 function ownCommandsHiddenHint(count) {
   if (!(count > 0)) return '';
@@ -46,6 +56,25 @@ function ownCommandsHiddenHint(count) {
 function createOwnCommands(api) {
   const st = {rows: [], hidden: 0, key: null, supported: true, running: null};
   let serial = 0;
+  /* ATO-2285: the model each rendered text's turn runs on, looked up by the
+     text when the turn starts, as the agent's session/command-turn-models.ts
+     does: the text travels as a plain string through submit and the queue. */
+  const turnModels = new Map();
+  function rememberTurnModel(text, pick) {
+    turnModels.delete(text);
+    if (!pick) return;
+    turnModels.set(text, pick);
+    if (turnModels.size > 64) turnModels.delete(turnModels.keys().next().value);
+  }
+  function turnModelFor(text) { return turnModels.get(text) || null; }
+  /* The composer may add an `[attachments]` block to the rendered text before
+     the turn starts; the pick follows the text it was made for. */
+  function rekeyTurnModel(from, to) {
+    const pick = turnModels.get(from);
+    if (!pick || from === to) return;
+    turnModels.delete(from);
+    rememberTurnModel(to, pick);
+  }
   async function refresh(key, sessionId) {
     const mine = ++serial;
     let res = null;
@@ -75,12 +104,18 @@ function createOwnCommands(api) {
       if (sessionId) body.sessionId = sessionId;
       let res = null;
       try { res = await api.render(body); } catch (e) { res = {ok: false, error: String((e && e.message) || e)}; }
-      if (res && res.ok && res.data && typeof res.data.text === 'string' && res.data.text.trim()) return {ok: true, text: res.data.text};
+      if (res && res.ok && res.data && typeof res.data.text === 'string' && res.data.text.trim()) {
+        const turnModel = ownCommandTurnModel(res.data);
+        rememberTurnModel(res.data.text, turnModel);
+        const modelRefused = typeof res.data.modelRefused === 'string' && res.data.modelRefused ? res.data.modelRefused : null;
+        const model = typeof res.data.model === 'string' && res.data.model ? res.data.model : null;
+        return {ok: true, text: res.data.text, ...(turnModel ? {turnModel} : {}), ...(modelRefused ? {modelRefused, model} : {})};
+      }
       if (res && res.ok) return {ok: false, why: 'The command has no text to send'};
       return {ok: false, refused: !!(res && res.code === 'command_refused'), why: (res && res.error) || 'No answer from the agent'};
     } finally { st.running = null; }
   }
-  return {state: st, refresh, slashRows, hint, row, run};
+  return {state: st, refresh, slashRows, hint, row, run, turnModelFor, rekeyTurnModel};
 }
 
-if (typeof module !== 'undefined') module.exports = {ownCommandSlashRows, ownCommandResolve, ownCommandsHiddenHint, createOwnCommands};
+if (typeof module !== 'undefined') module.exports = {ownCommandSlashRows, ownCommandResolve, ownCommandTurnModel, ownCommandsHiddenHint, createOwnCommands};
