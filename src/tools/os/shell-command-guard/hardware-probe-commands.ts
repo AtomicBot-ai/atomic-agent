@@ -94,7 +94,8 @@ function profilerRead(args: readonly string[]): boolean {
 
 function nvidiaRead(args: readonly string[]): boolean {
   if (args.length === 0) return true;
-  if (args.length === 1) return ["-L", "--list-gpus", "-q", "--query"].includes(args[0]!);
+  // One argument: a listing flag, or a `--query-gpu=` with no `--format` (below).
+  if (args.length === 1 && ["-L", "--list-gpus", "-q", "--query"].includes(args[0]!)) return true;
   if (args.length === 3 && (args[0] === "-q" || args[0] === "--query") && args[1] === "-d") {
     return NVIDIA_DISPLAY.test(args[2]!);
   }
