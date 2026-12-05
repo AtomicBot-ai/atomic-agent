@@ -50,6 +50,14 @@ describe("the pr-autofix starter skill", () => {
     expect(body).toMatch(/never by\s+a rebase/);
   });
 
+  it("replies to each addressed review comment after the push, as a draft the user approves (ATO-2516)", () => {
+    expect(body).toMatch(/Reply on GitHub to each review comment you addressed/);
+    expect(body).toMatch(/only after the\s+push went through/);
+    expect(body).toMatch(/`github\.pr\.review\.reply` with the\s+PR `number` and the `commentId`/);
+    expect(body).toMatch(/Each reply is a draft\s+the user approves before it is posted/);
+    expect(body).not.toMatch(/Do not reply on GitHub/);
+  });
+
   it("watches only on request, through the built-in watch, not tasks.cron (ATO-2516)", () => {
     expect(body).toMatch(/"action": "watch"/);
     expect(body).toMatch(/Do not use `tasks\.cron` for this/);

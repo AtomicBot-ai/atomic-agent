@@ -282,6 +282,14 @@ export const DEFAULT_TOOL_DESCRIPTORS_A: readonly ToolDescriptor[] = [
     tier: "rare",
   },
   {
+    name: "github.pr.review.reply",
+    summary:
+      "Reply in a PR review-comment thread: `commentId` is the inline comment's id from github.pr.checks. The drafted reply is shown for approval; for a review body or conversation comment use github.issue.comment.",
+    argsSchema:
+      "{ number: number, commentId: number, body: string, repo?: string /* owner/name */ }",
+    tier: "rare",
+  },
+  {
     name: "os.git.remote",
     summary:
       "List, add, re-point or remove remotes. add/set-url need Remote sync on and approval; URLs with embedded credentials are refused.",
