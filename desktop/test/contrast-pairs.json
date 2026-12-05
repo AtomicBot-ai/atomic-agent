@@ -46,7 +46,9 @@
     { "fg": "--on-strong", "bg": "--glass-20", "ground": ["--indigo"], "kind": "text", "where": "hovered glass buttons on indigo" },
     { "fg": "--critical", "bg": "--lift", "kind": "text", "where": "error text on cards" },
     { "fg": "--critical", "bg": "--well", "kind": "text", "where": "error text" },
-    { "fg": "--critical", "bg": "--critical-wash", "ground": ["--well", "--lift"], "kind": "text", "where": ".btn-danger, red chips" },
+    { "fg": "--critical-text", "bg": "--critical-wash", "ground": ["--well", "--lift"], "kind": "text", "where": ".btn-danger, red chips (ATO-2776)" },
+    { "fg": "--critical-text", "bg": "--critical-wash-2", "ground": ["--well", "--lift"], "kind": "text", "where": ".btn-danger:hover, .planrun.bad:hover (ATO-2776)" },
+    { "fg": "--critical", "bg": "--critical-wash", "ground": ["--well", "--lift"], "kind": "ui", "where": "red icons on their wash" },
     { "fg": "--on-fill", "bg": "--critical", "kind": "text", "where": "filled danger buttons" },
     { "fg": "--paper", "bg": "--critical", "kind": "text", "where": "filled danger badges" },
     { "fg": "--on-strong", "bg": "--critical", "kind": "text", "where": ".guard .b-confirm" },
@@ -61,7 +63,6 @@
   ],
   "knownFailures": [
     { "fg": "--on-strong", "bg": "--critical", "theme": "dark-os", "ratio": 2.81, "issue": "ATO-2774" },
-    { "fg": "--on-strong", "bg": "--critical", "theme": "dark-forced", "ratio": 2.81, "issue": "ATO-2774" },
-    { "fg": "--critical", "bg": "--critical-wash", "ground": "--well", "theme": "light", "ratio": 4.12, "issue": "ATO-2776" }
+    { "fg": "--on-strong", "bg": "--critical", "theme": "dark-forced", "ratio": 2.81, "issue": "ATO-2774" }
   ]
 }
