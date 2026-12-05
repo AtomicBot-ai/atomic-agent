@@ -34,6 +34,10 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  isOfferedOnEngine,
+  engineRunsModel,
+  engineTooOldMessage,
+  engineRequirementNote,
   isWindowsArm64,
   listLocalModels,
   AUTO_UPDATE_RECHECK_MS,
@@ -198,15 +202,23 @@ export async function runLocalModelsList(): Promise<number> {
   // Curated catalog plus the operator's own Hugging Face additions —
   // a model added on first run must show up (and be markable active)
   // in the same list as the curated ones.
+  const engineTag = readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag;
   for (const m of listLocalModels()) {
-    const dl = isModelDownloaded(dataDir, m) ? "yes" : offDisk !== null && !m.localPath ? "?" : "no";
+    const downloaded = isModelDownloaded(dataDir, m);
+    const dl = downloaded ? "yes" : offDisk !== null && !m.localPath ? "?" : "no";
     const active =
       cfg.localModels.managed.modelId === m.id &&
       cfg.localModels.mode === "managed"
         ? "*"
         : " ";
+    // ATO-4069: a model this engine cannot load is left out until it can.
+    // External mode runs the person's own server, whose build is unknown:
+    // the model is listed with what engine it needs.
+    const external = cfg.localModels.mode === "external";
+    if (!external && !isOfferedOnEngine(m, engineTag, downloaded || active === "*")) continue;
+    const note = external ? engineRequirementNote(m) : undefined;
     process.stdout.write(
-      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}\n`,
+      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}${note ? ` (${note})` : ""}\n`,
     );
   }
   return 0;
@@ -239,6 +251,17 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
     }
     process.stderr.write(`${m.id}: local file not found: ${m.localPath}\n`);
     return 1;
+  }
+  // ATO-4069: no download of a model the installed engine cannot load.
+  const engineTag = readBackendVersion(dataDir, getConfig().localModels.managed.engine)?.tag;
+  if (!engineRunsModel(m, engineTag) && !isModelDownloaded(dataDir, m)) {
+    // External mode: the person's own server decides; say what it needs.
+    if (getConfig().localModels.mode === "external") {
+      process.stderr.write(`note: ${m.name} ${engineRequirementNote(m)}; check your server's build\n`);
+    } else {
+      process.stderr.write(`${engineTooOldMessage(m, engineTag)}\n`);
+      return 1;
+    }
   }
   const mode: DownloadJobMode =
     flags.has("--mmproj") && m.supportsVision ? "with-mmproj" : "gguf-only";

@@ -17,10 +17,10 @@ import {
 } from "./models-catalog.js";
 
 describe("models-catalog", () => {
-  it("has exactly 15 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
-    expect(LOCAL_MODELS_CATALOG.length).toBe(15);
+  it("has exactly 16 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
+    expect(LOCAL_MODELS_CATALOG.length).toBe(16);
     const ids = new Set(LOCAL_MODELS_CATALOG.map((m) => m.id));
-    expect(ids.size).toBe(15);
+    expect(ids.size).toBe(16);
   });
 
   it("names a small starter that is never auto-recommended (ATO-1041)", () => {
@@ -74,6 +74,7 @@ describe("models-catalog", () => {
     expect(textOnly.map((m) => m.id)).toEqual([
       "qwen-3.5-2b",
       "qwen-3-next-80b-a3b",
+      "qwen-4-35b-a3b",
       "nemotron-3.5-30b-a3b",
     ]);
     for (const def of textOnly) {
@@ -233,5 +234,56 @@ describe("qwen-3-next-80b-a3b (ATO-2455)", () => {
     expect(def.name).toMatch(/80B-A3B/);
     expect(def.recommendRank).toBeUndefined();
     expect(def.supportsVision).toBe(false);
+  });
+});
+
+describe("qwen-4-35b-a3b (ATO-4069)", () => {
+  const def = getLocalModelDef("qwen-4-35b-a3b");
+
+  it("is the two-part UD-Q4_K_XL of unsloth's repo, both parts from one quant folder", () => {
+    const folder = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/";
+    expect(def.huggingFaceUrl).toBe(`${folder}${def.filename}`);
+    expect(def.filename).toMatch(/-00001-of-00002\.gguf$/);
+    expect(def.extraParts).toEqual([
+      {
+        filename: "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        url: `${folder}Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`,
+      },
+    ]);
+  });
+
+  it("counts both parts in its size (24,719,106,144 + 11,520,258,240 bytes)", () => {
+    expect(def.fileSizeGb).toBeCloseTo((24_719_106_144 + 11_520_258_240) / 1e9, 2);
+  });
+
+  it("needs an engine based on llama.cpp b12969, the build that added qwen4exp", () => {
+    expect(def.minEngineBuild).toBe(12969);
+  });
+
+  it("is text only, unranked and not a launch spotlight until it runs on a real engine", () => {
+    expect(def.supportsVision).toBe(false);
+    expect(def.recommendRank).toBeUndefined();
+    expect(def.spotlight).toBeUndefined();
+    expect(def.maxContextLength).toBe(1_048_576);
+  });
+});
+
+describe("split GGUF entries (ATO-4069)", () => {
+  it("names every part the way llama.cpp finds it beside the first one", () => {
+    for (const def of LOCAL_MODELS_CATALOG) {
+      if (!def.extraParts) {
+        expect(def.filename, def.id).not.toMatch(/-\d{5}-of-\d{5}\.gguf$/);
+        continue;
+      }
+      const match = /^(.*)-00001-of-(\d{5})\.gguf$/.exec(def.filename);
+      expect(match, def.id).not.toBeNull();
+      const [, stem, count] = match!;
+      expect(def.extraParts.map((p) => p.filename)).toEqual(
+        Array.from({ length: Number(count) - 1 }, (_, i) => `${stem}-${String(i + 2).padStart(5, "0")}-of-${count}.gguf`),
+      );
+      for (const part of def.extraParts) {
+        expect(part.url.endsWith(`/${part.filename}`), part.url).toBe(true);
+      }
+    }
   });
 });
