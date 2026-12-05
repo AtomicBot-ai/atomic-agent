@@ -239,7 +239,7 @@ function AddLinkPicker({ state }: { state: TuiState }): ReactElement {
         ))
       )}
       <Text color={theme.colors.muted}>
-        {"  "}↑/↓ move · Enter add · Esc cancel
+        {"  "}↑/↓ move · enter add · esc cancel
       </Text>
     </Box>
   );

@@ -105,7 +105,7 @@ export function LlmPanel({
         {row?.kind === "localTextModel" ? (
           <LocalModelDetail row={row.model} panel={state.localModelsPanel} />
         ) : (
-          <Text color={theme.colors.muted}>(no row) · Esc back</Text>
+          <Text color={theme.colors.muted}>(no row) · esc back</Text>
         )}
       </Box>
     );

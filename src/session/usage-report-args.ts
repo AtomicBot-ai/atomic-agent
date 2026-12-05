@@ -20,9 +20,14 @@ export type ParsedUsageArgs = { ok: true; options: UsageReportOptions } | { ok: 
 
 export const DEFAULT_USAGE_DAYS = 7;
 
+/**
+ * The help text. A slash command is the TUI's `/usage`, which writes
+ * `usage:` like every other TUI hint (ATO-2780); the CLI keeps `Usage:`.
+ */
 export function usageHelp(command: string): string {
+  const head = command.startsWith("/") ? "usage:" : "Usage:";
   return [
-    `Usage: ${command} [--days N | --all] [--models] [--tools] [--projects] [--sessions] [--compare <model>] [--json]`,
+    `${head} ${command} [--days N | --all] [--models] [--tools] [--projects] [--sessions] [--compare <model>] [--json]`,
     "",
     "Tokens and cost per day, over every session (terminal and desktop app).",
     `  --days N           the last N days, today included (default ${DEFAULT_USAGE_DAYS})`,

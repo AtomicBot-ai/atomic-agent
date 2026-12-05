@@ -230,7 +230,7 @@ export const TASK_LIST_HINTS: readonly string[] = [
   "/ search",
   "r refresh",
   "a auto",
-  "Esc clear search",
+  "esc clear search",
 ];
 
 const HINT_SEPARATOR = " · ";
@@ -370,7 +370,7 @@ export function describeEmptyTaskList(args: {
   if (query.length > 0) {
     return {
       headline: `nothing matches “${query}”.`,
-      detail: "Esc clears the search · `f` cycles the status filter.",
+      detail: "esc clears the search · `f` cycles the status filter.",
     };
   }
   return {

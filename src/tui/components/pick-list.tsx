@@ -143,7 +143,7 @@ export interface PickListProps {
   onPasteText: PasteFieldTargetProps["onPasteText"];
   /** Movement-keys part of the hint, e.g. "j/k move". */
   moveHint: string;
-  /** Actions part of the hint, e.g. "Enter select · Esc cancel". */
+  /** Actions part of the hint, e.g. "enter select · esc cancel". */
   actionsHint: string;
   /** Total terminal rows this box may occupy; omit for the fixed viewport. */
   maxRows?: number;

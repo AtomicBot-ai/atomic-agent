@@ -1427,7 +1427,7 @@ function persistVimMode(
     bus.emit({
       type: "runtime_info",
       line: on
-        ? "vim keys on: Esc for NORMAL, i to type again"
+        ? "vim keys on: esc for NORMAL, i to type again"
         : "vim keys off",
     });
   } catch (err) {
