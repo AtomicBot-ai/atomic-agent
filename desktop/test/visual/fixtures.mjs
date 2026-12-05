@@ -95,8 +95,11 @@ export const PHONE_STATE = {
   devices: [{ id: '0a1b2c3d', name: 'iPhone', createdAt: new Date(FROZEN_TIME - 7 * DAY).toISOString(), lastSeenAt: new Date(FROZEN_TIME - 3 * HOUR).toISOString() }],
 };
 
-/** The Logbook day the feed shows (a fixed date, never "today": that is the agent's real clock). */
-export const LOGBOOK_DAY = '2026-11-20';
+/** The Logbook day the feed shows (a fixed date, never "today": that is the agent's real clock).
+    It lies ahead of the clock on purpose: the agent's retention prune deletes day
+    files older than the last 14 days on its first tick, logbook off or on, so a past
+    date stops being on disk two weeks after it was written (pruneLogbook). */
+export const LOGBOOK_DAY = '2099-11-20';
 export const LOGBOOK_ENTRIES = [
   { at: `${LOGBOOK_DAY}T09:05:00.000Z`, app: 'Mail', bundleId: 'com.apple.mail', text: 'Reading a reply from the design team about the new onboarding screens.' },
   { at: `${LOGBOOK_DAY}T09:40:00.000Z`, app: 'Safari', bundleId: 'com.apple.Safari', text: 'Comparing two pricing pages for local model hosting.' },
