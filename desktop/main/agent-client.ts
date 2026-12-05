@@ -1693,9 +1693,10 @@ export class AgentClient extends EventEmitter {
    * The composer's coding mode, applied live on the runtime by
    * /api/coding-mode exactly as the TUI does — no config write, no
    * restart. Older agents have no such route; a 404 is reported as
-   * unsupported so the chip can say why it is off.
+   * unsupported so the chip can say why it is off. With a `sessionId` the
+   * mode is that chat's own (ATO-4205); without one, the standing mode.
    */
-  async codingMode(mode?: string): Promise<{
+  async codingMode(mode?: string, sessionId?: string): Promise<{
     ok: boolean; supported: boolean; mode?: string; approvalLevel?: number;
     planMode?: boolean; baseLevel?: number; error?: string;
     // The route returns its own copy of the mode's label/detail/tone/summary.
@@ -1705,10 +1706,11 @@ export class AgentClient extends EventEmitter {
     look?: { label: string; detail: string; tone: string; summary: string };
   }> {
     try {
-      const res = await fetch(`${this.base()}/api/coding-mode`, {
+      const query = mode === undefined && sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      const res = await fetch(`${this.base()}/api/coding-mode${query}`, {
         method: mode === undefined ? "GET" : "POST",
         headers: this.headers(),
-        ...(mode === undefined ? {} : { body: JSON.stringify({ mode }) }),
+        ...(mode === undefined ? {} : { body: JSON.stringify(sessionId ? { mode, sessionId } : { mode }) }),
         signal: AbortSignal.timeout(10_000),
       });
       if (res.status === 404) return { ok: false, supported: false, error: "this agent has no coding-mode route" };
