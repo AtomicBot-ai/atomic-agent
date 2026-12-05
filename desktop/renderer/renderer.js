@@ -4567,6 +4567,7 @@ function composer() {
     + '<div class="composer' + (running ? ' running' : '') + loaderClass() + '" id="composer">'
       + loaderHTML()
       + attStripHTML()
+      + (typeof qrStripHTML === 'function' ? qrStripHTML({esc, ic}) : '')   // ATO-4206: quotes waiting for the next message
       // Item 1 (plan hand-off): src/tui/tui-app.tsx:2011 verbatim while the
       // offer stands. It is the user's third clause — "texting in the input
       // field would reconfigure the plan" — said where they are about to type.
@@ -4792,18 +4793,18 @@ function sendButton() {
   }
   if (swxWaitsForRoute()) {
     const say = 'Send — the model is switching, so the reply may take longer';
-    return '<button class="sendbtn' + (S.draft.trim() || attHasReady() ? '' : ' mute') + '" data-act="send" title="' + say
+    return '<button class="sendbtn' + (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny()) ? '' : ' mute') + '" data-act="send" title="' + say
       + '" aria-label="' + say + '">' + ic('up') + '</button>';
   }
   if (S.busy || S.pending) {
     // Item 7C: this sends a steer into the running turn. It is parked as
     // the next turn only when the agent refuses it, which is a fact the
     // route answers and this button cannot know in advance.
-    if (S.draft.trim() || attHasReady()) return '<button class="sendbtn steer" data-act="send" title="Steer this turn">' + ic('up') + '</button>';
+    if (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny())) return '<button class="sendbtn steer" data-act="send" title="Steer this turn">' + ic('up') + '</button>';
     // ATO-1032: the chord as this platform presses it (⌘ . on a Mac said Ctrl+. before).
     return '<button class="sendbtn stop" data-act="stop" title="' + kbdText('Stop (⌘ .)') + '">' + ic('stop') + '</button>';
   }
-  return '<button class="sendbtn' + (S.draft.trim() || attHasReady() ? '' : ' mute') + '" data-act="send" title="Send">' + ic('up') + '</button>';
+  return '<button class="sendbtn' + (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny()) ? '' : ' mute') + '" data-act="send" title="Send">' + ic('up') + '</button>';
 }
 
 
@@ -8335,7 +8336,8 @@ function submit(preparedSkillText, opts) {
   // Continue and the plan hand-off send their own fixed words (`plain`): the chips wait for a message of the person's.
   const withFiles = !rawSlash && !(opts && opts.plain);
   if (withFiles && attPreparing()) { toast('Attachments are still being prepared', 'Send once every chip is ready. Your message stays in the box', 'bad'); return; }
-  const text = withFiles ? attComposeMessage(typed) : typed;
+  // ATO-4206: quotes taken from a reply go ahead of the typed words (quote-reply.js).
+  const text = withFiles ? attComposeMessage(typeof qrComposeMessage === 'function' ? qrComposeMessage(typed) : typed) : typed;
   if (!text) return;
   // Lane B — backend switch: a turn is waiting on the local gate's disk
   // snapshot; the draft stays where it is until that one has been decided.
@@ -8376,7 +8378,7 @@ function submit(preparedSkillText, opts) {
     }
     S.queued.push(text); DRAIN_OWED = true;
     S.draft = ''; if (e) { e.value = ''; autosize(e); }
-    if (withFiles) attClearSent();
+    if (withFiles) { attClearSent(); if (typeof qrClearSent === 'function') qrClearSent(); }
     ctxDraftChanged(); S.slash = false;
     toast('Message sent', SWX.sendError || 'The model is switching, so the reply may take longer');
     render(); drainOwed(); return;
@@ -8399,7 +8401,7 @@ function submit(preparedSkillText, opts) {
     return;
   }
   S.draft = ''; if (e) { e.value = ''; autosize(e); }
-  if (withFiles) attClearSent();
+  if (withFiles) { attClearSent(); if (typeof qrClearSent === 'function') qrClearSent(); }
   ctxDraftChanged(); // Lane B — item 3: the sent draft leaves the projection
   S.slash = false;
   // 13: with the box empty the button beside it is Stop again while a turn
@@ -9539,6 +9541,7 @@ function voiceInsert() {
     toast('Voice input', 'Nothing was heard' + (heard.length ? ' in ' + heard.map(voiceLangName).join(' or ') : ''));
     return '';
   }
+  if (typeof qrVoiceTake === 'function' && qrVoiceTake(text)) { refreshVoice(); return text; }   // ATO-4206: dictated into a quote's comment box
   const e = $('#entry');
   const at = e && typeof e.selectionStart === 'number' ? e.selectionStart : S.draft.length;
   const before = S.draft.slice(0, at);
@@ -12398,6 +12401,7 @@ function unqueueMessage(at) {
 /** A deleted chat's queue goes with it, sent nowhere. */
 function forgetQueue(sid) {
   qeditDrop(sid);   // ATO-2132
+  if (typeof qrForgetChat === 'function') qrForgetChat(sid);   // ATO-4206
   QUEUES.delete(sid);
   if (sid && sid === queueKey()) { S.queued.length = 0; STEER.ahead = 0; DRAIN_OWED = false; }
 }
