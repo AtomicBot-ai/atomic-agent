@@ -38,6 +38,8 @@ export interface PluginMonitorPermission {
   command: string;
   /** The line pattern; absent means every line. */
   until?: string;
+  /** `on-skill-invoke:<skill>`: starts the first time this skill is used in a chat (ATO-3921). */
+  skill?: string;
 }
 
 export interface PluginScriptFile {
@@ -87,7 +89,7 @@ export function pluginPermissionSnapshot(bundle: PluginBundle): PluginPermission
       .map(([name, raw]) => mcpPermission(name, raw))
       .sort((a, b) => a.name.localeCompare(b.name)),
     monitors: bundle.monitors
-      .map(m => ({ name: m.name, command: m.command, ...(m.until !== undefined ? { until: m.until } : {}) }))
+      .map(m => ({ name: m.name, command: m.command, ...(m.until !== undefined ? { until: m.until } : {}), ...(m.skill !== undefined ? { skill: m.skill } : {}) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     scripts,
     ...readTree(bundle, scripts),
@@ -264,7 +266,9 @@ export function diffPermissionSnapshots(before: PluginPermissionSnapshot | null,
   const hooksAdded = after.hooks.filter(h => !oldHooks.has(hookKey(h)));
   const hooksRemoved = old.hooks.filter(h => !newHooks.has(hookKey(h)));
   // A snapshot made before monitors existed has none.
-  const monitorKey = (m: PluginMonitorPermission) => `${m.name}\0${m.command}\0${m.until ?? ""}`;
+  // The trigger is part of what was agreed to (review round 1 of ATO-3921):
+  // a monitor whose `when` changes is a new one.
+  const monitorKey = (m: PluginMonitorPermission) => `${m.name}\0${m.command}\0${m.until ?? ""}\0${m.skill ?? ""}`;
   const oldMonitors = new Set((old.monitors ?? []).map(monitorKey));
   const newMonitors = new Set((after.monitors ?? []).map(monitorKey));
   const monitorsAdded = (after.monitors ?? []).filter(m => !oldMonitors.has(monitorKey(m)));
@@ -333,7 +337,10 @@ export function describePluginCode(snapshot: PluginPermissionSnapshot): string[]
     else if (m.keys?.length) lines.push(`MCP server ${m.name} at ${m.url ?? "an unknown address"}${keysNote(m)}`);
   }
   for (const h of snapshot.hooks) lines.push(`hook on ${h.event}${h.matcher ? ` (${h.matcher})` : ""}: ${h.command}`);
-  for (const m of snapshot.monitors ?? []) lines.push(`monitor ${m.name}, runs in the background from each chat's first message: ${m.command}`);
+  for (const m of snapshot.monitors ?? []) {
+    const from = m.skill !== undefined ? `the first time a chat uses skill ${m.skill}` : "each chat's first message";
+    lines.push(`monitor ${m.name}, runs in the background from ${from}: ${m.command}`);
+  }
   for (const s of snapshot.scripts) lines.push(`script file ${s.path}`);
   return lines;
 }
@@ -378,7 +385,10 @@ export function codeConsentIdOf(snapshot: PluginPermissionSnapshot): string {
     mcp: snapshot.mcpServers.filter(m => m.transport === "local" || m.keys?.length).map(m => [m.name, m.command ?? m.url ?? "", m.env ?? "", m.keys ?? []]),
     hooks: snapshot.hooks.map(h => [h.event, h.matcher ?? "", h.command]),
     // Only when there are monitors, so the id of every other plugin stays what it was.
-    ...((snapshot.monitors ?? []).length > 0 ? { monitors: snapshot.monitors.map(m => [m.name, m.command, m.until ?? ""]) } : {}),
+    // The trigger counts too, added only for skill monitors so other ids stay put.
+    ...((snapshot.monitors ?? []).length > 0
+      ? { monitors: snapshot.monitors.map(m => (m.skill === undefined ? [m.name, m.command, m.until ?? ""] : [m.name, m.command, m.until ?? "", m.skill])) }
+      : {}),
     scripts: snapshot.scripts.map(s => [s.path, s.sha256]),
     tree: snapshot.treeSha256,
   });
