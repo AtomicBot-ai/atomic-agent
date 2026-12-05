@@ -37,8 +37,9 @@
   --p-accent:#0B3D91; --p-accent-deep:#082C6B; --p-amber:#E8A317; --p-black:#0B0B0C;
   --p-critical:#C4342F;
   /* ATO-2776: red that reads as words on its own wash over the window ground
-     (#C4342F there is 4.12:1); the wash itself stays --critical. */
-  --p-critical-text:#B02A25;
+     (#C4342F there is 4.12:1); the wash itself stays --critical. Dark enough
+     for the hover wash too (--critical-wash-2 over --well: 4.67:1). */
+  --p-critical-text:#AC2823;
   /* Soft Tactile, Paper. --well is the window ground behind floating panels
      and the inside of inset wells; --lift is every floating surface. Green is
      new to the desktop and means done / added only. --amber stays the fill;
