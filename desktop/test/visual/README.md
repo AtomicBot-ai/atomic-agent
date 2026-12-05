@@ -20,7 +20,8 @@ first.
 
 `screens.mjs`: first run (title card, setup, providers, API key), the empty
 chat, a chat with a fixed answer, the slash menu, Settings (General and
-Models), the model picker and the download card.
+Models), the model picker, the download card, and (ATO-4206) the reply box
+over a selected passage and two quotes on the draft.
 
 Added in ATO-3923, for screens nobody had looked at in the running app and
 their empty, error and edge states:
