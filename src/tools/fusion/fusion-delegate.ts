@@ -607,7 +607,7 @@ export function buildFusionDelegateTool(
       const localTokensPerSecond = Number.isFinite(poolSize)
         ? (deps.localTokensPerSecond?.() ?? null)
         : null;
-      const localBudgetMsFor = (t: DelegateTask): number =>
+      const localBudgetMsFor = (t: Pick<DelegateTask, "timeoutMs">): number =>
         Math.max(
           clampTaskBudget(t.timeoutMs, mode.workerTimeoutMs).value,
           localTaskBudgetFloorMs(mode.workerTimeoutMs),
