@@ -79,8 +79,9 @@ test('renderer.js: Enter starts the sign-in, both wizard screens draw the step, 
   assert.match(slice('async function wizNextStep()', 'Read the fields only'), /if \(k\.oauthService\) return wizChatgptOauthStart\(k\);/);
   assert.equal((renderer.match(/chatgptKindBodyHTML\(CHATGPT_OAUTH, esc, (?:false|true), '(?:is-warn|tk-help--warn)', verifying, WIZ\.error\)/g) || []).length, 2,
     'both screens pass WIZ.error, so an activation that failed after the sign-in is not silent (review F1)');
-  assert.ok(html.indexOf('chatgpt-oauth-step.js') < html.indexOf('chatgpt-oauth-kind.js'));
-  assert.ok(html.indexOf('chatgpt-oauth-kind.js') < html.indexOf('renderer.js'));
+  // The script tags, not the first mention: an older comment near the top already names renderer.js.
+  assert.ok(html.indexOf('<script src="chatgpt-oauth-step.js"') < html.indexOf('<script src="chatgpt-oauth-kind.js"'));
+  assert.ok(html.indexOf('<script src="chatgpt-oauth-kind.js"') < html.indexOf('<script src="renderer.js"'));
 });
 
 test('an activation that failed after a good sign-in is drawn, as the Codex row draws WIZ.error (review F1)', () => {
