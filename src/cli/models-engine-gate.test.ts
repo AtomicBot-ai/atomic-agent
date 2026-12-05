@@ -30,6 +30,8 @@ describe("models list / pull and the engine a model needs (ATO-4069)", () => {
       ...USER_CONFIG_DEFAULTS,
       localModels: {
         ...USER_CONFIG_DEFAULTS.localModels,
+        // The gate applies to the managed engine; the default mode is external.
+        mode: "managed",
         managed: { ...USER_CONFIG_DEFAULTS.localModels.managed, engine: "llama-server" },
       },
     });

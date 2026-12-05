@@ -92,7 +92,8 @@ describe("modelsCommand", () => {
     const code = await modelsCommand(["list"]);
     expect(code).toBe(0);
     const out = stdout();
-    // One row per curated model in LOCAL_MODELS_CATALOG.
+    // One row per curated model in LOCAL_MODELS_CATALOG. The default mode is
+    // external, so Qwen 4 is listed with the engine it needs (ATO-4069).
     expect(
       out
         .split("\n")
@@ -103,7 +104,7 @@ describe("modelsCommand", () => {
             l.includes("nemotron-") ||
             l.includes("muse-"),
         ),
-    ).toHaveLength(15);
+    ).toHaveLength(16);
   });
 
   describe("models the operator added from Hugging Face", () => {
