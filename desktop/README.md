@@ -342,7 +342,11 @@ Real, driven by the running agent:
   `main/project-tree.ts`), without what .gitignore leaves out (`git check-ignore`) or, outside a
   checkout, the mention walk's skipped folders; git marks M / A / R / U / C on files and a dot on
   folders with changes (`main/project-tree-git.ts`); only inside the preview roots, never out of
-  the folder by `..` or a link (`renderer/project-tree.js`).
+  the folder by `..` or a link (`renderer/project-tree.js`). A .pptx deck shows its slides as
+  pictures (ATO-2410, ATO-2517; `main/slide-render.ts`): LibreOffice's PDF, else Quick Look on
+  macOS or PowerPoint on Windows, else (and on a Mac for a deck with charts, which Quick Look
+  drops) the app's own pure-JS drawing from the deck's XML (`main/pptx-deck.ts`: shapes, text,
+  pictures, tables, charts), marked "Approximate rendering". **Show text** gives the text cards.
 - the transcript: your message in a bubble on the right — text-width, capped
   at 480px, with the outgoing-tail corner, the way a chat app draws your own
   side — then the streamed reply, reasoning, and tool cards on the left with no

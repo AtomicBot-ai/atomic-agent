@@ -13,7 +13,7 @@ import zlib from "node:zlib";
 
 const require = createRequire(import.meta.url);
 const { QLMANAGE, deckHasCharts, pickOutput, slidesRenderableWith } = require("../out/main/slide-render-plan.js");
-const { renderSlides, slidesRenderable } = require("../out/main/slide-render.js");
+const { renderSlides, slidesConverterFound } = require("../out/main/slide-render.js");
 const {
   powerPointCandidates, powerShellPath, psLiteral, powerPointScript, powerPointPlan, POWERPOINT_PDF_NAME,
 } = require("../out/main/slide-render-powerpoint.js");
@@ -129,8 +129,8 @@ test("Windows with PowerPoint and no LibreOffice: PowerPoint saves the PDF the p
   const file = deck();
   const s = stub((_cmd, args) => writeFileSync(savedTo(args), "%PDF-1.7\n%powerpoint\n"));
   const deps = { env: WIN, home, tmp, exists: (p) => p === PPT || p === PS, run: s.run };
-  assert.equal(slidesRenderable("win32", deps), true);
-  assert.equal(slidesRenderable("win32", { ...deps, exists: (p) => p === PPT }), false, "no PowerShell, no PowerPoint plan");
+  assert.equal(slidesConverterFound("win32", deps), true);
+  assert.equal(slidesConverterFound("win32", { ...deps, exists: (p) => p === PPT }), false, "no PowerShell, no PowerPoint plan");
   const r = await renderSlides(file, "win32", deps);
   assert.equal(r.kind, "pdf");
   assert.equal(Buffer.from(r.base64, "base64").toString("latin1"), "%PDF-1.7\n%powerpoint\n");
