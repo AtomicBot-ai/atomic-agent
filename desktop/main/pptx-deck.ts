@@ -162,7 +162,7 @@ export function renderDeckPage(zip: DeckZip, limits: DeckLimits, pictures: DeckZ
     .filter((n): n is string => !!n && zip.entries.has(n));
   if (!slides.length) return null;
   let body = "";
-  const pics = new Pictures(pictures, limits, () => limits.htmlBytes - body.length - pics.cssBytes);
+  const pics: Pictures = new Pictures(pictures, limits, (): number => limits.htmlBytes - body.length - pics.cssBytes);
   let shown = 0;
   for (const name of slides.slice(0, limits.slides)) {
     if (!parts.part(name)) continue;   // unreadable (malformed, or over the read caps): not drawn as an empty master
