@@ -124,7 +124,8 @@ test('the page loads turn-summary.js before renderer.js, which draws with it', a
   // The click goes through the document-level delegation, never a listener on the line itself.
   assert.match(renderer, /t\.closest\('\[data-turnsum\]'\)/);
   // ATO-1257: a failure the agent went on from (TOOL_QUIET) is not counted red on the line.
-  assert.match(renderer, /turnFoldsOf\(items, \{runningId: S\.turnId \? S\.streamId : null, always: STEPS\.always,\s*failedOf: \(t\) => toolState\(t\) === 'err' && !TOOL_QUIET\.has\(t\.id\)\}\)/);
+  // ATO-3935: the call goes through turnFoldsWithLive (live-fold.js), which adds the running turn's fold and a runningOf.
+  assert.match(renderer, /turnFoldsWithLive\(items, \{runningId: S\.turnId \? S\.streamId : null, always: STEPS\.always,\s*failedOf: \(t\) => toolState\(t\) === 'err' && !TOOL_QUIET\.has\(t\.id\),/);
 });
 
 // ATO-1145: what the agent allowed by itself, under the turn's summary line.
