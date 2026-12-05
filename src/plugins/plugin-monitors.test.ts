@@ -107,7 +107,7 @@ describe("plugin monitors", () => {
     expect(monitorSkillMatches(monitor!, "review")).toBe(false);
     expect(monitorSkillMatches({ plugin: "demo" }, "deploy")).toBe(false);
     const snap = pluginPermissionSnapshot(readPluginBundle(installedPluginDir(stateDir, "demo")));
-    expect(describePluginCode(snap)).toContain("monitor deploy-status, runs in the background from the first time a chat uses skill deploy:");
+    expect(describePluginCode(snap)).toContain(`monitor deploy-status, runs in the background from the first time a chat uses skill deploy: ${DEPLOY.command}`);
   });
 
   it("matches a declared root skill or a namespaced name as written, never a foreign bare name (review round 1)", () => {
