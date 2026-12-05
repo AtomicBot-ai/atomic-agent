@@ -72,7 +72,7 @@ async function switcher({ pin = { providerId: 'openrouter', model: 'deepseek/dee
     'function closeSelector() { SEL.open = false; }\n'
     + 'function selLoadModels(id) { loads.push(id); }\n'
     + 'function bswOpenKey(id, bad) { keys.push([id, !!bad]); }\n'
-    + 'function toast(t, d) { toasts.push(t + ': ' + d); }\n'
+    + "function toast(t, d) { toasts.push(t + ': ' + d); }\n"
     + ['selActiveProviderId', 'projectTurnModel', 'pickProjectModel', 'projectPickFolder', 'pickProjectProvider', 'selCloudListProvider', 'selModelRowListedFor', 'selCloudRows'].map(fn).join('')
     + 'Object.assign(globalThis, {selActiveProviderId, projectTurnModel, pickProjectModel, pickProjectProvider, selCloudListProvider, selModelRowListedFor, selCloudRows});', c);
   return { c, calls, folders: () => folders };
