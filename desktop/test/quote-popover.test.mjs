@@ -6,12 +6,13 @@ import vm from 'node:vm';
 
 const REPLY = readFileSync(new URL('../renderer/quote-reply.js', import.meta.url), 'utf8');
 const POP = readFileSync(new URL('../renderer/quote-popover.js', import.meta.url), 'utf8');
+const FOLLOW = readFileSync(new URL('../renderer/quote-popover-follow.js', import.meta.url), 'utf8');
 const RENDERER = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const ic = (n) => '<svg data-i="' + n + '"></svg>';
 
-/** Both scripts in one context (no `document`: the listeners are not wired), with a fake renderer around them. */
+/** The scripts in one context (no `document`: the listeners are tested in quote-popover-wire.test.mjs), with a fake renderer around them. */
 function world() {
   const calls = {render: 0, submit: 0, voiceStop: 0, toast: []};
   const c = vm.createContext({
@@ -20,7 +21,7 @@ function world() {
     render() { calls.render++; }, submit() { calls.submit++; }, voiceStop() { calls.voiceStop++; },
     toast(...a) { calls.toast.push(a); },
   });
-  vm.runInContext(REPLY + '\n' + POP + '\nglobalThis.QR_POP = QR_POP;', c);
+  vm.runInContext(REPLY + '\n' + POP + '\n' + FOLLOW + '\nglobalThis.QR_POP = QR_POP;', c);
   c.calls = calls;
   return c;
 }
@@ -66,13 +67,35 @@ test('Cmd+Enter adds and sends; Shift+Enter is a new line in the comment', () =>
   assert.equal(w.qrList().length, 1);
 });
 
-test('the quote lands on the chat it was taken in, even after a switch', () => {
+test('after a chat switch the comment never lands on the new chat, and Cmd+Enter sends nothing', () => {
   const w = world();
-  const field = openBox(w, 'from s1', '');
+  const field = openBox(w, 'from s1', 'my note');
   w.S.sessionId = 's2';
-  w.qrPopKeydown(key('Enter', field));
-  assert.equal(w.qrHasAny('s1'), true);
+  assert.equal(w.qrPopKeydown(key('Enter', field, {metaKey: true})), true);
+  assert.equal(w.calls.submit, 0, 'nothing is sent into the chat now on screen');
   assert.equal(w.qrHasAny('s2'), false);
+  assert.deepEqual(w.qrList('s1').map((x) => [x.quote, x.comment]), [['from s1', 'my note']], 'kept where it was taken');
+  assert.equal(w.QR_POP.open, false, 'the box is gone');
+});
+
+test('the box closes on its own tick once another chat is on screen; an untouched one keeps nothing', () => {
+  const w = world();
+  openBox(w, 'from s1', '');
+  w.S.sessionId = 's2';
+  w.qrPopTick();
+  assert.equal(w.QR_POP.open, false);
+  assert.equal(w.qrHasAny('s1'), false);
+  assert.equal(w.qrHasAny('s2'), false);
+});
+
+test('an unsaved chat getting its waiting id on send is the same chat, not a switch', () => {
+  const w = world();
+  openBox(w, 'p', 'c');
+  w.QR_POP.key = '';
+  w.S.sessionId = 'waiting-1';
+  assert.equal(w.qrPopFollowChat(), false);
+  assert.equal(w.QR_POP.key, 'waiting-1');
+  assert.equal(w.QR_POP.open, true);
 });
 
 test('Escape closes the box, but a live dictation take is the window’s Escape first', () => {
@@ -85,6 +108,21 @@ test('Escape closes the box, but a live dictation take is the window’s Escape 
   const ev = key('Escape', {});
   assert.equal(w.qrPopKeydown(ev), true);
   assert.equal(ev.stopped, true);
+  assert.equal(w.QR_POP.open, false);
+});
+
+test('Escape in another field (the message box) is that field\u2019s; in the box or on the page it closes the box', () => {
+  const w = world();
+  const field = openBox(w, 'p', 'typed');
+  const entry = key('Escape', {tagName: 'TEXTAREA', dataset: {}});
+  assert.equal(w.qrPopKeydown(entry), false);
+  assert.equal(entry.stopped, false, 'the slash menu or a cancel-edit still sees it');
+  assert.equal(w.QR_POP.open, true);
+  assert.equal(field.value, 'typed', 'the comment is not thrown away');
+  assert.equal(w.qrPopKeydown(key('Escape', field)), true, 'from the comment field');
+  assert.equal(w.QR_POP.open, false);
+  openBox(w, 'p', '');
+  assert.equal(w.qrPopKeydown(key('Escape', {tagName: 'BODY'})), true, 'from the page');
   assert.equal(w.QR_POP.open, false);
 });
 
@@ -106,6 +144,10 @@ test('the first typed character goes into the comment; Cmd+C and keys typed in a
   assert.equal(field.focused, 1);
   assert.equal(w.qrPopKeydown(key('c', {tagName: 'DIV'}, {metaKey: true})), false, 'native copy of the selection');
   assert.equal(w.qrPopKeydown(key('x', {tagName: 'TEXTAREA', dataset: {}})), false, 'the message box keeps its own typing');
+  assert.equal(field.value, 'w');
+  const space = key(' ', {tagName: 'BODY'});
+  assert.equal(w.qrPopKeydown(space), false, 'Space scrolls the page, it does not start the comment');
+  assert.equal(space.prevented, false);
   assert.equal(field.value, 'w');
 });
 
@@ -158,9 +200,23 @@ test('the box markup: the quote escaped, the field, the mic only where dictation
   const html = w.qrPopHTML('a <quote>', {esc, ic, mic: true});
   assert.match(html, /class="qrpop-q">a &lt;quote&gt;</);
   assert.match(html, /<textarea class="qrpop-in"[^>]*data-qr-field="1"/);
-  assert.match(html, /data-qr="mic"/);
+  assert.match(html, /data-qr="mic" aria-pressed="false"/);
   assert.match(html, /data-qr="add"/);
   assert.match(html, /data-qr="close"/);
   assert.doesNotMatch(w.qrPopHTML('x', {esc, ic, mic: false}), /data-qr="mic"/);
   assert.doesNotMatch(html, /\u2014/);
+});
+
+test('the mic says it is listening through aria-pressed, not only its colour', () => {
+  const w = world();
+  openBox(w, 'p', '');
+  const mic = {cls: false, attrs: {}, classList: {toggle(c, on) { mic.cls = on; }}, setAttribute(k, v) { mic.attrs[k] = v; }};
+  w.QR_POP.el.querySelector = (s) => (s === '[data-qr="mic"]' ? mic : null);
+  w.QR_POP.voice = true; w.VOICE.state = 'recording';
+  w.qrPopTick();
+  assert.equal(mic.attrs['aria-pressed'], 'true');
+  assert.equal(mic.cls, true);
+  w.VOICE.state = 'idle';
+  w.qrPopTick();
+  assert.equal(mic.attrs['aria-pressed'], 'false');
 });

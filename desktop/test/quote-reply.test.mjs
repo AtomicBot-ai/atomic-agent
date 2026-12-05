@@ -78,7 +78,7 @@ test('the chips: quote, comment and an x each, escaped; no markup when nothing w
   assert.equal(w.qrStripHTML({esc, ic}), '');
   w.qrAdd('a <b> quote', 'my "note"');
   const html = w.qrStripHTML({esc, ic});
-  assert.match(html, /class="qrstrip"/);
+  assert.match(html, /class="qrstrip" role="group" aria-label="[^"]+"/, 'a labelled group, so the label is read');
   assert.match(html, /<span class="qrchip-q">a &lt;b&gt; quote<\/span>/);
   assert.match(html, /<span class="qrchip-c">my &quot;note&quot;<\/span>/);
   assert.match(html, /data-qr-remove="\d+"[^>]*aria-label="Remove quote"/);
@@ -94,11 +94,33 @@ test('renderer.js: submit sends the quotes and clears them, Send lights up for q
   assert.match(RENDERER, /qrForgetChat\(sid\)/);
 });
 
-test('index.html loads the three scripts before renderer.js, and the stylesheet', () => {
+test('index.html loads the scripts in order before renderer.js, and the stylesheet', () => {
   const at = (s) => INDEX.indexOf(s);
-  for (const f of ['quote-reply.js', 'quote-bubble.js', 'quote-popover.js']) {
+  const files = ['quote-reply.js', 'quote-bubble.js', 'quote-popover.js', 'quote-popover-follow.js', 'quote-popover-wire.js'];
+  for (const f of files) {
     assert.ok(at('<script src="' + f + '">') > 0, f);
     assert.ok(at('<script src="' + f + '">') < at('<script src="renderer.js">'), f + ' before renderer.js');
   }
+  for (let i = 1; i < files.length; i++) {
+    assert.ok(at('<script src="' + files[i - 1] + '">') < at('<script src="' + files[i] + '">'), files[i - 1] + ' before ' + files[i]);
+  }
   assert.ok(at('href="css/quote-reply.css"') > 0);
+});
+
+test('one quote is capped at QR_QUOTE_MAX characters, the cut marked with an ellipsis, in the message and the chip alike', () => {
+  const w = vm.createContext({S: {sessionId: 's1'}, esc, ic});
+  vm.runInContext(SRC + '\nglobalThis.QR_QUOTE_MAX = QR_QUOTE_MAX;', w);
+  assert.equal(w.QR_QUOTE_MAX, 4000);
+  const entry = w.qrAdd('x'.repeat(50000), 'why');
+  assert.equal(entry.clipped, true, 'the caller is told, so the person can be');
+  const stored = w.qrList()[0].quote;
+  assert.equal(stored.length, 4000);
+  assert.ok(stored.endsWith('…'));
+  const message = w.qrComposeMessage('');
+  assert.ok(message.length < 4100, 'the prompt carries the capped quote, not 50,000 characters');
+  assert.match(message, /…\n\nwhy$/);
+  const title = /title="([^"]*)"/.exec(w.qrStripHTML({esc, ic}))[1];
+  assert.equal(title.length, 4000);
+  assert.equal(w.qrAdd('short', '').clipped, undefined);
+  assert.equal(w.qrAdd('y'.repeat(4000), '').quote.length, 4000, 'exactly the cap is kept whole');
 });

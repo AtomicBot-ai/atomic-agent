@@ -1,7 +1,8 @@
 /* ---------------- ATO-4206: the "Reply to this" box over a selected passage ----------------
-   Loaded before renderer.js; wires itself to the document once the page has
-   loaded, and only calls renderer.js functions at run time (render, toast,
-   submit, the voice helpers). Selecting words in an agent reply opens a small
+   Loaded before renderer.js; declares only. quote-popover-wire.js hooks these
+   functions to the document, quote-popover-follow.js keeps the box on screen
+   and on its chat. Only renderer.js functions are called at run time (render,
+   toast, submit, the voice helpers). Selecting words in an agent reply opens a small
    box under the selection, as the Claude Code desktop app does: the quoted
    words, a field for a comment, a microphone and an arrow.
 
@@ -9,21 +10,26 @@
      chip above the message box (quote-reply.js) and moves the caret there.
      Cmd/Ctrl+Enter does the same and sends the message at once.
    - Shift+Enter is a new line in the comment. Escape closes the box.
-   - The box opens WITHOUT taking the focus, so the selection stays and the
-     native Copy (Cmd+C, the context menu) works on it as before. The first
-     typed character moves into the comment field, and so does a click.
+   - The box takes the focus itself on open (not its field), so Escape and a
+     screen reader reach it while the selection stays and the native Copy
+     (Cmd+C, the context menu) works on it as before. The first typed
+     character (not Space) moves into the comment field, and so does a click.
+   - Escape closes the box when the focus is in it or on the page, never when
+     the person is typing in another field (the message box keeps its Escape).
    - Nothing opens for a selection in the message box or any other field, on
      a button (a code block's Copy), in the person's own bubble, or across
      two messages.
    - A click elsewhere, a wheel scroll or a new selection closes an untouched box;
      a box with a comment typed in stays until Escape, its x, or Enter.
+   - Opening another chat closes the box; a comment typed in it is kept as a
+     quote on the chat it was opened in, never on the new one.
 
    The microphone uses the composer's dictation (renderer.js voiceToggle): the
    words it hears go into this field instead of the message box (qrVoiceTake,
    called from voiceInsert). The pure part is exported for
    test/quote-popover.test.mjs. */
 
-const QR_POP = {open: false, text: '', key: '', voice: false, el: null, timer: null};
+const QR_POP = {open: false, text: '', key: '', voice: false, el: null, timer: null, range: null};
 
 const QR_POP_W = 360;      // the box's width, px (css/quote-reply.css)
 const QR_POP_GAP = 8;      // between the selection and the box, and from the window edge
@@ -50,7 +56,8 @@ function qrSelectionQuote(sel) {
   if (!a || a !== f) return null;
   const range = sel.getRangeAt(0);
   const rect = range && typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
-  return {text, rect};
+  // Kept so the box can follow the passage when the transcript scrolls or the window resizes.
+  return {text, rect, range: range && typeof range.cloneRange === 'function' ? range.cloneRange() : range || null};
 }
 
 /** Where the box goes: under the selection, above it when there is no room below, always inside the window. */
@@ -75,7 +82,7 @@ function qrPopHTML(text, h) {
   return '<div class="qrpop-q">' + e(qrClip(text, 400)) + '</div>'
     + '<div class="qrpop-row">'
       + '<textarea class="qrpop-in" rows="1" data-qr-field="1" placeholder="Reply to this…" aria-label="Your comment on the quote"></textarea>'
-      + (mic ? '<button class="qrpop-btn qrpop-mic" type="button" data-qr="mic" title="Dictate a comment" aria-label="Dictate a comment">' + i('mic') + '</button>' : '')
+      + (mic ? '<button class="qrpop-btn qrpop-mic" type="button" data-qr="mic" aria-pressed="false" title="Dictate a comment" aria-label="Dictate a comment">' + i('mic') + '</button>' : '')
       + '<button class="qrpop-btn qrpop-go" type="button" data-qr="add" title="Add to your message (Enter) · ⌘Enter sends" aria-label="Add to your message">' + i('up') + '</button>'
     + '</div>'
     + '<button class="iconbtn sm qrpop-x" type="button" data-qr="close" title="Close (Esc)" aria-label="Close">' + i('x') + '</button>';
@@ -83,49 +90,67 @@ function qrPopHTML(text, h) {
 
 function qrField() { return QR_POP.el ? QR_POP.el.querySelector('[data-qr-field]') : null; }
 
+/** The focus is on one of the box's controls (the box itself holds it from the start, which does not count). */
+function qrFocusInside() {
+  if (!QR_POP.el || typeof document === 'undefined') return false;
+  const a = document.activeElement;
+  return !!a && a !== QR_POP.el && QR_POP.el.contains(a);
+}
+
 /** A box nobody has typed into or clicked: one a click elsewhere, a scroll or a new selection may close. */
 function qrPristine() {
   const f = qrField();
-  const inside = QR_POP.el && typeof document !== 'undefined' && QR_POP.el.contains(document.activeElement);
-  return !(f && f.value.trim()) && !inside && !QR_POP.voice;
+  return !(f && f.value.trim()) && !qrFocusInside() && !QR_POP.voice;
 }
 
-function qrPopOpen(text, rect) {
+function qrPopOpen(text, rect, range) {
   if (typeof document === 'undefined') return;
   qrPopClose();
   const el = document.createElement('div');
   el.className = 'qrpop'; el.id = 'qrpop';
   el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Reply to the selected text');
+  el.tabIndex = -1;
   el.innerHTML = qrPopHTML(text);
   document.body.appendChild(el);
-  // The chat the quote was taken in: a comment finished after a switch still lands on that chat's draft.
+  // The chat the quote was taken in: the box lives on that chat only (quote-popover-follow.js).
   QR_POP.open = true; QR_POP.text = text; QR_POP.key = qrKey(); QR_POP.el = el; QR_POP.voice = false;
+  QR_POP.range = range || null;
   const r = rect || {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0};
   const at = qrPlace(r, window.innerWidth, window.innerHeight, QR_POP_W, el.offsetHeight || 120);
   el.style.left = at.left + 'px'; el.style.top = at.top + 'px'; el.style.width = at.width + 'px';
-  // The microphone shows it is listening while the take is this box's.
-  QR_POP.timer = setInterval(() => {
-    const b = QR_POP.el && QR_POP.el.querySelector('[data-qr="mic"]');
-    if (QR_POP.voice && !qrVoiceLive()) QR_POP.voice = false;
-    if (b) b.classList.toggle('rec', QR_POP.voice && qrVoiceLive());
-  }, 200);
+  // Focusing a non-editable box keeps the selection, so Copy still works on it.
+  try { el.focus({preventScroll: true}); } catch (err) { /* fine */ }
+  QR_POP.timer = setInterval(qrPopTick, 200);
+}
+
+/** Every 200ms while the box is open: the chat check, and the microphone showing it listens while the take is this box's. */
+function qrPopTick() {
+  if (typeof qrPopFollowChat === 'function' && qrPopFollowChat()) return;
+  const b = QR_POP.el && QR_POP.el.querySelector('[data-qr="mic"]');
+  if (QR_POP.voice && !qrVoiceLive()) QR_POP.voice = false;
+  const on = QR_POP.voice && qrVoiceLive();
+  if (b) { b.classList.toggle('rec', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
 }
 
 function qrPopClose() {
   if (QR_POP.timer) clearInterval(QR_POP.timer);
   if (QR_POP.el && QR_POP.el.parentNode) QR_POP.el.parentNode.removeChild(QR_POP.el);
   QR_POP.open = false; QR_POP.text = ''; QR_POP.key = ''; QR_POP.el = null; QR_POP.timer = null; QR_POP.voice = false;
+  QR_POP.range = null;
 }
 
 /** Enter / the arrow: the quote and its comment go on the draft; with `sendNow` the message goes too. */
 function qrPopAttach(sendNow) {
   if (!QR_POP.open) return false;
+  // Another chat is on screen: the box acts on the chat it was opened in only, and never sends there.
+  if (typeof qrPopFollowChat === 'function' && qrPopFollowChat()) return false;
   const f = qrField();
   const entry = qrAdd(QR_POP.text, f ? f.value : '', QR_POP.key);
   if (!entry) {
     if (typeof toast === 'function') toast('Too many quotes', 'Send the message, or remove a quote, then add this one', 'bad');
     return false;
   }
+  if (entry.clipped && typeof toast === 'function') toast('Quote shortened', 'Only the first ' + QR_QUOTE_MAX.toLocaleString('en-US') + ' characters go with the message');
   qrPopClose();
   try { const sel = window.getSelection(); if (sel) sel.removeAllRanges(); } catch (err) { /* fine */ }
   if (typeof FOCUS !== 'undefined' && FOCUS) FOCUS.entry = true;
@@ -155,9 +180,13 @@ function qrAutosize(f) {
 /** Keys while the box is open (capture phase, ahead of the window's own handler). True when the key was the box's. */
 function qrPopKeydown(e) {
   if (!QR_POP.open || e.isComposing || e.keyCode === 229) return false;
-  const inField = !!(e.target && e.target.dataset && e.target.dataset.qrField);
+  const t = e.target, tag = t && t.tagName;
+  const inField = !!(t && t.dataset && t.dataset.qrField);
+  const inBox = !!(QR_POP.el && t && QR_POP.el.contains(t));
+  const otherField = !inBox && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(t && t.isContentEditable));
   if (e.key === 'Escape') {
     if (qrVoiceLive()) return false;   // the window's Escape discards the take first (renderer.js)
+    if (otherField && !inField) return false;   // the message box (slash menu, cancel edit) keeps its own Escape
     e.preventDefault(); e.stopPropagation(); qrPopClose(); return true;
   }
   if (inField) {
@@ -171,9 +200,9 @@ function qrPopKeydown(e) {
     return true;
   }
   // The first typed character starts the comment; the selection was there to be copied until then.
-  const t = e.target, tag = t && t.tagName;
-  const typing = typeof e.key === 'string' && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey;
-  if (typing && tag !== 'INPUT' && tag !== 'TEXTAREA' && !(t && t.isContentEditable)) {
+  // Space is not one: it scrolls the page, as it did before the box opened.
+  const typing = typeof e.key === 'string' && e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey;
+  if (typing && !otherField) {
     const f = qrField();
     if (!f) return false;
     e.preventDefault(); e.stopPropagation();
@@ -208,48 +237,11 @@ function qrClick(e) {
 
 /** After a mouse or keyboard selection: open the box for a quote, or close an untouched one. */
 function qrCheckSelection() {
-  if (QR_POP.open && QR_POP.el && QR_POP.el.contains(document.activeElement)) return;
+  if (QR_POP.open && qrFocusInside()) return;
   const q = qrSelectionQuote(window.getSelection());
   if (!q) { if (QR_POP.open && qrPristine()) qrPopClose(); return; }
   if (QR_POP.open && !qrPristine()) return;
-  qrPopOpen(q.text, q.rect);
-}
-
-if (typeof document !== 'undefined' && typeof window !== 'undefined') {
-  document.addEventListener('keydown', qrPopKeydown, true);
-  document.addEventListener('click', qrClick, true);
-  document.addEventListener('mousedown', (e) => {
-    const inPop = QR_POP.el && QR_POP.el.contains(e.target);
-    // A press on the box's buttons keeps the caret in the comment.
-    if (inPop && e.target.closest && e.target.closest('[data-qr]')) e.preventDefault();
-    if (!inPop && QR_POP.open && qrPristine()) qrPopClose();
-  }, true);
-  document.addEventListener('mouseup', (e) => {
-    if (QR_POP.el && QR_POP.el.contains(e.target)) return;
-    setTimeout(qrCheckSelection, 0);
-  });
-  document.addEventListener('keyup', (e) => {
-    if (e.shiftKey && /^(Arrow|Home|End|Page)/.test(e.key)) setTimeout(qrCheckSelection, 0);
-  });
-  document.addEventListener('input', (e) => {
-    if (e.target && e.target.dataset && e.target.dataset.qrField) qrAutosize(e.target);
-  });
-  // The person scrolling away closes an untouched box. A wheel, not `scroll`:
-  // a streaming reply scrolls the transcript by itself and must not close it.
-  document.addEventListener('wheel', (e) => {
-    if (QR_POP.open && !(QR_POP.el && QR_POP.el.contains(e.target)) && qrPristine()) qrPopClose();
-  }, {capture: true, passive: true});
-  /* Hooks for the screenshot run (test/visual/screens.mjs): the box over the
-     last reply, and quotes on the draft, without driving a mouse selection. */
-  window.__qrOpen = (text) => {
-    const p = [...document.querySelectorAll('.tk-asst .prose')].pop();
-    qrPopOpen(String(text), p ? p.getBoundingClientRect() : null);
-    return QR_POP.open;
-  };
-  window.__qrAdd = (text, comment) => { const r = qrAdd(text, comment); if (typeof render === 'function') render(); return !!r; };
-  window.__qrState = () => ({open: QR_POP.open, text: QR_POP.text, quotes: qrList().map((x) => ({quote: x.quote, comment: x.comment}))});
-  window.__qrClose = () => { qrPopClose(); };
-  window.__qrClear = () => { qrPopClose(); QR.byChat.clear(); if (typeof render === 'function') render(); };
+  qrPopOpen(q.text, q.rect, q.range);
 }
 
 if (typeof module !== 'undefined' && module.exports) {

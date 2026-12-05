@@ -28,6 +28,14 @@ const QR = {byChat: new Map(), seq: 0, sentKey: null};
 /** At most this many quotes wait on one draft. */
 const QR_MAX = 20;
 
+/** At most this many characters of one quote: a longer one is cut and ends in "…" (message, chip, prompt alike). */
+const QR_QUOTE_MAX = 4000;
+
+/** A quote cut to QR_QUOTE_MAX, the cut marked with "…". */
+function qrCapQuote(q) {
+  return q.length > QR_QUOTE_MAX ? q.slice(0, QR_QUOTE_MAX - 1).trimEnd() + '…' : q;
+}
+
 /** The chat whose draft the quotes on screen belong to. */
 function qrKey() {
   return typeof S !== 'undefined' && S && S.sessionId ? String(S.sessionId) : '';
@@ -41,16 +49,21 @@ function qrList(key) {
 
 function qrHasAny(key) { return qrList(key).length > 0; }
 
-/** Puts a quote (and its comment) on the draft. Returns the new entry, or null when nothing was quoted or the draft is full. */
+/**
+ * Puts a quote (and its comment) on the draft. Returns the new entry, or null
+ * when nothing was quoted or the draft is full. `clipped` says the quote was
+ * longer than QR_QUOTE_MAX and was cut.
+ */
 function qrAdd(quote, comment, key) {
-  const q = String(quote == null ? '' : quote).replace(/\r\n?/g, '\n').replace(/^\s*\n|\n\s*$/g, '').trimEnd();
-  if (!q.trim()) return null;
+  const whole = String(quote == null ? '' : quote).replace(/\r\n?/g, '\n').replace(/^\s*\n|\n\s*$/g, '').trimEnd();
+  if (!whole.trim()) return null;
+  const q = qrCapQuote(whole);
   const k = key === undefined ? qrKey() : key;
   const list = QR.byChat.get(k) || [];
   if (list.length >= QR_MAX) return null;
   const entry = {id: ++QR.seq, quote: q, comment: String(comment == null ? '' : comment).replace(/\r\n?/g, '\n').trim()};
   QR.byChat.set(k, list.concat([entry]));
-  return entry;
+  return q === whole ? entry : Object.assign({clipped: true}, entry);
 }
 
 /** Takes one quote off the draft (its x). True when it was there. */
@@ -112,7 +125,7 @@ function qrStripHTML(h) {
   if (!list.length) return '';
   const e = (h && h.esc) || esc;
   const i = (h && h.ic) || ic;
-  return '<div class="qrstrip" aria-label="Quotes for your next message">' + list.map((x) =>
+  return '<div class="qrstrip" role="group" aria-label="Quotes for your next message">' + list.map((x) =>
     '<div class="qrchip" data-qr-chip="' + x.id + '" title="' + e(x.quote) + '">'
       + '<span class="qrchip-q">' + e(qrClip(x.quote, 160)) + '</span>'
       + (x.comment ? '<span class="qrchip-c">' + e(qrClip(x.comment, 160)) + '</span>' : '')
@@ -121,6 +134,6 @@ function qrStripHTML(h) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {QR, QR_MAX, qrList, qrHasAny, qrAdd, qrRemove, qrBlock, qrMessage,
+  module.exports = {QR, QR_MAX, QR_QUOTE_MAX, qrCapQuote, qrList, qrHasAny, qrAdd, qrRemove, qrBlock, qrMessage,
     qrComposeMessage, qrClearSent, qrForgetChat, qrClip, qrStripHTML};
 }
