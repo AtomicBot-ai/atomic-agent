@@ -72,5 +72,6 @@ test('a ready attachment chip keeps the command\'s model: the pick follows the c
   own.rekeyTurnModel('Never rendered', 'x');
   assert.equal(own.turnModelFor('x'), null);
   const renderer = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
-  assert.match(renderer, /const text = withFiles \? attComposeMessage\(typed\) : typed;\n  if \(typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined'\) OWNCMD\.rekeyTurnModel\(typed, text\);/);
+  // ATO-4206 wraps the typed words in qrComposeMessage first (quotes from a reply); the rekey line is the same.
+  assert.match(renderer, /const text = withFiles \? attComposeMessage\((?:typeof qrComposeMessage === 'function' \? qrComposeMessage\(typed\) : typed|typed)\) : typed;\n  if \(typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined'\) OWNCMD\.rekeyTurnModel\(typed, text\);/);
 });
