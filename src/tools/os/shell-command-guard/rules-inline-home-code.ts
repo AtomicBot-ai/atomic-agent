@@ -20,7 +20,7 @@ import { runsInlineCodeAt } from "./inline-code-flags.js";
  * counts when it asks for the home folder (`homedir()`, `.homedir`,
  * `pw_dir`, `expanduser(`, `Path.home()`, `process.env.HOME`, `os.environ['HOME']`, `getenv('HOME')`, `$ENV{HOME}`,
  * `ENV['HOME']`, `Dir.home`, `Deno.env.get('HOME')`, `%USERPROFILE%` and
- * the Windows `USERPROFILE` variable) and names every part of one
+ * the Windows `USERPROFILE` and `HOMEPATH` variables) and names every part of one
  * credential entry as a separate string or path piece (`'.ssh'`,
  * `"/.aws/"`, `'.config', 'gcloud'`). Public SSH files alone (`.pub`,
  * `known_hosts`, `authorized_keys`) are not a finding.
@@ -33,7 +33,7 @@ const SECRET_CONFIDENCE = 0.9;
  * review round 1) and Python's `pwd` entry `pw_dir`.
  */
 const HOME_EXPRESSION =
-  /\bhomedir\b|\bpw_dir\b|expanduser\s*\(|path\.home\s*\(|process\.env\.(?:home|userprofile)\b|process\.env\s*\[\s*['"](?:home|userprofile)['"]|environ(?:\.get)?\s*[[(]\s*['"](?:home|userprofile)['"]|getenv\s*\(\s*['"](?:home|userprofile)['"]|\$env\{\s*['"]?(?:home|userprofile)|\benv\s*\[\s*['"](?:home|userprofile)['"]|\bdir\.home\b|deno\.env\.get\s*\(\s*['"](?:home|userprofile)['"]|%userprofile%|\$env:userprofile|\$_server\s*\[\s*['"]home['"]/;
+  /\bhomedir\b|\bpw_dir\b|expanduser\s*\(|path\.home\s*\(|process\.env\.(?:home|userprofile|homepath)\b|process\.env\s*\[\s*['"](?:home|userprofile|homepath)['"]|environ(?:\.get)?\s*[[(]\s*['"](?:home|userprofile|homepath)['"]|getenv\s*\(\s*['"](?:home|userprofile|homepath)['"]|\$env\{\s*['"]?(?:home|userprofile|homepath)|\benv\s*\[\s*['"](?:home|userprofile|homepath)['"]|\bdir\.home\b|deno\.env\.get\s*\(\s*['"](?:home|userprofile|homepath)['"]|%userprofile%|\$env:userprofile|\$_server\s*\[\s*['"]home['"]/;
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
