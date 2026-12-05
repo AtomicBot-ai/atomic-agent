@@ -6,6 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -70,13 +71,21 @@ export function buildOsGitCommitTool(
         ctx.signal,
       );
 
+      // The repo's own filters run on add and commit: named in a second approval.
+      const filters = await confirmRepoPrograms({
+        tool: "os.git.commit",
+        probe,
+        kinds: ["filters"],
+        ask: askRepoPrograms(options, ctx.sessionId, "os.git.commit", ctx.signal),
+      });
+      if (filters !== null) return filters;
+
       if (all) {
         const add = await runGit({
           repo,
           workingDir: ctx.workingDir,
           args: ["add", "-A"],
           signal: ctx.signal,
-          allowRepoHooks: true,
         });
         requireGitSuccess("os.git.commit", add);
       } else if (paths.length > 0) {
@@ -85,7 +94,6 @@ export function buildOsGitCommitTool(
           workingDir: ctx.workingDir,
           args: ["add", "--", ...paths],
           signal: ctx.signal,
-          allowRepoHooks: true,
         });
         requireGitSuccess("os.git.commit", add);
       }
@@ -100,9 +108,8 @@ export function buildOsGitCommitTool(
         args: commitArgs(message),
         signal: ctx.signal,
         timeoutMs: 30_000,
-        // Approved write: pre-commit / commit-msg hooks run as they would
-        // in the operator's terminal; whether they should is ATO-3447.
-        allowRepoHooks: true,
+        // No repository hooks (ATO-3447): runGit points core.hooksPath at
+        // nothing, so a cloned repo's pre-commit / commit-msg does not run.
       });
       if (
         commit.exitCode !== 0 &&

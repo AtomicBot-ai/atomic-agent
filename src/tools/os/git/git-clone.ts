@@ -104,7 +104,8 @@ export function buildOsGitCloneTool(
         args,
         signal: ctx.signal,
         timeoutMs: CLONE_TIMEOUT_MS,
-        // Approved write: the repo's hooks run as in the operator's terminal (ATO-3447).
+        // A fresh clone has only the operator's own template hooks, not the
+        // remote's; they keep running (ATO-3447 left clone as it was).
         allowRepoHooks: true,
       });
       if (result.exitCode !== 0) {
