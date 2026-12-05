@@ -37,7 +37,7 @@ type EmittedAction =
     }
   | {
       type: "local_models_snapshot_loaded";
-      rows: { id: string; active: boolean }[];
+      rows: { id: string; active: boolean; engineNote?: string }[];
     };
 
 describe("LocalModelsOrchestrator", () => {

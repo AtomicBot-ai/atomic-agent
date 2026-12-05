@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,6 +158,15 @@ describe.skipIf(process.platform === "win32")("os.shell.run write secret (ATO-24
     const shell = tool({ approved: true, secret: VALUE });
     const started = await shell.run(READS_A_PASSWORD, ctx());
     expect(started.status).toBe("ok");
+    // The request quotes the job's last line as it is when the write is
+    // asked; on a busy machine the job may not have printed it yet.
+    await vi.waitFor(
+      () => {
+        const out = jobs.get(SESSION, 1)?.job.output();
+        expect(`${out?.stdout ?? ""}${out?.stderr ?? ""}`).toContain("Password:");
+      },
+      { timeout: 5_000, interval: 25 },
+    );
     const result = await shell.run({ write: 1, secret: "sudo password", timeoutMs: 5_000 }, ctx());
     expect(result.status).toBe("ok");
     // the program got all 17 characters

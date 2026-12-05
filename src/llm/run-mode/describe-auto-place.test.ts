@@ -11,6 +11,7 @@ const fusion: ResolvedRunMode = {
   workerProviderId: "local-llama",
   workerModel: "qwen",
   workers: 2,
+  workersPinned: true,
   workerMaxSteps: 40,
   workerTimeoutMs: 600_000,
   primaryProviderId: "openrouter",
