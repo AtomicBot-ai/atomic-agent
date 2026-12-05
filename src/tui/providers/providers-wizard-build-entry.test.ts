@@ -82,7 +82,7 @@ describe("buildProviderEntryFromWizard", () => {
     expect(built.entry).toEqual({
       id: "gemini",
       kind: "gemini",
-      defaultChatModel: "gemini-2.5-flash",
+      defaultChatModel: "gemini-3.5-flash-lite",
     });
     expect(built.useLocalEmbedding).toBe(true);
   });
