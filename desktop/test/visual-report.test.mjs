@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { esc, renderReport } from "./visual/report.mjs";
-import { hooksNeeded, partitionByHooks, SCREENS } from "./visual/screens.mjs";
+import { globalsNeeded, hooksNeeded, partitionByHooks, SCREENS } from "./visual/screens.mjs";
 import { scrubPaths, scrubVersions } from "./visual/stabilize.mjs";
 
 const V = { width: 1470, height: 923, scale: 1 };
@@ -67,7 +67,7 @@ test("text is escaped", () => {
 });
 
 test("screens whose hooks are missing are dropped, with the hook named", () => {
-  const present = new Set(hooksNeeded(SCREENS).filter((h) => h !== "__dlSeed"));
+  const present = new Set([...hooksNeeded(SCREENS), ...globalsNeeded(SCREENS)].filter((h) => h !== "__dlSeed"));
   const { runnable, dropped } = partitionByHooks(SCREENS, present);
   assert.deepEqual(dropped.map((d) => d.id), ["download-card"]);
   assert.match(dropped[0].reason, /window\.__dlSeed/);
