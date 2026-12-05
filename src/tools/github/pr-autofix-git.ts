@@ -36,8 +36,9 @@ function fail(what: string, stderr: string): never {
   throw new Error(scrubGithubToken(`${TOOL}: ${what}: ${stderr.trim() || "(no output)"}`));
 }
 
-async function git(dir: string, args: string[], ctx: Ctx) {
-  return runGit({ workingDir: dir, args, signal: ctx.signal, timeoutMs: LOCAL_TIMEOUT_MS });
+/** `filtersOff`: the repo's clean/smudge filters stay off, real Git LFS excepted (ATO-3675). */
+async function git(dir: string, args: string[], ctx: Ctx, filtersOff = false) {
+  return runGit({ workingDir: dir, args, signal: ctx.signal, timeoutMs: LOCAL_TIMEOUT_MS, filtersOff });
 }
 
 /** The working directory must be a checkout of the PR's repository. */
@@ -90,6 +91,7 @@ export async function prepareAutofixWorktree(
       ctx.workingDir,
       ["worktree", "add", "-B", localBranch, input.dir, remoteRef],
       ctx,
+      true,
     );
     if (add.exitCode !== 0) fail("git worktree add failed", add.stderr);
   } else {
@@ -98,7 +100,7 @@ export async function prepareAutofixWorktree(
     if (await mergeInProgress(input.dir, ctx)) {
       await git(input.dir, ["merge", "--abort"], ctx);
     }
-    const ff = await git(input.dir, ["merge", "--ff-only", remoteRef], ctx);
+    const ff = await git(input.dir, ["merge", "--ff-only", remoteRef], ctx, true);
     if (ff.exitCode !== 0) {
       fail(
         `the worktree at ${input.dir} has commits the PR head does not; push them or remove that folder`,

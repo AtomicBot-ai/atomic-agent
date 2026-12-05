@@ -32,10 +32,9 @@ import {
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { runCommand } from "../../sandbox/command-runner.js";
 import { buildCommandEnv } from "../../sandbox/command-env.js";
+import { BRANCH_MERGE_DIR, touchedPaths } from "./branch-file-stamps.js";
 import {
-  BRANCH_MERGE_DIR,
   createBranchSet,
-  touchedPaths,
   type BranchSet,
   type BranchWorkspace,
   type CreateBranchSetOptions,
