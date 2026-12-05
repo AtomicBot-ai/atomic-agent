@@ -203,6 +203,11 @@ describe("pinSessionInLayout", () => {
 
   it("places a pinned id the order has never seen at the end of the block", () => {
     const layout = pinSessionInLayout({ order: ["a"], pinned: ["a"] }, "c")!;
-    expect(ids(arrangeSessionRail([row("x"), row("c"), row("a")], layout))).toEqual(["a", "c", "x"]);
+    const rows = [
+      { sessionId: "x", updatedAt: 3 },
+      { sessionId: "c", updatedAt: 2 },
+      { sessionId: "a", updatedAt: 1 },
+    ];
+    expect(ids(arrangeSessionRail(rows, layout))).toEqual(["a", "c", "x"]);
   });
 });
