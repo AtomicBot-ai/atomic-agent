@@ -112,7 +112,9 @@ test('the MCP catalog cards have marks for the branded servers, letters for the 
   }
   for (const id of ['filesystem', 'git', 'fetch', 'time', 'memory']) assert.equal(C.MCP_CATALOG_LOGOS[id], undefined, id);
   for (const e of C.MCP_CATALOG.entries) assert.equal(e.logo, undefined, 'no logo field in the data copy: ' + e.id);
-  assert.match(source, /const key = e && typeof MCP_CATALOG_LOGOS !== 'undefined' \? MCP_CATALOG_LOGOS\[e\.id\] : '';/);
+  // ATO-3917: the card's mark moved to mcp-server-mark.js, shared with the server rows; renderer.js draws it.
+  assert.match(source, /mcpMarkHTML\(typeof mcpCatalogEntryMark === 'function' \? mcpCatalogEntryMark\(e\)/);
+  assert.equal(require('../renderer/mcp-server-mark.js').mcpCatalogEntryMark({id: 'github', title: 'GitHub'}).logo, C.MCP_CATALOG_LOGOS.github);
 });
 
 test('Connections tabs, Telegram, Discord, Phone push, Composio and Exa wear their marks', () => {
