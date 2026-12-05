@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { compareFiles } from "./visual/compare.mjs";
-import { BOARD_CARDS, MCP_AUTH_SERVER, MCP_FIXTURE_SERVER, PHONE_STATE, UI_RENDER_FRAME, USAGE_REPORT } from "./visual/fixtures.mjs";
+import { BOARD_CARDS, LOGBOOK_DAY, MCP_AUTH_SERVER, MCP_FIXTURE_SERVER, PHONE_STATE, UI_RENDER_FRAME, USAGE_REPORT } from "./visual/fixtures.mjs";
 import { globalsPresentExpr } from "./visual/screen-helpers.mjs";
 import { globalsNeeded, hooksNeeded, partitionByHooks, SCREENS } from "./visual/screens.mjs";
 import { MODELS_SETTLED, openModelsPane } from "./visual/screens-settings.mjs";
@@ -100,8 +100,10 @@ test("seedFiles writes what the disk-backed screens read", () => {
     const stateDir = join(root, "state");
     const workspace = join(root, "ws");
     seedFiles({ stateDir, workspace });
-    const day = readFileSync(join(stateDir, "logbook", "2026-11-20.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const day = readFileSync(join(stateDir, "logbook", `${LOGBOOK_DAY}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.ok(day.length >= 3 && day.every((e) => typeof e.at === "string" && typeof e.text === "string"));
+    // A past day is pruned by the agent's 14-day retention on its first tick, and the day feed comes up empty.
+    assert.ok(LOGBOOK_DAY > new Date().toISOString().slice(0, 10), "the seeded logbook day lies ahead of the clock");
     assert.ok(existsSync(join(stateDir, "guard.md")));
     const app = JSON.parse(readFileSync(join(stateDir, "apps", "currency-converter", "app.json"), "utf8"));
     assert.equal(app.id, "currency-converter");
