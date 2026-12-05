@@ -174,16 +174,18 @@ function hitFinding(hit: SecretHit, verb: string): ArgScanFinding | null {
  * Only the destination of a copy names the credential folder: a write,
  * not a read. A hit is matched by its text anywhere in the word, since a
  * fail-closed hit starts inside it (`%\.ssh\id_rsa` in
- * `%USERPROFILE%\.ssh\id_rsa`).
+ * `%USERPROFILE%\.ssh\id_rsa`), and in the word dot-collapsed as well,
+ * since `secretHits` reads the line that way too (`~\.ssh\id_rsa`).
  */
 function onlyDestination(words: readonly string[], hits: readonly SecretHit[]): boolean {
   const at = words.findIndex((word) => COPIERS.has(program(word)) || program(word) === "robocopy");
   if (at === -1) return false;
   const { destination, sources } = copyOperands(words, at, program(words[at]!) === "robocopy");
   if (destination === undefined) return false;
+  const holds = (word: string, hit: SecretHit): boolean =>
+    word.includes(hit.text) || collapseDotSegments(word).includes(hit.text);
   return (
-    hits.every((hit) => destination.includes(hit.text)) &&
-    !sources.some((word) => hits.some((hit) => word.includes(hit.text)))
+    hits.every((hit) => holds(destination, hit)) && !sources.some((word) => hits.some((hit) => holds(word, hit)))
   );
 }
 
