@@ -78,7 +78,7 @@ export function buildOsGitCheckoutTool(
         tool: "os.git.checkout",
         probe: { repo, workingDir: ctx.workingDir, signal: ctx.signal },
         kinds: ["filters"],
-        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
+        ask: askRepoPrograms(options, ctx.sessionId, "os.git.checkout", ctx.signal),
       });
       if (filters !== null) return filters;
 
