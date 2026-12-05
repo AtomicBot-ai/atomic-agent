@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+/** Values made in the vm context have its own Array/Object prototypes, which deepStrictEqual compares; copy them into this realm first. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
 const read = (f) => readFileSync(new URL('../renderer/' + f, import.meta.url), 'utf8');
 
 function world() {
@@ -14,8 +16,8 @@ function world() {
 
 test('the box is kept inside the window, whatever size the window became', () => {
   const w = world();
-  assert.deepEqual(w.qrClampBox(900, 100, 360, 120, 600, 700), {left: 232, top: 100, width: 360});
-  assert.deepEqual(w.qrClampBox(-50, 650, 360, 120, 1100, 700), {left: 8, top: 572, width: 360});
+  assert.deepEqual(plain(w.qrClampBox(900, 100, 360, 120, 600, 700)), {left: 232, top: 100, width: 360});
+  assert.deepEqual(plain(w.qrClampBox(-50, 650, 360, 120, 1100, 700)), {left: 8, top: 572, width: 360});
   assert.equal(w.qrClampBox(0, 0, 360, 120, 300, 700).width, 284, 'a window narrower than the box');
 });
 

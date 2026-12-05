@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+/** Values made in the vm context have its own Array/Object prototypes, which deepStrictEqual compares; copy them into this realm first. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
 const REPLY = readFileSync(new URL('../renderer/quote-reply.js', import.meta.url), 'utf8');
 const POP = readFileSync(new URL('../renderer/quote-popover.js', import.meta.url), 'utf8');
 const FOLLOW = readFileSync(new URL('../renderer/quote-popover-follow.js', import.meta.url), 'utf8');
@@ -48,7 +50,7 @@ test('Enter in the comment puts the quote and the comment on the draft, closes t
   const ev = key('Enter', field);
   assert.equal(w.qrPopKeydown(ev), true);
   assert.equal(ev.prevented, true);
-  assert.deepEqual(w.qrList().map((x) => [x.quote, x.comment]), [['the passage', 'my comment']]);
+  assert.deepEqual(plain(w.qrList().map((x) => [x.quote, x.comment])), [['the passage', 'my comment']]);
   assert.equal(w.QR_POP.open, false);
   assert.equal(w.FOCUS.entry, true);
   assert.equal(w.calls.render, 1);
@@ -74,7 +76,7 @@ test('after a chat switch the comment never lands on the new chat, and Cmd+Enter
   assert.equal(w.qrPopKeydown(key('Enter', field, {metaKey: true})), true);
   assert.equal(w.calls.submit, 0, 'nothing is sent into the chat now on screen');
   assert.equal(w.qrHasAny('s2'), false);
-  assert.deepEqual(w.qrList('s1').map((x) => [x.quote, x.comment]), [['from s1', 'my note']], 'kept where it was taken');
+  assert.deepEqual(plain(w.qrList('s1').map((x) => [x.quote, x.comment])), [['from s1', 'my note']], 'kept where it was taken');
   assert.equal(w.QR_POP.open, false, 'the box is gone');
 });
 
@@ -189,7 +191,7 @@ test('a quote starts only inside one agent reply, never on a button, a field or 
 
 test('the box goes under the selection, above it near the bottom, and never past the window edge', () => {
   const w = world();
-  assert.deepEqual(w.qrPlace({left: 100, top: 100, bottom: 120, width: 200}, 1000, 800, 360, 120), {left: 20, top: 128, width: 360});
+  assert.deepEqual(plain(w.qrPlace({left: 100, top: 100, bottom: 120, width: 200}, 1000, 800, 360, 120)), {left: 20, top: 128, width: 360});
   assert.equal(w.qrPlace({left: 100, top: 700, bottom: 720, width: 40}, 1000, 800, 360, 120).top, 572, 'flipped above');
   assert.equal(w.qrPlace({left: 950, top: 10, bottom: 30, width: 40}, 1000, 800, 360, 120).left, 632, 'kept inside on the right');
   assert.equal(w.qrPlace({left: 0, top: 10, bottom: 30, width: 10}, 300, 800, 360, 120).width, 284, 'narrow window');
