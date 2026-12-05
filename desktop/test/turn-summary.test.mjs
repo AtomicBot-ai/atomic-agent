@@ -24,7 +24,8 @@ test('the audit turn (4 reasoning rows, 3 calls, 2 approvals) folds all nine row
   assert.deepEqual(f.rows, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.equal(f.replyId, log[10].id);
   assert.deepEqual({tools: f.tools, reasons: f.reasons, approvals: f.approvals, failed: f.failed}, {tools: 3, reasons: 4, approvals: 2, failed: 0});
-  assert.equal(turnSumLabel(f), 'Used 3 tools');
+  // ATO-3935: the calls by kind (live-fold.js stepKindsLabel).
+  assert.equal(turnSumLabel(f), 'Wrote 3 files');
 });
 
 test('the turn still streaming is drawn as it is', () => {
@@ -51,7 +52,7 @@ test('one reasoning row alone stays a row; two fold as reasoning', () => {
 
 test('a single call folds, and the label counts in the singular', () => {
   const folds = turnFoldsOf([user(), tool(), reply()], {});
-  assert.equal(turnSumLabel(folds.get(1)), 'Used 1 tool');
+  assert.equal(turnSumLabel(folds.get(1)), 'Wrote 1 file');
 });
 
 test('words stay in sight: notes, system rows, a waiting approval and one the run left unanswered', () => {
@@ -123,7 +124,8 @@ test('the page loads turn-summary.js before renderer.js, which draws with it', a
   // The click goes through the document-level delegation, never a listener on the line itself.
   assert.match(renderer, /t\.closest\('\[data-turnsum\]'\)/);
   // ATO-1257: a failure the agent went on from (TOOL_QUIET) is not counted red on the line.
-  assert.match(renderer, /turnFoldsOf\(items, \{runningId: S\.turnId \? S\.streamId : null, always: STEPS\.always,\s*failedOf: \(t\) => toolState\(t\) === 'err' && !TOOL_QUIET\.has\(t\.id\)\}\)/);
+  // ATO-3935: the call goes through turnFoldsWithLive (live-fold.js), which adds the running turn's fold and a runningOf.
+  assert.match(renderer, /turnFoldsWithLive\(items, \{runningId: S\.turnId \? S\.streamId : null, always: STEPS\.always,\s*failedOf: \(t\) => toolState\(t\) === 'err' && !TOOL_QUIET\.has\(t\.id\),/);
 });
 
 // ATO-1145: what the agent allowed by itself, under the turn's summary line.

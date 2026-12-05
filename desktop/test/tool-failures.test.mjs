@@ -66,6 +66,8 @@ function wired(log, S0) {
     quietToolFailures, failRunHTML: (run) => '<fold ' + run.map((m) => m.id).join(',') + '>',
     toolState: (m) => (m.ok === null ? 'run' : m.ok ? 'ok' : 'err'), esc: (s) => String(s), ic: () => '',
     exaKeyHost: () => null, turnFoldsOf: () => new Map(), STEPS: {always: false}, TURN_OPEN: new Set(),
+    // ATO-3935: no turn folds here (live-fold tests cover them); the same-tool run walk is the real one.
+    turnFoldsWithLive: () => new Map(), toolRunOf: require('../renderer/live-fold.js').toolRunOf,
     item: (m) => '<row ' + m.id + '>', groupCard: (run) => '<group ' + run.map((m) => m.id).join(',') + '>',
     systemRun: () => '', render() {}, document: {getElementById: () => null}, $: () => null,
   });

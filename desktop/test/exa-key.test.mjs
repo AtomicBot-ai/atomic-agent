@@ -134,6 +134,8 @@ function fixture(over = {}) {
     systemRun:() => '', exaKeyRefresh(){}, URL,
     // ATO-464 turn folds are covered in turn-summary tests; here no turn folds, so rows render as before.
     turnFoldsOf:() => new Map(), TURN_OPEN:new Set(), STEPS:{always:false}, toolState:() => 'ok',
+    // ATO-3935: the running turn's fold is covered in live-fold tests; the same-tool run walk is the real one.
+    turnFoldsWithLive:() => new Map(), toolRunOf: require('../renderer/live-fold.js').toolRunOf,
     turnSumHTML:() => '', turnSumMs:() => 0, dur:() => '',
     // ATO-1145: what the agent allowed by itself is covered in turn-summary tests; these chats have none.
     autoApprovedOf:() => [],

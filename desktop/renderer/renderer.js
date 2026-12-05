@@ -5152,7 +5152,7 @@ function expandGroupInPlace(id) {
   const old = document.getElementById('group-' + id);
   const i = S.log.findIndex((x) => x.id === id);
   if (!sc || !old || i < 0) { render(); return; }
-  let j = i; while (j + 1 < S.log.length && S.log[j + 1].k === 'tool' && S.log[j + 1].name === S.log[i].name) j++;
+  const j = toolRunOf(S.log, i, !STEPS.always).end;   // ATO-3935: with the reasoning rows inside the run
   const before = (old.querySelector('.cardhead') || old).getBoundingClientRect().top;
   old.outerHTML = S.log.slice(i, j + 1).map((m) => item(m)).join('');
   const head = document.querySelector('#turn-' + id + ' .cardhead');
@@ -8000,7 +8000,7 @@ function act(a) {
                            syncChromeTheme(); syncWindowGround(); render(); syncWindowGroundSoon(); return; }
   if (k === 'cards')     { close(); S.log.forEach((m) => { if (m.k === 'tool') m.open = v === 'expand'; });
                            // ATO-464: and the finished turns folded into a line open (or fold) with them.
-                           if (v === 'expand') turnFoldsOf(S.log, {runningId: S.turnId ? S.streamId : null}).forEach((f) => TURN_OPEN.add(f.replyId));
+                           if (v === 'expand') turnFoldsWithLive(S.log, {runningId: S.turnId ? S.streamId : null}).forEach((f) => TURN_OPEN.add(f.replyId));
                            else TURN_OPEN.clear();
                            render(); return; }
   if (k === 'ses')       { close(); openSession(v); return; }
@@ -23520,15 +23520,18 @@ function renderItems() {
   TOOL_QUIET = quietToolFailures(items, {running: liveHere, failed: (t) => toolState(t) === 'err', worked: (t) => toolState(t) === 'ok'});
   // A same-tool run opened by a click stays open: its quiet members do not fold again.
   const openRuns = new Set();
+  const bridge = !STEPS.always;   // ATO-3935: reasoning rows between calls do not end a run (live-fold.js toolRunOf)
   for (let i = 0; i < items.length; i++) {
-    const m = items[i];
-    if (m.k !== 'tool' || (i > 0 && items[i - 1].k === 'tool' && items[i - 1].name === m.name)) continue;
-    let j = i; while (j + 1 < items.length && items[j + 1].k === 'tool' && items[j + 1].name === m.name) j++;
-    if (j - i >= 2 && OPEN_GROUPS.has(m.id)) for (let x = i; x <= j; x++) openRuns.add(items[x].id);
+    if (items[i].k !== 'tool') continue;
+    const r = toolRunOf(items, i, bridge);
+    if (r.tools.length >= 3 && OPEN_GROUPS.has(items[i].id)) r.tools.forEach((t) => openRuns.add(t.id));
+    i = r.end;
   }
   const foldsQuiet = (x) => x && x.k === 'tool' && TOOL_QUIET.has(x.id) && !openRuns.has(x.id) && !OPEN_GROUPS.has('f:' + x.id);
-  const folds = turnFoldsOf(items, {runningId: S.turnId ? S.streamId : null, always: STEPS.always,
-    failedOf: (t) => toolState(t) === 'err' && !TOOL_QUIET.has(t.id)});   // red only for what the card itself shows as an error
+  // ATO-3935: the running turn's finished steps fold too; the step still going and a failure not moved past stay rows.
+  const folds = turnFoldsWithLive(items, {runningId: S.turnId ? S.streamId : null, always: STEPS.always,
+    failedOf: (t) => toolState(t) === 'err' && !TOOL_QUIET.has(t.id),   // red only for what the card itself shows as an error
+    runningOf: (x) => (x.k === 'tool' && toolState(x) === 'run') || (x.k === 'reason' && x.id === S.reasonId)});
   const hidden = new Set();
   /* ATO-1272: only the newest part of the chat is drawn (chat-window.js); the
      rows above it are one "Show earlier" row. The folds and failures above are
@@ -23566,9 +23569,8 @@ function renderItems() {
       }
     }
     if (m.k === 'tool') {
-      let j = i; while (j + 1 < items.length && items[j + 1].k === 'tool' && items[j + 1].name === m.name) j++;
-      const run = items.slice(i, j + 1);
-      if (run.length >= 3 && !OPEN_GROUPS.has(m.id)) {
+      const {end: j, tools: run} = toolRunOf(items, i, bridge, (x) => hidden.has(x));
+      if (run.length >= 3 && !OPEN_GROUPS.has(m.id) && !openRuns.has(m.id)) {   // an opened run's tail does not regroup
         html += groupCard(run);
         const host = exaHost ? run.find((c) => c.id === exaHost) : null;
         if (host) html += exaKeyTurnHTML(host);
@@ -23671,7 +23673,7 @@ function failRunOpen(id) {
 function turnSumReveal(id) {
   const at = S.log.findIndex((x) => x.id === id);
   if (at < 0) return false;
-  for (const f of turnFoldsOf(S.log, {runningId: S.turnId ? S.streamId : null}).values()) {
+  for (const f of turnFoldsWithLive(S.log, {runningId: S.turnId ? S.streamId : null}).values()) {
     if (f.rows.includes(at) && !TURN_OPEN.has(f.replyId)) { TURN_OPEN.add(f.replyId); render(); return true; }
   }
   return false;
