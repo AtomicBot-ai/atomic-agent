@@ -187,12 +187,12 @@ describe("ATO-2809 review: built paths across statements, decoded codes, scoped 
     String.raw`$p=[string]::Concat('.s','sh'); gc "$HOME\$p\id_rsa"`,
     String.raw`$p='.sXh'.Replace('X','s'); gc "$HOME\$p\id_rsa"`,
     // G1-2190-3: braced and scoped assignments are filled in.
-    String.raw`${d}='.ssh'; gc $HOME\${d}\id_rsa`,
+    "${d}='.ssh'; gc $HOME\\${d}\\id_rsa",
     String.raw`$script:d='.ssh'; gc $HOME\$d\id_rsa`,
     String.raw`$global:d='.ssh'; gc $HOME\$d\id_rsa`,
     String.raw`$local:d='.ssh'; gc $HOME\$d\id_rsa`,
     String.raw`$private:d='.ssh'; gc $HOME\$d\id_rsa`,
-    String.raw`${script:d}='.ssh'; gc $HOME\$d\id_rsa`,
+    "${script:d}='.ssh'; gc $HOME\\$d\\id_rsa",
     // Review round 2 (N4): an append across statements, and a build inside a block.
     String.raw`$p='.s'; $p+='sh'; gc "$HOME\$p\id_rsa"`,
     String.raw`$p='.s'; $p += "sh"; gc "$HOME\$p\id_rsa"`,
