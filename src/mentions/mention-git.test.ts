@@ -161,10 +161,15 @@ describe("mention git", () => {
       git(repo, ["config", "diff.submodule", "diff"]);
       git(join(repo, "sub"), ["config", "diff.external", evil]);
       writeFileSync(join(repo, "sub", "s.txt"), "changed\n");
-      // The control: the same call without the flags runs the submodule's program.
+      // The control: the same call without the flags (and without the prefix's
+      // diff.submodule=short, which overrides the repo's diff.submodule=diff)
+      // runs the submodule's program.
       const unsafe = diffArgs().filter((a) => a !== "--submodule=short" && a !== IGNORE_DIRTY_SUBMODULES);
+      const prefix = GIT_SAFE_PREFIX.filter(
+        (a, i, all) => a !== "diff.submodule=short" && all[i + 1] !== "diff.submodule=short",
+      );
       try {
-        execFileSync("git", [...GIT_SAFE_PREFIX, ...unsafe], { cwd: repo, env: gitEnv(), stdio: "ignore" });
+        execFileSync("git", [...prefix, ...unsafe], { cwd: repo, env: gitEnv(), stdio: "ignore" });
       } catch {
         // Only the marker matters.
       }
@@ -236,11 +241,12 @@ describe("mention git", () => {
     try {
       const marker = join(repo, ".git", "filter-ran");
       const evil = join(repo, ".git", "evil-clean.sh");
-      writeFileSync(evil, `#!/bin/sh\ntouch "${marker}"\ncat\n`);
-      chmodSync(evil, 0o755);
       const git = (args: string[]): string =>
         execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=a", ...args], { cwd: repo, encoding: "utf8", env: gitEnv() }).trim();
       git(["init", "-q"]);
+      // The program lives in .git, which exists only once the repo does.
+      writeFileSync(evil, `#!/bin/sh\ntouch "${marker}"\ncat\n`);
+      chmodSync(evil, 0o755);
       writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n");
       writeFileSync(join(repo, "a.txt"), "one\n");
       git(["add", "."]);

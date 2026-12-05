@@ -202,7 +202,7 @@ describe("pinSessionInLayout", () => {
   });
 
   it("places a pinned id the order has never seen at the end of the block", () => {
-    const layout = pinSessionInLayout({ order: [], pinned: ["a"] }, "c")!;
+    const layout = pinSessionInLayout({ order: ["a"], pinned: ["a"] }, "c")!;
     expect(ids(arrangeSessionRail([row("x"), row("c"), row("a")], layout))).toEqual(["a", "c", "x"]);
   });
 });

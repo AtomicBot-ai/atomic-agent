@@ -433,6 +433,8 @@ export class McpManager {
     try {
       await s.client.connect();
       this.registerToolsFor(s);
+      // A countdown left by an attempt this start cancelled is not news.
+      s.lastError = undefined;
       this.transition(s, "up");
       this.deps.logger?.info("mcp.server_up", {
         server: s.config.name,

@@ -20,9 +20,10 @@ function fakeExec(answer: CommandResult | null, calls: string[][] = []): Nullabl
 describe("withRepoFiltersOff (ATO-3675)", () => {
   it("reads the config in the repo and puts the pairs before the subcommand", async () => {
     const calls: string[][] = [];
-    const listing = "filter.evil.smudge\n./evil.sh\0filter.evil.clean\n./evil.sh\0";
+    // `git config -z --list --show-scope`: the scope, then the entry, each NUL-ended.
+    const listing = "local\0filter.evil.smudge\n./evil.sh\0local\0filter.evil.clean\n./evil.sh\0";
     const out = await withRepoFiltersOff(fakeExec(result(listing), calls), "/repo", ["worktree", "add", "x"]);
-    expect(calls[0]).toEqual(["config", "-z", "--list"]);
+    expect(calls[0]).toEqual(["config", "-z", "--list", "--show-scope"]);
     expect(out).toEqual({
       ok: true,
       args: [
@@ -38,7 +39,7 @@ describe("withRepoFiltersOff (ATO-3675)", () => {
       "filter.lfs.smudge\ngit-lfs smudge -- %f",
       "filter.lfs.process\ngit-lfs filter-process",
       "filter.lfs.required\ntrue",
-    ].join("\0");
+    ].map((entry) => `local\0${entry}`).join("\0");
     expect(await withRepoFiltersOff(fakeExec(result(`${lfs}\0`)), "/repo", ["stash", "create"])).toEqual({
       ok: true,
       args: ["stash", "create"],
@@ -49,6 +50,6 @@ describe("withRepoFiltersOff (ATO-3675)", () => {
     expect((await withRepoFiltersOff(fakeExec(null), "/repo", ["x"])).ok).toBe(false);
     expect((await withRepoFiltersOff(fakeExec(result("", 128)), "/repo", ["x"])).ok).toBe(false);
     expect((await withRepoFiltersOff(fakeExec(result("", 0, { truncated: true })), "/repo", ["x"])).ok).toBe(false);
-    expect((await withRepoFiltersOff(fakeExec(result("filter.a=b.smudge\nx\0")), "/repo", ["x"])).ok).toBe(false);
+    expect((await withRepoFiltersOff(fakeExec(result("local\0filter.a=b.smudge\nx\0")), "/repo", ["x"])).ok).toBe(false);
   });
 });

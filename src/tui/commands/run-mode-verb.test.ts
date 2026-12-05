@@ -4,6 +4,10 @@ vi.mock("../../config/index.js", () => ({ getConfig: () => ({}) }));
 vi.mock("../../prompt/fusion-machine-facts.js", () => ({
   resolveFusionMachineFacts: () => ({ workerLeg: null, workerSlots: null }),
 }));
+const priced = vi.hoisted(() => ({ known: true }));
+vi.mock("../run-mode/auto-place-pricing.js", () => ({
+  autoPlaceTargetPriced: () => priced.known,
+}));
 vi.mock("../composer-switch/index.js", () => ({
   activateComposerSwitchRow: vi.fn(),
   backendSwitchRow: vi.fn(),
@@ -47,6 +51,16 @@ describe("/runmode status: auto place line (ATO-2817, ATO-1591)", () => {
     const text = status({ ...fusion, turnBudgetUsd: 1, autoPlace: { target: { providerId: "or-cloud", model: "claude" } } });
     expect(text).toContain("Auto place: on.");
     expect(text).toContain("goes to or-cloud (claude), within the $1 turn spend cap");
+  });
+
+  it("says tasks stay local when the target's model has no known price", () => {
+    priced.known = false;
+    try {
+      const text = status({ ...fusion, turnBudgetUsd: 1, autoPlace: { target: { providerId: "or-cloud", model: "claude" } } });
+      expect(text).toContain("Auto place: on, but tasks stay local: claude on or-cloud has no known price");
+    } finally {
+      priced.known = true;
+    }
   });
 
   it("adds no line outside Fusion", () => {
