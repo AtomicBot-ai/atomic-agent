@@ -27563,11 +27563,16 @@ function mcpTab() {
       : view + (hint.startsWith('<') ? hint : ''))
     + '</div>';
 }
-/* The server's mark: GitHub's when the name, command or URL says github, else the plug badge. */
+/* ATO-3917: the server's mark, the one its catalog card wears (mcp-server-mark.js): the entry's logo, else the
+   first letter of its name; the plug badge only when there is nothing to go on. Row and detail head both use it. */
 function mcpMark(cfg) {
-  const t = (cfg && cfg.transport) || {};
-  const hay = [cfg && cfg.name, t.command, Array.isArray(t.args) ? t.args.join(' ') : '', t.url].join(' ').toLowerCase();
-  return (/github/.test(hay) && logoHTML('github', '')) || '<span class="tk-ico">' + ic('plug') + '</span>';
+  const mk = typeof mcpServerMarkOf === 'function' ? mcpServerMarkOf(cfg) : {logo:'', letter:''};
+  return mcpMarkHTML(mk, 'tk-ico sd-srv-letter') || '<span class="tk-ico">' + ic('plug') + '</span>';
+}
+/* {logo, letter} → the brand logo, else the letter in `cls`, else ''. */
+function mcpMarkHTML(mk, cls) {
+  const logo = mk && mk.logo ? logoHTML(mk.logo, '') : '';
+  return logo || (mk && mk.letter && mk.letter !== '?' ? '<span class="' + cls + '">' + esc(mk.letter) + '</span>' : '');
 }
 function mcpListHTML(rows) {
   if (!rows.length) {
@@ -27681,11 +27686,10 @@ function mcpCatalogGridHTML(q) {
   const offer = typeof mcpCatalogOfferHTML === 'function' ? mcpCatalogOfferHTML(q, {esc, mark: mcpCatalogMark, home: homeDir()}) : '';
   return mcpCatalogCardsHTML(q, {esc, mark: mcpCatalogMark, offer});
 }
-/* A catalog card's mark: the brand logo where the app has one, else the first letter. */
+/* A catalog card's mark: the brand logo where the app has one, else the first letter (ATO-1634; ATO-3917 shares it with the rows). */
 function mcpCatalogMark(e) {
-  const key = e && typeof MCP_CATALOG_LOGOS !== 'undefined' ? MCP_CATALOG_LOGOS[e.id] : '';   // ATO-1634 (mcp-catalog.js)
-  const logo = key && typeof logoHTML === 'function' ? logoHTML(key, '') : '';
-  return logo || '<span class="sd-cat-letter">' + esc(String((e && e.title) || '?').slice(0, 1)) + '</span>';
+  return mcpMarkHTML(typeof mcpCatalogEntryMark === 'function' ? mcpCatalogEntryMark(e) : {logo:'', letter:'?'}, 'sd-cat-letter')
+    || '<span class="sd-cat-letter">?</span>';
 }
 /** The add box's examples: a command, an address, and JSON laid out on lines the way a README shows it. */
 function mcpJsonExample() {

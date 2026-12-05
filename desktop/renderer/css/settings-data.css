@@ -75,6 +75,8 @@ textarea.tk-inp.sd-memedit-box{width:100%;min-height:140px;font-size:var(--fs-ui
 
 /* ---- MCP · ST-16…19 ---- */
 .sd-srv .body{gap:3px}
+/* ATO-3917: a server outside the catalog wears its first letter on the plug badge's disc. */
+.sd-srv-letter.tk-ico{font:600 var(--fs-label)/1 var(--font-ui);color:var(--ink-2)}
 .sd-srvname{display:flex;align-items:center;gap:8px;min-width:0}
 .sd-srv .t{font:500 var(--fs-ui)/1.3 var(--font-mono);letter-spacing:0}
 .sd-srv .d{white-space:nowrap}
