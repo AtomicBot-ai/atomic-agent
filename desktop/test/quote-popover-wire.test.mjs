@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+/** Values made in the vm context have its own Array/Object prototypes, which deepStrictEqual compares; copy them into this realm first. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
 const read = (f) => readFileSync(new URL('../renderer/' + f, import.meta.url), 'utf8');
 const SRC = ['quote-reply.js', 'quote-popover.js', 'quote-popover-follow.js', 'quote-popover-wire.js'].map(read).join('\n');
 
@@ -96,7 +98,7 @@ test('the x on a quote chip takes that quote off the draft', () => {
   const x = ev({target: {closest: (s) => (s === '[data-qr-remove]' ? {dataset: {qrRemove: String(a.id)}} : null)}});
   w.fire('click', x);
   assert.equal(x.prevented, true);
-  assert.deepEqual(w.c.qrList().map((q) => q.id), [b.id]);
+  assert.deepEqual(plain(w.c.qrList().map((q) => q.id)), [b.id]);
   assert.equal(w.calls.render, 1);
 });
 
@@ -105,7 +107,7 @@ test('the box’s arrow puts the quote and comment on the draft', () => {
   w.select('passage');
   w.c.QR_POP.el.field.value = 'why?';
   w.fire('click', ev({target: {closest: (s) => (s === '.qrpop [data-qr]' ? {dataset: {qr: 'add'}} : null)}}));
-  assert.deepEqual(w.c.qrList().map((q) => [q.quote, q.comment]), [['passage', 'why?']]);
+  assert.deepEqual(plain(w.c.qrList().map((q) => [q.quote, q.comment])), [['passage', 'why?']]);
   assert.equal(w.c.QR_POP.open, false);
 });
 

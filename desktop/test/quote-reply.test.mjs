@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+/** Values made in the vm context have its own Array/Object prototypes, which deepStrictEqual compares; copy them into this realm first. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
 const SRC = readFileSync(new URL('../renderer/quote-reply.js', import.meta.url), 'utf8');
 const RENDERER = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
 const INDEX = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
@@ -57,7 +59,7 @@ test('each chat keeps its own quotes when switching', () => {
   assert.equal(w.qrHasAny(), false);
   w.qrAdd('quote in b', 'note');
   w.S.sessionId = 'a';
-  assert.deepEqual(w.qrList().map((x) => x.quote), ['quote in a']);
+  assert.deepEqual(plain(w.qrList().map((x) => x.quote)), ['quote in a']);
   w.qrForgetChat('b');
   assert.equal(w.qrHasAny('b'), false);
 });
@@ -68,7 +70,7 @@ test('one quote is removed by its id; empty selections and a full draft add noth
   assert.equal(w.qrAdd('   \n ', 'x'), null);
   assert.equal(w.qrRemove(a.id), true);
   assert.equal(w.qrRemove(a.id), false);
-  assert.deepEqual(w.qrList().map((x) => x.id), [b.id]);
+  assert.deepEqual(plain(w.qrList().map((x) => x.id)), [b.id]);
   for (let i = 0; i < w.QR_MAX; i++) w.qrAdd('q' + i, '');
   assert.equal(w.qrList().length, w.QR_MAX);
 });
