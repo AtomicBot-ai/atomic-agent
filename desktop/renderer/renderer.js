@@ -3092,7 +3092,8 @@ function renderContent() {
 
 function chatView() {
   const body = S.log.length ? '<div class="col720">' + renderItems() + '</div>' : emptyChat();
-  return '<div class="scroller" id="scroller">' + body + '</div>' + composer();
+  const apb = typeof apbChatHTML === 'function' ? apbChatHTML() : '';   // another chat waits for an approval (approval-banner.js)
+  return apb + '<div class="scroller" id="scroller">' + body + '</div>' + composer();
 }
 
 function emptyChat() {
@@ -7712,6 +7713,7 @@ function act(a) {
   if (a === 'attach:window') { close(); render(); wsnapOpen(); return; }
   if (k === 'meeting') { close(); render(); meetingAct(v || ''); return; }   // ATO-2333: File › Record a Meeting (meeting-panel.js)
   if (a === 'close') { close(); render(); if (menuWas) chatMenuFocusBack(menuWas); return; }
+  if (k === 'apbx') { if (typeof apbDismiss === 'function') apbDismiss(v); render(); return; }   // the approval banner's × (approval-banner.js)
   if (k === 'toastx') { S.toasts = S.toasts.filter((x) => String(x.id) !== v); renderToasts(); return; }
   if (k === 'toastact') { const t = S.toasts.find((x) => String(x.id) === v); S.toasts = S.toasts.filter((x) => x !== t); renderToasts(); if (t && t.action) act(t.action.act); return; }   // ATO-2747
   // ATO-568: one Fusion worker's Stop / Steer (fusion-panel.js).
