@@ -1884,6 +1884,7 @@ const P = {
   star:'<path d="M8 2.2 9.7 5.8l3.9.5-2.9 2.7.8 3.9L8 11l-3.5 1.9.8-3.9-2.9-2.7 3.9-.5z" fill="currentColor" stroke="none"/>',
 };
 P.barchart = '<path d="M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5"/>';   // ATO-2442: Settings › Usage
+P.window = '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M4.5 4.75h.01M6.5 4.75h.01"/>';   // Settings › My apps had no glyph under this name
 function ic(n, cls) {
   return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"' + (cls ? ' class="' + cls + '"' : '') + '>' + (P[n] || '') + '</svg>';
