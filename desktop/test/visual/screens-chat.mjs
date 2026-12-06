@@ -58,8 +58,11 @@ export const CHAT_SCREENS = [
       writeFileSync(path, NOTE_BEFORE); // the screen runs once per theme and size
       await call(app, `filePreviewOpen(${json(path)})`);
       await app.clickSel('#fpreview [data-fp="edit"]', { timeout: 10000 });
+      // The editor exists only once Edit has reloaded the file; keys typed before that are lost.
+      await app.waitFor('!!FP.edit', 'the editor', { timeout: 10000 });
       await app.clickSel('#fpreview textarea.fp-editor');
       await app.type(' (draft)'); // a dirty editor: a change on disk then asks instead of reloading
+      await app.waitFor('!!(FP.edit && FP.edit.draft !== FP.edit.orig)', 'the draft', { timeout: 5000 });
       writeFileSync(path, NOTE_ON_DISK);
       await app.waitFor("!!document.querySelector('#fpreview [data-fp=\"edit-compare\"]')", 'the changed-on-disk bar', { timeout: 15000 });
       await app.clickSel('#fpreview [data-fp="edit-compare"]');
