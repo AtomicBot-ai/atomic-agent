@@ -52,7 +52,7 @@ export const CHAT_SCREENS = [
   },
   {
     id: 'preview-compare', label: 'File preview: Compare after a change on disk', phase: 'app',
-    hooks: ['filePreviewOpen', 'filePreviewClose'], globals: ['FP'],
+    hooks: ['filePreviewOpen', 'filePreviewClose', 'fpBridge', 'fpEditDiskChanged'], globals: ['FP'],
     async run(app) {
       const path = inWorkspace(app, NOTE_FILE);
       writeFileSync(path, NOTE_BEFORE); // the screen runs once per theme and size
@@ -64,6 +64,9 @@ export const CHAT_SCREENS = [
       await app.type(' (draft)'); // a dirty editor: a change on disk then asks instead of reloading
       await app.waitFor('!!(FP.edit && FP.edit.draft !== FP.edit.orig)', 'the draft', { timeout: 5000 });
       writeFileSync(path, NOTE_ON_DISK);
+      // The panel notices the change from a 2.5 s poll that skips a window the OS counts as hidden,
+      // which a window under others on the test Mac can be; do the poll's step here instead.
+      await callAsync(app, 'const r = await fpBridge().statPaths([FP.data.path]); await fpEditDiskChanged(r.files[0])');
       await app.waitFor("!!document.querySelector('#fpreview [data-fp=\"edit-compare\"]')", 'the changed-on-disk bar', { timeout: 15000 });
       await app.clickSel('#fpreview [data-fp="edit-compare"]');
       await app.waitFor("!!document.querySelector('#fpreview .fp-compare .fp-compare-diff')", 'the comparison', { timeout: 8000 });
