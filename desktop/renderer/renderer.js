@@ -28578,8 +28578,8 @@ function llmChatRow(p, modelId) {
   // formatter the CLI does not print, so every kind gets the generic effect here.
   return {kind:'cloudChatModel', id:'cloud-text:' + p.id + ':' + modelId, provider:p, providerId:p.id, modelId, active, available:hasKey,
     primaryAction: !hasKey ? 'configure' : active ? 'current' : 'use',
-    enterEffect: (!hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId)
-      + (p.kind === 'gemini' && geminiRedirectHint(modelId) ? ' · ' + geminiRedirectHint(modelId) : ''),   // ATO-4600 (gemini-redirect.js)
+    enterEffect: (p.kind === 'gemini' && geminiRedirectHint(modelId) ? geminiRedirectHint(modelId) + ' · ' : '')   // ATO-4600 (gemini-redirect.js)
+      + (!hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId),
     text: p.id + '/' + modelId + ' [text]'};
 }
 function llmEmbRow(p, modelId) {

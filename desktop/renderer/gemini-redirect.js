@@ -16,7 +16,7 @@ const GEMINI_REDIRECTS = {
   'gemini-4-argon': {to: 'gemini-4-carbon', since: '2026-12-15'},
 };
 
-/** The hint for a Gemini model Google redirects on `now`, or null. */
+/** The hint for a Gemini model Google redirects on `now`, or null. Same words as the terminal's LLM pane, model first. */
 function geminiRedirectHint(modelId, now) {
   let id = String(modelId || '').trim().toLowerCase();
   if (id.startsWith('models/')) id = id.slice('models/'.length);
@@ -24,7 +24,7 @@ function geminiRedirectHint(modelId, now) {
   if (!r) return null;
   const day = (now instanceof Date ? now : new Date()).toISOString().slice(0, 10);
   if (day < r.since) return null;
-  return 'Google answers ' + id + ' with ' + r.to + ' since ' + r.since + '; pick ' + r.to + ' to name it';
+  return 'answered by ' + r.to + ', pick it (Google redirect since ' + r.since + ')';
 }
 
 if (typeof module !== 'undefined') module.exports = { GEMINI_REDIRECTS, geminiRedirectHint };
