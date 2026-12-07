@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Key } from "ink";
 
-import { handleAppKey } from "../app-key-bindings.js";
+import { handleAppKey, type AppKeyContext } from "../app-key-bindings.js";
 import { createInitialTuiState, type TuiSessionInfo } from "../tui-state.js";
 import type { ModelUpgradePrompt } from "./model-upgrade-prompt.js";
 
@@ -19,7 +19,8 @@ function emptyKey(overrides: Partial<Key> = {}): Key {
 function stubSession(): TuiSessionInfo {
   return {
     sessionId: "s-x", workingDir: "/tmp/w", llamaUrl: "http://127.0.0.1:8080",
-    browserChannel: "chromium", browserHeadless: true, approvalLevel: 5, maxSteps: 8, skillCount: 0,
+    browserChannel: "chromium", browserHeadless: true, approvalLevel: 5, maxSteps: 8,
+    completionMaxTokens: 8192, skillCount: 0, localBackendConfigured: true,
   };
 }
 
@@ -34,13 +35,14 @@ function press(
   const state = { ...createInitialTuiState(stubSession()), modelUpgradePrompt: ask, ...patch };
   const dispatch = vi.fn();
   const onModelUpgradeAnswered = vi.fn();
-  const handled = handleAppKey(input, emptyKey(key), {
+  const ctx: AppKeyContext = {
     state, dispatch,
     callbacks: { onApprovalDecision: vi.fn(), onAbort: vi.fn(), onQuit: vi.fn(), onModelUpgradeAnswered },
     ctrlCArmed: false, setCtrlCArmed: vi.fn(), sidebarVisible: false,
     menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
     activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
-  });
+  };
+  const handled = handleAppKey(input, emptyKey(key), ctx);
   return { handled, dispatch, onModelUpgradeAnswered };
 }
 
