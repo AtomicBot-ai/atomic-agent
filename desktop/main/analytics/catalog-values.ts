@@ -66,6 +66,15 @@ export const FIT = ["comfortable", "tight", "over"] as const;
 export const RAM_BUCKETS = ["8", "16", "32", "64"] as const;
 export const ERROR_CATEGORIES = ["transport", "grammar", "model", "tool", "cancelled"] as const;
 /**
+ * ATO-4757: `app_closed.how`. `quit` the app's own Quit (menu, Cmd+Q, Dock,
+ * tray); `window_closed` the last window closed (macOS: the app keeps running;
+ * Windows and Linux: the app quits with it); `update` the quit to install an
+ * update; `os_shutdown` the OS logging off or shutting down. The terminal's
+ * app_closed uses the same names (plus its own ctrl_c / signal).
+ */
+export const APP_CLOSED_HOW = ["quit", "window_closed", "update", "os_shutdown"] as const;
+export type AppClosedHow = (typeof APP_CLOSED_HOW)[number];
+/**
  * ATO-1026: `chat_turn_ui.cancel_phase`, what a cancelled turn was doing
  * (chat-turns.ts phaseAfter): waiting for its first sign of work (the
  * model loading and the prefill are one wait on this stream), waiting on a
