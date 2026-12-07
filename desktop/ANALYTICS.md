@@ -85,7 +85,7 @@ send `ui` events.
 
 | Group | Main process | Renderer |
 |---|---|---|
-| Lifecycle | `app_opened`, `app_ready`, `agent_start_failed`, `agent_restarted` (manual / switch / auto / setup_finished / workspace_change / import / telegram / other), `window_crashed`, `app_closed`, `debug_report_saved`, `analytics_disabled`, `interview_invite_shown` / `interview_invite_clicked` (via menu / card / slash) / `interview_invite_dismissed` (later / never), ATO-1467, `post_reply_offer_shown` / `post_reply_offer_accepted` (offer repeat_task / connect_channel; cadence daily / weekdays / weekly) / `post_reply_offer_dismissed` (no_thanks / later), the same names and words as the terminal's, ATO-4569 / ATO-4570 | |
+| Lifecycle | `app_opened`, `app_ready`, `agent_start_failed`, `agent_restarted` (manual / switch / auto / setup_finished / workspace_change / import / telegram / other), `window_crashed`, `app_closed` (`how` quit / window_closed / update / os_shutdown; `last_actions`, ATO-4757), `debug_report_saved`, `analytics_disabled`, `interview_invite_shown` / `interview_invite_clicked` (via menu / card / slash) / `interview_invite_dismissed` (later / never), ATO-1467, `post_reply_offer_shown` / `post_reply_offer_accepted` (offer repeat_task / connect_channel; cadence daily / weekdays / weekly) / `post_reply_offer_dismissed` (no_thanks / later), the same names and words as the terminal's, ATO-4569 / ATO-4570 | |
 | Setup | `provider_key_checked` (ok / rejected / unreachable / payment_required), `model_configured` | `onboarding_step`, `onboarding_skipped`, `model_picked`, `provider_setup_started`, `provider_setup_failed` (… / catalog_empty / server_unreachable / certificate / timed_out / key_rejected / provider_error / agent_crashed / not_json / no_binary / list_failed; `provider_preset`, `kind` cloud / custom, as in `model_configured`), `custom_endpoint_tested`, `subscription_login_clicked`, `subscription_terminal_opened` (opened; terminal or reason), `subscription_login_succeeded` (seconds_to_sign_in; `cli` claude / codex / chatgpt-oauth, the last one the ChatGPT sign-in through the bundled agent), `subscription_oauth_login_ended` (outcome cancelled / timeout / no_account / failed; step onboarding / settings) |
 | Models and backend | `model_download_started`, `model_download_finished`, `hf_lookup`, `llama_runtime_updated`, `local_backend_started`, `local_backend_supervised`, `local_backend_crashed`, `engine_recovery_shown`, `backend_switched`, `model_switched`, `fusion_configured` | |
 | Chat | `chat_turn_ui` (outcome completed / stopped_early (step or time limit, no progress, out of credit) / failed / cancelled; `error_category`, `http_status` on a failure; `ms_to_first_activity`; `cancel_phase` waiting_first / provider_wait / approval / tool / generating / waiting_next and `cancel_by` user / app on a cancel; `prompt_tokens`, `completion_tokens`, `gen_tokens_per_s` (no-tool turns only); `provider`, `provider_kind` cloud / managed_local / lmstudio / ollama / atomic_chat / custom_server, `model_id`) | `message_action`, `approval_answered`, `approval_closed` (stopped / expired / replaced / not_waiting), `coding_mode_changed`, `plan_handoff`, `attachment_added` (image / document; size bucket; button / drop / paste), `suggestion_shown`, `suggestion_accepted` (ms_to_accept) |
@@ -113,6 +113,55 @@ Notes on specific properties:
   containing digits, four or more digits, or a bare number other than the
   Fusion worker count in `runmode:workers:1`..`8`). Capped at 200 per app
   session.
+- `app_closed` (ATO-4757): every `app_opened` gets one matching
+  `app_closed`. `how` is what ended it: `quit` (the menu's Quit, Cmd+Q, the
+  Dock's or the tray's Quit), `window_closed` (the last window closed: on
+  macOS the app keeps running and this close sends `app_closed`; on Windows
+  and Linux the app quits with it, also after it waited in the tray for chats
+  to finish), `update` (the quit to install an update, while that install
+  is live: after a failed install, or a late one on macOS that has not
+  finished, a quit is the person's own and says `quit`, and a macOS window
+  close sends `window_closed` as usual), `os_shutdown` (the OS
+  logging off or shutting down; a macOS window closed during it sends
+  nothing itself, the quit that follows says `os_shutdown`). The terminal's
+  `app_closed` uses the same names, plus its own `ctrl_c` / `signal`.
+  - macOS, window opened again after that close (the Dock or the menu bar
+    icon, `app_opened` with `launch_kind: reopen`): the next window close or
+    Quit sends a second `app_closed`, whose `session_minutes` and
+    `turns_in_session` count from the reopen, not from the process start.
+    `last_actions` carries across. A Quit with no reopen after the close
+    sends no second `app_closed`; it only clears the clean-quit marker and
+    flushes. Work done after the close in Quick Entry, Mini Chat or a chat in
+    its own window, with the main window never coming back, is not a new
+    stretch: those actions still enter `last_actions` and leave as their own
+    events, but no further `app_closed` goes out for them.
+  - Windows and Linux with Keep Running on: closing the last window sends
+    nothing and the app stays in the tray. A later Quit from the tray reports
+    `how: quit`, and its `session_minutes` includes the time spent in the
+    tray (a window opened again from the tray in between does not start a
+    new stretch).
+  - The clean-quit marker (`app_opened.prev_session_end`) is cleared only by
+    the quit, never by a macOS window close: a crash while the app runs with
+    no window still reads as a crash at the next launch.
+  - A window close while analytics is off sends nothing and does not use up
+    the `app_closed`: switched on later, the quit sends it.
+  - A quit through `app.exit` (the app relaunching itself, e.g. after an
+    update failed; smoke runs) skips `before-quit` and sends none, as before.
+- `app_closed.last_actions` (ATO-4757): the last 15 things done in this app
+  session, oldest first, kept in memory in the main process only
+  (`main/analytics/last-actions.ts`, never written to disk). It is fed in
+  core.ts after the catalogue check, so only values that already passed it
+  can enter: a `ui_action` id as sent, `cmd:<command>` from
+  `slash_command_used`, `settings:<pane>` from `settings_pane_viewed`,
+  `turn:<outcome>` (with `/<error_category>` on a failure) from
+  `chat_turn_ui`, `download:<result>` from `model_download_finished`,
+  `onb:<step>` from `onboarding_step`. No text, path, id or model name. An
+  entry over 48 characters or outside `[A-Za-z0-9_:/.-]` is dropped, never
+  cut; the validator drops the same and keeps at most 15. A `ui_action` past
+  the 200 cap is not sent as an event but still counts in the ring (the last
+  minutes of a long session are what the list is for); an action the window
+  could not name (`other`) is not recorded. With analytics off nothing is
+  recorded, and turning it off empties the ring.
 - `model_picked.host_ram_gb`: `"8"` (12 GB or less), `"16"` (24 or less),
   `"32"` (48 or less), `"64"`, or null. `model_id` is a curated catalogue id,
   else `custom`.

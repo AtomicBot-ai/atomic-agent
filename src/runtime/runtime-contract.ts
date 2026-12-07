@@ -53,7 +53,7 @@ import type { MetricSink } from "../tracing/metrics-collector.js";
 import type { AgentMetrics } from "../tracing/agent-metrics.js";
 import type { TraceSink } from "../tracing/trace/index.js";
 import type { ApprovalRequest } from "../approval/approval-gate.js";
-import type { AnalyticsDisabledVia, AnalyticsSurface, UiActionVia, UpdateCheckedContext, UpdateInstalledContext } from "../analytics/index.js";
+import type { AnalyticsDisabledVia, AnalyticsSurface, AppClosedHow, UiActionVia, UpdateCheckedContext, UpdateInstalledContext } from "../analytics/index.js";
 import type { BrokenPipePolicy, LoopbackResetPolicy } from "../error-reporting/index.js";
 
 
@@ -918,6 +918,14 @@ export interface AgentRuntime {
    * implement it.
    */
   reportUiAction?(action: string, via: UiActionVia): void;
+  /**
+   * Say how the app is ending (ATO-4755): `quit`, `ctrl_c`,
+   * `window_closed` or `signal`. The first call wins. Shutdown then sends
+   * `app_closed` once, after stopped turns settle and before analytics is
+   * flushed. A host that never calls it sends no `app_closed`. Optional
+   * so test doubles and older hosts need not implement it.
+   */
+  reportAppClosing?(how: AppClosedHow): void;
   /**
    * Count the TUI's empty chat drawing its starter suggestions
    * (`starter_suggestion_shown`, ATO-4566), no properties. A no-op while

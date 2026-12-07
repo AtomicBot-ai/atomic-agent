@@ -85,6 +85,14 @@ import {
 } from "./components/composer-overlay.js";
 import { MenuPopup } from "./menu/menu-popup.js";
 import type { MenuNode } from "./menu/menu-registry.js";
+import type { UiActionVia } from "../analytics/index.js";
+import {
+  backendAction,
+  createNavUiActionTracker,
+  menuNodeAction,
+  tabAction,
+  type NavUiActionTracker,
+} from "./nav-ui-action.js";
 import { ApprovalModal } from "./approval-modal.js";
 import { isShellSecretRequest, submitShellSecret } from "./secret-input/secret-input-keys.js";
 import { cycleModelRing } from "./model-ring/model-ring-actions.js";
@@ -322,7 +330,12 @@ export interface TuiAppCallbacks {
    */
   onUninstallConfirmed?(choice: UninstallChoice): void;
   onAbort(): void;
-  onQuit(): void;
+  /**
+   * The app is quitting. `how` (ATO-4755, `app_closed`): `ctrl_c` for
+   * Ctrl+C twice; `quit` (the default) for `/quit`, the menu's Quit and
+   * any other exit the app asked for.
+   */
+  onQuit(how?: "quit" | "ctrl_c"): void;
   onMessageSubmitted(message: string): void;
   /**
    * An idle submit whose `@` mentions are still being read (ATO-2472):
@@ -551,6 +564,8 @@ export interface TuiAppCallbacks {
   onLocalModelsPullRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
     mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
+    /** Where it was asked for, for `model_download_*` (ATO-4754); the Models pane when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
    * `x` in the Models tab: cancel the download in flight for `kind` and
@@ -567,6 +582,8 @@ export interface TuiAppCallbacks {
   onLocalModelsEngineRequested?(engine: "atomic-core" | "llama-server"): void;
   onLocalModelsSetActiveRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
+    /** For the download a model not on disk starts (ATO-4754); the LLM / Models panes when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
    * Persist `localModels.mode: "managed"` without picking a model — the
@@ -1085,7 +1102,7 @@ export interface TuiAppCallbacks {
    * A built-in slash command ran (ATO-1465): count it as `ui_action`.
    * `action` is the command name only (`/report`), never its arguments.
    */
-  onUiAction?(action: string, via: "slash" | "palette" | "menu"): void;
+  onUiAction?(action: string, via: import("../analytics/index.js").UiActionVia): void;
   /**
    * ATO-4566: the empty chat drew its starter suggestions. Counted as
    * `starter_suggestion_shown`, no properties: never the folder or the text.
@@ -1172,7 +1189,7 @@ const noSearchStatusVersion = (): number => 0;
 export function TuiApp({
   session,
   bus,
-  callbacks,
+  callbacks: hostCallbacks,
   maxVisibleRows = DEFAULT_MAX_VISIBLE_ROWS,
   initialLayout,
   mouse,
@@ -1189,6 +1206,43 @@ export function TuiApp({
       ),
   );
   const app = useApp();
+  // ATO-4756: navigation counted as `ui_action`. Every `ui_action` the
+  // host is handed (a slash command too) marks the current key or click
+  // as counted, so the tab change it causes is not sent a second time.
+  const navTracker = useRef<NavUiActionTracker | null>(null);
+  navTracker.current ??= createNavUiActionTracker();
+  const callbacks = useMemo<TuiAppCallbacks>(
+    () => ({
+      ...hostCallbacks,
+      onUiAction: (action, via) => {
+        navTracker.current?.noteActed();
+        hostCallbacks.onUiAction?.(action, via);
+      },
+    }),
+    [hostCallbacks],
+  );
+  const reportNavAct = useCallback(
+    (action: string | null, via: UiActionVia) => {
+      if (action === null) return;
+      try {
+        callbacks.onUiAction?.(action, via);
+      } catch {
+        // Analytics must never get in the way of navigation.
+      }
+    },
+    [callbacks],
+  );
+  const navSurface = tabAction(state.uiMode, state.activeTab);
+  const lastNavSurface = useRef(navSurface);
+  useEffect(() => {
+    if (navSurface === lastNavSurface.current) return;
+    lastNavSurface.current = navSurface;
+    if (navTracker.current?.acted()) {
+      navTracker.current.consumeActed();
+      return;
+    }
+    reportNavAct(navSurface, navTracker.current?.via() ?? "other");
+  }, [navSurface, reportNavAct]);
   // Inside a herdr pane the label is ours to claim: report lifecycle
   // transitions as they happen and hand the label back on unmount.
   // Outside herdr the reporter prop is null and all of this is inert.
@@ -1243,6 +1297,7 @@ export function TuiApp({
       callbacks.onSelectionDragIntent?.();
     });
     return mouse.subscribe((event) => {
+      if (event.kind === "press") navTracker.current?.noteInput("click");
       dragIntent.observe(event, registry.dispatch(event));
     });
   }, [mouse, registry, callbacks]);
@@ -1686,7 +1741,7 @@ export function TuiApp({
   }, [sidebarVisible, state.chatFocus]);
 
   const activateMenuNode = useCallback(
-    (node: MenuNode) => {
+    (node: MenuNode, via?: "menu" | "shortcut") => {
       // A node that carries a slash name is *run as that command*, so the
       // menu never grows a second dispatch path beside the slash handler.
       // `command` is the same door with an argument on it.
@@ -1695,6 +1750,9 @@ export function TuiApp({
         runSlashCommand(line, state, dispatch, callbacks, "menu");
         return;
       }
+      // ATO-4756: a node with no slash command is counted as itself; the
+      // tab change it causes is then not counted again.
+      reportNavAct(menuNodeAction(node.id), via === "shortcut" ? "shortcut" : "menu");
       if (node.kind === "place") {
         if (node.tab) {
           dispatch({ type: "ui_mode_set", mode: "debug" });
@@ -1704,13 +1762,18 @@ export function TuiApp({
         }
       }
     },
-    [state, callbacks],
+    [state, callbacks, reportNavAct],
   );
 
   const activateComposerSwitch = useCallback(
-    (row: ComposerSwitchRow) =>
-      runComposerSwitchRow(row, state, dispatch, callbacks),
-    [state, callbacks],
+    (row: ComposerSwitchRow) => {
+      // ATO-4756: a backend picked in the composer switch.
+      if (row.intent.kind === "backend" && !row.disabled) {
+        reportNavAct(backendAction(row.intent.backend), navTracker.current?.via() ?? "other");
+      }
+      runComposerSwitchRow(row, state, dispatch, callbacks);
+    },
+    [state, callbacks, reportNavAct],
   );
 
   /**
@@ -1963,6 +2026,7 @@ export function TuiApp({
   );
 
   useInput((input, key) => {
+    navTracker.current?.noteInput("shortcut");
     const appHandled = handleAppKey(input, key, {
       vimClaimsEsc: state.vimMode && vimClaimsEsc(vimEscClaim.current),
       state,

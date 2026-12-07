@@ -562,7 +562,7 @@ export function runSlashCommand(
     callbacks.onSkillHubInstall?.(result.skillHubInstallId);
   if (result.localModelsPullModelId) {
     if (isKnownLocalModelId(result.localModelsPullModelId)) {
-      callbacks.onLocalModelsPullRequested?.(result.localModelsPullModelId);
+      callbacks.onLocalModelsPullRequested?.(result.localModelsPullModelId, undefined, "other");
     } else {
       reportUnknownLocalModel(result.localModelsPullModelId, dispatch);
     }
@@ -570,7 +570,7 @@ export function runSlashCommand(
   if (result.localModelsEngine) callbacks.onLocalModelsEngineRequested?.(result.localModelsEngine);
   if (result.localModelsUseModelId) {
     if (isKnownLocalModelId(result.localModelsUseModelId)) {
-      callbacks.onLocalModelsSetActiveRequested?.(result.localModelsUseModelId);
+      callbacks.onLocalModelsSetActiveRequested?.(result.localModelsUseModelId, "other");
     } else {
       reportUnknownLocalModel(result.localModelsUseModelId, dispatch);
     }

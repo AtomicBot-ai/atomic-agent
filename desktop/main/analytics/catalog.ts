@@ -23,11 +23,12 @@
 
 import { curatedMetaIds } from "../model-catalog.js";
 import {
-  APPROVAL_CATEGORIES, BACKEND_FAIL_REASONS, CANCEL_PHASES, TURN_PROVIDER_KINDS, ENGINE_FAILURE_STAGES, ENGINE_FAULTS, ENGINE_RECOVERY_VIA, LOCAL_ENGINES, cleanAppVersion, cleanLocale, cleanQuant, CODING_MODES, CONFIGURED_PROVIDERS, DAEMON_EFFECTS,
+  APP_CLOSED_HOW, APPROVAL_CATEGORIES, BACKEND_FAIL_REASONS, CANCEL_PHASES, TURN_PROVIDER_KINDS, ENGINE_FAILURE_STAGES, ENGINE_FAULTS, ENGINE_RECOVERY_VIA, LOCAL_ENGINES, cleanAppVersion, cleanLocale, cleanQuant, CODING_MODES, CONFIGURED_PROVIDERS, DAEMON_EFFECTS,
   DOWNLOAD_FAIL_REASONS, DOWNLOAD_TRIGGERS, ERROR_CATEGORIES, FIT, GONE_REASONS, IMPORT_PARTS, IMPORT_SOURCES,
   NODE_SIGNALS, ONBOARDING_STEPS, PROVIDER_PRESETS, RAM_BUCKETS, RESTART_TRIGGERS, RUN_MODES, SETTINGS_PANES, SLASH_COMMANDS,
   SUPERVISOR_KINDS, SWITCH_REFUSALS, uiActionOk, UI_VIA,
 } from "./catalog-values.js";
+import { LAST_ACTION_MAX_LEN, LAST_ACTION_RE, LAST_ACTIONS_MAX } from "./last-actions.js";
 
 export * from "./catalog-values.js";
 
@@ -44,6 +45,12 @@ export type PropSpec =
   | { kind: "str"; nullable?: boolean; clean?: (s: string) => string | undefined; fallback?: string }
   /** Built-in tool names; any MCP tool collapses to `mcp`. */
   | { kind: "tools" }
+  /**
+   * ATO-4757: a short list of identifier-shaped strings. An entry that is not
+   * a string, is longer than `maxLen` or fails `re` is dropped; past `max`,
+   * the last `max` entries are kept.
+   */
+  | { kind: "strList"; max: number; maxLen: number; re: RegExp }
   | { kind: "boolMap"; keys: readonly string[] }
   | { kind: "intMap"; keys: readonly string[] };
 
@@ -101,7 +108,16 @@ export const EVENTS: Record<string, EventSpec> = {
       exit_code: int({ min: -2147483648, nullable: true }),
     },
   },
-  app_closed: { owner: "main", props: { session_minutes: num({ decimals: 1 }), turns_in_session: int() } },
+  app_closed: {
+    owner: "main",
+    props: {
+      session_minutes: num({ decimals: 1 }),
+      turns_in_session: int(),
+      // ATO-4757: what ended the session, and the last actions before it (last-actions.ts).
+      how: en(APP_CLOSED_HOW),
+      last_actions: { kind: "strList", max: LAST_ACTIONS_MAX, maxLen: LAST_ACTION_MAX_LEN, re: LAST_ACTION_RE },
+    },
+  },
   debug_report_saved: { owner: "main", props: { kind: en(["dump", "report"]) } },
   analytics_disabled: { owner: "main", props: { via: en(["settings", "slash", "config"]), days_since_install: int() } },
   /* ATO-1467: the "Talk to the team" interview invite (main/interview-invite-ipc.ts). */

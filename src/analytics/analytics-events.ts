@@ -1,6 +1,10 @@
 import type { AnalyticsClient } from "./analytics-client.js";
 import type { AnalyticsStateStore } from "./analytics-state-store.js";
 import type { AnalyticsSurface } from "./resolve-surface.js";
+import { messageErrorCategoryProps } from "./message-error-category.js";
+import { isUiActionWord, UI_ACTION_VIA, type UiActionVia } from "./ui-action-words.js";
+
+export type { UiActionVia } from "./ui-action-words.js";
 
 /** Canonical PostHog event names emitted by the runtime. */
 export const ANALYTICS_EVENTS = {
@@ -103,6 +107,12 @@ export interface AppInstalledContext {
  *                    first token") and who stopped it (`user`, `app`,
  *                    `window_closed`, `signal`). Same property names as
  *                    the desktop's `chat_turn_ui`. Enum words only.
+ *  - `errorCategory` (ATO-4753)
+ *                  — on a failed turn only: the failure class
+ *                    (`transport` / `grammar` / `model` / `tool` /
+ *                    `cancelled`), sent as `error_category`, the
+ *                    desktop's name on `chat_turn_ui`. A value outside
+ *                    that list is dropped; never the error's text.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -125,6 +135,7 @@ export interface MessageEventContext {
   toolCalls?: number;
   cancelPhase?: string;
   cancelBy?: string;
+  errorCategory?: string;
 }
 
 /**
@@ -315,6 +326,7 @@ export function captureMessageSent(
       ? { cancel_phase: context.cancelPhase }
       : {}),
     ...(context.cancelBy !== undefined ? { cancel_by: context.cancelBy } : {}),
+    ...messageErrorCategoryProps(context.outcome, context.errorCategory),
   });
 }
 
@@ -421,40 +433,30 @@ export function captureVideoGenerated(
 }
 
 /**
- * How a terminal `ui_action` was triggered. A subset of the desktop's
- * `UI_VIA` list (desktop/main/analytics/catalog-values.ts), so the two
- * surfaces' events union on `action` + `via`.
- */
-export type UiActionVia = "slash" | "palette" | "menu";
-
-const UI_ACTION_VIA: readonly UiActionVia[] = ["slash", "palette", "menu"];
-
-/** A built-in slash command name: `/report`, `/discord`, `/runmode`. Nothing else. */
-const SLASH_ACTION = /^\/[a-z][a-z0-9-]{0,31}$/;
-
-/**
- * Emit `ui_action` for a built-in terminal slash command (ATO-1465),
- * typed, picked in the palette or reached through the menu. Same event
+ * Emit `ui_action` (ATO-1465, ATO-4756): a built-in terminal slash
+ * command, typed, picked in the palette or reached through the menu, or
+ * a navigation act (`tab:<id>`, `menu:<id>`, `backend:<id>`). Same event
  * name and property names as the desktop's `ui_action`; the client
  * stamps `surface` (`tui` here, `desktop` there) on every event, so a
  * dashboard can union both and split by surface.
  *
- * `action` is the command name only (`/report`), never its arguments.
- * The caller passes only names from the built-in registry; anything that
- * is not shaped like one is dropped here as a second guard. No-ops when
- * analytics is disabled.
+ * `action` is a command name only (`/report`), never its arguments, or a
+ * navigation act whose tail the TUI took from a registry. Anything not
+ * shaped like one is dropped here as a second guard (`isUiActionWord`).
+ * Returns whether the event was sent. No-ops when analytics is disabled.
  */
 export function captureUiAction(
   client: AnalyticsClient | null,
   action: string,
   via: UiActionVia,
-): void {
-  if (!client) return;
-  if (!SLASH_ACTION.test(action)) return;
+): boolean {
+  if (!client) return false;
+  if (!isUiActionWord(action)) return false;
   client.capture(ANALYTICS_EVENTS.uiAction, {
     action,
-    via: UI_ACTION_VIA.includes(via) ? via : "slash",
+    via: UI_ACTION_VIA.includes(via) ? via : "other",
   });
+  return true;
 }
 
 /** Why the latest release's policy says the running version must update. */
