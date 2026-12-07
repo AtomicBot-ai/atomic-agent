@@ -34,3 +34,12 @@ test('a truncated file that also names an unknown architecture stays model_file_
   assert.equal(engineExitWordIn(log), 'model_file_corrupt');
   assert.equal(engineExitWordIn("unknown model architecture: 'qwen4'\n"), 'model_unsupported');
 });
+
+// ATO-4601: Qwen 4 on an engine older than llama.cpp b12969 stops at its
+// tokenizer. A good file: "update the app", never a re-download.
+test('an unknown pre-tokenizer is model_unsupported, not a file problem', () => {
+  const log = "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n"
+    + 'llama_model_load_from_file_impl: failed to load model\n';
+  assert.equal(engineExitWordIn(log), 'model_unsupported');
+  assert.equal(modelFileWordIn(log), null);
+});
