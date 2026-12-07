@@ -143,7 +143,7 @@ import {
 import { resolveLlmConfig } from "../../llm/provider/registry/provider-types.js";
 import { activeTextProviderIsLlamaServer } from "../../llm/provider/registry/active-text-provider.js";
 import { ChatPullMirror, downloadProgressFor } from "../local-turn-gate.js";
-import { starterUpgradeOfferFor } from "./starter-upgrade-offer.js";
+import { starterUpgradeOfferFor } from "./starter-upgrade-offer-wiring.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
 

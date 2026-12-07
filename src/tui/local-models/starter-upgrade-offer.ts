@@ -4,15 +4,24 @@
  *
  * After the starter lands: ask before downloading the best model for this
  * machine, download it in the background without switching, then ask
- * "switch now / later". Each step is one chat line naming the command that
- * answers it (`/model upgrade download | not-now | switch | later`); a bare
- * `/model upgrade` repeats where the offer stands. A switch asked for while
- * a reply is running waits for that reply, as the desktop's does.
+ * "switch now / later". Each question is a line above the composer
+ * answered with keys (`model-upgrade-prompt.ts`: ctrl+y, Esc, ctrl+d), plus
+ * one chat line naming the `/model upgrade download | not-now | switch |
+ * later` fallback; a bare `/model upgrade` repeats where the offer stands.
+ * A switch asked for while a reply is running waits for that reply, as the
+ * desktop's does.
+ *
+ * The download marker (`starter-upgrade-store.ts`) stays while a worker may
+ * still finish the job: a download handed to another watch, a quit, a
+ * failure or an interruption all leave it, so whoever adopts the job later
+ * (this session or the next launch) gives it back here, fetched without
+ * switching, and asks. It is cleared only when the files landed or the job
+ * is gone.
  */
 
-import { getConfig } from "../../config/index.js";
-import { isModelDownloaded, type LocalModelDef, type LocalModelId } from "../../local-llm/index.js";
+import type { LocalModelDef } from "../../local-llm/index.js";
 import type { TuiAction } from "../tui-action.js";
+import type { ModelUpgradeAnswer } from "./model-upgrade-prompt.js";
 import {
   askLine,
   downloadingLine,
@@ -26,15 +35,13 @@ import {
   upgradeName,
   type StarterUpgradePlan,
 } from "./starter-upgrade.js";
-import {
-  readStarterUpgradeMemory,
-  starterUpgradeMemoryPath,
-  writeStarterUpgradeMemory,
-} from "./starter-upgrade-store.js";
+import { readStarterUpgradeMemory, writeStarterUpgradeMemory } from "./starter-upgrade-store.js";
 import type { StarterUpgradeVerb } from "./starter-upgrade-verbs.js";
 
-
 export type StarterUpgradePhase = "ask" | "downloading" | "ready";
+
+/** What the job record says once a watch returned without the files: may a worker still finish it? */
+export type UpgradeJobState = "running" | "resumable" | "gone";
 
 export interface StarterUpgradeOfferDeps {
   emit(action: TuiAction): void;
@@ -43,6 +50,7 @@ export interface StarterUpgradeOfferDeps {
   /** Weights only: the download must not switch the model by itself. */
   download(model: LocalModelDef): Promise<void>;
   isDownloaded(model: LocalModelDef): boolean;
+  jobState(model: LocalModelDef): UpgradeJobState;
   /** The usual local pick (`LocalModelsOrchestrator.setActive`). */
   switchTo(model: LocalModelDef): Promise<void>;
   isTurnRunning(): boolean;
@@ -54,6 +62,8 @@ export interface StarterUpgradeOfferDeps {
 export class StarterUpgradeOffer {
   private phaseValue: StarterUpgradePhase | null = null;
   private model: LocalModelDef | null = null;
+  /** "Later" on the download question: no line for the rest of this run; `/model upgrade` still answers. */
+  private askHidden = false;
 
   constructor(private readonly deps: StarterUpgradeOfferDeps) {}
 
@@ -68,22 +78,37 @@ export class StarterUpgradeOffer {
     const plan = await (this.deps.plan ?? planStarterUpgrade)(landed, memory.declinedId);
     if (!plan || this.phaseValue !== null) return;
     this.model = plan.model;
-    this.phaseValue = plan.kind === "ask" ? "ask" : "ready";
-    this.say(plan.kind === "ask" ? askLine(plan.model) : readyLine(plan.model));
+    if (plan.kind === "ask") this.ask(plan.model);
+    else this.offerSwitch(plan.model);
   }
 
   /**
-   * An adopted download job at launch: when it is the one this offer
-   * started, the offer takes it over (resume without switching, or ask
-   * to switch if it finished) and answers true; the caller then skips its
-   * own landing, which would switch unasked.
+   * A download job adopted by the orchestrator (launch, or a refresh after
+   * another watch ended): when it is the one this offer started, the offer
+   * takes it over (resume without switching, or ask to switch if it
+   * finished) and answers true; the caller then skips its own landing,
+   * which would switch unasked.
    */
   adopt(model: LocalModelDef): boolean {
     if (readStarterUpgradeMemory(this.deps.memoryPath()).downloadingId !== model.id) return false;
     this.model = model;
-    if (this.deps.isDownloaded(model)) this.offerSwitch(model);
-    else void this.startDownload(model);
+    if (this.deps.isDownloaded(model)) {
+      writeStarterUpgradeMemory(this.deps.memoryPath(), { downloadingId: null });
+      this.offerSwitch(model);
+    } else {
+      void this.startDownload(model, this.phaseValue === "downloading");
+    }
     return true;
+  }
+
+  /** The line above the composer was answered with its keys. */
+  async answer(answer: ModelUpgradeAnswer): Promise<void> {
+    if (this.phaseValue === "ask") {
+      if (answer === "yes") return this.command("download");
+      if (answer === "never") return this.command("not-now");
+      return this.command("later");
+    }
+    if (this.phaseValue === "ready") return this.command(answer === "yes" ? "switch" : "later");
   }
 
   /** `/model upgrade [verb]`. */
@@ -96,17 +121,23 @@ export class StarterUpgradeOffer {
     if (verb === "download" && this.phaseValue === "ask") return this.startDownload(model);
     if (verb === "not-now" && this.phaseValue === "ask") {
       writeStarterUpgradeMemory(this.deps.memoryPath(), { declinedId: model.id });
-      this.phaseValue = null;
+      this.setPhase(null);
       this.say(notNowLine(model));
       return;
     }
+    if (verb === "later" && this.phaseValue === "ask") {
+      this.askHidden = true;
+      this.showPrompt();
+      this.say(`Later. ${upgradeName(model)} stays on offer: /model upgrade download gets it any time.`);
+      return;
+    }
     if (verb === "switch" && this.phaseValue === "ready") {
-      this.phaseValue = null;
+      this.setPhase(null);
       this.switchWhenIdle(model);
       return;
     }
     if (verb === "later" && this.phaseValue === "ready") {
-      this.phaseValue = null;
+      this.setPhase(null);
       this.say(laterLine(model));
       return;
     }
@@ -116,27 +147,40 @@ export class StarterUpgradeOffer {
     );
   }
 
-  private async startDownload(model: LocalModelDef): Promise<void> {
-    this.phaseValue = "downloading";
+  private ask(model: LocalModelDef): void {
+    this.askHidden = false;
+    this.setPhase("ask");
+    this.say(askLine(model));
+  }
+
+  private async startDownload(model: LocalModelDef, quiet = false): Promise<void> {
+    this.setPhase("downloading");
     writeStarterUpgradeMemory(this.deps.memoryPath(), { downloadingId: model.id });
-    this.say(downloadingLine(model));
+    if (!quiet) this.say(downloadingLine(model));
     try {
       await this.deps.download(model);
     } catch {
-      // Reported below by what is (not) on disk.
+      // Judged below by what is on disk and what the job record says.
     }
-    writeStarterUpgradeMemory(this.deps.memoryPath(), { downloadingId: null });
     if (this.deps.isDownloaded(model)) {
+      writeStarterUpgradeMemory(this.deps.memoryPath(), { downloadingId: null });
       this.offerSwitch(model);
       return;
     }
-    // Back to the question, so `download` is the retry.
-    this.phaseValue = "ask";
+    const job = this.deps.jobState(model);
+    // Handed to another watch (another pull started) or the app is closing:
+    // the worker goes on, and its adoption comes back here.
+    if (job === "running") return;
+    // A failed or interrupted job keeps its marker so the next launch
+    // resumes it without switching; a cancelled or vanished one does not.
+    if (job === "gone") writeStarterUpgradeMemory(this.deps.memoryPath(), { downloadingId: null });
+    this.askHidden = false;
+    this.setPhase("ask");
     this.say(failedLine(model));
   }
 
   private offerSwitch(model: LocalModelDef): void {
-    this.phaseValue = "ready";
+    this.setPhase("ready");
     this.say(readyLine(model));
   }
 
@@ -158,32 +202,23 @@ export class StarterUpgradeOffer {
     poll();
   }
 
+  private setPhase(phase: StarterUpgradePhase | null): void {
+    this.phaseValue = phase;
+    this.showPrompt();
+  }
+
+  /** The keyed line mirrors the phase: a question for ask (unless put off) and ready, nothing otherwise. */
+  private showPrompt(): void {
+    const model = this.model;
+    const phase = this.phaseValue;
+    const prompt =
+      model && (phase === "ready" || (phase === "ask" && !this.askHidden))
+        ? { phase, name: upgradeName(model), sizeLabel: model.sizeLabel }
+        : null;
+    this.deps.emit({ type: "model_upgrade_prompt_set", prompt });
+  }
+
   private say(text: string): void {
     this.deps.emit({ type: "system_message", text });
   }
-}
-
-/** What `LocalModelsOrchestrator` lends the offer. */
-export interface StarterUpgradeHost {
-  emit(action: TuiAction): void;
-  pullModel(
-    id: LocalModelId,
-    mode: "with-mmproj" | "gguf-only",
-    opts: { askNotify: false; land: false },
-  ): Promise<void>;
-  setActive(id: LocalModelId): Promise<void>;
-  isTurnRunning(): boolean;
-}
-
-/** The offer wired to the live config and disk. */
-export function starterUpgradeOfferFor(host: StarterUpgradeHost): StarterUpgradeOffer {
-  return new StarterUpgradeOffer({
-    emit: (action) => host.emit(action),
-    memoryPath: () => starterUpgradeMemoryPath(getConfig().paths.stateDir),
-    download: (model) =>
-      host.pullModel(model.id, model.supportsVision ? "with-mmproj" : "gguf-only", { askNotify: false, land: false }),
-    isDownloaded: (model) => isModelDownloaded(getConfig().paths.localModelsDataDir, model),
-    switchTo: (model) => host.setActive(model.id),
-    isTurnRunning: () => host.isTurnRunning(),
-  });
 }

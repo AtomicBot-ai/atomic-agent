@@ -96,6 +96,7 @@ import {
   type FallbackPanelState,
 } from "./llm-panel/fallback/fallback-panel-state.js";
 import type { UninstallFlowState } from "./uninstall/uninstall-state.js";
+import type { ModelUpgradePrompt } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * High-level lifecycle of the TUI. Mirrors the underlying `SessionState`
@@ -800,6 +801,11 @@ export interface TuiState {
    */
   appendLocalPrompt: AppendLocalPrompt | null;
   /**
+   * ATO-4567: the bigger-model question after the starter (download it?
+   * then switch to it?). Drives the ModelUpgradeLine above the composer.
+   */
+  modelUpgradePrompt: ModelUpgradePrompt | null;
+  /**
    * Persistent "a newer release exists" fact behind the status-bar
    * banner. Set alongside {@link updatePrompt} and — unlike the prompt —
    * NOT cleared by `update_dismissed`: skipping the modal means "not
@@ -1184,6 +1190,7 @@ export function createInitialTuiState(
     updatePrompt: null,
     projectTrustPrompt: null,
     appendLocalPrompt: null,
+    modelUpgradePrompt: null,
     updateBanner: null,
     updateStatus: "idle",
     ringBufferSize,
