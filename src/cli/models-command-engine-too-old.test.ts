@@ -32,6 +32,9 @@ describe("models start: a model newer than the engine", () => {
     });
   });
 
+  /** The failure line only: a first run may print "[atomic-agent] created default config…" ahead of it. */
+  const failureLine = () => stderr.join("").split("\n").find((l) => l.startsWith("models start failed: "));
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.mocked(runLocalModelsStart).mockReset();
@@ -65,13 +68,13 @@ describe("models start: a model newer than the engine", () => {
   it("puts the update sentence in front when this start's log names an unknown pre-tokenizer", async () => {
     failingStart(RUN + QWEN4);
     expect(await modelsCommand(["start"])).toBe(1);
-    expect(stderr.join("")).toBe(`models start failed: ${ENGINE_TOO_OLD_SENTENCE} Could not load model qwen-3.5-4b.\n`);
+    expect(failureLine()).toBe(`models start failed: ${ENGINE_TOO_OLD_SENTENCE} Could not load model qwen-3.5-4b.`);
   });
 
   it("leaves any other failure as it was", async () => {
     failingStart(RUN + "cudaMalloc failed: out of memory\n");
     expect(await modelsCommand(["start"])).toBe(1);
-    expect(stderr.join("")).toBe("models start failed: Could not load model qwen-3.5-4b.\n");
+    expect(failureLine()).toBe("models start failed: Could not load model qwen-3.5-4b.");
   });
 
   // Review round 1: model B fails before it launches; the log's last run is Qwen 4's.
@@ -82,6 +85,6 @@ describe("models start: a model newer than the engine", () => {
     useModel("gemma-4-e4b");
     vi.mocked(runLocalModelsStart).mockReset().mockRejectedValue(new Error("model gemma-4-e4b not downloaded"));
     expect(await modelsCommand(["start"])).toBe(1);
-    expect(stderr.join("")).toBe("models start failed: model gemma-4-e4b not downloaded\n");
+    expect(failureLine()).toBe("models start failed: model gemma-4-e4b not downloaded");
   });
 });
