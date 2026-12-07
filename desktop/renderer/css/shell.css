@@ -377,9 +377,9 @@
 .insphead .seg{display:flex;width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
 .insphead .seg::-webkit-scrollbar{display:none}
 .insphead .seg button{flex:1 0 auto;padding:0 9px}
-.insphead .seg.fade-r{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}
-.insphead .seg.fade-l{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 20px),transparent)}
-.insphead .seg.fade-l.fade-r{-webkit-mask-image:linear-gradient(to right,transparent,#000 20px,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to right,transparent,#000 20px,#000 calc(100% - 20px),transparent)}
+.insphead .seg.fade-r{-webkit-mask-image:linear-gradient(to right,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to right,var(--black) calc(100% - 20px),transparent)}
+.insphead .seg.fade-l{-webkit-mask-image:linear-gradient(to left,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to left,var(--black) calc(100% - 20px),transparent)}
+.insphead .seg.fade-l.fade-r{-webkit-mask-image:linear-gradient(to right,transparent,var(--black) 20px,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to right,transparent,var(--black) 20px,var(--black) calc(100% - 20px),transparent)}
 .inspbody{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:4px 6px 10px}
 .inspbody > .cap{margin:0;padding:8px 10px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-2)}
 
