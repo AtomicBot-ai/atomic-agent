@@ -63,11 +63,11 @@ export function createPostReplyOfferNextHandler(): HttpHandler {
       sendError(res, 404, openaiError("session not found", "invalid_request_error", "sessionId"));
       return;
     }
-    const offer = serviceFor(ctx.runtime).next({
-      chatId: session.id,
-      session,
-      busy: ctx.runtime.turnController.isBusy(session.id),
-    });
+    // Not `turnController.isBusy`: the desktop asks on the turn's end frame,
+    // which can arrive before the controller lets go of the session. The
+    // saved transcript answers instead: a new turn starts with a user row,
+    // so "the last row is the model's reply" already means none is running.
+    const offer = serviceFor(ctx.runtime).next({ chatId: session.id, session, busy: false });
     sendJson(res, 200, { offer });
   };
 }
