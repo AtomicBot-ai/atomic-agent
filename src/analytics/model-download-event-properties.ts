@@ -6,7 +6,9 @@
  *
  * The terminal sends the subset it can measure honestly: `model_id`,
  * `source`, `size_gb`, `has_projector`, `trigger`, `projector_only`, and
- * on the finish `result`, `ms`, `percent_reached`, `projector_skipped`.
+ * on the finish `result`, `ms`, `percent_reached`, `projector_skipped`
+ * (`ms` is left out for a download adopted from an earlier launch whose
+ * worker record has no end time).
  * Not sent: `quant`, `fit`, `reason`, `avg_mbps` (a resumed partial makes
  * the byte count say more than this run moved).
  *
@@ -44,7 +46,8 @@ export interface ModelDownloadStartedEvent {
 export interface ModelDownloadFinishedEvent extends Omit<ModelDownloadStartedEvent, "name"> {
   name: "model_download_finished";
   result: ModelDownloadResult;
-  ms: number;
+  /** Left out for a download this process did not see start, when the worker record cannot say. */
+  ms?: number;
   percentReached: number;
   projectorSkipped: boolean;
 }
@@ -87,14 +90,14 @@ export function modelDownloadEventProperties(
   };
   if (event.name === "model_download_started") return base;
   const result = oneOf(MODEL_DOWNLOAD_RESULTS, event.result);
-  if (result === null || !finiteNonNegative(event.ms)) return null;
+  if (result === null) return null;
   const percent = finiteNonNegative(event.percentReached)
     ? Math.min(100, Math.round(event.percentReached))
     : 0;
   return {
     ...base,
     result,
-    ms: Math.round(event.ms),
+    ...(event.ms !== undefined && finiteNonNegative(event.ms) ? { ms: Math.round(event.ms) } : {}),
     percent_reached: result === "ok" ? 100 : percent,
     projector_skipped: event.projectorSkipped === true,
   };

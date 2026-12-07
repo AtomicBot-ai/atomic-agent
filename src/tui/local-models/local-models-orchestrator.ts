@@ -149,7 +149,7 @@ import { starterUpgradeOfferFor } from "./starter-upgrade-offer-wiring.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
 import type { ModelDownloadTrigger, TerminalProductEvent } from "../../analytics/index.js";
-import { beginModelDownloadReport, type ModelDownloadReport } from "./model-download-report.js";
+import { ModelDownloadReports } from "./model-download-reports.js";
 
 /**
  * Human-readable summary of how the configured device preference
@@ -442,6 +442,8 @@ export class LocalModelsOrchestrator {
    * download progress instead of pretending nothing is happening.
    */
   private readonly chatPull = new ChatPullMirror();
+  /** ATO-4754: the chat downloads this process reports, one started and one finished per job. */
+  private readonly downloadReports = new ModelDownloadReports((event) => this.hooks?.onModelDownloadEvent?.(event));
   /**
    * The Hugging Face lookup currently in flight, if any. Cancelling
    * replaces the ref, so a response that lands afterwards finds itself
@@ -745,7 +747,7 @@ export class LocalModelsOrchestrator {
       if (!isBackendDownloaded(dataDir, getConfig().localModels.managed.engine)) return;
     }
 
-    let report: ModelDownloadReport | null = null;
+    const reportJobId = downloadJobId("chat", id);
     try {
       const wantGguf = mode !== "mmproj-only";
       const wantMmproj =
@@ -761,18 +763,23 @@ export class LocalModelsOrchestrator {
             ? "with-mmproj"
             : "gguf-only"
           : "mmproj-only";
-        // ATO-4754: an adopted download (`unattended`) was started by an
-        // earlier launch, so this one reports neither end of it.
-        report = opts?.unattended
-          ? null
-          : beginModelDownloadReport(def, {
-              trigger: opts?.trigger ?? "other",
-              projectorOnly: workerMode === "mmproj-only",
-              send: (event) => this.hooks?.onModelDownloadEvent?.(event),
-            });
+        // ATO-4754: one started and one finished per job. An adopted
+        // download (`unattended`) gets only its finish; a resumed or
+        // re-watched job reuses the report it already has.
+        if (opts?.unattended) {
+          this.downloadReports.adopt(reportJobId, def, workerMode === "mmproj-only");
+        } else {
+          this.downloadReports.begin(reportJobId, def, {
+            trigger: opts?.trigger ?? "other",
+            projectorOnly: workerMode === "mmproj-only",
+          });
+        }
         const watched = await this.runDownloadJob("chat", id, workerMode, opts);
+        // Detached (another watch, the TUI closing) and paused stay open:
+        // the job is not over. Only a real cancel or the end sends a finish.
         if (watched.outcome === "detached") return;
-        report?.finish(watched.outcome === "done" ? "ok" : "cancelled", watched.job);
+        if (watched.outcome === "done") this.downloadReports.finish(reportJobId, "ok", watched.job);
+        if (watched.outcome === "cancelled") this.downloadReports.finish(reportJobId, "cancelled", watched.job);
         if (watched.outcome === "cancelled" || watched.outcome === "paused") {
           this.bus.emit({
             type: "local_models_pull_failed",
@@ -822,10 +829,10 @@ export class LocalModelsOrchestrator {
       // the follow-up again.
       removeDownloadJob(dataDir, downloadJobId("chat", id));
     } catch (e) {
-      report?.finish(
-        isAbortError(e) ? "cancelled" : "failed",
-        readDownloadJob(dataDir, downloadJobId("chat", id)),
-      );
+      // An abort is not a finished download: the worker may still run.
+      if (!isAbortError(e)) {
+        this.downloadReports.finish(reportJobId, "failed", readDownloadJob(dataDir, reportJobId));
+      }
       if (isAbortError(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bus.emit({
@@ -1518,6 +1525,10 @@ export class LocalModelsOrchestrator {
     job: DownloadJob,
   ): Promise<void> {
     const dataDir = getConfig().paths.localModelsDataDir;
+    // ATO-4754: it finished while nobody watched; its finish goes out now,
+    // once per job run.
+    this.downloadReports.adopt(job.id, def, job.mode === "mmproj-only");
+    this.downloadReports.finish(job.id, "ok", job);
     const projectorError = job.mmprojError ?? null;
     let finished = true;
     try {
