@@ -2253,7 +2253,8 @@ export class ChatOrchestrator {
           : {}),
       });
     }
-    if (modelReplied) this.postReplyOffers.afterTurn(this.session, this.queue.length > 0);
+    // `?.`: tests build the orchestrator from its prototype, without this field.
+    if (modelReplied) this.postReplyOffers?.afterTurn(this.session, this.queue.length > 0);
     const next = this.queue.shift();
     // Unconditional: the idle boundary re-syncs the strip even when
     // nothing drained, so an optimistic UI insert can never outlive the
