@@ -6,17 +6,20 @@ import { MODEL_UPGRADE_CHORDS, type ModelUpgradeAnswer } from "./model-upgrade-p
 type ModelUpgradeKeyContext = Pick<AppKeyContext, "state" | "dispatch" | "callbacks">;
 
 /**
- * The line shows (and answers keys) only on the chat screen with nothing
- * else asking: no turn running, no approval or startup question, no menu,
- * picker or palette open. Those win.
+ * The line shows (and answers keys) only on the chat view with the
+ * composer focused and nothing else asking: no turn running, no approval
+ * or startup question, no menu, palette, context panel or menu, picker,
+ * composer switch or confirm open. Those win. Same checks as the
+ * post-reply offer line, so the two agree on when a line owns keys.
  */
 export function modelUpgradePromptVisible(state: TuiState): boolean {
   if (!state.modelUpgradePrompt) return false;
-  if (state.uiMode !== "chat" || state.status !== "idle") return false;
+  if (state.uiMode !== "chat" || state.chatFocus !== "editor") return false;
   if (state.pendingApproval || state.projectTrustPrompt || state.appendLocalPrompt || state.updatePrompt) return false;
-  if (state.menuOpen || state.codingModeMenu || state.slashPaletteOpen) return false;
-  if (state.sessionPickerOpen || state.rewindPicker || state.themePickerOpen) return false;
-  return true;
+  if (state.menuOpen || state.slashPaletteOpen || state.contextPanelOpen || state.contextMenu) return false;
+  if (state.composerSwitch || state.sessionPickerOpen || state.rewindPicker || state.themePickerOpen) return false;
+  if (state.uninstall || state.sessionDelete || state.issueReport || state.codingModeMenu) return false;
+  return state.status === "idle";
 }
 
 /**

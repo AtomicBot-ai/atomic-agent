@@ -87,4 +87,14 @@ describe("the bigger-model line's keys (ATO-4567)", () => {
       expect(press("", { escape: true }, patch).onModelUpgradeAnswered).not.toHaveBeenCalled();
     }
   });
+
+  it("stands down with the sidebar focused or the composer switch open", () => {
+    const composerSwitch = { kind: "model", cursor: 0, filter: "" } as const;
+    for (const patch of [{ chatFocus: "sidebar" as const }, { composerSwitch }]) {
+      const esc = press("", { escape: true }, patch);
+      expect(esc.onModelUpgradeAnswered).not.toHaveBeenCalled();
+      expect(esc.dispatch).not.toHaveBeenCalledWith({ type: "model_upgrade_prompt_set", prompt: null });
+      expect(press("y", { ctrl: true }, patch).onModelUpgradeAnswered).not.toHaveBeenCalled();
+    }
+  });
 });
