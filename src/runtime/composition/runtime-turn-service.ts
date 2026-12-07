@@ -27,6 +27,7 @@ import { perTurnModelRefusal } from "../per-turn-model.js";
 import type { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { AgentMetrics } from "../../tracing/agent-metrics.js";
 import { wakeReasonSource, type TurnController, type TurnEventHook, type TurnOrigin } from "../turn-controller.js";
+import { cancelFieldsFor, createTurnCancelPhaseWatch } from "./turn-cancel-phase.js";
 import type { SteeringInbox } from "../steering-inbox.js";
 import { TurnsInFlight } from "../turns-in-flight.js";
 import { checkpointState, turnProgressFor, type TurnCheckpointOptions } from "../turn-checkpoints.js";
@@ -1019,6 +1020,15 @@ export function createRuntimeTurnService(
       return turnController.enqueue(submission);
     }
     const startedAt = Date.now();
+    // ATO-4565: what the turn was doing if it gets stopped (`cancel_phase`).
+    const cancelWatch = createTurnCancelPhaseWatch();
+    const watchedSubmission = {
+      ...submission,
+      eventHook: (event: AgentLoopEvent) => {
+        cancelWatch.observe(event);
+        runOptions.eventHook?.(event);
+      },
+    };
     // The provider the turn is meant for: its pin, else the active one.
     // Completions served by another link (a fallover) are counted.
     const intendedProviderId = runOptions.providerId ?? providerRegistry.activeText.id;
@@ -1044,7 +1054,7 @@ export function createRuntimeTurnService(
       };
     };
     try {
-      const result = await turnController.enqueue(submission);
+      const result = await turnController.enqueue(watchedSubmission);
       // One snapshot only: snapshot() empties the turn's bucket, so the
       // analytics event and the caller's usage both read from `context`.
       const context = servedContext();
@@ -1053,6 +1063,7 @@ export function createRuntimeTurnService(
         latencyMs: Date.now() - startedAt,
         stepCount: result.stepCount,
         outcome: result.reason,
+        ...cancelFieldsFor(result.reason, runOptions.signal, cancelWatch),
       });
       // The same totals reach the caller, e.g. the OpenAI-compatible
       // endpoint's `usage` (ATO-276).

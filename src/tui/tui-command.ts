@@ -61,6 +61,7 @@ import {
 import { createSelectionPassthrough } from "./mouse/selection-passthrough.js";
 import { isLocalBackendConfigured } from "./local-backend-readiness.js";
 import { makeEscalatingSignalHandler, makeSignalQuit } from "./signal-escalation.js";
+import { cancelByForSignal } from "../agent/turn-cancel-reason.js";
 import { restoreTerminalNow } from "./terminal-restore.js";
 import { takeModelSpotlightHint } from "./local-models/model-spotlight-hint.js";
 import { needsOnboarding } from "./onboarding/needs-onboarding.js";
@@ -360,10 +361,13 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // printing `[<0;64;21M` on every click. See `signal-escalation.ts`.
   // The graceful quit also unmounts Ink, which is what ends the TUI:
   // `orchestrator.quit()` alone only stops the work (ATO-1614).
+  // ATO-4565: which signal asked, for `message_sent`'s `cancel_by`
+  // (SIGHUP is the window closing).
+  let quitSignal: string | undefined;
   const signalQuit = makeSignalQuit({
     stopWork: () => {
       council.cancel();
-      orchestrator.quit();
+      orchestrator.quit(cancelByForSignal(quitSignal));
     },
     announce: () => bus.emit({ type: "quit_requested" }),
   });
@@ -372,13 +376,17 @@ export async function tuiCommand(args: string[]): Promise<number> {
     restoreTerminal: restoreTerminalNow,
     exit: (code) => process.exit(code),
   });
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  const onNamedSignal = (signal: NodeJS.Signals): void => {
+    quitSignal ??= signal;
+    onSignal();
+  };
+  process.on("SIGINT", onNamedSignal);
+  process.on("SIGTERM", onNamedSignal);
   // SIGHUP fires when the terminal window is closed. Without a handler
   // the default action kills the process before `orchestrator.shutdown()`
   // runs, orphaning the managed llama-server with the model still in
   // RAM/VRAM — the exact complaint in #52.
-  process.on("SIGHUP", onSignal);
+  process.on("SIGHUP", onNamedSignal);
 
   // Mark this process as a live TUI session so `stopOnExit` teardown can
   // tell "last session exits, stop the daemon" from "another window is
@@ -1224,9 +1232,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
     // Tell herdr the pane label is free again before anything else in
     // the teardown can throw; idempotent with the unmount-time call.
     herdrReporter?.release();
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    process.off("SIGHUP", onSignal);
+    process.off("SIGINT", onNamedSignal);
+    process.off("SIGTERM", onNamedSignal);
+    process.off("SIGHUP", onNamedSignal);
     try {
       // Diagnostics go back to stderr for whatever runs after the TUI.
       setConfigNoticeSink(null);

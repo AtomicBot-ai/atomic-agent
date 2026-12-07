@@ -576,13 +576,18 @@ export function handleAppKey(
     // a live selection.
     if (composerOwnsCtrlC(state, ctx.menuLeaderArmed)) return false;
     if (ctrlCArmed) {
-      callbacks.onAbort();
+      // Quit first, so the turn it stops reports `cancel_by: app`.
       callbacks.onQuit();
+      callbacks.onAbort();
       dispatch({ type: "quit_requested" });
       return true;
     }
     setCtrlCArmed(true);
-    if (state.status === "running" || state.status === "awaiting_approval") {
+    if (state.status === "running") {
+      // ATO-4565: a running reply is stopped only after `1`, as with Esc;
+      // a second Ctrl+C still quits (Claude Code, Codex CLI).
+      dispatch({ type: "abort_armed" });
+    } else if (state.status === "awaiting_approval") {
       callbacks.onAbort();
       dispatch({ type: "abort_requested" });
     } else if (state.contextCompactions[state.session.sessionId ?? ""]) {

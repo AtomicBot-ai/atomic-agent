@@ -94,6 +94,12 @@ export interface AppInstalledContext {
  *                    turn's completions, and tokens generated per second
  *                    of generation. From llama.cpp's own `timings`.
  *                    Omitted for cloud turns, which report no timings.
+ *  - `cancelPhase` / `cancelBy` (ATO-4565)
+ *                  — on a cancelled turn only: what the turn was doing
+ *                    when it was stopped (`waiting_first` is "before the
+ *                    first token") and who stopped it (`user`, `app`,
+ *                    `window_closed`, `signal`). Same property names as
+ *                    the desktop's `chat_turn_ui`. Enum words only.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -113,6 +119,8 @@ export interface MessageEventContext {
   prefillMs?: number;
   genMs?: number;
   genTokensPerS?: number;
+  cancelPhase?: string;
+  cancelBy?: string;
 }
 
 /**
@@ -298,6 +306,10 @@ export function captureMessageSent(
     ...(context.genTokensPerS !== undefined
       ? { gen_tokens_per_s: context.genTokensPerS }
       : {}),
+    ...(context.cancelPhase !== undefined
+      ? { cancel_phase: context.cancelPhase }
+      : {}),
+    ...(context.cancelBy !== undefined ? { cancel_by: context.cancelBy } : {}),
   });
 }
 

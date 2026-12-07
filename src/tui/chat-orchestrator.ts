@@ -123,6 +123,7 @@ import { isInterruptedTurnResumeMessage } from "../session/interrupted-chat-turn
 import { createHeapGuard } from "../runtime/heap-guard.js";
 import type { SessionPickerEntry, TuiState } from "./tui-state.js";
 import { claimTurnProgress } from "../agent/step/turn-progress-opt-in.js";
+import { TurnCancelledError, type TurnCancelBy } from "../agent/turn-cancel-reason.js";
 import type { ReasoningLevel } from "../llm/reasoning-levels.js";
 import type { ReasoningEffort } from "../llm/provider/completion-types.js";
 import { reasoningOverrideFor } from "./commands/think-command.js";
@@ -2473,7 +2474,7 @@ export class ChatOrchestrator {
         ].join("\n"),
       );
     }
-    this.currentController?.abort();
+    this.currentController?.abort(new TurnCancelledError("user"));
   }
 
   /** `/goal …` (ATO-451); the decisions live in `goal/goal-commands.ts`. */
@@ -2502,13 +2503,14 @@ export class ChatOrchestrator {
     this.bus.emit({ type: "goal_changed", goal });
   }
 
-  quit(): void {
+  /** `by` (ATO-4565): `message_sent`'s `cancel_by` for a turn this stops. */
+  quit(by: TurnCancelBy = "app"): void {
     if (this.quitting) return;
     this.quitting = true;
     this.cancelPromptEnhance();
     this.cancelSideQuestion();
     this.clearQueue();
-    this.currentController?.abort();
+    this.currentController?.abort(new TurnCancelledError(by));
     this.detachedTurns.abortAll();
   }
 

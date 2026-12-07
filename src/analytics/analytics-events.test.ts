@@ -148,6 +148,24 @@ describe("captureMessageSent", () => {
     });
   });
 
+  it("attaches cancel_phase / cancel_by to message_sent when given (ATO-4565)", () => {
+    const client = fakeClient();
+    const store = fakeStore({ firstMessage: true });
+    captureMessageSent(client, store, {
+      ...ctx,
+      outcome: "cancelled",
+      cancelPhase: "waiting_first",
+      cancelBy: "window_closed",
+    });
+    expect(client.capture).toHaveBeenCalledWith(ANALYTICS_EVENTS.messageSent, {
+      provider: "openrouter",
+      model: "gpt",
+      outcome: "cancelled",
+      cancel_phase: "waiting_first",
+      cancel_by: "window_closed",
+    });
+  });
+
   it("keeps shape metrics off first_message_sent (only provider + model)", () => {
     const client = fakeClient();
     const store = fakeStore(); // first message not yet sent
