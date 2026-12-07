@@ -923,6 +923,15 @@ export interface AgentRuntime {
     props: { via?: string; reason?: string },
   ): void;
   /**
+   * Send `post_reply_offer_shown` / `_accepted` / `_dismissed`
+   * (ATO-4569, ATO-4570) with fixed words only (`offer`, `cadence`,
+   * `reason`). A no-op while analytics is off.
+   */
+  reportPostReplyOffer?(
+    kind: "shown" | "accepted" | "dismissed",
+    props: { offer: string; cadence?: string; reason?: string },
+  ): void;
+  /**
    * Register what restarts the managed local model with a smaller context
    * window after it ran out of memory (ATO-334), or `null` to clear it.
    * The process that owns the model registers one (the TUI); with none, a

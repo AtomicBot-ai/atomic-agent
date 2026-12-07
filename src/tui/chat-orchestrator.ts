@@ -86,6 +86,7 @@ import { TasksOrchestrator } from "./tasks/tasks-orchestrator.js";
 import { SkillsOrchestrator } from "./skills/skills-orchestrator.js";
 import { ProjectTrustOrchestrator } from "./project-trust/project-trust-orchestrator.js";
 import { AppendLocalQuestionOrchestrator } from "./append-local-question/append-local-question-orchestrator.js";
+import { PostReplyOfferOrchestrator } from "./post-reply-offer/post-reply-offer-orchestrator.js";
 import { MemoryOrchestrator } from "./memory/memory-orchestrator.js";
 import { McpOrchestrator } from "./mcp/mcp-orchestrator.js";
 import { ImportOrchestrator } from "./import/import-orchestrator.js";
@@ -346,6 +347,7 @@ export class ChatOrchestrator {
   public readonly skills: SkillsOrchestrator;
   public readonly projectTrust: ProjectTrustOrchestrator;
   public readonly appendLocalQuestion: AppendLocalQuestionOrchestrator;
+  public readonly postReplyOffers: PostReplyOfferOrchestrator;
   public readonly memory: MemoryOrchestrator;
   public readonly mcp: McpOrchestrator;
   public readonly import: ImportOrchestrator;
@@ -478,6 +480,11 @@ export class ChatOrchestrator {
       localModels: this.localModels,
     });
     this.telegram = new TuiTelegramOrchestrator(runtime, bus);
+    this.postReplyOffers = new PostReplyOfferOrchestrator({
+      runtime,
+      emit: (action) => bus.emit(action),
+      startTelegramSetup: () => this.telegram.advanceConnect(),
+    });
     this.privacy = new PrivacyOrchestrator(runtime, bus);
     // The hub drives Telegram through its existing orchestrator rather
     // than reimplementing pairing / restart / enable.
@@ -2065,6 +2072,8 @@ export class ChatOrchestrator {
     // reply that beat the abort to the finish is still a reply.
     let stopped = false;
     let dispatched = false;
+    // ATO-4569 / ATO-4570: the model's own reply, not a ceiling's summary.
+    let modelReplied = false;
     // ATO-1001: ask a local model how far it has read the prompt, so the
     // indicator can say "reading prompt · 40%" instead of a bare
     // "thinking" during a long prefill. Released when the turn ends.
@@ -2161,6 +2170,7 @@ export class ChatOrchestrator {
           formatDroppedSteersNotice(turnSessionId, result.undelivered),
         );
       }
+      modelReplied = result.reason === "reply" && result.stopCause === undefined;
       if (isFailedSessionStatus(result.session.status)) this.exitCode = 1;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2243,6 +2253,7 @@ export class ChatOrchestrator {
           : {}),
       });
     }
+    if (modelReplied) this.postReplyOffers.afterTurn(this.session, this.queue.length > 0);
     const next = this.queue.shift();
     // Unconditional: the idle boundary re-syncs the strip even when
     // nothing drained, so an optimistic UI insert can never outlive the

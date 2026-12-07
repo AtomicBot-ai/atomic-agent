@@ -1,6 +1,7 @@
 import type { PlanSnapshot } from "../agent/plan/plan-snapshot.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import type { CodingMode } from "./coding-mode/coding-mode.js";
 import type { ReasoningLevel } from "../llm/reasoning-levels.js";
 import type { AgentLoopEvent } from "../agent/agent-contract.js";
@@ -442,6 +443,12 @@ export type TuiAction =
   | { type: "append_local_asked"; prompt: AppendLocalPrompt }
   /** That question was answered or put off. */
   | { type: "append_local_closed" }
+  /** ATO-4569 / ATO-4570: a good answer earned the one-line offer. */
+  | { type: "post_reply_offer_shown"; prompt: PostReplyOfferPrompt }
+  /** The offer was answered, put off, or a new message started. */
+  | { type: "post_reply_offer_closed" }
+  /** ←/→ on the repeat offer: another cadence. */
+  | { type: "post_reply_offer_cadence_moved"; delta: 1 | -1 }
   /** User accepted: the install script is now running. */
   | { type: "update_started" }
   /** The install script settled. */
