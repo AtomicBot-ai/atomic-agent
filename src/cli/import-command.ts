@@ -35,6 +35,7 @@ import {
 import { importAtomicAgent, importClaudeApp } from "./import-app-sources-command.js";
 import { importAtomicDesktopCommand } from "./import-atomic-desktop-command.js";
 import { importOhMyPi, importPi } from "./import-pi-family-command.js";
+import { importJules } from "./import-jules-command.js";
 import { processFinaleIo, writeImportFinale } from "./import-finale.js";
 
 const HELP =
@@ -48,6 +49,8 @@ const HELP =
     "  codex [options]           Import skills, instructions + sessions from ~/.codex",
     "  pi [options]              Import skills + sessions from ~/.pi/agent",
     "  oh-my-pi [options]        Import skills, MCP servers + sessions from ~/.omp/agent",
+    "  jules [path] [options]    Import memory, setup scripts, scheduled tasks + sessions from",
+    "                            a Google Jules export folder (default ~/jules-export)",
     "  claude-app --source <zip|dir> [options]",
     "                            Import chats + project instructions from a Claude data export",
     "                            (claude.ai / Claude desktop: Settings > Privacy > Export data)",
@@ -121,6 +124,17 @@ const HELP =
     "  --dry-run                 Preview only; never write",
     "  --yes                     Skip the interactive confirmation",
     "",
+    "Options (import jules):",
+    "  [path] / --source <dir>   Jules export folder (default ~/jules-export, env JULES_EXPORT_DIR)",
+    "  --include a,b             Add options (memory,skills,cron,sessions)",
+    "  --exclude a,b             Remove options",
+    "  --migrate-secrets         Also copy the export's environment variables into <stateDir>/.env",
+    "                            (the preview lists their names, never their values)",
+    "  --limit N                 Cap the number of sessions imported (newest first)",
+    "  --overwrite               Overwrite destinations that differ (default: flag as conflict)",
+    "  --dry-run                 Preview only; never write",
+    "  --yes                     Skip the interactive confirmation",
+    "",
     "Projects and folders: an imported chat keeps the group it had at the source.",
     "A chat that ran in a folder that still exists goes into a project for that",
     "folder (projects.json); otherwise into a chat folder of that name",
@@ -139,6 +153,8 @@ const HELP =
     "  atomic-agent import codex --limit 50 --yes",
     "  atomic-agent import pi --dry-run",
     "  atomic-agent import oh-my-pi --exclude mcp --yes",
+    "  atomic-agent import jules --dry-run",
+    "  atomic-agent import jules ~/Downloads/jules-export --migrate-secrets",
     "  atomic-agent import atomic-desktop --source ~/.atomic-agent-desktop --json",
   ].join("\n") + "\n";
 
@@ -165,6 +181,9 @@ export async function importCommand(args: string[]): Promise<number> {
   }
   if (sub === "oh-my-pi") {
     return importOhMyPi(args.slice(1));
+  }
+  if (sub === "jules") {
+    return importJules(args.slice(1));
   }
   if (sub === "claude-app") {
     return importClaudeApp(args.slice(1));

@@ -17,7 +17,7 @@ export const KEYS_HELP: readonly (readonly [key: string, what: string])[] = [
   ["ctrl+p", "switch to the next favorite model (/model favorite)"],
   ["ctrl+t", "Enter steers or queues while a turn runs"],
   ["ctrl+n", "open a new terminal window here"],
-  ["ctrl+c", "abort a turn; press twice to quit"],
+  ["ctrl+c", "stop a turn (then 1 to confirm); press twice to quit"],
 ];
 
 export function formatKeysHelp(): string {

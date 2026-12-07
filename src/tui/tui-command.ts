@@ -61,10 +61,12 @@ import {
 import { createSelectionPassthrough } from "./mouse/selection-passthrough.js";
 import { isLocalBackendConfigured } from "./local-backend-readiness.js";
 import { makeEscalatingSignalHandler, makeSignalQuit } from "./signal-escalation.js";
+import { cancelByForSignal } from "../agent/turn-cancel-reason.js";
 import { restoreTerminalNow } from "./terminal-restore.js";
 import { takeModelSpotlightHint } from "./local-models/model-spotlight-hint.js";
 import { needsOnboarding } from "./onboarding/needs-onboarding.js";
 import { createOnboardingState } from "./onboarding/onboarding-state.js";
+import { decideStarterAutostart, readStarterAutostartInputs } from "./onboarding/starter-autostart.js";
 import {
   ONBOARDING_RERUN_RESET,
   reopenOnboarding,
@@ -103,6 +105,8 @@ import { createMentionSender } from "./file-mentions/mention-sender.js";
 import type { InitialTuiLayoutOptions, TuiSessionInfo } from "./tui-state.js";
 import { FUSION_RUNS_EMPTY } from "./run-mode/fusion-intro.js";
 import { runBackgroundJobsCommand } from "./commands/ps-command.js";
+import { createApprovalAnswerReporter, reportApprovalAnswered } from "./report-approval-answered.js";
+import { workspaceChosenToReport } from "./report-workspace-chosen.js";
 import {
   loadUninstallPreview,
   performUninstall,
@@ -199,11 +203,17 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // before the stamp reset, which itself waits until just before the
   // first render, so a launch that dies while the runtime boots clears
   // nothing.
+  // ATO-4564: nothing to answer on (no model, no key, no own server) means
+  // the starter model downloads by itself and the chat opens at once, as on
+  // the desktop; Esc in the chat opens this picker instead.
+  const starterAutostart = decideStarterAutostart(
+    readStarterAutostartInputs({ onboardingRequested: parsed.onboarding, setupSkipped: skipOnboarding }),
+  );
   const onboarding = parsed.onboarding
     ? createOnboardingState(getConfig().localModels.url, {
         rerun: !needsOnboarding(),
       })
-    : !skipOnboarding && needsOnboarding()
+    : !skipOnboarding && !starterAutostart.fetch && needsOnboarding()
       ? createOnboardingState(getConfig().localModels.url)
       : null;
   // TUI owns its own llama-server health UX (footer indicator +
@@ -360,10 +370,13 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // printing `[<0;64;21M` on every click. See `signal-escalation.ts`.
   // The graceful quit also unmounts Ink, which is what ends the TUI:
   // `orchestrator.quit()` alone only stops the work (ATO-1614).
+  // ATO-4565: which signal asked, for `message_sent`'s `cancel_by`
+  // (SIGHUP is the window closing).
+  let quitSignal: string | undefined;
   const signalQuit = makeSignalQuit({
     stopWork: () => {
       council.cancel();
-      orchestrator.quit();
+      orchestrator.quit(cancelByForSignal(quitSignal));
     },
     announce: () => bus.emit({ type: "quit_requested" }),
   });
@@ -372,13 +385,17 @@ export async function tuiCommand(args: string[]): Promise<number> {
     restoreTerminal: restoreTerminalNow,
     exit: (code) => process.exit(code),
   });
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  const onNamedSignal = (signal: NodeJS.Signals): void => {
+    quitSignal ??= signal;
+    onSignal();
+  };
+  process.on("SIGINT", onNamedSignal);
+  process.on("SIGTERM", onNamedSignal);
   // SIGHUP fires when the terminal window is closed. Without a handler
   // the default action kills the process before `orchestrator.shutdown()`
   // runs, orphaning the managed llama-server with the model still in
   // RAM/VRAM — the exact complaint in #52.
-  process.on("SIGHUP", onSignal);
+  process.on("SIGHUP", onNamedSignal);
 
   // Mark this process as a live TUI session so `stopOnExit` teardown can
   // tell "last session exits, stop the daemon" from "another window is
@@ -561,6 +578,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
     },
     source: (id) => runtime.sessionStore.listChatLines(id),
   });
+  const approvalAnswers = createApprovalAnswerReporter(runtime);
   const ink = render(
     React.createElement(TuiApp, {
       session: sessionInfo,
@@ -573,7 +591,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
           council.cancel();
           orchestrator.quit();
         },
+        onApprovalAborted: (approvalId) => approvalAnswers.aborting(approvalId),
         onApprovalDecision: (approvalId, approved, grant) => {
+          approvalAnswers.decided(approvalId, approved, grant);
           runtime.approvals.resolve({
             approvalId,
             approved,
@@ -584,6 +604,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           });
         },
         onApprovalRetarget: (approvalId, path) => {
+          reportApprovalAnswered(runtime, approvalId, "allow_once");
           runtime.approvals.resolve({
             approvalId,
             approved: true,
@@ -605,6 +626,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           // fast with the operator's words, then steer. Steering before
           // the resolve would push the note at a turn still parked on
           // `await approvals.request(...)`.
+          reportApprovalAnswered(runtime, approvalId, "deny_with_text");
           runtime.approvals.resolve({
             approvalId,
             approved: false,
@@ -674,6 +696,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void loadUninstallPreview(bus, config.paths.stateDir),
         onOnboardingRerunRequested: () =>
           reopenOnboarding((action) => bus.emit(action)),
+        onStarterPickAnother: () =>
+          orchestrator.starter.pickAnother(() => reopenOnboarding((action) => bus.emit(action))),
         onUninstallConfirmed: (choice) => {
           uninstallRequested = true;
           uninstallKeepDesktopData = choice.keepDesktopData;
@@ -685,6 +709,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onOpenUrlRequested: (url) => openUrlFromChat(url, bus),
         onOpenLocalFileRequested: (path) => openLocalFileFromChat(path, bus),
         onUiAction: (action, via) => runtime.reportUiAction?.(action, via),
+        onStarterSuggestionsShown: () => runtime.reportStarterSuggestionShown?.(),
         onMemoryDumpRequested: () => orchestrator.dumpProfile(),
         onSkillCatalogRequested: () => orchestrator.dumpSkillCatalog(),
         onPersistLlamaUrl: (nextUrl) =>
@@ -939,8 +964,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onIssueReportCloseRequested: () => orchestrator.issueReport.close(),
         onLocalModelsAutoRefreshStart: () =>
           orchestrator.localModels.startAutoRefresh(),
-        onLocalModelsPullRequested: (id, mode) =>
-          void orchestrator.localModels.pullModel(id, mode),
+        onLocalModelsPullRequested: (id, mode) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.pullModel(id, mode);
+        },
         onLocalModelsPullCancelRequested: (kind) =>
           void orchestrator.localModels.cancelPull(kind),
         onLocalModelsPullPauseRequested: (kind) =>
@@ -948,8 +975,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onComposerEngineRequested: (engine, leg) => { void orchestrator.chooseComposerEngine(engine, leg); },
         onComposerFusionModelRequested: (leg, model) => { void orchestrator.chooseComposerFusionModel(leg, model); },
         onLocalModelsEngineRequested: (engine) => { void orchestrator.localModels.chooseEngine(engine); },
-        onLocalModelsSetActiveRequested: (id) =>
-          void orchestrator.localModels.setActive(id),
+        onLocalModelsSetActiveRequested: (id) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.setActive(id);
+        },
         onLocalModelsUseManagedRequested: () =>
           void orchestrator.localModels.useManagedMode(),
         onLocalModelsBackendPullRequested: () =>
@@ -973,6 +1002,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void orchestrator.localModels.toggleBackendAutoUpdate(),
         onLocalModelsRemoveConfirmed: (id) =>
           void orchestrator.localModels.removeLocalModel(id),
+        onLocalModelsUpgradeRequested: (verb) =>
+          void orchestrator.localModels.starterUpgrade.command(verb),
+        onModelUpgradeAnswered: (answer) =>
+          void orchestrator.localModels.starterUpgrade.answer(answer),
         onLocalModelsStatusRequested: () =>
           orchestrator.localModels.emitStatusLine(),
         onLocalModelsDaemonStartRequested: () =>
@@ -1086,6 +1119,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
         },
         onProjectTrustAnswered: (answer) => void orchestrator.projectTrust.answer(answer),
         onAppendLocalAnswered: (answer) => orchestrator.appendLocalQuestion.answer(answer),
+        onPostReplyOfferAnswered: (answer, cadence, hour) => orchestrator.postReplyOffers.answer(answer, cadence, hour),
         onMouseSupportRequested: setMouseEnabled,
         // A drag that started on dead content (no target claimed the
         // press) — the terminal-agnostic selection trigger. Same
@@ -1119,6 +1153,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
   signalQuit.attach(ink);
 
   orchestrator.start();
+  if (starterAutostart.fetch) orchestrator.starter.begin(starterAutostart.modelId);
   // `--session` / `--send` (set by `atag handoff`): land on the saved
   // chat, then send the continuation message as if it had been typed.
   if (parsed.sessionId) orchestrator.switchSession(parsed.sessionId);
@@ -1138,6 +1173,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
       text: formatRestoredWorkingDirNotice(workingDir, homedir()),
     });
   }
+  const chosenVia = workspaceChosenToReport(args, startupDir, homedir(), config.paths.stateDir);
+  if (chosenVia) runtime.reportProductEvent?.({ name: "workspace_chosen", via: chosenVia });
 
   // Project skills and AGENTS.md/CLAUDE.md files of the opened folder load
   // only after the operator trusted them (ATO-298); ask once if any are new.
@@ -1229,9 +1266,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
     // Tell herdr the pane label is free again before anything else in
     // the teardown can throw; idempotent with the unmount-time call.
     herdrReporter?.release();
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    process.off("SIGHUP", onSignal);
+    process.off("SIGINT", onNamedSignal);
+    process.off("SIGTERM", onNamedSignal);
+    process.off("SIGHUP", onNamedSignal);
     try {
       // Diagnostics go back to stderr for whatever runs after the TUI.
       setConfigNoticeSink(null);

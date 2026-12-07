@@ -1,6 +1,7 @@
 import {
   resolveClaudeCodeOptions,
   resolveCodexOptions,
+  resolveJulesOptions,
   resolveOhMyPiOptions,
   resolveOpenclawOptions,
   resolvePiOptions,
@@ -41,6 +42,8 @@ export function resolveImportFormOptions(form: ImportFormState): string[] {
       return resolvePiOptions({ exclude });
     case "oh-my-pi":
       return resolveOhMyPiOptions({ exclude });
+    case "jules":
+      return resolveJulesOptions({ exclude, migrateSecrets: form.secrets });
   }
 }
 

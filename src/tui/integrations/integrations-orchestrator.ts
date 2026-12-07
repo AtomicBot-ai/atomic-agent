@@ -6,6 +6,8 @@ import {
 } from "../../composio/index.js";
 import { AtomicMailService } from "../../atomic-mail/index.js";
 import { getConfig } from "../../config/index.js";
+import type { TerminalProductEvent } from "../../analytics/index.js";
+import { channelSetupEvent, channelSetupStep } from "./channel-setup-event.js";
 import {
   pairedOwnerLine,
   pairingInstruction,
@@ -409,6 +411,7 @@ export class IntegrationsOrchestrator {
       type: "integrations_action_started",
       ...(waitingOn === undefined ? {} : { waitingOn }),
     });
+    const setupStep = channelSetupStep(integrationId, fieldKey, value);
     try {
       const descriptor = findIntegration(integrationId);
       if (!descriptor) {
@@ -549,17 +552,24 @@ export class IntegrationsOrchestrator {
           }
         }
       }
+      this.reportSetup(channelSetupEvent(setupStep, "ok"));
       this.bus.emit({
         type: "integrations_action_settled",
         message: `${descriptor.label} ${field.label} ${verb}`,
       });
     } catch (err) {
+      this.reportSetup(channelSetupEvent(setupStep, "error"));
       this.bus.emit({
         type: "integrations_action_settled",
         error: err instanceof Error ? err.message : String(err),
       });
     }
     this.refresh();
+  }
+
+  /** ATO-4571: `telegram_setup` / `discord_setup`, the desktop's names. */
+  private reportSetup(event: TerminalProductEvent | null): void {
+    if (event) this.runtime.reportProductEvent?.(event);
   }
 
   /**
