@@ -3,14 +3,15 @@
  * type the local engine runs wrong (or does not know), turned into the
  * app's own words.
  *
- * `models start` reads the model file's `general.file_type` before the load
- * and compares it with the engine's llama.cpp build
- * (src/local-llm/catalog/quant-engine-gate.ts). Some new quant types do not
- * fail on an old engine, they load and answer with nonsense: Q2_0 needs
- * llama.cpp b11556 or newer, and the engine is older. The start still goes
- * ahead (a warning, never a refusal), and prints one line on stderr:
+ * `models start` reads the model file's header before the load and compares
+ * it with the engine's llama.cpp build
+ * (src/local-llm/catalog/quant-engine-gate.ts). Weights stored in a
+ * Hadamard-rotated basis (`prism.hadamard.*`, Ternary-Bonsai's Q2_0) do not
+ * fail on an engine older than llama.cpp b11556, they load and answer with
+ * nonsense. The start still goes ahead (a warning, never a refusal), and
+ * prints one line on stderr:
  *
- *   warning: <model> is quantized as Q2_0, which needs an engine based on llama.cpp b11556 or newer; ...
+ *   warning: <model> is quantized as Q2_0, which needs an engine based on llama.cpp b11556 or newer for its Hadamard-rotated weights; ...
  *   warning: <model> uses a quantization type (file type 141) the installed engine (...) does not know, ...
  *
  * The agent's line names its terminal command (`atomic-agent update`); the
@@ -43,4 +44,15 @@ export function quantWarningIn(text: unknown): string | null {
     return `${nameOf(unknown[1]!)} uses a quantization this version of the local engine does not know, so it will likely fail to load. Update Atomic Agent, or pick another quantization.`;
   }
   return null;
+}
+
+/**
+ * What a `models start` that ran its course tells the watchers: the window's
+ * sentence or null for a start that served, null for one that failed (so a
+ * failed start of model B clears model A's old warning; review round 1),
+ * and undefined (tell nothing) for one that was stopped on purpose.
+ */
+export function quantWarningAfterStart(res: { ok: boolean; stderr?: string }, aborted: boolean): string | null | undefined {
+  if (aborted) return undefined;
+  return res.ok ? quantWarningIn(res.stderr) : null;
 }

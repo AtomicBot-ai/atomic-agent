@@ -26,7 +26,7 @@ export { managedDataDir } from "./local-llama-key.js";
 // r7 models — the description + RAM figures `atag models list` cannot print.
 import { curatedMeta } from "./model-catalog.js";
 import { describeQuant, type ModelQuant } from "./model-quant.js";   // ATO-3986
-import { quantWarningIn } from "./quant-warning.js";   // ATO-4601
+import { quantWarningAfterStart } from "./quant-warning.js";   // ATO-4601
 import { projectorOnDisk } from "./pull-projector.js";
 import { pruneIncompleteProviders } from "./provider-hygiene.js";
 // ATO-1639: keys in the OS keychain, saved and read through the agent.
@@ -1209,17 +1209,18 @@ export function onModelStarted(fn: () => void): () => void {
   startedWatchers.add(fn);
   return () => { startedWatchers.delete(fn); };
 }
-/* ATO-4601: told after every real start the app made whether its output
-   warned that the model's quant type is one the engine runs wrong
-   (quant-warning.ts): the window's sentence, or null. The start still ran. */
+/* ATO-4601: told after every real start the app made that ran its course
+   whether its output warned that the model's quant type is one the engine
+   runs wrong (quant-warning.ts): the window's sentence, or null (none, or
+   the start failed). A start stopped on purpose tells nothing. */
 const quantWarningWatchers = new Set<(text: string | null) => void>();
-/** Called after each real start that served: the window's sentence, or null for none. Hands back the undo. */
+/** Called after each real start that ran its course: the window's sentence, or null for none. Hands back the undo. */
 export function onQuantWarning(fn: (text: string | null) => void): () => void {
   quantWarningWatchers.add(fn);
   return () => { quantWarningWatchers.delete(fn); };
 }
-function tellQuantWarning(output: string): void {
-  const text = quantWarningIn(output);
+function tellQuantWarning(text: string | null | undefined): void {
+  if (text === undefined) return;
   for (const fn of quantWarningWatchers) {
     try { fn(text); } catch { /* a watcher never fails a start */ }
   }
@@ -1327,13 +1328,14 @@ export async function modelsStart(
   startsOnTheirWay.add(entry);
   try {
     const res = await run;
+    // ATO-4601: a failed start of another model clears an older warning too ("gone" aborts, so it tells nothing).
+    tellQuantWarning(quantWarningAfterStart(res, abort.signal.aborted));
     if (gone) {
       return { ...res, ok: false, error: "the model server stopped answering while it was starting — it was not started; start it again" };
     }
     if (res.ok) {
       const speed = parseChatStartSpeed(res.stdout);
       if (speed) lastChatSpeed = speed;
-      tellQuantWarning(res.stderr);
       /* ATO-123: the app's to bring back — unless a stop or a switch came
          while it started: theirs is the last word, and a server the person
          stopped is never brought back. */
