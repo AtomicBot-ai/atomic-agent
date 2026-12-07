@@ -30,6 +30,7 @@
  */
 
 import type { CuratedModelMeta } from "./model-catalog-meta.js";
+import { QWEN4_LIGHT_QUANT_META } from "./model-catalog-qwen4-light.js";
 
 export type { CuratedModelMeta, ModelPurpose } from "./model-catalog-meta.js";
 
@@ -151,6 +152,8 @@ export const CURATED_MODEL_META: readonly CuratedModelMeta[] = [
     vision: false,
     tag: "New",
   },
+  // ATO-4589: the smaller quants, `model-catalog-qwen4-light.ts`.
+  ...QWEN4_LIGHT_QUANT_META,
   {
     id: "qwen-3.5-2b",
     purpose: "everyday",

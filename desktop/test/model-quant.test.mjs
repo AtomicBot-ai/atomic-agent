@@ -40,6 +40,17 @@ test("ATO-4069: the split Qwen 4 35B-A3B row reads Q4_K_XL, 4 bits, Unsloth Dyna
   assert.deepEqual(describeQuant(row.filename), { method: "Q4_K_XL", bits: 4, dynamic: true, qat: false });
 });
 
+test("ATO-4589: the smaller Qwen 4 rows read their bits off the first part's name", () => {
+  const bits = Object.fromEntries(
+    CURATED_MODEL_META.filter((m) => m.id.startsWith("qwen-4-35b-a3b-")).map((m) => [m.id, describeQuant(m.filename)?.bits]),
+  );
+  assert.deepEqual(bits, {
+    "qwen-4-35b-a3b-iq2-xxs": 2,
+    "qwen-4-35b-a3b-q2-k-xl": 2,
+    "qwen-4-35b-a3b-q3-k-xl": 3,
+  });
+});
+
 test("every curated model names a quant the row can show", () => {
   for (const m of CURATED_MODEL_META) {
     const q = describeQuant(m.filename);
