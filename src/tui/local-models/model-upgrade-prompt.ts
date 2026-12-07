@@ -2,7 +2,7 @@
  * ATO-4567: the one line above the composer that asks about the bigger
  * model after the starter (Nadya 07.12.2026: answered with keys, the
  * `/model upgrade` commands stay as the fallback). Same look and chords as
- * the post-reply offer line (ATO-4569/4570): ctrl+y yes, Esc later,
+ * the post-reply offer line (ATO-4569/4570): ctrl+y yes, esc later,
  * ctrl+d don't ask again.
  */
 
@@ -28,6 +28,6 @@ export function modelUpgradeQuestion(prompt: ModelUpgradePrompt): string {
 
 export function modelUpgradeKeys(prompt: ModelUpgradePrompt): string {
   return prompt.phase === "ask"
-    ? `ctrl+${MODEL_UPGRADE_CHORDS.yes} yes · Esc later · ctrl+${MODEL_UPGRADE_CHORDS.never} don't ask again`
-    : `ctrl+${MODEL_UPGRADE_CHORDS.yes} switch · Esc later`;
+    ? `ctrl+${MODEL_UPGRADE_CHORDS.yes} yes · esc later · ctrl+${MODEL_UPGRADE_CHORDS.never} don't ask again`
+    : `ctrl+${MODEL_UPGRADE_CHORDS.yes} switch · esc later`;
 }

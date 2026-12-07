@@ -79,7 +79,7 @@ export function readStarterAutostartInputs(flags: {
 
 /** The line the chat shows when the download starts (wording: Nadya, 07.12.2026). */
 export function starterDownloadingLine(sizeLabel: string): string {
-  return `Downloading the starter model (${sizeLabel}). Esc to pick another.`;
+  return `Downloading the starter model (${sizeLabel}). esc to pick another.`;
 }
 
 export const STARTER_MESSAGE_WAITS =
@@ -91,6 +91,6 @@ export const STARTER_READY_LINE =
 export function starterFailedLine(error: string): string {
   return (
     `The starter model could not be downloaded: ${error}. ` +
-    "Esc to pick another model or add a cloud key; a message you sent stays in the queue (/queue)."
+    "esc to pick another model or add a cloud key; a message you sent stays in the queue (/queue)."
   );
 }
