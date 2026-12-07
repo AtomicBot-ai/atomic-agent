@@ -446,6 +446,28 @@ describe("captureUiAction (ATO-1465)", () => {
 
   it("no-ops when analytics is disabled (null client)", () => {
     expect(() => captureUiAction(null, "/report", "slash")).not.toThrow();
+    expect(captureUiAction(null, "/report", "slash")).toBe(false);
+  });
+
+  it("sends a navigation act with its trigger (ATO-4756)", () => {
+    const client = fakeClient();
+    expect(captureUiAction(client, "tab:models", "shortcut")).toBe(true);
+    captureUiAction(client, "menu:go.observe.llm-logs", "menu");
+    captureUiAction(client, "backend:fusion", "click");
+    expect(client.capture.mock.calls).toEqual([
+      [ANALYTICS_EVENTS.uiAction, { action: "tab:models", via: "shortcut" }],
+      [ANALYTICS_EVENTS.uiAction, { action: "menu:go.observe.llm-logs", via: "menu" }],
+      [ANALYTICS_EVENTS.uiAction, { action: "backend:fusion", via: "click" }],
+    ]);
+  });
+
+  it("sends an unknown trigger as other and drops a malformed act (ATO-4756)", () => {
+    const client = fakeClient();
+    captureUiAction(client, "tab:models", "keyboard" as never);
+    expect(captureUiAction(client, "tab:/Users/me", "click")).toBe(false);
+    expect(client.capture.mock.calls).toEqual([
+      [ANALYTICS_EVENTS.uiAction, { action: "tab:models", via: "other" }],
+    ]);
   });
 });
 

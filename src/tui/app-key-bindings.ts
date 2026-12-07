@@ -168,7 +168,8 @@ export interface AppKeyContext {
   menuLeaderArmed: boolean;
   setMenuLeaderArmed: (armed: boolean) => void;
   /** Navigate to a place, or run an action's slash command. */
-  activateMenuNode: (node: MenuNode) => void;
+  /** `via` is `shortcut` for a `ctrl+g` chord, `menu` (the default) from the open menu. */
+  activateMenuNode: (node: MenuNode, via?: "menu" | "shortcut") => void;
   /**
    * Switches the transcript cap to auto, for `a` on the open context
    * panel. Optional: surfaces without a config writer simply do not
@@ -579,7 +580,7 @@ export function handleAppKey(
     ctx.setMenuLeaderArmed(false);
     const node = resolveLeaderChord(input, key);
     if (node) {
-      ctx.activateMenuNode(node);
+      ctx.activateMenuNode(node, "shortcut");
       return true;
     }
     // An unclaimed *bare* key is swallowed rather than passed on: a

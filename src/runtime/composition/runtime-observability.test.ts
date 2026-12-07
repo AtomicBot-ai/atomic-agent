@@ -120,6 +120,28 @@ describe("runtime observability construction phases", () => {
     expect(report).toHaveBeenLastCalledWith(null, "/report", "slash");
   });
 
+  it("stops sending ui_action after 200 in one run, like the desktop (ATO-4756)", async () => {
+    const events: string[] = [];
+    vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));
+    const report = vi.spyOn(analytics, "captureUiAction").mockReturnValue(true);
+    const config = getConfig();
+    config.analytics.enabled = true;
+    const controls = createRuntimeObservability(config, {}).createControls();
+    for (let i = 0; i < 205; i += 1) controls.reportUiAction("tab:models", "shortcut");
+    expect(report).toHaveBeenCalledTimes(200);
+  });
+
+  it("does not count a dropped ui_action against the cap (ATO-4756)", async () => {
+    const events: string[] = [];
+    vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));
+    const report = vi.spyOn(analytics, "captureUiAction").mockReturnValue(false);
+    const config = getConfig();
+    config.analytics.enabled = true;
+    const controls = createRuntimeObservability(config, {}).createControls();
+    for (let i = 0; i < 205; i += 1) controls.reportUiAction("bad word", "shortcut");
+    expect(report).toHaveBeenCalledTimes(205);
+  });
+
   it("puts the article from the install-page marker on app_installed, and nothing without one", async () => {
     const events: string[] = [];
     vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));

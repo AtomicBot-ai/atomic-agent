@@ -45,6 +45,16 @@ Every built-in slash command the TUI runs sends one `ui_action` (ATO-1465), the 
 
 Only names from the built-in registry are sent. Skills, plugin commands, unknown input and plain messages send nothing. The event goes through the normal client, so it is dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `reportBuiltInSlashCommand` in `src/tui/submit-handler.ts` → `TuiAppCallbacks.onUiAction` → `runtime.reportUiAction` → `captureUiAction`.
 
+TUI navigation is counted the same way (ATO-4756), with action words in the desktop's `sanitizeAct` style ([nav-ui-action.ts](../tui/nav-ui-action.ts)):
+
+- `tab:<tab>`: a Manage / Observe tab or pane came on screen (`tab:models`, `tab:integrations`, `tab:swarm`, ...), `tab:chat` when the chat came back. Any way of getting there counts once: a key, a click, a button.
+- `menu:<node id>`: a menu node that runs no slash command was activated (today only `go.observe.llm-logs`). A node that runs a command is counted as that `/command`, with `via: menu`.
+- `backend:<cloud|local|custom|fusion>`: a backend picked in the composer switch.
+
+`via` takes more of the desktop's `UI_VIA` words here: `shortcut` (a key, a `ctrl+g` chord), `click` (a mouse press), `menu`, and `other` when the change came more than a second after the last key or click (a step that finished on its own). An unknown `via` is sent as `other` (it used to be `slash`).
+
+Every tail comes from a registry in code: the `TuiTab` union, the menu registry, `ComposerBackendKind`; [ui-action-words.ts](ui-action-words.ts) drops anything not shaped like a slash name or `tab:` / `menu:` / `backend:` plus a lowercase id. One input is counted once: when a slash command or a menu node already sent its `ui_action`, the tab change it causes is not sent again. At most 200 `ui_action` per process, the desktop's cap per app session (`runtime.reportUiAction`).
+
 
 ## `update_checked` from the terminal
 
