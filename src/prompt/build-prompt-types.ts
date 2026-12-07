@@ -313,6 +313,13 @@ export interface BuiltPrompt {
      */
     projectRules?: number;
     /**
+     * The `### lessons` and `### procedures` blocks as sent, after their
+     * `memory.*.maxTokens` cut; included in `total` (ATO-2775). Absent
+     * when nothing was recalled.
+     */
+    lessons?: number;
+    procedures?: number;
+    /**
      * The native `tools` array sent beside the text (`toolSchemaTokens`);
      * included in `total`. Absent when the request carries none.
      */

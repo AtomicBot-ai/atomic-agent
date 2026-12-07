@@ -110,6 +110,13 @@ export type ResolvedRunMode = {
    * names at least one provider that exists. Optional for fixtures.
    */
   roles?: FusionRoleModels;
+  /**
+   * `llm.runMode.fusion.autoPlace` (ATO-1589), present only when on.
+   * `target` is the explicitly configured `autoPlaceProvider` (ATO-2813,
+   * decision C), never a guess; `null` when unset, when it names no
+   * configured provider, or when it is the worker leg itself.
+   */
+  autoPlace?: { target: { providerId: string; model: string | null; turnModel?: string } | null };
   /** `llm.runMode.fusion.autoReplan`, present only when set above 0 (ATO-941). */
   autoReplan?: number;
   /**
@@ -481,6 +488,32 @@ export function resolveRunMode(
           maxUsd: fusion?.escalationMaxUsd ?? DEFAULT_FUSION_ESCALATION_MAX_USD,
         };
 
+  // Auto-place goes only where the operator pointed it (ATO-2813): no
+  // fallback to the escalation model, a role or the orchestrator.
+  const autoPlaceEntry = byId(fusion?.autoPlaceProvider);
+  const autoPlaceModel =
+    autoPlaceEntry === undefined
+      ? null
+      : (autoPlaceEntry.defaultChatModel ?? autoPlaceEntry.model ?? null);
+  const autoPlaceTurnModel = turnModelFor(autoPlaceEntry, autoPlaceModel);
+  const autoPlaceIsWorkerLeg =
+    autoPlaceEntry !== undefined &&
+    autoPlaceEntry.id === workerProviderId &&
+    (isLocalKind(autoPlaceEntry) || autoPlaceModel === workerModelLabel);
+  const autoPlace =
+    fusion?.autoPlace !== true
+      ? undefined
+      : {
+          target:
+            autoPlaceEntry === undefined || autoPlaceIsWorkerLeg
+              ? null
+              : {
+                  providerId: autoPlaceEntry.id,
+                  model: autoPlaceModel,
+                  ...(autoPlaceTurnModel === undefined ? {} : { turnModel: autoPlaceTurnModel }),
+                },
+        };
+
   return {
     stored,
     effective,
@@ -515,6 +548,7 @@ export function resolveRunMode(
     escalation,
     judge,
     ...(roles === undefined ? {} : { roles }),
+    ...(autoPlace === undefined ? {} : { autoPlace }),
     ...(fusion?.autoReplan !== undefined && fusion.autoReplan > 0
       ? { autoReplan: fusion.autoReplan }
       : {}),

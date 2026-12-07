@@ -194,13 +194,14 @@ export class GithubApi {
     };
   }
 
-  /**
-   * A read-only GET whose JSON body the caller narrows itself: the
-   * checks helpers in `github-checks-api.ts` (ATO-2331) use it so this
-   * file keeps one transport instead of growing an endpoint per shape.
-   */
+  /** A GET whose JSON body the caller narrows (`github-checks-api.ts`): one transport, no endpoint per shape. */
   async getJson(path: string): Promise<unknown> {
     return (await this.request("GET", path)).body;
+  }
+
+  /** A POST whose JSON body the caller narrows (`github-review-reply.ts`, ATO-2516). */
+  async postJson(path: string, payload: unknown): Promise<unknown> {
+    return (await this.request("POST", path, payload)).body;
   }
 
   /**

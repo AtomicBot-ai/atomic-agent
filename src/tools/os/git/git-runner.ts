@@ -1,11 +1,14 @@
 import { stat } from "node:fs/promises";
 import {
   runCommand,
+  type CommandOptions,
   type CommandResult,
 } from "../../../sandbox/command-runner.js";
 import { buildCommandEnv } from "../../../sandbox/command-env.js";
 import { resolveUserPath } from "../expand-home.js";
+import { readFilterOff, withSubmodulesUnread } from "./git-filter-off.js";
 import { assertGuestRepoInside, guestGitEnv } from "./git-guest-scope.js";
+import { gitSafePrefix } from "./git-safe-prefix.js";
 
 /**
  * Result of running `git <subcommand> …` with a structured failure mode.
@@ -33,6 +36,21 @@ export interface GitRunOptions {
   env?: NodeJS.ProcessEnv;
   /** A channel guest's call (`ToolContext.guest`): git stays inside `workingDir`. */
   guest?: boolean | undefined;
+  /**
+   * Keep the repository's hooks. Only for an approved clone; every other
+   * call, commit / checkout / pull / fetch / add / push included, runs with
+   * `core.hooksPath` pointed at nothing (ATO-2806, ATO-3447, see git-safe-prefix.ts).
+   */
+  allowRepoHooks?: boolean | undefined;
+  /**
+   * The call compares working-tree files (status, diff, blame): read the
+   * repository's clean/smudge filters first and turn them off, the real
+   * Git LFS filter excepted (ATO-3445, git-filter-off.ts). A config that
+   * cannot be read or turned off fails the call instead of running git
+   * with the repository's filters on. A `status` / `diff` call also gets
+   * `--ignore-submodules=dirty`, so no submodule's filters run either.
+   */
+  filtersOff?: boolean | undefined;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -40,6 +58,9 @@ const DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024;
 
 /**
  * Shared shell-out helper for every `os.git.*` tool. Enforces:
+ *  - The safe prefix (git-safe-prefix.ts, ATO-2806): a repository's own
+ *    config never starts its fsmonitor, gpg.program, `ext::` helper or
+ *    hooks; with `filtersOff` its clean/smudge filters stay off too.
  *  - `--no-pager` + empty `GIT_PAGER` + `GIT_TERMINAL_PROMPT=0` so git never
  *    blocks on a pager or credential prompt inside the agent. `GIT_PAGER=cat`
  *    would fail on native Windows where `cat` is not on PATH; an empty pager
@@ -66,15 +87,38 @@ export async function runGit(options: GitRunOptions): Promise<GitRunResult> {
   if (guest) {
     await assertGuestRepoInside(repoRoot, options.workingDir, env, options.signal);
   }
-  let result: CommandResult;
-  try {
-    result = await runCommand("git", ["--no-pager", ...options.args], {
+  const prefix = gitSafePrefix(process.platform, {
+    allowRepoHooks: options.allowRepoHooks,
+  });
+  const exec = (args: readonly string[]): Promise<CommandResult> =>
+    spawnGit([...prefix, ...args], {
       cwd: repoRoot,
       env,
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
       signal: options.signal,
     });
+  let filterArgs: string[] = [];
+  let args: string[] = [...options.args];
+  if (options.filtersOff === true) {
+    const off = await readFilterOff(exec);
+    if (!off.ok) throw new Error(`os.git: ${off.reason}`);
+    filterArgs = off.args;
+    // A submodule's own filters are out of reach of the pairs above: git
+    // stays out of its working tree (review round 1, git-filter-off.ts).
+    args = withSubmodulesUnread(args);
+  }
+  const result = await exec([...filterArgs, ...args]);
+  // What operators see in messages: the fixed safety options are left out.
+  return { ...result, args: ["--no-pager", ...options.args], repoRoot };
+}
+
+async function spawnGit(
+  args: string[],
+  options: CommandOptions,
+): Promise<CommandResult> {
+  try {
+    return await runCommand("git", args, options);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       throw new Error(
@@ -83,7 +127,6 @@ export async function runGit(options: GitRunOptions): Promise<GitRunResult> {
     }
     throw err;
   }
-  return { ...result, repoRoot };
 }
 
 async function resolveRepoRoot(

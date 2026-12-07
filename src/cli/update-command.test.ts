@@ -31,6 +31,7 @@ describe("atomic-agent update", () => {
   const canSelfUpdate = vi.fn();
   const detectInstallSource = vi.fn();
   const detectShadowedPackage = vi.fn();
+  const reportInstalled = vi.fn();
 
   beforeEach(() => {
     stdoutChunks = [];
@@ -48,6 +49,8 @@ describe("atomic-agent update", () => {
     canSelfUpdate.mockReset();
     detectInstallSource.mockReset();
     detectShadowedPackage.mockReset();
+    reportInstalled.mockReset();
+    reportInstalled.mockResolvedValue(undefined);
     deps = {
       checkForAppUpdate: check,
       runAppUpdate: runInstaller,
@@ -57,6 +60,7 @@ describe("atomic-agent update", () => {
       getRepo: () => "AtomicBot-ai/atomic-agent",
       isTTY: () => false,
       confirm: async () => true,
+      reportInstalled,
     };
     check.mockResolvedValue(makeResult());
     canSelfUpdate.mockReturnValue(true);
@@ -214,6 +218,15 @@ describe("atomic-agent update", () => {
       }),
     );
     expect(stdout()).toMatch(/updated to 0\.3\.2/);
+    expect(reportInstalled).toHaveBeenCalledWith({ version: "0.3.2", via: "cli" });
+  });
+
+  it("does not count an update that failed or was cancelled", async () => {
+    runInstaller.mockRejectedValueOnce(new AppUpdateError("boom"));
+    expect(await updateCommand([], deps)).toBe(1);
+    const confirm = vi.fn().mockResolvedValue(false);
+    expect(await updateCommand([], { ...deps, isTTY: () => true, confirm })).toBe(0);
+    expect(reportInstalled).not.toHaveBeenCalled();
   });
 
   it("streams installer lines prefixed with [update]", async () => {

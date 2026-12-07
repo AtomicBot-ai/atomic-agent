@@ -7,6 +7,7 @@ import {
 import { ThinkReadout } from "./context/think-readout.js";
 import { thinkReadoutLabel } from "./commands/think-command.js";
 import type { ReasoningLevel } from "../llm/reasoning-levels.js";
+import type { QuestionVersions, SwitchVersionRequest } from "../session/session-message-versions.js";
 import { formatProviderOutageParts } from "./format-provider-outage.js";
 import type { ApprovalLevel } from "../approval/approval-level.js";
 import type {
@@ -330,6 +331,19 @@ export interface TuiAppCallbacks {
    * turn. On success `text` is the question to send again.
    */
   onLastTurnRollbackRequested?(expect?: LastTurnRollbackOptions): LastTurnRollbackOutcome;
+  /**
+   * ATO-3924: the open chat's questions that have another version (an
+   * edit's branch, an answer `[try again]` kept), for the "‹ 2/3 ›"
+   * switchers. Read on the render path, so it only reads.
+   */
+  onMessageVersionsRequested?(): readonly QuestionVersions[];
+  /** ATO-3924: a switcher arrow was clicked: put that version in the chat. */
+  onMessageVersionSwitchRequested?(request: SwitchVersionRequest): void;
+  /**
+   * ATO-3924: whether the terminal reports clicks right now (`--no-mouse`
+   * and `/mouse off` say no). The switchers are drawn only when it does.
+   */
+  isMouseReportingOn?(): boolean;
   /** Drop every message parked behind the running turn (`/queue clear`). */
   onQueueClearRequested?(): void;
   /**
@@ -731,6 +745,8 @@ export interface TuiAppCallbacks {
   ): void;
   /** `/runmode roles`: list the fusion roles and the model each runs. */
   onFusionRolesListRequested?(): void;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817): Fusion's local-or-cloud switch. */
+  onFusionAutoPlaceChangeRequested?(on: boolean, providerId?: string): void;
   /**
    * `/worker stop|escalate <id>` and `/worker steer <id> <note>`: the
    * person's action on one running fusion worker of `sessionId` (ATO-66,

@@ -1,6 +1,5 @@
 import { describeReason } from "./describe-reason.js";
 import type { FailedAttempt } from "./failed-attempts.js";
-import type { ResolvedFallbackChain } from "./fallback-config.js";
 import { falloverCause } from "./link-failure-kind.js";
 import { classifyFailureCause } from "../reliability/classify-failure-cause.js";
 import type { FailureCauseId } from "../reliability/failure-catalog.js";
@@ -19,6 +18,7 @@ import {
 } from "./partition-state.js";
 import { shouldAdvance } from "./should-advance.js";
 import { armTurnHeadCooldown, turnHeadResting } from "./turn-head-cooldown.js";
+import { freezePartitionPrimary, partitionChain, type ChainResolver } from "./frozen-turn-primary.js";
 
 /** Emitted once per state transition; wired to an `AgentLoopEvent` by bootstrap. */
 export interface ProviderSwitchNotice {
@@ -49,8 +49,8 @@ export interface ProviderPick {
 }
 
 export interface FallbackChainOptions {
-  /** Live resolver — re-read each turn so config hot-swaps take effect. */
-  resolve: () => ResolvedFallbackChain;
+  /** Live resolver — re-read each turn so config hot-swaps take effect (`ChainResolver`). */
+  resolve: ChainResolver;
   /** Injectable clock; defaults to `Date.now`. */
   now?: () => number;
   /** One-shot state-change notices (switch away / switch back). */
@@ -79,7 +79,7 @@ const DEFAULT_PARTITION = "";
  *   3. `recordSuccess(id, wasProbe)` when a provider answers.
  */
 export class ProviderFallbackChain {
-  private readonly resolve: () => ResolvedFallbackChain;
+  private readonly resolve: ChainResolver;
   private readonly now: () => number;
   private readonly noticeSink?: (notice: ProviderSwitchNotice) => void;
   private readonly logger?: FallbackLogger;
@@ -110,7 +110,7 @@ export class ProviderFallbackChain {
    */
   pickProvider(partitionKey: string = DEFAULT_PARTITION): ProviderPick {
     const p = this.partition(partitionKey);
-    const chain = this.chainFor(p);
+    const chain = partitionChain(this.resolve, p);
     const primary = chain[0];
     if (!primary) {
       // Degenerate: no configured chain. Caller will surface its own
@@ -168,7 +168,7 @@ export class ProviderFallbackChain {
 
     const { timing } = this.resolve();
     const p = this.partition(partitionKey);
-    const chain = this.chainFor(p);
+    const chain = partitionChain(this.resolve, p);
     registerBreakerFailure(
       this.breaker(p, fromId),
       this.now(),
@@ -219,7 +219,7 @@ export class ProviderFallbackChain {
       p.servingId = id;
     }
 
-    const primary = this.chainFor(p)[0];
+    const primary = partitionChain(this.resolve, p)[0];
     if (wasProbe && id === primary && p.overrideId) {
       const from = p.overrideId;
       clearOverride(p);
@@ -253,7 +253,7 @@ export class ProviderFallbackChain {
    */
   isPrimary(id: string, partitionKey = DEFAULT_PARTITION): boolean {
     const p = this.partitions.get(partitionKey);
-    return (p ? this.chainFor(p) : this.resolve().chain)[0] === id;
+    return (p ? partitionChain(this.resolve, p) : this.resolve().chain)[0] === id;
   }
 
   /**
@@ -277,6 +277,11 @@ export class ProviderFallbackChain {
     if (p.turnPrimaryId === providerId) return;
     p.turnPrimaryId = providerId;
     clearOverride(p);
+  }
+
+  /** Freeze `partitionKey`'s primary for its running turn (`frozen-turn-primary.ts`, ATO-3920). */
+  freezeTurnPrimary(partitionKey: string, providerId: string | null): void {
+    freezePartitionPrimary(this.partitions, (key) => this.partition(key), partitionKey, providerId);
   }
 
   /**
@@ -303,7 +308,7 @@ export class ProviderFallbackChain {
   escalateTurnHead(partitionKey: string, reason: string): string | null {
     const p = this.partitions.get(partitionKey);
     if (p === undefined || p.turnPrimaryId === null || p.overrideId !== null) return null;
-    const [head, next] = this.chainFor(p);
+    const [head, next] = partitionChain(this.resolve, p);
     if (head === undefined || next === undefined) return null;
     p.overrideId = next;
     p.overrideCause = null;
@@ -379,14 +384,6 @@ export class ProviderFallbackChain {
         failure: classifyFailureCause(err).cause,
       });
     }
-  }
-
-  /** The live chain as `p` runs it: its turn head first, when one is set. */
-  private chainFor(p: PartitionState): readonly string[] {
-    const { chain } = this.resolve();
-    const head = p.turnPrimaryId;
-    if (head === null) return chain;
-    return [head, ...chain.filter((id) => id !== head)];
   }
 
   private partition(key: string): PartitionState {

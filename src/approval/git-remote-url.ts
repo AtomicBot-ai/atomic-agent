@@ -9,7 +9,9 @@
  * or `GIT_CONFIG_GLOBAL`), the repository's, then the worktree's, which
  * git reads only with `extensions.worktreeConfig` on (review round 3).
  * `insteadOf` / `pushInsteadOf` rewrites are applied the way `git push`
- * applies them, to a URL given on the line too. Read only where the
+ * applies them, to a URL given on the line too. Files are read with
+ * git's own grammar (git-config-strict.ts, ATO-2810): a file git would
+ * read differently or refuse is an unknown destination. Read only where the
  * answer is plain: an `include`, or a config given through the
  * environment (`GIT_CONFIG_COUNT`,
  * `GIT_CONFIG_PARAMETERS`), makes the URL something this reader cannot
@@ -22,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { hostOfGitUrl } from "./egress-host.js";
+import { parseGitConfigStrict } from "./git-config-strict.js";
 import { gitBool, pushesSubmodules, repoMayHaveSubmodules } from "./git-submodule-push.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
@@ -229,15 +232,24 @@ export function gitRemoteUrls(
     ...(options.globalConfigPaths ?? defaultGlobalConfigPaths(env)),
   ]) {
     const level = readSmall(path);
-    if (level !== null) entries.push(...parseGitConfigEntries(level));
+    if (level === null) continue;
+    const parsed = parseGitConfigStrict(level);
+    if (parsed === null) return null;
+    entries.push(...parsed);
   }
-  const repoConfig = parseGitConfig(text);
-  entries.push(...parseGitConfigEntries(text));
+  const repoEntries = parseGitConfigStrict(text);
+  if (repoEntries === null) return null;
+  const repoConfig = configFromEntries(repoEntries);
+  entries.push(...repoEntries);
   // git reads `extensions.*` from the repository config only, and the
   // worktree config only when this one is on (review round 3).
   if (gitBool(last(repoConfig, "extensions.worktreeconfig") ?? "false") !== false) {
     const worktreeText = readSmall(join(repo.gitDir, "config.worktree"));
-    if (worktreeText !== null) entries.push(...parseGitConfigEntries(worktreeText));
+    if (worktreeText !== null) {
+      const worktreeEntries = parseGitConfigStrict(worktreeText);
+      if (worktreeEntries === null) return null;
+      entries.push(...worktreeEntries);
+    }
   }
   const config = configFromEntries(entries);
   if (configIsIndirect(config)) return null;

@@ -62,10 +62,12 @@ import {
   estimateLaunchKvBytes,
   fitContextForSlots,
   MANAGED_KV_CACHE_TYPE,
+  MIN_AUTO_CONTEXT,
   VISION_UBATCH_SIZE,
   resolveDeviceFreeVramMiB,
   resolveKvBudgetMiB,
   resolveUnifiedMemoryHeadroomMiB,
+  resolveUnifiedMemoryKvRoomMiB,
   UNIFIED_MEMORY_KV_SHARE,
   type KvLayoutSource,
 } from "./context-size.js";
@@ -84,6 +86,7 @@ import {
   type GgufMetadata,
 } from "../catalog/gguf-metadata.js";
 import {
+  isAppleSiliconGpu,
   resolveManagedDevice,
   sharesSystemMemory,
   type ListDevices,
@@ -842,6 +845,11 @@ export async function resolveEffectiveContextSize(
     };
     /** `DaemonStartOptions.offloadShrink.to`: the auto window's ceiling. */
     autoContextAtMost?: number;
+    /**
+     * ATO-2455: weights still in system RAM on a unified-memory device
+     * when `model.fileSizeGb` counts experts moved to the CPU as gone.
+     */
+    systemModelSizeGb?: number;
   },
 ): Promise<{
   contextSize: number;
@@ -851,18 +859,27 @@ export async function resolveEffectiveContextSize(
   deviceBudgetBytes: number | null;
   /** The device shares the system's RAM (Apple silicon, integrated GPU). */
   sharesSystemMemory: boolean;
+  /**
+   * On Apple silicon: RAM left for the cache after the system's headroom,
+   * the weights and the compute reserve (`resolveUnifiedMemoryKvRoomMiB`,
+   * bytes); `null` on every other device, other unified-memory GPUs
+   * included. `decideCpuMoeLayers` reads it (ATO-2455).
+   */
+  unifiedRoomBytes: number | null;
   note: string | null;
   /** What was set aside beside weights and cache, for the daemon log. */
   reserveNote: string | null;
 }> {
   let freeVramMiB: number | null = null;
   let systemMemoryMiB: number | null = null;
+  let appleSiliconGpu = false;
   if (opts.configured <= 0 && device && device !== "cpu") {
     const devices = await opts.listDevices();
     freeVramMiB = resolveDeviceFreeVramMiB(devices, device);
     const target = devices.find((d) => d.id === device);
     if (freeVramMiB !== null && target && sharesSystemMemory(target)) {
       systemMemoryMiB = totalmem() / (1024 * 1024);
+      appleSiliconGpu = isAppleSiliconGpu(target);
     }
   }
   const mmprojSizeGb = opts.hasMmproj ? (model.mmprojFileSizeGb ?? 0) : 0;
@@ -874,6 +891,7 @@ export async function resolveEffectiveContextSize(
     configuredContextSize: opts.configured,
     kvLayout: opts.kvLayout ? buildKvLayout(opts.kvLayout) : null,
     cacheType: MANAGED_KV_CACHE_TYPE,
+    ...(opts.systemModelSizeGb === undefined ? {} : { systemModelSizeGb: opts.systemModelSizeGb }),
   };
   // What the server holds besides weights and cache grows with the
   // micro-batch, the vocabulary, a projector and, on a hybrid model, the
@@ -975,6 +993,7 @@ export async function resolveEffectiveContextSize(
           modelSizeGb: model.fileSizeGb,
           mmprojSizeGb,
           systemMemoryMiB: withSystemMemory ? systemMemoryMiB : null,
+          ...(opts.systemModelSizeGb === undefined ? {} : { systemModelSizeGb: opts.systemModelSizeGb }),
           computeReserveMiB,
         }) *
         1024 *
@@ -998,6 +1017,19 @@ export async function resolveEffectiveContextSize(
     kvBudgetBytes: kvBudgetBytes === null ? null : Math.max(0, kvBudgetBytes),
     deviceBudgetBytes: budgetBytes(false),
     sharesSystemMemory: systemMemoryMiB !== null,
+    // Apple silicon only (review round 1): other unified-memory GPUs keep
+    // no flag, as the catalogue's split does not apply to them either.
+    unifiedRoomBytes:
+      systemMemoryMiB === null || !appleSiliconGpu
+        ? null
+        : resolveUnifiedMemoryKvRoomMiB({
+            systemMemoryMiB,
+            modelSizeGb: opts.systemModelSizeGb ?? model.fileSizeGb,
+            mmprojSizeGb,
+            computeReserveMiB,
+          }) *
+          1024 *
+          1024,
     note,
     reserveNote,
   };
@@ -1465,11 +1497,18 @@ async function startDaemonNow(
       shape: moeShape,
       device,
       sharesSystemMemory: firstFit.sharesSystemMemory,
+      unifiedRoomBytes: firstFit.unifiedRoomBytes,
       deviceBudgetBytes: firstFit.deviceBudgetBytes,
       kvBytes: estimateLaunchKvBytes({
         kvLayout: kvLayout ? buildKvLayout(kvLayout) : null,
         modelSizeGb: model.fileSizeGb,
         contextSize: firstFit.contextSize,
+        swaFull: false,
+      }),
+      floorKvBytes: estimateLaunchKvBytes({
+        kvLayout: kvLayout ? buildKvLayout(kvLayout) : null,
+        modelSizeGb: model.fileSizeGb,
+        contextSize: Math.min(firstFit.contextSize, MIN_AUTO_CONTEXT),
         swaFull: false,
       }),
     }).layers,
@@ -1483,10 +1522,12 @@ async function startDaemonNow(
         {
           ...contextFitOpts,
           autoContextAtMost: Math.min(cpuMoeRefit.atMost, opts.offloadShrink?.to ?? cpuMoeRefit.atMost),
+          // Unified memory: the experts leave the GPU's share, not the RAM.
+          systemModelSizeGb: model.fileSizeGb,
         },
       )
     : null;
-  const { kvBudgetBytes, deviceBudgetBytes, sharesSystemMemory } = firstFit;
+  const { kvBudgetBytes, deviceBudgetBytes, sharesSystemMemory, unifiedRoomBytes } = firstFit;
   const { contextSize, autoContextCeiling, autoSlotsCap, reserveNote } = refit ?? firstFit;
   const contextNote =
     refit && cpuMoeRefit
@@ -1536,11 +1577,18 @@ async function startDaemonNow(
     shape: moeShape,
     device,
     sharesSystemMemory,
+    unifiedRoomBytes,
     deviceBudgetBytes,
     kvBytes: estimateLaunchKvBytes({
       kvLayout: kvLayout ? buildKvLayout(kvLayout) : null,
       modelSizeGb: model.fileSizeGb,
       contextSize,
+      swaFull: swaFull.enabled,
+    }),
+    floorKvBytes: estimateLaunchKvBytes({
+      kvLayout: kvLayout ? buildKvLayout(kvLayout) : null,
+      modelSizeGb: model.fileSizeGb,
+      contextSize: Math.min(firstFit.contextSize, MIN_AUTO_CONTEXT),
       swaFull: swaFull.enabled,
     }),
   });

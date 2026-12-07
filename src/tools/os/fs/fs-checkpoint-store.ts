@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { serialiseIndexWrite } from "./fs-index-write-queue.js";
 import { safeSegment, writeJsonAtomically } from "./fs-restore-manifest.js";
 
 /**
@@ -33,9 +34,10 @@ import { safeSegment, writeJsonAtomically } from "./fs-restore-manifest.js";
  * a store captures anything.
  *
  * Layout: `<root>/<session>/index.json` plus one `<n>.bin` per copy.
- * Writes of one session's index are serialised in-process; two
- * processes on one state dir are last-writer-wins on the index, as with
- * the restore store.
+ * Writes of one session's index are serialised in-process, across every
+ * instance of this store (`fs-index-write-queue.ts`, ATO-2789), and each
+ * lands with an atomic rename; two processes on one state dir are
+ * last-writer-wins on the index, as with the restore store.
  */
 
 export const CHECKPOINT_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -110,7 +112,6 @@ export function looksBinary(content: Uint8Array): boolean {
 }
 
 export class FileCheckpointStore {
-  private readonly chains = new Map<string, Promise<void>>();
   private pruned = false;
 
   constructor(
@@ -197,7 +198,9 @@ export class FileCheckpointStore {
   }
 
   async removeSession(sessionId: string): Promise<void> {
-    await rm(this.sessionDir(sessionId), { recursive: true, force: true });
+    // Queued too: a capture still writing would otherwise recreate the
+    // folder right after it was removed.
+    await this.serialised(sessionId, () => rm(this.sessionDir(sessionId), { recursive: true, force: true }));
   }
 
   private async trim(dir: string, index: CheckpointIndex): Promise<void> {
@@ -241,19 +244,9 @@ export class FileCheckpointStore {
     }
   }
 
-  private async serialised<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(key) ?? Promise.resolve();
-    const run = previous.then(fn);
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.chains.set(key, settled);
-    try {
-      return await run;
-    } finally {
-      if (this.chains.get(key) === settled) this.chains.delete(key);
-    }
+  /** Queued on the session's index file, shared by every instance (ATO-2789). */
+  private serialised<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    return serialiseIndexWrite(join(this.sessionDir(sessionId), INDEX_FILE), fn);
   }
 }
 

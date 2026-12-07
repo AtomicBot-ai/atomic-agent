@@ -86,6 +86,38 @@ describe("run JSON events", () => {
     expect(ev({ type: "user_message", text: "x" })).toBeNull();
   });
 
+  it("reports a provider switch with its reason and the step it came after (ATO-2434)", () => {
+    const cursor = createRunJsonCursor();
+    runJsonEvent({ type: "step_started", stepIndex: 2 } as unknown as AgentLoopEvent, cursor);
+    const away = {
+      type: "provider_switched",
+      direction: "away",
+      from: "local-llama",
+      to: "openrouter",
+      reason: "the local model's answer was cut off",
+      toModel: "openai/gpt-5-mini",
+    } as unknown as AgentLoopEvent;
+    expect(runJsonEvent(away, cursor)).toEqual({
+      type: "provider_switched",
+      step: 2,
+      direction: "away",
+      from: "local-llama",
+      to: "openrouter",
+      reason: "the local model's answer was cut off",
+      toModel: "openai/gpt-5-mini",
+    });
+    const back = { type: "provider_switched", direction: "back", from: "openrouter", to: "local-llama", reason: "recovered", cause: "other" };
+    expect(runJsonEvent(back as unknown as AgentLoopEvent, cursor)).toEqual({
+      type: "provider_switched",
+      step: 2,
+      direction: "back",
+      from: "openrouter",
+      to: "local-llama",
+      reason: "recovered",
+      cause: "other",
+    });
+  });
+
   it("opens with the chat and pin, and closes with the result object", () => {
     expect(runStartEvent({ session, resumed: true, providerId: "openai", model: "gpt-5" })).toEqual({
       type: "start",

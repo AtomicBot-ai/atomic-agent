@@ -56,6 +56,20 @@ export function runJsonEvent(
         steps: event.stepCount,
         durationMs: event.durationMs,
       };
+    case "provider_switched":
+      // A fallover, or a local-first turn handed to the cloud (ATO-2434):
+      // `reason` is the plain-words cause, the same text the TUI shows.
+      return {
+        type: "provider_switched",
+        step: cursor.step,
+        direction: event.direction,
+        from: event.from,
+        to: event.to,
+        reason: event.reason,
+        ...(event.cause === undefined ? {} : { cause: event.cause }),
+        ...(event.failure === undefined ? {} : { failure: event.failure }),
+        ...(event.toModel === undefined ? {} : { toModel: event.toModel }),
+      };
     case "loop_failed":
       return {
         type: "error",

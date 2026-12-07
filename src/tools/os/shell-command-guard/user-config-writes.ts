@@ -1,4 +1,9 @@
+import { isProgramConfigKey, isProgramConfigSection } from "./git-config-program-keys.js";
 import type { ShellWord } from "./shell-line-lexer.js";
+import { windowsPersistenceWrites } from "./windows-persistence-writes.js";
+
+/** How a repository `git config` key that runs a program is named on the card (review round 1 F2). */
+export const GIT_SETTING_LABEL = "the repository's git setting ";
 
 /**
  * Commands that change the user's own setup without naming a file in
@@ -12,10 +17,14 @@ import type { ShellWord } from "./shell-line-lexer.js";
  * `--location=project` the project's, `--userconfig f` the file `f`);
  * `yarn config set|unset|delete` writes `~/.yarnrc` or `~/.yarnrc.yml`;
  * `pnpm` and `pip config set|unset|edit` change their user config.
+ * ATO-2823: the Windows ways to start a program later, a scheduled task
+ * and a registry Run key (`windows-persistence-writes.ts`).
  *
  * `undefined` for any other command, including a `git config` that
- * only reads (`--get`, `--list`, one key alone) or writes the repo's own
- * config.
+ * only reads (`--get`, `--list`, one key alone) or writes an ordinary key
+ * of the repo's own config. A key of the repo's config that runs a
+ * program (`core.hooksPath`, `filter.x.smudge`, `alias.x = !sh`;
+ * `git-config-program-keys.ts`) is a write too (review round 1 F2).
  */
 export interface UserConfigWrites {
   /** Files written, as words of the line (`~/.gitconfig`, `-f`'s value). */
@@ -53,7 +62,7 @@ export function userConfigWrites(name: string, args: readonly ShellWord[]): User
   }
   if (name === "npm") return npmConfigWrites(args);
   if (name === "yarn" || name === "pnpm" || /^pip[0-9.]*$/.test(name)) return packageConfigWrites(name, args);
-  return undefined;
+  return windowsPersistenceWrites(name, args);
 }
 
 const NPM_VALUE_FLAGS = /^(?:-L|--location|--userconfig|--registry|--prefix|--cache|-w|--workspace)$/;
@@ -104,6 +113,8 @@ function gitConfigWrites(args: readonly ShellWord[]): UserConfigWrites | undefin
   let system = false;
   let write = false;
   let read = false;
+  let removes = false;
+  let renames = false;
   const files: ShellWord[] = [];
   const operands: ShellWord[] = [];
   for (let j = 0; j < rest.length; j++) {
@@ -116,12 +127,17 @@ function gitConfigWrites(args: readonly ShellWord[]): UserConfigWrites | undefin
       const next = rest[j + 1];
       if (next !== undefined) files.push(next);
       j += 1;
-    } else if (CONFIG_WRITES.test(text)) write = true;
-    else if (CONFIG_READS.test(text)) read = true;
+    } else if (CONFIG_WRITES.test(text)) {
+      write = true;
+      if (/^--(?:unset|remove-section)/.test(text)) removes = true;
+      if (text === "--rename-section") renames = true;
+    } else if (CONFIG_READS.test(text)) read = true;
     else if (CONFIG_VALUE_FLAGS.test(text)) j += 1;
     else if (!text.startsWith("-")) operands.push(word);
   }
   const sub = operands[0]?.text;
+  if (sub === "unset" || sub === "remove-section") removes = true;
+  if (sub === "rename-section") renames = true;
   if (sub !== undefined && CONFIG_SUBCOMMAND_WRITES.has(sub)) write = true;
   else if (sub !== undefined && CONFIG_SUBCOMMAND_READS.has(sub)) read = true;
   else if (!read && operands.length >= 2) write = true;
@@ -129,5 +145,19 @@ function gitConfigWrites(args: readonly ShellWord[]): UserConfigWrites | undefin
   const written: ShellWord[] = [...files];
   if (global) written.push({ text: "~/.gitconfig", dynamic: false });
   const other = system ? ["the system git config (git config --system)"] : [];
+  const local = !global && !system && files.length === 0;
+  const program = local && !removes ? plantedProgramKey(operands, renames) : undefined;
+  if (program !== undefined) other.push(`${GIT_SETTING_LABEL}${program} (git config)`);
   return written.length > 0 || other.length > 0 ? { files: written, other } : undefined;
+}
+
+/** The key (or renamed-to section) of a local `git config` write that runs a program. */
+function plantedProgramKey(operands: readonly ShellWord[], renames: boolean): string | undefined {
+  const words = CONFIG_SUBCOMMAND_WRITES.has(operands[0]?.text ?? "") ? operands.slice(1) : operands;
+  if (renames) {
+    const section = words[1];
+    return section !== undefined && isProgramConfigSection(section) ? section.text : undefined;
+  }
+  const [key, value] = words;
+  return key !== undefined && isProgramConfigKey(key, value) ? key.text : undefined;
 }

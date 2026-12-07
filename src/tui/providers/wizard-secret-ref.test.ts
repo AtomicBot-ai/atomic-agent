@@ -94,7 +94,9 @@ describe("verifyWizardBeforeSave with a reference", () => {
     const gate = await verifyWizardBeforeSave(wizard(OP_REF), {
       secretRefs: { sources: EMPTY_SECRET_SOURCES, spawn: signedInOp },
     });
-    expect(gate).toEqual({ proceed: true, warning: null });
+    // ATO-3133: the value travels on the gate, so the save does not read
+    // the reference (and ask Touch ID) a second time.
+    expect(gate).toEqual({ proceed: true, warning: null, resolvedKey: "sk-or-real-value" });
     const sent = sentAuthorizations(fetchMock);
     expect(sent.length).toBeGreaterThan(0);
     for (const header of sent) {
@@ -115,6 +117,20 @@ describe("verifyWizardBeforeSave with a reference", () => {
 });
 
 describe("probeWizardContract with a reference", () => {
+  // ATO-3133: the key gate reads op:// once; the contract probe that
+  // follows in the same submit reuses that read instead of asking 1Password
+  // (and Touch ID) again.
+  it("asks 1Password once across the key gate and the contract probe", async () => {
+    stubOkFetch();
+    const spawn = vi.fn(signedInOp);
+    const secretRefs = { sources: EMPTY_SECRET_SOURCES, spawn };
+    const typed = { ...wizard(OP_REF), selectedChatModelId: "openai/gpt-4o-mini" };
+    const gate = await verifyWizardBeforeSave(typed, { secretRefs });
+    expect(gate.proceed).toBe(true);
+    await probeWizardContract(typed, { secretRefs });
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
   it("never sends an unreadable reference as the key", async () => {
     const fetchMock = stubOkFetch();
     const outcome = await probeWizardContract(

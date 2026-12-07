@@ -619,6 +619,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         listMentionFiles: () => mentionFiles.list(runtime.capabilities.workingDir),
         expandFileMentions: (text) => mentionSender.expand(text),
         onLastTurnRollbackRequested: (expect) => orchestrator.rollbackLastTurn(expect),
+        onMessageVersionsRequested: () => orchestrator.messageVersions(),
+        onMessageVersionSwitchRequested: (request) => orchestrator.switchMessageVersion(request),
+        isMouseReportingOn: () => mouseTracking !== null,
         onQueueClearRequested: () => orchestrator.clearQueue(),
         onQueueMoveRequested: (from, to) => orchestrator.moveQueued(from, to),
         onMessageSteered: (text) => mentionSender.send(text, (sent) => orchestrator.steerMessage(sent)),
@@ -791,6 +794,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onFusionRoleChangeRequested: (role, pin) =>
           orchestrator.runMode.setRole(role, pin),
         onFusionRolesListRequested: () => orchestrator.runMode.listRoles(),
+        onFusionAutoPlaceChangeRequested: (on, providerId) =>
+          orchestrator.runMode.setAutoPlace(on, providerId),
         onFusionLegsSwapRequested: () => void orchestrator.runMode.swapLegs(),
         // `/worker stop|escalate <id>` (ATO-66) and `/worker steer <id>
         // <note>` (ATO-568): one running fusion worker, through the
@@ -1428,7 +1433,7 @@ function persistVimMode(
     bus.emit({
       type: "runtime_info",
       line: on
-        ? "vim keys on: Esc for NORMAL, i to type again"
+        ? "vim keys on: esc for NORMAL, i to type again"
         : "vim keys off",
     });
   } catch (err) {

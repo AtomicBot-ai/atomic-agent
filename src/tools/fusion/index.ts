@@ -140,6 +140,9 @@ export {
   FUSION_DELEGATE_TOOL,
 } from "./fusion-delegate.js";
 export type { FusionDelegateDeps } from "./fusion-delegate.js";
+export { turnCanAsk } from "./turn-can-ask.js";
+export { applyAutoPlace, placementLine } from "./auto-place-dispatch.js";
+export type { AutoPlaceDispatch, AutoPlaceDispatchInput } from "./auto-place-dispatch.js";
 export {
   FusionTurnBudget,
   TURN_BUDGET_INSTRUCTION,

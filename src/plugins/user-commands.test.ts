@@ -95,6 +95,37 @@ describe("listUserCommands", () => {
     expect(diagnostics[0]).toContain("bad name");
   });
 
+  // Claude Code names commands in any script; `/дописать` used to be skipped with a warning on every start.
+  it("lists commands named in a non-Latin script and still rejects names that cannot be typed", () => {
+    const claude = { ...opts, claudeCommandsDir: join(root, "home", ".claude", "commands") };
+    put(join(claude.claudeCommandsDir, "дописать.md"), "Дописать факты: $ARGUMENTS\n");
+    put(join(opts.stateDir, "commands", "статья.md"), "Написать статью\n");
+    put(join(opts.stateDir, "commands", "Блог", "Черновик.md"), "Черновик\n");
+    put(join(opts.stateDir, "commands", "😀.md"), "x\n");
+    put(join(opts.stateDir, "commands", "bad name.md"), "x\n");
+    put(join(opts.stateDir, "commands", "-dash.md"), "x\n");
+    const { commands, problems } = listUserCommands(claude);
+    expect(commands.map(c => c.name).sort()).toEqual(["блог:черновик", "дописать", "статья"]);
+    expect(problems.map(p => p.file.split(/[\\/]/).pop()).sort()).toEqual(["-dash.md", "bad name.md", "😀.md"]);
+    expect(problems.every(p => p.skipped && /not a valid command name/.test(p.reason))).toBe(true);
+    expect(renderUserCommand(claude, "Дописать", "some args")?.text).toBe("Дописать факты: some args");
+  });
+
+  it("matches a decomposed file name to the composed name the person types", () => {
+    // `ёлка` written with `е` + a combining diaeresis, the way some tools save it.
+    put(join(opts.stateDir, "commands", `${"ёлка".normalize("NFD")}.md`), "Ёлка\n");
+    const { commands, problems } = listUserCommands(opts);
+    expect(problems).toEqual([]);
+    expect(commands.map(c => c.name)).toEqual(["ёлка".normalize("NFC")]);
+    expect(renderUserCommand(opts, "ёлка", "")?.text).toBe("Ёлка");
+  });
+
+  it("asks about a non-Latin project command like any other", () => {
+    const file = join(opts.workingDir, ".claude", "commands", "статья.md");
+    put(file, "Статья\n");
+    expect(listProjectCommandTrustKeys(opts.workingDir, opts.stateDir)).toEqual([projectCommandKey(opts.workingDir, file, "Статья\n")]);
+  });
+
   // ATO-2773: these used to be collected and then dropped without a word.
   it("marks a file it skips and one whose front matter it ignores", () => {
     put(join(opts.stateDir, "commands", "bad name.md"), "x\n");

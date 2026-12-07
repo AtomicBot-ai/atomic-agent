@@ -23,6 +23,7 @@ export type CuratedLocalModelId =
   | "qwen-3.6-35b-a3b"
   | "qwen-3.8-27b"
   | "qwen-3.8-27b-uncensored"
+  | "qwen-4-35b-a3b"
   | "gemma-4-e4b"
   | "gemma-4-12b"
   | "gemma-4-26b-a4b"
@@ -160,6 +161,20 @@ export interface LocalModelDef {
    * Nemotron), and a mixture-of-experts model gains little from it.
    */
   draftModelId?: LocalModelId;
+  /**
+   * The rest of a split GGUF (`…-00002-of-00002.gguf`), when `filename` is
+   * its first part. Saved beside it under these names, which llama.cpp
+   * needs to find the other parts. Downloaded before `filename`, so the
+   * first part on disk still means the whole model is there.
+   */
+  extraParts?: readonly { filename: string; url: string }[];
+  /**
+   * The upstream llama.cpp build the engine has to be based on before it
+   * can load this model's architecture (`engine-model-gate.ts`). Absent:
+   * any engine. A model that needs a newer engine is not offered until
+   * one is installed, unless it is already on disk.
+   */
+  minEngineBuild?: number;
 }
 
 export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
@@ -433,6 +448,40 @@ export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
     family: "qwen",
     sampling: QWEN_SAMPLING,
     supportsVision: false,
+  },
+  /* ATO-4069: Qwen 4 (Apache 2.0, 04.12.2026). Its qwen4exp architecture
+     landed in llama.cpp b12969 (#33626), so the entry is offered only on
+     an engine based on that build or newer. Every quant is a two-part GGUF:
+     the second part is the n-gram embedding table, the same file for all
+     quants (11,520,258,240 bytes). Sizes are the Hugging Face byte counts
+     of unsloth/Qwen4-35B-A3B-GGUF, 04.12.2026. The repo ships a projector,
+     but #33626 added no projector support, so the entry is text only until
+     vision is checked on a real engine. Unranked: offered, never
+     auto-recommended. */
+  {
+    id: "qwen-4-35b-a3b",
+    name: "Qwen 4 35B-A3B GGUF",
+    filename: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    huggingFaceUrl:
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    extraParts: [
+      {
+        filename: "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+      },
+    ],
+    fileSizeGb: 36.24,
+    sizeLabel: "36.2 GB",
+    description: "Newest Qwen, quick for its size, text only, 48 GB and up",
+    maxContextLength: 1_048_576,
+    contextLabel: "1M",
+    minRamGb: 40,
+    recommendedRamGb: 48,
+    family: "qwen",
+    sampling: QWEN_SAMPLING,
+    tag: "New",
+    supportsVision: false,
+    minEngineBuild: 12969,
   },
   {
     id: "nemotron-3.5-30b-a3b",

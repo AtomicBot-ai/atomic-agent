@@ -145,11 +145,15 @@ export interface UserManagedLocalLlmConfig {
   /**
    * Experts of a mixture-of-experts model on the CPU (`--n-cpu-moe`,
    * ATO-2380): `"auto"` (default) moves the fewest layers' experts to
-   * system RAM when the model does not fit a GPU with memory of its own;
-   * `"off"` never; a number 1..512 pins that many layers. Dense models,
-   * Apple silicon and CPU-only launches ignore it (see `cpu-moe.ts`).
-   * Additive and unversioned: absent means `"auto"`. Applied on the next
-   * daemon start.
+   * system RAM when the model does not fit the GPU's free memory (on Apple
+   * silicon, Metal's working set, ATO-2455); `"off"` never; a number 1..512
+   * pins that many layers. Dense models and CPU-only launches ignore it
+   * (see `cpu-moe.ts`). Additive and unversioned: absent means `"auto"`.
+   * Applied on the next daemon start.
+   *
+   * Other unified-memory GPUs get no flag. On Apple silicon the fit is
+   * weighed with the cache at the 32,768-token floor, and only when the
+   * whole model and its cache still fit RAM minus the system's headroom.
    */
   cpuMoe?: CpuMoePreference;
   /**

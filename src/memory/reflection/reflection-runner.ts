@@ -14,6 +14,7 @@ import { REFLECTION_GRAMMAR } from "./reflection-grammar.js";
 import { parseReflectionOutput } from "./reflection-parser.js";
 import type { ToolCallTransport } from "../../llm/provider/completion-types.js";
 import { buildCloudSubcallRequest } from "../../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../../llm/provider/emit-call-args.js";
 import type { LlmStreamParams } from "../../agent/step/step-contract.js";
 import { resolveSlotId, type SlotIdSource } from "../../llm/slot-manager.js";
 import { buildReflectionPrompt } from "./reflection-prompt.js";
@@ -739,15 +740,7 @@ function writeNotes(
 }
 
 function extractCloudSubcallText(completion: CompletionResult): string {
-  const tc = completion.toolCalls?.[0];
-  if (!tc?.function?.arguments) return completion.content;
-  try {
-    const parsed = JSON.parse(tc.function.arguments) as { lines?: string };
-    if (typeof parsed.lines === "string") return parsed.lines;
-  } catch {
-    // fall through
-  }
-  return completion.content;
+  return readEmitField(completion, "emit_reflection", "lines")?.text ?? completion.content;
 }
 
 function dedupeTags(tags: readonly string[]): string[] {

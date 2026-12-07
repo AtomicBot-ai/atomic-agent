@@ -1,3 +1,4 @@
+import { DISK_ERRNO, errnoOf } from "../../error-reporting/disk-errno.js";
 import { classifyDownloadError, DownloadGaveUpError } from "../downloads/download-errors.js";
 import { isWindowsArm64, WINDOWS_ARM64_NO_BACKEND_MESSAGE } from "../backend/platform-assets.js";
 
@@ -101,18 +102,6 @@ export function shouldFallBackFromCore(failure: Pick<CoreFailureInfo, "reasonCod
 
 /** The one line a start prints when it switches this machine to llama.cpp. */
 export const CORE_FALLBACK_LINE = "Atomic Chat has no engine build for this computer, so local models now use the llama.cpp engine (llama-server). Switch back with: atomic-agent models engine atomic-core";
-
-const DISK_ERRNO = new Set(["ENOSPC", "EDQUOT", "EROFS"]);
-
-function errnoOf(err: unknown): string | null {
-  let cur: unknown = err;
-  for (let depth = 0; depth < 4 && cur && typeof cur === "object"; depth += 1) {
-    const code = (cur as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-    cur = (cur as { cause?: unknown }).cause;
-  }
-  return null;
-}
 
 /** A short fixed word for an arbitrary failure. */
 export function classifyCoreFailure(err: unknown): CoreFailureReason {

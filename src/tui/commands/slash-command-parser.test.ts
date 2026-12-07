@@ -23,6 +23,11 @@ describe("parseSlashCommand", () => {
       args: "llama3.2 7b",
     });
   });
+
+  it("parses an own command named in a non-Latin script, in composed lower case", () => {
+    expect(parseSlashCommand("/Дописать some args")).toEqual({ name: "дописать", args: "some args" });
+    expect(parseSlashCommand(`/${"ёлка".normalize("NFD")}`)).toEqual({ name: "ёлка".normalize("NFC"), args: "" });
+  });
 });
 
 describe("slashPrefix", () => {

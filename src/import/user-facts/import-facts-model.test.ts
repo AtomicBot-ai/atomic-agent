@@ -43,6 +43,19 @@ describe("bindImportFactsModel (ATO-1617)", () => {
     expect((complete.mock.calls[0] as unknown[])[0]).toHaveProperty("tools");
   });
 
+  it("reads the emit call a cloud model wrote out as prose (ATO-3945)", async () => {
+    const complete = vi.fn(async () => ({ content: 'emit_facts({"lines":"SET city=Berlin\\nSET job=designer"})', toolCalls: [] }) as never);
+    const bound = bindImportFactsModel({
+      engine: { kind: "cloud", provider: "openrouter", cloudConsent: true },
+      providers: PROVIDERS,
+      activeTextProvider: "openrouter",
+      getProvider: () => ({ complete }),
+    });
+    expect(await bound.complete("p", { grammar: "G", signal: new AbortController().signal })).toBe(
+      "SET city=Berlin\nSET job=designer",
+    );
+  });
+
   it("local with no local entry is refused before anything is sent", () => {
     const l = links();
     expect(() =>

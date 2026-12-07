@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import type { MachineForModels } from "./model-upgrade.js";
 import {
   activeShareFromName,
+  CPU_DECODE_EFFICIENCY,
   forecastDecodeSpeed,
   formatSpeedEstimate,
+  MOE_ROUTING_EFFICIENCY,
   pickBestQuant,
   quantBitsFromName,
   quantFitFor,
   rateQuant,
+  UNIFIED_DECODE_EFFICIENCY,
 } from "./quant-fit.js";
 
 const GB = 1_000_000_000;
@@ -207,8 +210,45 @@ describe("experts in RAM (ATO-2455)", () => {
     });
   });
 
-  it("leaves a Mac alone: one memory, no experts on the CPU", () => {
-    expect(quantFitFor(QWEN_35B_A3B, { ...MAC, gpuBudgetGb: 16 }, share).placement).not.toBe("split");
+  describe("on Apple silicon", () => {
+    /** A 64 GiB M3 Max: 68 GB, a 51.5 GB Metal share, 400 GB/s. */
+    const MAC_64: MachineForModels = {
+      ramGb: 68,
+      gpuBudgetGb: 51.5,
+      freeDiskGb: 500,
+      cpuOnly: false,
+      bandwidth: { gpuGbPerSec: 400, ramGbPerSec: 400, unified: true },
+    };
+    const NEXT_80B = 46.07;
+    const nextShare = activeShareFromName("Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf");
+
+    it("fits an 80B-A3B past the GPU share with experts in RAM", () => {
+      expect(quantFitFor(NEXT_80B, MAC_64, nextShare)).toEqual({
+        tier: "fits",
+        label: "Fits, experts in RAM",
+        placement: "split",
+      });
+    });
+
+    it("reads the experts past the GPU share at the CPU's efficiency, labelled an estimate", () => {
+      const speed = forecastDecodeSpeed({ weightsGb: NEXT_80B, activeShare: nextShare, machine: MAC_64 })!;
+      const perToken = (NEXT_80B * nextShare) / MOE_ROUTING_EFFICIENCY;
+      const gpuFraction = (51.5 * 0.85) / NEXT_80B;
+      const expected =
+        1 /
+        ((perToken * gpuFraction) / (400 * UNIFIED_DECODE_EFFICIENCY) +
+          (perToken * (1 - gpuFraction)) / (400 * CPU_DECODE_EFFICIENCY));
+      expect(speed.tokPerSec).toBeCloseTo(expected, 0);
+      // Slower than the same weights read all from the GPU share.
+      expect(speed.tokPerSec).toBeLessThan((400 * UNIFIED_DECODE_EFFICIENCY) / perToken);
+      expect(speed.label).toMatch(/tok\/s, estimate$/);
+    });
+
+    it("keeps a model that fits the GPU share on the GPU, and a too-big one out", () => {
+      expect(quantFitFor(QWEN_35B_A3B, MAC_64, share)).toMatchObject({ placement: "gpu" });
+      expect(quantFitFor(NEXT_80B, { ...MAC_64, ramGb: 51, gpuBudgetGb: 38.65 }, nextShare).placement).not.toBe("split");
+      expect(quantFitFor(NEXT_80B, { ...MAC_64, cpuMoe: "off" }, nextShare).placement).not.toBe("split");
+    });
   });
 
   describe("the default pick", () => {

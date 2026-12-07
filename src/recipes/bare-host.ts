@@ -30,9 +30,11 @@
  * (`1.2.3.4`, not after `version`, `build` or `v`), an IPv4 address followed
  * by `/` and anything (`1.2.3.4/`, `1.2.3.4/8`, `1.2.3.4//x`), and the
  * short forms `127.1` and `10.1.2` with a port or a path that starts with
- * a non-digit (`127.1/x`, `10.1.2:80`). Too loose to be a target on its
- * own, so the caller uses it only next to other signals (download plus run,
- * send plus private data).
+ * a non-digit (`127.1/x`, `10.1.2:80`), and the number forms of
+ * `numeric-host.ts` (ATO-2812): IPv6, IPv4 as one integer, and IPv4 with
+ * hex parts (`[2001:db8::1]/`, `3405803785/`, `0x7f.1/`). Too loose to be
+ * a target on its own, so the caller uses it only next to other signals
+ * (download plus run, send plus private data).
  *
  * Why `1.2.3.4/8` is a host there (ATO-2479 review): nothing in the text
  * tells a range from a path. `http://1.2.3.4/8` is a fine place to serve a
@@ -42,6 +44,8 @@
  * or send word), and it is a host once download plus run, or send plus
  * private data, are in the same text.
  */
+
+import { hasNumericHost } from "./numeric-host.js";
 
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 
@@ -128,5 +132,6 @@ export function hasHostName(text: string): boolean {
     || BARE_IP_RE.test(text)
     || IP_SLASH_RE.test(text)
     || SHORT_IP_RE.test(text)
+    || hasNumericHost(text)
   );
 }

@@ -46,6 +46,19 @@ describe("/api/commands (ATO-2441)", () => {
     expect(body.error.message).toBe("`git push` was not allowed");
   });
 
+  // ATO-2285: an own command's model comes back resolved, or with why it cannot be used.
+  it("resolves a command's model, and says why a local link cannot take one", async () => {
+    put(join(harness.stateDir, "commands", "plain.md"), "---\nmodel: inherit\n---\nPlain\n");
+    put(join(harness.stateDir, "commands", "fast.md"), "---\nmodel: qwen-3.5-4b\n---\nFast\n");
+    expect(harness.runtime.providerRegistry.activeTextProviderId).toBe("local-llama");
+    const plain = (await (await render({ name: "plain" })).json()) as Record<string, unknown>;
+    expect(plain).not.toHaveProperty("turnModel");
+    expect(plain).not.toHaveProperty("modelRefused");
+    const fast = (await (await render({ name: "fast" })).json()) as Record<string, unknown>;
+    expect(fast).not.toHaveProperty("turnModel");
+    expect(String(fast.modelRefused)).toContain("local model");
+  });
+
   it("validates the request", async () => {
     expect((await render({})).status).toBe(400);
     expect((await render({ name: "x", args: 3 })).status).toBe(400);

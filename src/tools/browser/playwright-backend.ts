@@ -8,9 +8,11 @@ import { searchUrlFor } from "./search-engines.js";
 import { planShot, type CssRect } from "./screenshot-geometry.js";
 import { runPageAction } from "./playwright-page-actions.js";
 import { buildChromeLaunchArgs } from "./build-chrome-launch-args.js";
-import { chromeProxyArgs, currentAgentProxy } from "../../llm/agent-proxy.js";
+import { chromeProxyArgs, currentAgentProxy, type AgentProxy } from "../../llm/agent-proxy.js";
 import { pinWebIdentityToBrowser } from "./web-identity.js";
 import { isOfflineNetwork } from "../../llm/offline-network.js";
+import type { PinnedProxy } from "../os/web/web-pinned-proxy.js";
+import { readRenderedPage, renderHtmlPinned } from "./render-html-pinned.js";
 import { clearStaleChromeLocks } from "./clear-stale-chrome-locks.js";
 import {
   decorateChromeProfile,
@@ -135,6 +137,13 @@ export interface PlaywrightBackendOptions {
   findUserChrome?: () => Promise<UserChromeCdpTarget>;
   /** Test seam: start the agent's own Chrome and return its CDP address. */
   launchChrome?: (input: { headless: boolean }) => Promise<string>;
+  /**
+   * `false` reads pages for `os.web.fetch` in a tab of the shared context,
+   * as before ATO-2795; tests only. Default: behind the guard proxy.
+   */
+  pinRenderReads?: boolean;
+  /** Test seam: the guard proxy for one page read (ATO-2795), chained to the user's proxy (ATO-3672). */
+  startGuardProxy?: (upstream: AgentProxy | null) => Promise<PinnedProxy>;
 }
 
 const TEMP_PROFILE_IN_USER_CHROME =
@@ -504,32 +513,23 @@ export class PlaywrightBackend implements BrowserBackend {
       throw new Error("renderHtml is not available in the user's own Chrome");
     }
     const context = await this.requireContext();
+    // ATO-2795: behind the guard proxy, pinned to the checked addresses,
+    // in a clean profile (ATO-3673). With the user's own proxy (ATO-87)
+    // the guard tunnels to the checked IP through it (ATO-3672).
+    if (this.options.pinRenderReads !== false) {
+      return renderHtmlPinned(context, input, {
+        upstream: currentAgentProxy(),
+        ...(this.options.startGuardProxy ? { startProxy: this.options.startGuardProxy } : {}),
+        onPage: (page, open) => {
+          if (open) this.renderPages.add(page);
+          else this.renderPages.delete(page);
+        },
+      });
+    }
     const page = await context.newPage();
     this.renderPages.add(page);
-    const deadline = Date.now() + Math.max(1_000, input.timeoutMs);
     try {
-      await page.goto(input.url, {
-        waitUntil: "domcontentloaded",
-        timeout: Math.max(1_000, input.timeoutMs),
-      });
-      await page
-        .waitForLoadState("networkidle", {
-          timeout: Math.max(0, Math.min(5_000, deadline - Date.now())),
-        })
-        .catch(() => undefined);
-      let html = await page.content();
-      // A JavaScript challenge solves itself and reloads the page a few
-      // seconds in; poll for that rather than sleeping a fixed time.
-      while (input.isStillWalled?.(html) && Date.now() + 1_000 < deadline) {
-        await page.waitForTimeout(1_000);
-        html = await page.content().catch(() => html);
-      }
-      return {
-        url: page.url(),
-        title: await page.title().catch(() => ""),
-        html,
-        frameUrls: page.frames().map((frame) => frame.url()),
-      };
+      return await readRenderedPage(page, input);
     } finally {
       this.renderPages.delete(page);
       await page.close().catch(() => undefined);

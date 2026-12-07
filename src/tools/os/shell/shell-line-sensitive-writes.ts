@@ -1,4 +1,6 @@
 import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { isWriteIntoGitDir } from "../fs/git-dir-writes.js";
 import {
   mayNameSensitiveHomeEntry,
   mentionsSensitiveHomeEntry,
@@ -48,6 +50,7 @@ export function sensitiveLineWrites(
   homeDir: string = homedir(),
 ): LineSensitiveWrites {
   const namesOne = mentionsSensitiveHomeEntry(line);
+  const gitDirs = gitDirsNamedOnLine(line, cwd);
   const found: LineSensitiveWrites = { writes: [], unreadable: false };
   const visit = (piece: string, depth: number): void => {
     if (dialect !== "posix") {
@@ -68,11 +71,32 @@ export function sensitiveLineWrites(
       return;
     }
     found.writes.push(...sensitiveAnalysisWrites(analysis, cwd, namesOne, homeDir));
+    for (const target of [...analysis.targets, ...analysis.trees]) {
+      if (gitDirs.some((dir) => isWriteIntoGitDir(resolve(cwd, target), dir))) found.writes.push(target);
+    }
   };
   visit(line, 0);
   found.writes = [...new Set(found.writes)];
   return found;
 }
+
+/**
+ * Git folders a line names by value (review round 1 F3): `GIT_DIR=x`,
+ * `--git-dir[=] x`, `--separate-git-dir[=] x`. A write into their hooks
+ * or config on the same line (`git init --separate-git-dir .bare && cp h
+ * .bare/hooks/pre-commit`) is the same as one into `.git/hooks`. Only
+ * literal values are read; a folder merely called `x.git` is not guessed.
+ */
+function gitDirsNamedOnLine(line: string, cwd: string): string[] {
+  const dirs: string[] = [];
+  for (const match of line.matchAll(GIT_DIR_VALUE)) {
+    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    if (value !== "" && !/[$`*?]/.test(value)) dirs.push(resolve(cwd, value));
+  }
+  return dirs;
+}
+
+const GIT_DIR_VALUE = /(?:^|[\s;&|(])(GIT_DIR=|--git-dir[= ]\s*|--separate-git-dir[= ]\s*)(?:'([^']*)'|"([^"]*)"|([^\s;&|)'"]+))/g;
 
 /** `sensitiveLineWrites` for a direct exec that is not a shell (`{cmd:"tar", args:[…]}`). */
 export function sensitiveExecWrites(

@@ -151,6 +151,41 @@ describe("FileCheckpointStore (ATO-1056)", () => {
     await expect(broken.capture("s-1", file, "os.fs.write")).resolves.toBeUndefined();
   });
 
+  // ATO-2789: the tool catalog, chat deletion and each rollback make their
+  // own store. Their writes to one session's index must queue together, or
+  // two read-modify-writes overlap and one entry is lost.
+  it("keeps every entry when separate instances capture into one session at once", async () => {
+    const files = Array.from({ length: 12 }, (_, i) => {
+      const file = join(work, `f${i}.txt`);
+      writeFileSync(file, `content ${i}`);
+      return file;
+    });
+    await Promise.all(
+      files.map((file) => new FileCheckpointStore(root, () => clock).capture("s1", file, "os.fs.write")),
+    );
+    const { entries } = await store.since("s1", 0);
+    expect(entries.map((e) => e.path).sort()).toEqual([...files].sort());
+    expect(new Set(entries.map((e) => e.n)).size).toBe(files.length);
+  });
+
+  it("does not lose a capture that races a rollback from another instance", async () => {
+    const early = join(work, "early.txt");
+    const doomed = join(work, "doomed.txt");
+    const late = join(work, "late.txt");
+    for (const file of [early, doomed, late]) writeFileSync(file, file);
+    await store.capture("s1", early, "os.fs.write");
+    clock = 9000;
+    await store.capture("s1", doomed, "os.fs.write");
+    // A snapshot from the tool catalog's instance and a rollback from the
+    // rewind service's instance, at the same moment.
+    await Promise.all([
+      new FileCheckpointStore(root, () => 2000).capture("s1", late, "os.fs.write"),
+      new FileCheckpointStore(root, () => clock).dropSince("s1", 9000),
+    ]);
+    const { entries } = await store.since("s1", 0);
+    expect(entries.map((e) => e.path)).toEqual([early, late]);
+  });
+
   it("calls a file with a NUL in its head binary", () => {
     expect(looksBinary(Buffer.from("plain text\n"))).toBe(false);
     expect(looksBinary(Buffer.from([65, 0, 66]))).toBe(true);

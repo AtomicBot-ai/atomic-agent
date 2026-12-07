@@ -43,7 +43,7 @@ export function RewindPicker(props: RewindPickerProps): ReactElement {
     >
       <Text color={theme.colors.muted}>
         rewind to a message ({points.length}) · Enter to choose what to take
-        back · Esc to cancel
+        back · esc to cancel
       </Text>
       {windowStart > 0 ? (
         <Text color={theme.colors.muted}>↑ {windowStart} newer</Text>

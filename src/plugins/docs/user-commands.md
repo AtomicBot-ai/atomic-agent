@@ -3,7 +3,7 @@
 Status: current
 Owner: src/plugins/user-commands.ts
 
-Drop a Markdown file into a commands folder and it becomes a slash command, with no plugin to package. `commit.md` gives `/commit`; `team/review.md` gives `/team:review`. Names are lower-cased; a file name with spaces or other characters outside `a-z 0-9 . _ -` is reported and skipped.
+Drop a Markdown file into a commands folder and it becomes a slash command, with no plugin to package. `commit.md` gives `/commit`; `team/review.md` gives `/team:review`. Names are lower-cased and may use letters and digits of any script, as in Claude Code (`дописать.md` gives `/дописать`), plus `. _ -` after the first character; a file name with spaces, slashes, colons, emoji or other punctuation is reported and skipped. A name is compared in its composed (NFC) form, so a file whose letters were saved decomposed still matches what you type.
 
 ## Folders
 
@@ -17,7 +17,7 @@ Plugin commands come after all three, so your `/review` keeps the bare name even
 
 ## What a file can do
 
-The format is the plugin command format ([plugin-format.md](plugin-format.md)): frontmatter `description` and `argument-hint`, `$ARGUMENTS`, `$1`..`$9`, the `ARGUMENTS: ...` fallback. `allowed-tools` grants nothing. `model` is read and listed (`GET /api/commands`), but the turn still runs on the current model; choosing a model per command is ATO-2285.
+The format is the plugin command format ([plugin-format.md](plugin-format.md)): frontmatter `description` and `argument-hint`, `$ARGUMENTS`, `$1`..`$9`, the `ARGUMENTS: ...` fallback. `allowed-tools` grants nothing. `model` picks the model for the turn the command starts, and only that turn (ATO-2285, as in Claude Code): `model: <model-id>` asks the provider in use now for that model, `model: <provider>/<model-id>` names a configured provider first, `inherit` or no field keeps the current model. The turn runs as a per-turn model ([per-turn-model.ts](../../runtime/per-turn-model.ts)): pinned to that provider (no fallover), nothing written to the config. A local llama.cpp link serves the one model it loaded, so there the field is refused: the terminal says why and the command runs on the current model. The same happens for a model the provider is not known to serve (its default, `userModels`, the bundled catalog or the models.dev snapshot; Claude aliases such as `haiku` only on a Claude CLI entry), since a pinned turn that the provider rejects would fail outright ([command-model-served.ts](../command-model-served.ts)). The pin belongs to that one submission: the first turn that starts with the rendered text takes it, so the same text typed later runs on the current model. The terminal names the model it used in the feed; `POST /api/commands/render` returns it as `turnModel: { provider_id, provider_model }` for the frontend to send on `POST /v1/chat/completions`, or `modelRefused` with the reason ([command-turn-model.ts](../command-turn-model.ts)).
 
 `@path` (Claude Code) and `@{path}` (Gemini CLI) inline a file, exactly as an `@file` you type: only files inside the session's working folder, with the same size caps, listed in a block after your message. A word after `@` that names no file stays plain text.
 

@@ -391,7 +391,7 @@ function ScrollHint({ offset }: { offset: number }): ReactElement {
     // overflow from and it vanished while scrolled (ATO-650).
     <Box marginTop={1} flexShrink={0}>
       <Text color={theme.colors.muted} dimColor>
-        ↑ scrolled up {offset} line{offset === 1 ? "" : "s"} — Esc to jump to
+        ↑ scrolled up {offset} line{offset === 1 ? "" : "s"} — esc to jump to
         latest
       </Text>
     </Box>

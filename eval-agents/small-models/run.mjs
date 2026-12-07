@@ -100,7 +100,7 @@ function printPlan(plan, opts) {
   return out.join("\n");
 }
 
-async function waitHealthy(url, timeoutSec) {
+export async function waitHealthy(url, timeoutSec) {
   const until = Date.now() + timeoutSec * 1000;
   while (Date.now() < until) {
     try {
@@ -114,7 +114,7 @@ async function waitHealthy(url, timeoutSec) {
   return false;
 }
 
-async function serverWindow(url) {
+export async function serverWindow(url) {
   try {
     const r = await fetch(`${url}/props`);
     const j = await r.json();
@@ -130,7 +130,7 @@ function gitSha(root) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-async function startServer(cmd, logPath, healthSec) {
+export async function startServer(cmd, logPath, healthSec) {
   const log = [];
   const child = spawn(cmd.bin, cmd.args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
   const sink = (b) => appendFileSync(logPath, b);

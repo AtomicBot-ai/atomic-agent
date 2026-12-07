@@ -14,6 +14,7 @@ import {
   captureOnboardingStep,
   captureUiAction,
   captureUpdateChecked,
+  captureUpdateInstalled,
   createTelemetryToggle,
   INTERVIEW_INVITE_EVENTS,
   detectOtherSurfaceInstalled,
@@ -23,6 +24,7 @@ import {
   type LocalEngineFailedContext,
   type UiActionVia,
   type UpdateCheckedContext,
+  type UpdateInstalledContext,
 } from "../../analytics/index.js";
 import {
   capturePostReplyOffer,
@@ -177,6 +179,9 @@ export function createRuntimeObservability(
     const reportUpdateChecked = (context: UpdateCheckedContext): void => {
       captureUpdateChecked(analytics, context);
     };
+    const reportUpdateInstalled = (context: UpdateInstalledContext): void => {
+      captureUpdateInstalled(analytics, context);
+    };
     // ATO-1467: the interview invite reads the id and the install age
     // only while analytics is on; its events carry fixed words only.
     const interviewInviteIdentity = () => {
@@ -206,6 +211,7 @@ export function createRuntimeObservability(
       reportLocalEngineFailed,
       reportUiAction,
       reportUpdateChecked,
+      reportUpdateInstalled,
       interviewInviteIdentity,
       reportInterviewInvite,
       reportPostReplyOffer,
