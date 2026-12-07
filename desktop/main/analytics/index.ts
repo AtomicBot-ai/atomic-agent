@@ -31,6 +31,7 @@ export {
   beginSession,
   lastWindowClosedKeptRunning,
   launchBackendSettled,
+  macCloseSends,
   noteOrphanReaped,
   noteSessionTrouble,
   quitHow,

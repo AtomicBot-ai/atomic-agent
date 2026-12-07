@@ -18,6 +18,7 @@ const LA = require("../out/main/analytics/last-actions.js");
 const V = require("../out/main/analytics/validate.js");
 const LC = require("../out/main/analytics/lifecycle.js");
 const LWQ = require("../out/main/last-window-quit.js");
+const U = require("../out/main/updater.js");
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, "..", "out", "main", "analytics");
 
@@ -242,7 +243,7 @@ test("analytics off: nothing is sent, app_closed included, and nothing is record
 
 test("main.ts: how from the quit, the last window's quits armed, the cancel forgets, the macOS close gated", () => {
   const main = readFileSync(join(HERE, "../main/main.ts"), "utf8");
-  assert.match(main, /A\.appClosing\(A\.quitHow\(\{ installing, osEnding, lastWindow: lastWindowQuit\.active \}\)\)/);
+  assert.match(main, /A\.appClosing\(A\.quitHow\(\{ installing: appUpdater\(\)\?\.installUnderway\(\) === true, osEnding, lastWindow: lastWindowQuit\.active \}\)\)/);
   // Declared before the closures that use it.
   assert.ok(main.indexOf("const lastWindowQuit = new LastWindowQuit()") < main.indexOf("const closeWhileWorking = new CloseWhileWorking({"));
   const cww = main.slice(main.indexOf("const closeWhileWorking = new CloseWhileWorking({"));
@@ -250,9 +251,47 @@ test("main.ts: how from the quit, the last window's quits armed, the cancel forg
   const closeHandler = main.slice(main.indexOf('app.on("window-all-closed"'));
   const handler = closeHandler.slice(0, closeHandler.indexOf("\n});\n"));
   assert.match(handler, /if \(!shown\) lastWindowQuit\.quit\(\(\) => app\.quit\(\)\)/);
-  assert.match(handler, /process\.platform === "darwin" && !osEnding && appUpdater\(\)\?\.state\(\)\.phase !== "installing"\) void A\.lastWindowClosedKeptRunning\(\)/);
+  assert.match(handler, /A\.macCloseSends\(\{ platform: process\.platform, osEnding, installUnderway: appUpdater\(\)\?\.installUnderway\(\) === true \}\)\) void A\.lastWindowClosedKeptRunning\(\)/);
   assert.match(main, /if \(pick !== 0\) \{ event\.preventDefault\(\); lastWindowQuit\.cancelled\(\); return; \}/);
   // The reopen is the window coming back: it says app_opened reopen, which arms the next app_closed.
   const reopen = main.slice(main.indexOf("function openWindowAgain(): void {"));
   assert.match(reopen.slice(0, reopen.indexOf("\n}\n")), /A\.appOpened\("reopen", false\)/);
+});
+
+/* ---- a failed or stalled update install is not an update quit ---- */
+
+test("macCloseSends: macOS only, not while the OS ends or an install is under way", () => {
+  assert.equal(LC.macCloseSends({ platform: "darwin", osEnding: false, installUnderway: false }), true);
+  assert.equal(LC.macCloseSends({ platform: "darwin", osEnding: true, installUnderway: false }), false);
+  assert.equal(LC.macCloseSends({ platform: "darwin", osEnding: false, installUnderway: true }), false);
+  assert.equal(LC.macCloseSends({ platform: "win32", osEnding: false, installUnderway: false }), false);
+  assert.equal(LC.macCloseSends({ platform: "linux", osEnding: false, installUnderway: false }), false);
+});
+
+test("installUnderway: a live install yes; a failed one, or a late one that has not quit, no", () => {
+  const f = (o) => U.installUnderway({ phase: "installing", broken: false, late: false, lateQuitCalled: false, ...o });
+  assert.equal(f({}), true);
+  assert.equal(f({ phase: "ready" }), false);
+  assert.equal(f({ broken: true }), false);
+  assert.equal(f({ late: true }), false);
+  assert.equal(f({ late: true, lateQuitCalled: true }), true);
+  assert.equal(f({ broken: true, late: true, lateQuitCalled: true }), false);
+});
+
+test("after installFailed the phase stays installing, but the close sends window_closed and a Quit says quit", () => {
+  // The controller as installFailed(err, false) leaves it on macOS: phase "installing", install broken.
+  const c = Object.create(U.AppUpdateController.prototype);
+  Object.assign(c, { phase: "installing", installStarted: true, installBroken: true, installLate: false, lateQuitCalled: false });
+  assert.equal(c.installUnderway(), false);
+  assert.equal(LC.macCloseSends({ platform: "darwin", osEnding: false, installUnderway: c.installUnderway() }), true);
+  assert.equal(LC.quitHow({ installing: c.installUnderway(), osEnding: false, lastWindow: false }), "quit");
+  // The same controller on a live install: the update's quit.
+  Object.assign(c, { installBroken: false });
+  assert.equal(LC.quitHow({ installing: c.installUnderway(), osEnding: false, lastWindow: false }), "update");
+  assert.equal(LC.macCloseSends({ platform: "darwin", osEnding: false, installUnderway: c.installUnderway() }), false);
+  // installFailed is what marks it broken, and only the late finish's own quit counts a late install.
+  const src = readFileSync(join(HERE, "../main/updater.ts"), "utf8");
+  const failed = src.slice(src.indexOf("private installFailed("));
+  assert.match(failed.slice(0, failed.indexOf("\n  }\n")), /this\.installBroken = true;/);
+  assert.match(src, /if \(!\(await this\.turnRunningAnywhere\(\)\)\) \{ this\.lateQuitCalled = true; return quit\(\); \}/);
 });

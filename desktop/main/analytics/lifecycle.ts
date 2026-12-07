@@ -189,6 +189,16 @@ export function quitHow(f: { installing: boolean; osEnding: boolean; lastWindow:
   return "quit";
 }
 
+/**
+ * ATO-4757: whether the last window's close sends `app_closed` itself: macOS
+ * only (elsewhere the app quits with it, or waits in the tray), and not while
+ * the OS is ending or an update's install is under way (their quit follows and
+ * says os_shutdown / update). A failed or stalled install is not under way.
+ */
+export function macCloseSends(f: { platform: string; osEnding: boolean; installUnderway: boolean }): boolean {
+  return f.platform === "darwin" && !f.osEnding && !f.installUnderway;
+}
+
 /** `app_closed`, at most once per stretch; spent only when it was handed over (analytics on). */
 function sendClosed(how: AppClosedHow): void {
   if (L.closedSent || !analyticsEnabled()) return;

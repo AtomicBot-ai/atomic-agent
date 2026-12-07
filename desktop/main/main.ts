@@ -12019,7 +12019,7 @@ app.on("window-all-closed", () => {
   // ATO-4757: macOS keeps the app running with no window; this close is where most sessions end.
   // Not while an update installs: its own close of the window comes before its quit, which says `update`.
   // Nor while the OS logs off or shuts down: its quit follows and says `os_shutdown`.
-  else if (process.platform === "darwin" && !osEnding && appUpdater()?.state().phase !== "installing") void A.lastWindowClosedKeptRunning();
+  else if (A.macCloseSends({ platform: process.platform, osEnding, installUnderway: appUpdater()?.installUnderway() === true })) void A.lastWindowClosedKeptRunning();
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
@@ -12114,7 +12114,7 @@ app.on("before-quit", (event) => {
   fileTranscriber.kill();
   stopForQuit();
   // Analytics: app_closed and a last flush, bounded (2 s); idempotent across repeated Quits.
-  const analyticsClosed = A.appClosing(A.quitHow({ installing, osEnding, lastWindow: lastWindowQuit.active }));
+  const analyticsClosed = A.appClosing(A.quitHow({ installing: appUpdater()?.installUnderway() === true, osEnding, lastWindow: lastWindowQuit.active }));
   // Item 30: a Quit while the quit's shutdown runs waits for it (quitShutdown).
   if (quitShutdown) {
     if (!quitShutdown.done) event.preventDefault();

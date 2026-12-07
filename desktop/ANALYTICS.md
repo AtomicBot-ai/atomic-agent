@@ -118,7 +118,10 @@ Notes on specific properties:
   Dock's or the tray's Quit), `window_closed` (the last window closed: on
   macOS the app keeps running and this close sends `app_closed`; on Windows
   and Linux the app quits with it, also after it waited in the tray for chats
-  to finish), `update` (the quit to install an update), `os_shutdown` (the OS
+  to finish), `update` (the quit to install an update, while that install
+  is live: after a failed install, or a late one on macOS that has not
+  finished, a quit is the person's own and says `quit`, and a macOS window
+  close sends `window_closed` as usual), `os_shutdown` (the OS
   logging off or shutting down; a macOS window closed during it sends
   nothing itself, the quit that follows says `os_shutdown`). The terminal's
   `app_closed` uses the same names, plus its own `ctrl_c` / `signal`.
