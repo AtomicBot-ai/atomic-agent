@@ -66,6 +66,14 @@ describe("isOtherComputerOnNetworkUrl", () => {
     }
   });
 
+  it("counts a Tailscale peer as another computer on the network (ATO-3439)", () => {
+    for (const url of ["http://100.101.102.103:8080", "http://linux-box.tail1234.ts.net:8080"]) {
+      expect(isOtherComputerOnNetworkUrl(url), url).toBe(true);
+    }
+    expect(withAssumedScheme("100.101.102.103:8080")).toBe("http://100.101.102.103:8080");
+    expect(withAssumedScheme("linux-box.tail1234.ts.net:8080")).toBe("http://linux-box.tail1234.ts.net:8080");
+  });
+
   it("is false for this machine, public hosts and garbage", () => {
     for (const url of ["http://localhost:8080", "http://127.0.0.1:1234", "http://127.0.0.2:8080", "http://[::1]:8080",
       "http://0.0.0.0:8080", "http://box.localhost:8080", "https://api.openai.com", "http://8.8.8.8:8080",

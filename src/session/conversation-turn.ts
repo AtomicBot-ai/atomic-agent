@@ -1,5 +1,7 @@
 import { typedArgsOfRendered } from "./rendered-command-texts.js";
 import type { ToolApprovalRecord } from "../approval/approval-ledger.js";
+import type { CanvasRecord } from "../tools/canvas/canvas-render.js";
+import type { UiSpec } from "../tools/ui/ui-render-spec.js";
 import { estimateTokens } from "../prompt/token-budget.js";
 
 /**
@@ -64,6 +66,14 @@ export type ConversationTurn =
        * written before it existed — those always render in full.
        */
       read?: ReadTurnIdentity;
+      /**
+       * ATO-3036: the page an ok `canvas.render` wrote (`canvasRecordOf`)
+       * and the component an ok `ui.render` showed (`uiSpecOf`), so a host
+       * reopening the chat draws them again; before, only the live stream
+       * carried them. Display-only: never rendered into the prompt.
+       */
+      canvas?: CanvasRecord;
+      ui?: UiSpec;
       at: number;
     }
   | {
@@ -210,6 +220,8 @@ export function toolResultTurn(params: {
   truncated?: boolean;
   approvals?: readonly ToolApprovalRecord[];
   read?: ReadTurnIdentity;
+  canvas?: CanvasRecord;
+  ui?: UiSpec;
   at?: number;
 }): ConversationTurn {
   let turn: ConversationTurn = {
@@ -224,6 +236,8 @@ export function toolResultTurn(params: {
     turn = { ...turn, approvals: [...params.approvals] };
   }
   if (params.read !== undefined) turn = { ...turn, read: { ...params.read } };
+  if (params.canvas !== undefined) turn = { ...turn, canvas: { ...params.canvas } };
+  if (params.ui !== undefined) turn = { ...turn, ui: params.ui };
   return turn;
 }
 

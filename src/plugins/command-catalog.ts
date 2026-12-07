@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { listPluginCommands, renderPluginCommand } from "./plugin-commands.js";
 import { fillShellSlots, type CommandShellRunner } from "./command-shell.js";
+import { normalizeCommandName } from "./command-name.js";
 import {
   listUserCommands,
   NOT_TRUSTED_REASON,
@@ -30,7 +31,7 @@ export interface CommandRow {
   description: string;
   argumentHint?: string;
   source: CommandSource;
-  /** Frontmatter `model` of an own command; the turn still runs on the current model. */
+  /** Frontmatter `model` of an own command: the model of the turn it starts (ATO-2285, `command-turn-model.ts`). */
   model?: string;
   /** Whether invoking it runs shell lines (each one asks as usual). */
   runsShell?: boolean;
@@ -94,7 +95,7 @@ export interface PrepareCommandDeps {
  * Everything else renders at once, the way it did before shell lines ran.
  */
 export function commandRunsShell(options: UserCommandOptions, name: string): boolean {
-  const key = name.toLowerCase();
+  const key = normalizeCommandName(name);
   return listUserCommands(options).commands.find(c => c.name === key)?.runsShell === true;
 }
 

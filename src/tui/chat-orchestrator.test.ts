@@ -292,7 +292,7 @@ describe("ChatOrchestrator queue bound", () => {
     );
     expect(full).toHaveLength(3);
     expect(full.at(-1)).toBe(
-      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 3 messages (returned to the editor); Esc stops the run, /queue clear empties it`,
+      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 3 messages (returned to the editor); esc stops the run, /queue clear empties it`,
     );
 
     first.resolve();
@@ -355,7 +355,7 @@ describe("ChatOrchestrator queue bound", () => {
     );
     // Two drops before the clear, then the counter restarts at 1 after it.
     expect(full.at(-1)).toBe(
-      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 1 message (returned to the editor); Esc stops the run, /queue clear empties it`,
+      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 1 message (returned to the editor); esc stops the run, /queue clear empties it`,
     );
   });
 });

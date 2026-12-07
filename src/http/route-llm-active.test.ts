@@ -82,14 +82,25 @@ describe("POST /api/llm/active", () => {
     expect(await response.json()).toMatchObject({ model: "vendor/model-a" });
   });
 
-  it("refuses while a turn is in progress, and changes nothing", async () => {
-    vi.spyOn(harness.runtime.turnController, "busySessionIds").mockReturnValue(["s1"]);
+  // ATO-3920: a running turn keeps the provider it started on, so the
+  // switch is no longer refused; it lands for the next message.
+  it("switches while turns are in progress and says how many keep their provider", async () => {
+    vi.spyOn(harness.runtime.turnController, "busySessionIds").mockReturnValue(["s1", "s2"]);
     const response = await post({ providerId: "openrouter", model: "vendor/model-b" });
-    expect(response.status).toBe(409);
-    const body = (await response.json()) as { error: { code: string } };
-    expect(body.error.code).toBe("turn_in_progress");
-    expect(harness.runtime.providerRegistry.activeTextProviderId).toBe("local-llama");
-    expect(onDisk().llm.providers[1].defaultChatModel).toBe("vendor/model-a");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      providerId: "openrouter",
+      model: "vendor/model-b",
+      runningTurnsKeep: 2,
+    });
+    expect(harness.runtime.providerRegistry.activeTextProviderId).toBe("openrouter");
+    expect(onDisk().llm.providers[1].defaultChatModel).toBe("vendor/model-b");
+  });
+
+  it("reports runningTurnsKeep: 0 when no turn runs", async () => {
+    const response = await post({ providerId: "openrouter" });
+    expect(await response.json()).toMatchObject({ runningTurnsKeep: 0 });
   });
 
   it("rolls back and answers 500 when the provider cannot be built", async () => {

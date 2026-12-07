@@ -14,6 +14,7 @@ Nadya's decision on ATO-1448 (17.11.2026): do it the way Codex does, labelled ex
 - [chatgpt-responses.ts](chatgpt-responses.ts): the Responses API body the ChatGPT Codex backend takes (`store: false`, `stream: true`, `instructions`, no output cap) and its SSE events.
 - [subscription-oauth-provider.ts](subscription-oauth-provider.ts): the `LlmProvider`. Sends `Authorization: Bearer` and `chatgpt-account-id` to `https://chatgpt.com/backend-api/codex/responses`. A 401 refreshes once and retries once; a second 401 or a refused refresh raises `ChatgptSignInRequiredError` ("run `atag login chatgpt`"), which the fallback chain treats like a signed-out CLI. `entry.baseUrl` is ignored so the tokens only go to the ChatGPT backend.
 - [create-subscription-oauth-provider.ts](create-subscription-oauth-provider.ts): the factory `register-built-in-providers.ts` uses for kind `subscription-oauth`.
+- [chatgpt-retired-models.ts](chatgpt-retired-models.ts) (ATO-4188): models Codex retired and the successor Codex moves a thread to (GPT-5.6 Sol to GPT-6.2 Sol, Terra to GPT-6.1 Terra, changelog 2026-12-02). An entry that saved one is built on the successor with one `llm.subscription_oauth` warning; the entry itself is not rewritten.
 
 A config entry looks like `{ "id": "chatgpt-sub", "kind": "subscription-oauth", "subscriptionOauth": { "service": "chatgpt" } }`. Nothing defaults to it.
 

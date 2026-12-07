@@ -232,7 +232,7 @@ export function formatProviderWaitNotice(
       ? "The model is not answering."
       : `The model is not answering (${phrase}).`;
   const lines = [
-    `${lead} The turn is paused and retries by itself for up to ${formatBudget(maxWaitMs)} — Esc stops it.`,
+    `${lead} The turn is paused and retries by itself for up to ${formatBudget(maxWaitMs)} — esc stops it.`,
   ];
   if (localRoute) {
     lines.push(

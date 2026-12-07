@@ -275,7 +275,7 @@ describe("ProvidersWizard pick list counter", () => {
     );
     const text = stripAnsi(lastFrame() ?? "");
     expect(text).toContain(
-      `j/k move (1/${KIND_ROW_ORDER.length}) · Enter pick · / search · Esc cancel`,
+      `j/k move (1/${KIND_ROW_ORDER.length}) · enter pick · / search · esc cancel`,
     );
   });
 });
@@ -306,7 +306,7 @@ describe("ProvidersWizard search box", () => {
     // The counter names the filtered list, not the 25 rows behind it.
     expect(text).toContain("(1/2)");
     // With the box open, j/k are characters and Esc empties it first.
-    expect(text).toContain("↑/↓ move (1/2) · Enter pick · Esc clears search");
+    expect(text).toContain("↑/↓ move (1/2) · enter pick · esc clears search");
   });
 
   it("says so instead of drawing an empty box when nothing matches", () => {
@@ -523,7 +523,7 @@ describe("ProvidersWizard surfaces the key check on list screens", () => {
     );
     const text = stripAnsi(lastFrame() ?? "");
     expect(text).toContain("checking the key with the provider");
-    expect(text).toContain("Esc cancels");
+    expect(text).toContain("esc cancels");
   });
 
   it("prints the refusal on the chat-model screen too", () => {

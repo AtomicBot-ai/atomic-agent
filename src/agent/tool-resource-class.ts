@@ -154,6 +154,7 @@ const TOOL_RESOURCE_CLASS: Record<string, ResourceClass> = {
   "github.pr.create": "approval_gated",
   "github.issue.create": "approval_gated",
   "github.issue.comment": "approval_gated",
+  "github.pr.review.reply": "approval_gated",
   "github.pr.checks": "pure_read",
   // Enable asks as `publish`, push as `git_remote` (ATO-2331).
   "github.pr.autofix": "approval_gated",
@@ -482,6 +483,7 @@ const APPROVAL_CATEGORIES_BY_TOOL: Record<string, readonly ApprovalCategory[]> =
     "github.pr.create": ["publish"],
     "github.issue.create": ["publish"],
     "github.issue.comment": ["publish"],
+    "github.pr.review.reply": ["publish"],
     "github.pr.autofix": ["publish", "git_remote"],
     "os.proc.kill": ["proc_kill"],
     // A GET asks as `http`, a POST as `http_write` (level 4, ATO-1462).

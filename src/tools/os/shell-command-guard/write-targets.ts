@@ -3,9 +3,17 @@ import { isAbsolute, resolve } from "node:path";
 import { expandHome, resolveUserPath } from "../expand-home.js";
 import { archiveWrites } from "./archive-extract-targets.js";
 import { basenameCommand } from "./normalise.js";
+import {
+  POWERSHELL_ITEM_CMDLETS,
+  powershellAliasTargets,
+  powershellItemTargets,
+} from "./powershell-item-targets.js";
 import { POWERSHELL_WRITERS, powershellWriterTargets } from "./powershell-writer-targets.js";
 import { READ_ONLY_COMMANDS } from "./read-only-commands.js";
+import { RegistryLocation } from "./registry-location.js";
 import { userConfigWrites } from "./user-config-writes.js";
+import { unwrapWindowsCommand } from "./windows-command-wrappers.js";
+import { persistenceOnUnreadLine, runKeyWriteThroughVariable } from "./windows-persistence-writes.js";
 import {
   lexShellLine,
   type ShellDialect,
@@ -36,7 +44,10 @@ import {
  * archive unpacks into (`tar x -C dir`, `unzip -d dir`, the current one
  * when none is given), a `cp -t dir`, and the file `git config --global`
  * or `--file f` writes. Review round 3: PowerShell content writers read
- * failing closed (`powershell-writer-targets.ts`).
+ * failing closed (`powershell-writer-targets.ts`). ATO-2823: PowerShell
+ * item cmdlets bind their parameters as PowerShell does
+ * (`powershell-item-targets.ts`); a scheduled task and a registry Run key
+ * are login items (`windows-persistence-writes.ts`).
  */
 export function shellWriteTargets(commandLine: string, cwd: string): string[] {
   return shellWriteAnalysis(commandLine, cwd)?.targets ?? [];
@@ -77,7 +88,11 @@ export function shellWriteAnalysis(
   const windows = process.platform === "win32" || (dialect !== undefined && dialect !== "posix");
   const sink = emptyAnalysis();
   const read = lineTargets(commandLine, cwd, dialect ?? (windows ? "cmd" : "posix"), windows, sink);
-  return read ? finish(sink) : null;
+  if (read) return finish(sink);
+  // A line that cannot be read names no files, but a registry write next
+  // to a Run key, or a scheduled task, is still a login item (ATO-3448).
+  const other = persistenceOnUnreadLine(commandLine);
+  return other.length === 0 ? null : { ...emptyAnalysis(), other };
 }
 
 function emptyAnalysis(): WriteAnalysis {
@@ -201,26 +216,6 @@ const CMD_CHANGES_EVERY_OPERAND: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * PowerShell cmdlets: the parameters that name the file they change, and
- * which of the leading positional arguments do (`Move-Item a b`).
- */
-const POWERSHELL_TARGETS: Readonly<
-  Record<string, { named: readonly string[]; positional: readonly number[] }>
-> = {
-  "remove-item": { named: ["-path", "-literalpath"], positional: [0] },
-  "new-item": { named: ["-path"], positional: [0] },
-  "set-content": { named: ["-path", "-literalpath"], positional: [0] },
-  "add-content": { named: ["-path", "-literalpath"], positional: [0] },
-  "clear-content": { named: ["-path", "-literalpath"], positional: [0] },
-  "out-file": { named: ["-filepath", "-literalpath", "-path"], positional: [0] },
-  "move-item": {
-    named: ["-path", "-literalpath", "-destination"],
-    positional: [0, 1],
-  },
-  "copy-item": { named: ["-destination"], positional: [1] },
-};
-
-/**
  * The targets of a whole command line, into `sink`; `false` when it
  * cannot be read. `dir` is where relative paths resolve; `undefined`
  * once a `cd` went somewhere this cannot know (`cd -`, `cd "$X"`), after
@@ -239,9 +234,12 @@ function lineTargets(
   const outer: (string | undefined)[] = [];
   let cwd = dir;
   let words: ShellWord[] = [];
+  const registry = new RegistryLocation(line);
   const flush = (): boolean => {
     if (words.length === 0) return true;
     const found = commandTargets(words, cwd, windows, sink);
+    // `$k='HKCU:\...\Run'; Set-ItemProperty $k x calc`; `cd HKCU:\...\Run; sp . x calc` (ATO-3448).
+    sink.other.push(...runKeyWriteThroughVariable(words, line), ...registry.observe(words));
     words = [];
     if (found === null) return false;
     cwd = found.dir;
@@ -297,7 +295,7 @@ const MODELED: ReadonlySet<string> = new Set([
 const WINDOWS_MODELED: ReadonlySet<string> = new Set([
   ...CMD_CHANGES_EVERY_OPERAND,
   "copy",
-  ...Object.keys(POWERSHELL_TARGETS),
+  ...Object.keys(POWERSHELL_ITEM_CMDLETS),
   ...POWERSHELL_WRITERS,
 ]);
 
@@ -308,11 +306,20 @@ const WINDOWS_MODELED: ReadonlySet<string> = new Set([
  * its own (its `cd` stays inside it); `null` when that line cannot be.
  */
 function commandTargets(
-  words: readonly ShellWord[],
+  allWords: readonly ShellWord[],
   dir: string | undefined,
   windows: boolean,
   sink: WriteAnalysis,
 ): { dir: string | undefined } | null {
+  // `start /wait regedit /s x.reg`, `call reg import x`, `if exist x sc create …`.
+  let words = allWords;
+  const unwrapped = windows ? unwrapWindowsCommand(words) : null;
+  if (unwrapped !== null) {
+    words = unwrapped.words;
+    for (const alt of unwrapped.alternates) {
+      sink.other.push(...(userConfigWrites(commandName(alt[0]!.text), alt.slice(1))?.other ?? []));
+    }
+  }
   let i = 0;
   while (i < words.length) {
     const word = words[i]!.text;
@@ -356,6 +363,7 @@ function commandTargets(
   }
 
   for (const word of changedWords(name, args, windows)) addTarget(word, dir, sink);
+  if (windows) for (const word of powershellAliasTargets(name, args)) addTarget(word, dir, sink);
   const archive = archiveWrites(name, args);
   for (const word of archive?.files ?? []) addTarget(word, dir, sink);
   for (const word of archive?.trees ?? []) {
@@ -450,8 +458,7 @@ function changedWords(
     return operands.length > 1 ? operands.slice(-1) : [];
   }
   if (POWERSHELL_WRITERS.has(name)) return powershellWriterTargets(args);
-  const cmdlet = POWERSHELL_TARGETS[name];
-  return cmdlet === undefined ? [] : powershellTargets(args, cmdlet);
+  return powershellItemTargets(name, args) ?? [];
 }
 
 /**
@@ -513,22 +520,6 @@ function plainOperands(
 /** cmd.exe arguments that are not `/x` switches. */
 function cmdOperands(args: readonly ShellWord[]): ShellWord[] {
   return args.filter((arg) => !/^\/[A-Za-z?](?::\S*)?$/.test(arg.text));
-}
-
-function powershellTargets(
-  args: readonly ShellWord[],
-  cmdlet: { named: readonly string[]; positional: readonly number[] },
-): ShellWord[] {
-  const leading: ShellWord[] = [];
-  for (const arg of args) {
-    if (arg.text.startsWith("-")) break;
-    leading.push(arg);
-  }
-  const found = cmdlet.positional.flatMap((at) => leading[at] ?? []);
-  for (let k = 0; k + 1 < args.length; k++) {
-    if (cmdlet.named.includes(args[k]!.text.toLowerCase())) found.push(args[k + 1]!);
-  }
-  return found;
 }
 
 /** Basename, lowercased, without `.exe`: `rm`, `remove-item`, `cmd`. */

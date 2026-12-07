@@ -682,6 +682,8 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       taskPolicy: taskPolicyTokens,
       ...(projectTokens > 0 ? { project: projectTokens } : {}),
       ...(projectRulesTokens > 0 ? { projectRules: projectRulesTokens } : {}),
+      ...(lessonsTokens > 0 ? { lessons: lessonsTokens } : {}),
+      ...(proceduresTokens > 0 ? { procedures: proceduresTokens } : {}),
       ...(compactionTokens ? { compaction: compactionTokens } : {}),
       ...(toolSchemaTokens > 0 ? { toolSchema: toolSchemaTokens } : {}),
       total:
@@ -692,6 +694,8 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
         memoryIndexTokens +
         projectTokens +
         projectRulesTokens +
+        lessonsTokens +
+        proceduresTokens +
         taskPolicyTokens + compactionTokens + toolSchemaTokens,
     },
     replyReserve,

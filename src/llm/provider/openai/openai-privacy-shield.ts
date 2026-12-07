@@ -44,17 +44,39 @@ export function shieldVaultFor(
 const NAME_ROLES: ReadonlySet<string> = new Set(["user", "tool", "function"]);
 
 /**
- * Vaults whose first names pass has read every text through in this
- * process (no timeout, error or call cap); from then on assistant
- * replies are skipped. A reply written after that pass came
- * from the cloud through this vault, with the vault's values put back,
- * so any name in it is known already or one the cloud wrote itself.
- * Replies the vault never saw are read once, on its first pass: an
- * imported session (Hermes, Codex, Claude Code, the Claude app, a
- * handoff), the chat before an agent restart (vaults live in memory),
- * and replies a local model wrote before the first cloud request.
+ * Sessions whose first names pass has read every text through in this
+ * process (no timeout, error or call cap), per vault; from then on that
+ * session's assistant replies are skipped. A reply written after that
+ * pass came from the cloud through this vault, with the vault's values
+ * put back, so any name in it is known already or one the cloud wrote
+ * itself. Replies the vault never saw are read once, on the session's
+ * first pass: an imported session (Hermes, Codex, Claude Code, the Claude
+ * app, a handoff), the chat before an agent restart (vaults live in
+ * memory), and replies a local model wrote before the first cloud request.
+ *
+ * Per session, not per vault (ATO-2824): Fusion workers share their
+ * chat's vault (`linkPrivacyVault`), and each worker has its own
+ * transcript. Keyed by vault alone, the first worker's pass marked the
+ * shared vault read, and every other worker's (and the chat's own) past
+ * replies were never read for names.
  */
-const repliesRead = new WeakSet<PrivacyVault>();
+const repliesRead = new WeakMap<PrivacyVault, Set<string>>();
+
+/** The key a request without a session id is read under. */
+const NO_SESSION = "";
+
+function hasReadReplies(vault: PrivacyVault, sessionId: string | undefined): boolean {
+  return repliesRead.get(vault)?.has(sessionId ?? NO_SESSION) === true;
+}
+
+function markRepliesRead(vault: PrivacyVault, sessionId: string | undefined): void {
+  let sessions = repliesRead.get(vault);
+  if (!sessions) {
+    sessions = new Set();
+    repliesRead.set(vault, sessions);
+  }
+  sessions.add(sessionId ?? NO_SESSION);
+}
 
 /** Text parts joined as one string; a space only where two words would touch. */
 function joinParts(parts: readonly string[]): string {
@@ -107,15 +129,18 @@ export function messageTextsForNames(
  * those too. `readMessages` builds the unmasked `messages` and runs only
  * when a local model is there to read them. Any failure here leaves the
  * vault as it was: the request still goes out masked by regex.
+ * `sessionId` is the request's own session, which may share the vault
+ * with others (a Fusion worker and its chat, ATO-2824).
  */
 export async function learnNamesForRequest(
   vault: PrivacyVault,
   readMessages: () => unknown,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<void> {
   const detector = privacyNameDetector();
   if (detector === null) return;
-  const replies = !repliesRead.has(vault);
+  const replies = !hasReadReplies(vault, sessionId);
   // Only a pass that read every text through counts as the first: one
   // with no local model, a timeout, an error or the call cap reads the
   // replies again next time (review round 2).
@@ -124,7 +149,7 @@ export async function learnNamesForRequest(
     const found = await detector.detect(() => messageTextsForNames(readMessages(), { replies }), signal, outcome);
     const values = refineFoundValues(found);
     if (values.length > 0) vault.learn(values);
-    if (outcome.complete && signal?.aborted !== true) repliesRead.add(vault);
+    if (outcome.complete && signal?.aborted !== true) markRepliesRead(vault, sessionId);
   } catch {
     // The detector does not throw by contract; if it ever does, regex only.
   }

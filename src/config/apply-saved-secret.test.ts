@@ -45,6 +45,24 @@ describe("applySavedSecretToEnv", () => {
     expect(argv[0]).toEqual(["op", "read", "op://Private/OR/credential"]);
   });
 
+  // ATO-3133: the /providers wizard already read the reference before the
+  // key check; the save must not ask 1Password (and Touch ID) a second time.
+  it("uses a value the caller already read and never spawns", () => {
+    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    let spawns = 0;
+    const out = applySavedSecretToEnv(dir, "OPENROUTER_API_KEY", "op://Private/OR/credential", {
+      env,
+      resolved: VALUE,
+      spawn: () => {
+        spawns += 1;
+        return ok();
+      },
+    });
+    expect(out).toEqual({ resolved: true });
+    expect(env.OPENROUTER_API_KEY).toBe(VALUE);
+    expect(spawns).toBe(0);
+  });
+
   it("leaves the variable unset (never the reference) when it cannot be read", () => {
     const env: NodeJS.ProcessEnv = { OPENROUTER_API_KEY: "old" };
     const out = applySavedSecretToEnv(dir, "OPENROUTER_API_KEY", "op://Private/OR/credential", {

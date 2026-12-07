@@ -954,7 +954,7 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
         event.nextRetryMs / 1000,
       )}s, waited ${Math.round(event.waitedMs / 1000)}s of ${Math.round(
         event.maxWaitMs / 1000,
-      )}s · Esc stops`;
+      )}s · esc stops`;
       const next: TuiState = parkProviderOutage(state, {
         reason: event.reason,
         ...(event.cause !== undefined ? { cause: event.cause } : {}),

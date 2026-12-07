@@ -14,7 +14,7 @@ function panelState(
     lastError: null,
     sessionGrants: { categories: [], shapes: [] },
     offline: { supported: false, enabled: false, egress: null },
-    shield: { supported: false, enabled: false, masked: null, sessionMasked: null },
+    shield: { supported: false, enabled: false, masked: null, sessionMasked: null, uncovered: null },
     ...overrides,
   };
 }
@@ -108,7 +108,7 @@ describe("PrivacyPanel", () => {
 
   it("shows Privacy Shield on/off with the agent's masked counter (ATO-1082)", () => {
     const off = renderFlat({
-      shield: { supported: true, enabled: false, masked: 0, sessionMasked: null },
+      shield: { supported: true, enabled: false, masked: 0, sessionMasked: null, uncovered: null },
     });
     expect(off).toContain("Privacy Shield");
     expect(off).toContain("privacy shield off");
@@ -116,11 +116,33 @@ describe("PrivacyPanel", () => {
     expect(off).toContain("m: shield on");
 
     const on = renderFlat({
-      shield: { supported: true, enabled: true, masked: 5, sessionMasked: null },
+      shield: { supported: true, enabled: true, masked: 5, sessionMasked: null, uncovered: null },
     });
     expect(on).toContain("privacy shield on");
     expect(on).toContain("masked 5 values since the agent started");
     expect(on).toContain("m: shield off");
+    expect(on).not.toContain("does not cover");
+  });
+
+  it("warns under the switch when the active provider is not covered (ATO-2808)", () => {
+    const frame = renderFlat({
+      shield: { supported: true, enabled: true, masked: 0, sessionMasked: null, uncovered: "codex-cli" },
+    });
+    expect(frame).toContain("Privacy Shield does not cover codex-cli. Messages to it go as written.");
+  });
+
+  it("warns under the switch when a fallback link is not covered, only with the shield on (ATO-3947)", () => {
+    const shield = {
+      supported: true,
+      masked: 0,
+      sessionMasked: null,
+      uncovered: null,
+      uncoveredFallbacks: { active: "openrouter", links: ["claude-code"] },
+    };
+    const line =
+      "Privacy Shield does not cover claude-code (fallback). If openrouter fails, messages go to it unmasked.";
+    expect(renderFlat({ shield: { ...shield, enabled: true } })).toContain(line);
+    expect(renderFlat({ shield: { ...shield, enabled: false } })).not.toContain("does not cover");
   });
 
   it("says Privacy Shield is not available without the agent's control", () => {
@@ -130,7 +152,7 @@ describe("PrivacyPanel", () => {
   });
 
   it("draws the names row with its model hint, and the n key (ATO-2527)", () => {
-    const shield = { supported: true, enabled: true, masked: 0, sessionMasked: null };
+    const shield = { supported: true, enabled: true, masked: 0, sessionMasked: null, uncovered: null };
     const missing = renderFlat({ shield: { ...shield, names: { enabled: true, state: "no-local-model", model: null } } });
     expect(missing).toContain("names, addresses, organisations on");
     expect(missing).toContain("None is set up, so only emails, phone numbers, cards and keys are hidden.");

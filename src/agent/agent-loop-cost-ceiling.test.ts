@@ -207,6 +207,19 @@ describe("AgentLoop task spend ceiling", () => {
     expect(JSON.stringify(last)).toMatch(/stopped: spent \$0\.80 of \$1\.00 budget/);
   });
 
+  it("names the setting that set the cap in the closing card (ATO-2802)", async () => {
+    const { agent } = loop((call) => (call <= 1 ? readCall : replyCall("should not run")), () => 0.01);
+    const result = await agent.runTurn(
+      createEmptySessionState({ id: "s-cost-setting", workingDir }),
+      options({ taskMaxCostUsd: 0.01, taskMaxCostSetting: "llm.fallback.localFirstMaxTurnUsd" }),
+    );
+    expect(result.stopCause).toBe("cost_ceiling");
+    const last = result.session.turns[result.session.turns.length - 1];
+    const text = last?.kind === "assistant_reply" ? last.text : "";
+    expect(text).toContain("raise `llm.fallback.localFirstMaxTurnUsd`");
+    expect(text).not.toContain("agent.task.maxCostUsd");
+  });
+
   it("changes nothing without a cap, but still reports the spend", async () => {
     const { agent, prompts } = loop(
       (call) => (call <= 3 ? readCall : replyCall("done")),

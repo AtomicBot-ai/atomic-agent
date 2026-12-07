@@ -169,7 +169,7 @@ describe("LLM tab Local pane: model keys (#546)", () => {
     await settle();
     let frame = frameOf(lastFrame);
     expect(frame).toContain("Weights already on this machine.");
-    expect(frame).toContain("Esc back");
+    expect(frame).toContain("esc back");
     expect(frame).not.toContain("Local text models");
 
     stdin.write(ESC);

@@ -1078,6 +1078,7 @@ describe("the base grammar's vocabulary", () => {
     "github.pr.checks",
     "github.pr.create",
     "github.pr.list",
+    "github.pr.review.reply",
     "github.whoami",
     "video.generate",
   ]);

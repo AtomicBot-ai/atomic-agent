@@ -63,7 +63,7 @@ describe("SessionPicker search", () => {
     );
     const frame = strip(lastFrame() ?? "");
     expect(frame).toContain('searching sessions for "zzz"');
-    expect(frame).toContain("Esc to dismiss");
+    expect(frame).toContain("esc to dismiss");
     expect(frame).not.toContain("no loaded session matches");
   });
 

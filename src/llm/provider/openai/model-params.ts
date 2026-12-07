@@ -239,6 +239,14 @@ const GEMINI_NON_CHAT_VARIANT_RE = /(?:image|tts|audio|live|embedding)/i;
  * `low` sent there turns thinking on; Pro and 3.x cannot switch it off.
  */
 const GEMINI_FLASH_25_RE = /^gemini-2\.5-flash/i;
+/**
+ * 3.x Flash and Flash-Lite (`gemini-3.5-flash-lite`, the default since
+ * ATO-2965): the 3.x line takes no "none", its lowest level is
+ * `"minimal"`, which is Google's "thinking as close to off as it goes".
+ * A `low` there would switch thinking on for Flash-Lite, the case the
+ * comment above warns about (review round 1).
+ */
+const GEMINI_FLASH_3_RE = /^gemini-[3-9](?:\.[0-9]+)?-flash/i;
 /** `gpt-5-chat-latest` and the like: OpenAI ids that are not reasoners. */
 const OPENAI_NON_REASONING_VARIANT_RE = /-chat(?![a-z])/i;
 
@@ -278,9 +286,13 @@ export function reasoningEffortField(
       const bare = modelId ? bareModelId(modelId) : "";
       if (!GEMINI_THINKING_MODEL_RE.test(bare) || GEMINI_NON_CHAT_VARIANT_RE.test(bare)) return {};
       // A call that wants no thinking (the compaction summary) must not
-      // turn it on: Flash takes "none", and elsewhere `low` is the floor.
+      // turn it on: 2.5 Flash takes "none", 3.x Flash "minimal", and
+      // elsewhere (Pro) `low` is the floor.
       if (options.disableThinking === true && GEMINI_FLASH_25_RE.test(bare)) {
         return { reasoning_effort: "none" };
+      }
+      if (options.disableThinking === true && GEMINI_FLASH_3_RE.test(bare)) {
+        return { reasoning_effort: "minimal" };
       }
       return { reasoning_effort: effort };
     }

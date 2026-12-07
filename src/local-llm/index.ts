@@ -18,6 +18,13 @@ export {
 } from "./catalog/models-catalog.js";
 export { spotlightModelFor } from "./catalog/spotlight-model.js";
 export {
+  engineRunsModel,
+  engineTooOldMessage,
+  engineRequirementNote,
+  engineUpstreamBuild,
+  isOfferedOnEngine,
+} from "./catalog/engine-model-gate.js";
+export {
   recommendedModelFor,
   type RecommendedModelOptions,
 } from "./catalog/recommended-model.js";

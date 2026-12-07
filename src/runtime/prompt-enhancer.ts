@@ -1,4 +1,5 @@
 import { buildCloudSubcallRequest } from "../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../llm/provider/emit-call-args.js";
 import type {
   CompletionRequest,
   CompletionResult,
@@ -88,22 +89,17 @@ export interface ExtractedRewrite {
  * The rewrite out of a completion, whichever shape it came back in: the
  * synthetic tool's arguments on `native_tools`, `content` for a thinking
  * model that answered in prose or a fallover to a grammar link. An empty
- * `prompt` argument falls back to `content` too.
+ * `prompt` argument falls back to `content` too. A call written out as
+ * the whole answer counts as the tool's arguments (`readEmitField`).
  */
 export function extractEnhancedPromptText(
   completion: Pick<CompletionResult, "content" | "toolCalls">,
 ): ExtractedRewrite {
-  const args = completion.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { prompt?: unknown };
-      if (typeof parsed.prompt === "string" && parsed.prompt.trim().length > 0) {
-        return { text: parsed.prompt, fromTool: true };
-      }
-    } catch {
-      // Fall through to the prose answer.
-    }
-  }
+  const emitted = readEmitField(completion, "emit_enhanced_prompt", "prompt", {
+    bareObject: false,
+    wholeAnswer: true,
+  });
+  if (emitted && emitted.text.trim().length > 0) return { text: emitted.text, fromTool: true };
   return { text: completion.content ?? "", fromTool: false };
 }
 

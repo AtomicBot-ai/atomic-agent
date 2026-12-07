@@ -202,6 +202,16 @@ export class FusionTurnBudget {
     return limits.timeMs - (this.now() - this.turn(sessionId).startedAt);
   }
 
+  /**
+   * What the turn has spent so far, planning plus workers, in USD: the
+   * figure `check` holds against the cap. Read by auto-place (ATO-2816)
+   * for what is left of the cap before it moves a task to the cloud.
+   */
+  spentUsd(sessionId: string, orchestratorMeterUsd = 0): number {
+    const state = this.turn(sessionId);
+    return Math.max(0, orchestratorMeterUsd - state.orchestratorBaseUsd) + state.workerUsd;
+  }
+
   /** Whether a cap is reached, and the words that say so. */
   check(
     sessionId: string,

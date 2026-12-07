@@ -144,6 +144,8 @@ export const LOADED_TOOLS_SECTION_LABEL = "loaded tools";
 export const PROJECT_INSTRUCTIONS_SECTION_LABEL = "project instructions";
 export const TOOL_SCHEMA_SECTION_LABEL = "tool schemas";
 export const PROJECT_RULES_SECTION_LABEL = "project rules";
+export const LESSONS_SECTION_LABEL = "lessons";
+export const PROCEDURES_SECTION_LABEL = "procedures";
 
 /**
  * Order the sections are shown in: the fixed cost first, then the
@@ -165,6 +167,9 @@ const SECTIONS: readonly {
   { key: "projectRules", label: PROJECT_RULES_SECTION_LABEL },
   { key: "recalled", label: "recalled memory" },
   { key: "memoryIndex", label: "memory index" },
+  // ATO-2775: recalled lessons and procedures, counted in `total`.
+  { key: "lessons", label: LESSONS_SECTION_LABEL },
+  { key: "procedures", label: PROCEDURES_SECTION_LABEL },
   { key: "worldSnapshot", label: "world snapshot" },
   { key: "loadedTools", label: LOADED_TOOLS_SECTION_LABEL },
   // The native `tools` payload: counted in `total`, so it gets a row,

@@ -52,19 +52,31 @@ function fakeTesseract(over: { fail?: (call: number) => Error | undefined; start
 }
 
 describe("createTesseractOcrEngine (ATO-2502)", () => {
-  it("says it is not installed when the package is missing", async () => {
+  it("says it is not installed and gives the exact install line when the package is missing", async () => {
     withData("rus", "eng");
-    const engine = createTesseractOcrEngine({ dataDir: dir, load: async () => undefined });
+    const location = { root: "/opt/atomic-agent", sea: true };
+    const engine = createTesseractOcrEngine({ dataDir: dir, load: async () => undefined, location });
     expect(engine.id).toBe(TESSERACT_OCR_ENGINE_ID);
-    expect(await engine.unavailableReason(["rus", "eng"])).toBe("tesseract.js is not installed");
-    await expect(engine.recognizePdfPages(REQUEST)).rejects.toThrow("tesseract.js is not installed");
+    const installed = 'tesseract.js is not installed: install it with npm install --no-save --prefix "/opt/atomic-agent" tesseract.js@7.0.0';
+    expect(await engine.unavailableReason(["rus", "eng"])).toBe(installed);
+    await expect(engine.recognizePdfPages(REQUEST)).rejects.toThrow(installed);
   });
 
-  it("names the missing language data and its size instead of fetching it", async () => {
+  it("adds the language data step to the install line when the data is missing too", async () => {
+    const engine = createTesseractOcrEngine({ dataDir: dir, load: async () => undefined, location: { root: "/opt/a", sea: true } });
+    expect(await engine.unavailableReason(["rus", "eng"])).toBe(
+      'tesseract.js is not installed: install it with npm install --no-save --prefix "/opt/a" tesseract.js@7.0.0, ' +
+        `then put rus.traineddata.gz and eng.traineddata.gz (5.6 MB, @tesseract.js-data 4.0.0_best_int) in ${dir}`,
+    );
+  });
+
+  it("names the missing language data, its size and its folder instead of fetching it", async () => {
     withData("eng");
     const fake = fakeTesseract();
     const engine = createTesseractOcrEngine({ dataDir: dir, load: fake.load, pageImages: async (_d, pages) => pictures(pages) });
-    expect(await engine.unavailableReason(["rus", "eng"])).toBe("tesseract language data rus (2.7 MB) is not downloaded yet");
+    expect(await engine.unavailableReason(["rus", "eng"])).toBe(
+      `tesseract language data rus (2.7 MB) is not downloaded yet: put rus.traineddata.gz (2.7 MB, @tesseract.js-data 4.0.0_best_int) in ${dir}`,
+    );
     expect(await engine.unavailableReason(["xx"])).toBe("no tesseract language data for xx");
     await expect(engine.recognizePdfPages(REQUEST)).rejects.toThrow(/not downloaded yet/);
     expect(fake.createWorker).not.toHaveBeenCalled();

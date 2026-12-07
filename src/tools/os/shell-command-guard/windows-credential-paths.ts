@@ -26,6 +26,12 @@ import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
  * `%SystemDrive%\Users\x`, `%ALLUSERSPROFILE%\..\Users\x`), and
  * `HOME_MENTION` is any home folder spelling anywhere on the line, for the
  * fail-closed check on strings built in PowerShell.
+ *
+ * ATO-2811: a relative path is a home path from more folders than the
+ * home folder itself. `BELOW_USERS_SECRET_PATH` is `<name>\<entry>` (from
+ * `C:\Users`), `BELOW_ROOT_SECRET_PATH` is `Users\<name>\<entry>` (from a
+ * drive root) and `NESTED_SECRET_PATH` is an entry at any depth, for a
+ * folder the guard could not follow (`windows-folder-tracker.ts`).
  */
 
 const WINDOWS_SECRET_PATHS: readonly string[] = [
@@ -67,7 +73,12 @@ const BELOW_LOCAL = alternation(
 );
 /** What is named below the credential entry. */
 const END = String.raw`((?:[/\\][^"'|;&<>\s{}]*)?)(?=$|["'|;&<>\s),{}])`;
-const LEFT = String.raw`(?:^|[\s"'=(,@:])`;
+/**
+ * What may stand right before a path. `<` counts (ATO-3934): cmd reads
+ * `sort <%USERPROFILE%\.ssh\id_rsa` and `set /p K=<…` with no space
+ * after the redirect.
+ */
+const LEFT = String.raw`(?:^|[\s"'=(,@:<])`;
 
 /** A credential path below the home folder: groups 1-3 the entry, 4 the rest. */
 export const SECRET_PATH = new RegExp(
@@ -94,12 +105,32 @@ export const SHORT_NAME_PATH = new RegExp(
 );
 /** The same entries named relative to the home folder: group 1 the entry, 2 the rest. */
 export const RELATIVE_SECRET_PATH = new RegExp(String.raw`${LEFT}(?:\.${SEP})?(${BELOW})${END}`, "g");
+/** A folder name inside a relative path: no drive, no variable, no `~`. */
+const SEGMENT = String.raw`[^/\\"'|;&<>\s:%!$()~]+`;
+const RELATIVE_LEFT = String.raw`${LEFT}(?:\.${SEP})?`;
+/** `<name>\<entry>`, read from the folder that holds the home folders: group 1 the entry, 2 the rest. */
+export const BELOW_USERS_SECRET_PATH = new RegExp(
+  String.raw`${RELATIVE_LEFT}${SEGMENT}${SEP}(${BELOW})${END}`,
+  "g",
+);
+/** `Users\<name>\<entry>`, read from a drive root: group 1 the entry, 2 the rest. */
+export const BELOW_ROOT_SECRET_PATH = new RegExp(
+  String.raw`${RELATIVE_LEFT}users${SEP}${SEGMENT}${SEP}(${BELOW})${END}`,
+  "g",
+);
+/** A credential entry at any depth of a relative path: group 1 the entry, 2 the rest. */
+export const NESTED_SECRET_PATH = new RegExp(
+  String.raw`${RELATIVE_LEFT}(?:${SEGMENT}${SEP})*(${BELOW})${END}`,
+  "g",
+);
 /** One word that is a credential entry on its own (`'.ssh\id_rsa'`, `\.aws`), for Join-Path. */
 export const SECRET_PIECE = new RegExp(
   String.raw`^[/\\]*(?:\.${SEP})?(${BELOW})((?:[/\\][^"'|;&<>\s]*)?)$`,
 );
 /** A word that is the home folder itself (`%USERPROFILE%`, `C:\Users\x\`). */
 export const HOME_ONLY = new RegExp(String.raw`^${HOME_ROOT}[/\\]*$`);
+/** The home folder at the start of a path word (`%USERPROFILE%\src`, `C:\Users\x\src`). */
+export const HOME_LEAD = new RegExp(String.raw`^${HOME_ROOT}(?=[/\\]|$)`);
 /**
  * The home folder as a value of its own in PowerShell code: `Join-Path
  * $env:USERPROFILE ...`, `[Environment]::GetFolderPath('UserProfile') + ...`.

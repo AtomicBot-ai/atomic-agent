@@ -1,4 +1,5 @@
 import { buildCloudSubcallRequest } from "../llm/provider/cloud-subcall.js";
+import { looksLikeCallText, readEmitField } from "../llm/provider/emit-call-args.js";
 import type {
   CompletionRequest,
   CompletionResult,
@@ -171,6 +172,9 @@ export function buildNextStepPrompt(request: string, reply: string): string {
  */
 export function sanitizeNextStep(raw: string): string | null {
   let text = stripTitleReasoning(raw);
+  // A call or a JSON value left in the text is not a message anyone would
+  // send (ATO-3945): no suggestion beats one the user has to delete.
+  if (looksLikeCallText(text)) return null;
   // First non-empty line only: a second line is an explanation.
   text = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0) ?? "";
   // A bullet or heading marker, not emphasis (`*Ship it*` keeps its pair).
@@ -199,20 +203,14 @@ export const NEXT_STEP_EMIT_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-/** The text out of a completion, from the emit tool or from prose. */
+/**
+ * The text out of a completion: the emit tool's `next`, the same call
+ * written out as prose (`readEmitField`), else the prose answer.
+ */
 export function extractNextStepText(
   completion: Pick<CompletionResult, "content" | "toolCalls">,
 ): string {
-  const args = completion.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { next?: unknown };
-      if (typeof parsed.next === "string") return parsed.next;
-    } catch {
-      // Fall through to the prose answer.
-    }
-  }
-  return completion.content ?? "";
+  return readEmitField(completion, "emit_next_step", "next")?.text ?? completion.content ?? "";
 }
 
 export interface NextStepDeps {

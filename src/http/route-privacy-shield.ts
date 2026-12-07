@@ -19,12 +19,21 @@ import type { PrivacyShieldControl } from "../runtime/runtime-contract.js";
  * `localNames: { enabled, state, model }` (see
  * `runtime-privacy-names-status.ts`), and POST also takes
  * `{ localNames: boolean }`, alone or beside `enabled`.
+ *
+ * ATO-3029: both answers carry `coverage: { shielded, provider, kind,
+ * uncovered }` whenever the runtime reports it, names switch on or off,
+ * so a client can say that the active provider (a vendor CLI) is not
+ * masked at all. ATO-3947: `uncovered` lists every link of the fallback
+ * chain the shield does not wrap, so `shielded` is false when only a
+ * fallback is uncovered; compare `uncovered` with `provider` to tell the
+ * two apart. Older clients ignore the field.
  */
 function snapshot(control: PrivacyShieldControl, sessionId: string | null) {
   return {
     enabled: control.isEnabled(),
     ...control.stats(sessionId ?? undefined),
     ...(control.localNames ? { localNames: control.localNames.status() } : {}),
+    ...(control.coverage ? { coverage: control.coverage() } : {}),
   };
 }
 

@@ -443,7 +443,10 @@ export class ProvidersOrchestrator {
       // Both checks are over; from here Esc has nothing to cancel and
       // must not interrupt the save that follows.
       this.wizardVerifyAbort = null;
-      const built = saveProviderWizardToConfig(wizard);
+      const built = saveProviderWizardToConfig(
+        wizard,
+        gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+      );
       const exists = this.runtime.providerRegistry
         .listIds()
         .includes(built.entry.id);

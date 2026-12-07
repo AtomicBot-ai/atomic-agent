@@ -722,13 +722,20 @@ describe("reasoning effort on Gemini and AI/ML API (ATO-1359)", () => {
     }
   });
 
+  it("keeps thinking off on 3.x Flash and Flash-Lite (the default model) when the call wants none", () => {
+    for (const model of ["gemini-3.5-flash-lite", "models/gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"]) {
+      expect(bodyFor("gemini", model).reasoning_effort).toBe("minimal");
+    }
+    expect(thinkingBodyFor("gemini", "gemini-3.5-flash-lite").reasoning_effort).toBe("low");
+  });
+
   it("sends the asked effort on Flash-Lite when thinking is wanted", () => {
     expect(thinkingBodyFor("gemini", "gemini-2.5-flash-lite").reasoning_effort).toBe("low");
     expect(thinkingBodyFor("gemini", "gemini-2.5-flash").reasoning_effort).toBe("low");
   });
 
   it("bounds a Gemini thinking model's reasoning with reasoning_effort", () => {
-    for (const model of ["gemini-2.5-pro", "gemini-3-pro-preview", "models/gemini-3-flash-preview"]) {
+    for (const model of ["gemini-2.5-pro", "gemini-3-pro-preview"]) {
       const body = bodyFor("gemini", model);
       expect(body.reasoning_effort).toBe("low");
       expect(body).not.toHaveProperty("reasoning");

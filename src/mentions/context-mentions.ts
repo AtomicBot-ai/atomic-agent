@@ -29,7 +29,7 @@ import {
   type MentionLimits,
 } from "./expand-file-mentions.js";
 import { appendMentionBlock, type MentionedFile } from "./mention-block.js";
-import { diffArgs, logArgs, runGit, type GitOutput, type RunGit } from "./mention-git.js";
+import { diffArgs, filterOffArgs, logArgs, runGit, type GitOutput, type RunGit } from "./mention-git.js";
 import { parseMentionKind, type MentionKind } from "./mention-kinds.js";
 import { LocalSkip, folderListing, listFolder, readLineRange, resolveMentionedDir, type ListFolder } from "./mention-local.js";
 import { formatProblems } from "./mention-problems.js";
@@ -87,7 +87,10 @@ function gitText(out: GitOutput, empty: string): { text: string; cut: boolean } 
 async function read(root: string, shown: string, target: Target, deps: ContextMentionDeps): Promise<{ text: string; cut: boolean } | null> {
   switch (target.kind) {
     case "diff":
-      return gitText(await deps.runGit(root, diffArgs()), "No uncommitted changes to tracked files.\n");
+      return gitText(
+        await deps.runGit(root, diffArgs(await filterOffArgs(deps.runGit, root))),
+        "No uncommitted changes to tracked files.\n",
+      );
     case "git":
       return gitText(await deps.runGit(root, logArgs(target.count)), "No commits touch this folder.\n");
     case "problems":

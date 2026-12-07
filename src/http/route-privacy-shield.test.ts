@@ -10,6 +10,7 @@ interface ShieldJson {
   sessions: number;
   session?: { masked: number; lastRequest: number };
   localNames?: { enabled: boolean; state: string; model: unknown };
+  coverage?: { shielded: boolean; provider: string | null; kind: string | null };
 }
 
 async function get(baseUrl: string, query = ""): Promise<{ status: number; json: ShieldJson }> {
@@ -57,6 +58,16 @@ describe("GET/POST /api/privacy-shield (ATO-1082)", () => {
 
     const off = await post(harness.baseUrl, { enabled: false });
     expect(off.json.enabled).toBe(false);
+  });
+
+  it("reports coverage of the active provider with the names switch off (ATO-3029)", async () => {
+    harness = await startTestHarness();
+    const read = await get(harness.baseUrl);
+    expect(read.json.localNames?.state).toBe("off");
+    expect(read.json.coverage).toBeDefined();
+    expect(typeof read.json.coverage?.shielded).toBe("boolean");
+    const posted = await post(harness.baseUrl, { enabled: true });
+    expect(posted.json.coverage).toEqual(read.json.coverage);
   });
 
   it("refuses a body without a boolean", async () => {

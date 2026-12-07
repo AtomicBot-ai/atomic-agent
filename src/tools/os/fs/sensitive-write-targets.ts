@@ -2,6 +2,9 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
+import { isGitDirWrite, mentionsGitControlEntry, mentionsGitControlFile } from "./git-dir-writes.js";
+import { gitPointerWrite } from "./git-dir-pointer.js";
+import { GIT_SETTING_LABEL } from "../shell-command-guard/user-config-writes.js";
 
 /**
  * Files below the home folder whose change runs code or lets someone in
@@ -14,6 +17,9 @@ import { SECRET_HOME_PATHS } from "../../../sandbox/os-sandbox.js";
  * credential folders of `SECRET_HOME_PATHS`. A write there asks at every
  * approval level, bypass included, the way a credential read does: the
  * file is the user's, not the project's, and it outlives the session.
+ * A write of any repository's git hooks or config counts too, wherever
+ * the repository is (ATO-4120, `git-dir-writes.ts`); the rest of `.git`
+ * is housekeeping and does not.
  *
  * Paths are compared case-folded (macOS and Windows home volumes ignore
  * case) and with `\` read as `/`. `homeDir` is a test seam.
@@ -36,6 +42,8 @@ const SENSITIVE_HOME_ENTRIES: readonly string[] = [
   ".vimrc", ".gvimrc", ".exrc", ".tmux.conf", ".config/tmux/tmux.conf", ".oh-my-zsh/custom/",
   ".pip/pip.conf", ".config/pip/pip.conf", "library/application support/pip/pip.conf",
   "appdata/roaming/pip/pip.ini", ".atomic-agent/config.json",
+  // ATO-3444: the agent's own keys live next to its config.
+  ".atomic-agent/.env",
   "documents/windowspowershell/", "documents/powershell/",
   "appdata/roaming/microsoft/windows/start menu/programs/startup/",
   ...SECRET_HOME_PATHS.map((entry) => entry.toLowerCase()),
@@ -63,7 +71,10 @@ export function sensitiveWriteTargets(
   homeDir: string = homedir(),
 ): string[] {
   const home = resolve(homeDir).toLowerCase();
-  return paths.filter((path) => isSensitive(home, resolve(cwd, path)));
+  return paths.filter((path) => {
+    const absolute = resolve(cwd, path);
+    return isSensitive(home, absolute) || isGitDirWrite(absolute);
+  });
 }
 
 /**
@@ -86,6 +97,7 @@ function isSensitive(home: string, absolute: string): boolean {
 export function sensitiveTreeTargets(trees: readonly string[], homeDir: string = homedir()): string[] {
   const home = resolve(homeDir).toLowerCase();
   return trees.filter((tree) => {
+    if (isGitDirWrite(resolve(tree))) return true;
     const rel = below(home, resolve(tree).toLowerCase());
     if (rel === null) return false;
     return isSensitive(home, resolve(tree)) || SENSITIVE_HOME_ENTRIES.some((entry) => entry.startsWith(`${rel}/`));
@@ -179,7 +191,7 @@ export function mayNameSensitiveHomeEntry(
   homeDir: string = homedir(),
 ): boolean {
   const text = word.replace(/\\/g, "/").toLowerCase();
-  if (mentionsSensitiveHomeEntry(text)) return true;
+  if (mentionsSensitiveHomeEntry(text) || mentionsGitControlEntry(text)) return true;
   const at = text.search(/[*?[{$%]/);
   if (at === 0 && /^[$%]/.test(text)) return HOME_VARIABLE.test(text) || lineNamesOne;
   const home = slashed(resolve(homeDir));
@@ -232,7 +244,11 @@ export async function realSensitiveWriteTargets(
       continue;
     }
     const real = await realPathOf(resolve(cwd, path));
-    if (homes.some((home) => isSensitive(home, real))) found.push(path);
+    // A link into a repository's hooks or config (ATO-4120) is a write there,
+    // and so is a write into the git folder a `.git` file points at (F3).
+    if (isGitDirWrite(real) || homes.some((home) => isSensitive(home, real)) || (await gitPointerWrite(real))) {
+      found.push(path);
+    }
   }
   return found;
 }
@@ -259,12 +275,26 @@ const SENSITIVE_NAME_RE = new RegExp(
  * is taken as a sensitive write, so the check fails closed.
  */
 export function mentionsSensitiveHomeEntry(line: string): boolean {
+  // Or a repository's hooks or config (ATO-4120), not a bare `.git` exclude (F4).
+  return mentionsHomeEntryName(line) || mentionsGitControlFile(line);
+}
+
+/** `mentionsSensitiveHomeEntry` for the home entries alone, for the card's wording. */
+export function mentionsHomeEntryName(line: string): boolean {
   return SENSITIVE_NAME_RE.test(line.toLowerCase().replace(/\\/g, "/"));
 }
 
-/** The line the approval card adds for such a write. */
+/** The line the approval card adds; git-only targets are named as such (review round 1 F4). */
 export function sensitiveWriteReason(targets: readonly string[]): string {
   const shown = targets.slice(0, 3).join(", ");
   const more = targets.length > 3 ? ` and ${targets.length - 3} more` : "";
+  if (targets.length > 0 && targets.every(isRepositoryGitTarget)) {
+    return `changes the repository's git settings or hooks, which git runs later (${shown}${more}); asks in every mode`;
+  }
   return `changes a startup, SSH or credential file in your home folder, or a git, cron or login setting (${shown}${more}); asks in every mode`;
+}
+
+/** A target that is a repository's git folder entry, or a `git config` key that runs a program. */
+function isRepositoryGitTarget(target: string): boolean {
+  return target.startsWith(GIT_SETTING_LABEL) || isGitDirWrite(resolve(target)) || mentionsGitControlEntry(target);
 }

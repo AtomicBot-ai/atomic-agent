@@ -92,7 +92,7 @@ export function LlmPanelModals({
           serves embeddings, they move to another provider. An API key kept
           in .env is left in place.
         </Text>
-        <Text color={theme.colors.muted}>y confirm · n/Esc cancel</Text>
+        <Text color={theme.colors.muted}>y confirm · n/esc cancel</Text>
       </PromptBox>
     );
   }
@@ -116,7 +116,7 @@ export function LlmPanelModals({
         <Text>
           {p.name} <Text color={theme.colors.muted}>({p.sizeLabel})</Text>
         </Text>
-        <Text color={theme.colors.muted}>y download + enable · n/Esc skip</Text>
+        <Text color={theme.colors.muted}>y download + enable · n/esc skip</Text>
       </PromptBox>
     );
   }
@@ -127,7 +127,7 @@ export function LlmPanelModals({
         title={`Delete local model ${state.localModelsPanel.removeConfirmId}?`}
       >
         <Text color={theme.colors.muted}>
-          Removes GGUF/mmproj files. y confirm · n/Esc cancel
+          Removes GGUF/mmproj files. y confirm · n/esc cancel
         </Text>
       </PromptBox>
     );
@@ -138,7 +138,7 @@ export function LlmPanelModals({
         tone="danger"
         title={`Delete local embedding model ${state.localModelsPanel.embeddingRemoveConfirmId}?`}
       >
-        <Text color={theme.colors.muted}>y confirm · n/Esc cancel</Text>
+        <Text color={theme.colors.muted}>y confirm · n/esc cancel</Text>
       </PromptBox>
     );
   }
@@ -162,7 +162,7 @@ export function LlmPanelModals({
         <PromptBox tone="accent" title={`Models — ${picker.providerId}`}>
           <Text color={theme.colors.muted}>fetching model list…</Text>
           {blankRows(window)}
-          <Text color={theme.colors.muted}>Esc cancel</Text>
+          <Text color={theme.colors.muted}>esc cancel</Text>
         </PromptBox>
       );
     }
@@ -173,7 +173,7 @@ export function LlmPanelModals({
             model list unavailable ({picker.error ?? "unknown error"})
           </Text>
           {blankRows(window)}
-          <Text color={theme.colors.muted}>Enter/Esc close</Text>
+          <Text color={theme.colors.muted}>enter/esc close</Text>
         </PromptBox>
       );
     }
@@ -233,7 +233,7 @@ export function LlmPanelModals({
         })}
         {blankRows(blanks)}
         <Text color={theme.colors.muted} wrap="truncate-end">
-          {`↑/↓ move (${counter}) · type to filter · Enter select · Esc cancel`}
+          {`↑/↓ move (${counter}) · type to filter · enter select · esc cancel`}
         </Text>
       </PromptBox>
     );
@@ -254,7 +254,7 @@ export function LlmPanelModals({
         </PasteFieldTarget>
         {valid ? null : <Text color={theme.colors.error}>invalid URL</Text>}
         <Text color={theme.colors.muted}>
-          Saved after a /health probe succeeds. Enter save · Esc cancel
+          Saved after a /health probe succeeds. enter save · esc cancel
         </Text>
       </PromptBox>
     );
@@ -276,7 +276,7 @@ export function LlmPanelModals({
           , which the External llama.cpp route cannot drive.
         </Text>
         <Text color={theme.colors.muted}>
-          y open the provider wizard with this URL · n/Esc dismiss
+          y open the provider wizard with this URL · n/esc dismiss
         </Text>
       </PromptBox>
     );
@@ -286,7 +286,7 @@ export function LlmPanelModals({
       <PromptBox tone="accent" title="Stop local daemons now?">
         <Text color={theme.colors.muted}>
           Cloud provider {state.llmPanel.stopLocalDaemonsPrompt.providerId} is
-          active. Stop local chat+embedding daemons? y stop · n/Esc keep running
+          active. Stop local chat+embedding daemons? y stop · n/esc keep running
         </Text>
       </PromptBox>
     );

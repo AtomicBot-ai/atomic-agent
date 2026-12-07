@@ -101,6 +101,48 @@ describe("decideCpuMoeLayers", () => {
     expect(decideCpuMoeLayers({ ...base, deviceBudgetBytes: null }).layers).toBe(0);
   });
 
+  describe("on unified memory (Apple silicon, ATO-2455)", () => {
+    const mac = { ...base, device: "MTL0", sharesSystemMemory: true };
+
+    it("moves experts out of the Metal working set when RAM minus headroom still holds the model", () => {
+      // Weights overflow the working set by 6 GiB; +1 GiB cache +0.5 GiB margin → 8 layers of 1 GiB.
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 4 * GIB });
+      expect(d.layers).toBe(8);
+      expect(d.reason).toMatch(/first 8\/48 layers.*GPU working set short/);
+    });
+
+    it("adds nothing for a model that fits the working set", () => {
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: 2 * GIB, unifiedRoomBytes: 4 * GIB });
+      expect(d.layers).toBe(0);
+      expect(d.reason).toMatch(/fits the GPU/);
+    });
+
+    it("adds nothing when RAM minus headroom cannot hold the model and its cache", () => {
+      const d = decideCpuMoeLayers({ ...mac, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 1 * GIB });
+      expect(d.layers).toBe(0);
+      expect(d.reason).toMatch(/does not fit system memory/);
+    });
+
+    it("weighs the cache at the window's floor, so a model that fits the working set gets no flag (review round 1)", () => {
+      // The sizer filled the 1 GiB left after weights with a 2 GiB launch
+      // window; at the floor the cache takes 0.25 GiB, which fits.
+      const fits = { ...mac, deviceBudgetBytes: 1 * GIB, kvBytes: 2 * GIB, floorKvBytes: 0.25 * GIB, unifiedRoomBytes: 10 * GIB };
+      expect(decideCpuMoeLayers(fits).layers).toBe(0);
+      // A floor cache that does not fit still moves experts.
+      expect(decideCpuMoeLayers({ ...fits, floorKvBytes: 1 * GIB }).layers).toBe(1);
+    });
+
+    it("reads no floor figure on a GPU with memory of its own", () => {
+      const d = decideCpuMoeLayers({ ...base, deviceBudgetBytes: 1 * GIB, kvBytes: 2 * GIB, floorKvBytes: 0.25 * GIB });
+      expect(d.layers).toBe(2);
+    });
+
+    it("adds nothing for a dense model, and keeps a pinned count", () => {
+      expect(decideCpuMoeLayers({ ...mac, shape: null, deviceBudgetBytes: -6 * GIB, unifiedRoomBytes: 4 * GIB }).layers).toBe(0);
+      expect(decideCpuMoeLayers({ ...mac, preference: 16, deviceBudgetBytes: 2 * GIB }).layers).toBe(16);
+    });
+  });
+
   it("adds nothing on auto with RPC peers, but keeps a pinned count", () => {
     const auto = decideCpuMoeLayers({ ...base, rpcPeers: true, deviceBudgetBytes: -10 * GIB });
     expect(auto).toEqual({ layers: 0, reason: "cpu-moe: not used, RPC peers set" });

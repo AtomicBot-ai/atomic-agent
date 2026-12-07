@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { USER_CONFIG_DEFAULTS } from "../config/index.js";
+import { USER_CONFIG_DEFAULTS, type AtomicAgentConfig } from "../config/index.js";
 import { doctorCommand } from "./doctor-command.js";
+import type { EngineProbes } from "./doctor-engine-checks.js";
+import type { OcrProbes } from "./doctor-ocr-check.js";
 
 let dir: string;
 let out: string;
@@ -131,5 +133,45 @@ describe("atag doctor support id (ATO-1466)", () => {
     await doctorCommand(["--json"], { stateDir: dir, write, engine: null, context: { findOnPath: () => true }, supportId: () => ID });
     expect(out).not.toContain(ID);
     expect(Array.isArray(JSON.parse(out))).toBe(true);
+  });
+});
+
+describe("atag doctor ocr line (ATO-2502 review round 1)", () => {
+  const cfg = {
+    paths: { localModelsDataDir: "/models" },
+    vision: { enabled: true, autoDetect: true, maxImageBytes: 1024, maxImagesPerCall: 4, indexFiles: true },
+  } as unknown as AtomicAgentConfig;
+  const fail = async (): Promise<never> => { throw new Error("probe broke"); };
+  const brokenEngine: EngineProbes = {
+    daemonStatus: fail,
+    backendInstalled: () => { throw new Error("probe broke"); },
+    modelDownloaded: () => { throw new Error("probe broke"); },
+    minRamGb: () => { throw new Error("probe broke"); },
+    totalRamGb: () => { throw new Error("probe broke"); },
+    portFree: fail,
+    reachable: fail,
+    verifyKey: fail,
+  };
+  const ocr: OcrProbes = {
+    location: () => ({ root: "/opt/atomic-agent", sea: true }),
+    installed: () => false,
+    data: (dir) => ({ dir, missing: [], unknown: [], missingBytes: 0 }),
+  };
+
+  it("keeps the ocr finding when the engine checks throw", async () => {
+    save(USER_CONFIG_DEFAULTS);
+    await doctorCommand(["--json"], {
+      stateDir: dir,
+      write,
+      engine: brokenEngine,
+      loadConfig: () => cfg,
+      ocr,
+      context: { findOnPath: () => true },
+    });
+    const findings = JSON.parse(out) as Array<{ check: string; status: string; message: string }>;
+    expect(findings).toContainEqual(expect.objectContaining({ check: "engine", status: "warn" }));
+    expect(findings).toContainEqual(
+      expect.objectContaining({ check: "ocr", status: "warn", message: expect.stringContaining("npm install --no-save --prefix") }),
+    );
   });
 });

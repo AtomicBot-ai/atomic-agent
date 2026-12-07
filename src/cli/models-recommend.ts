@@ -77,7 +77,8 @@ export function expertsInRamNote(def: LocalModelDef, machine: MachineForModels):
 /**
  * ATO-2455: every listed model that fits this machine only with experts
  * in RAM, so a client that cannot see the GPU (the desktop) can say so
- * on its own rows. Empty on a Mac, a CPU-only machine or with cpuMoe off.
+ * on its own rows. Empty on a CPU-only machine or with cpuMoe off; on a
+ * Mac it lists the models past the GPU's share of RAM that RAM still holds.
  */
 export function expertsInRamModels(
   machine: MachineForModels,

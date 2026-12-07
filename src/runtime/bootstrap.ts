@@ -68,6 +68,7 @@ import { ApprovalGate } from "../approval/approval-gate.js";
 import { ApprovalRulesStore } from "../approval/approval-rules-store.js";
 
 import { ApprovalRouter } from "../approval/approval-router.js";
+import { SessionOverrides } from "../approval/session-stance.js";
 import { installRiskReviewer } from "./composition/runtime-risk-review.js";
 import { installSecurityGuard } from "./composition/runtime-security-guard.js";
 import { installKnownHosts } from "./composition/runtime-known-hosts.js";
@@ -102,9 +103,11 @@ import { hasPricedCloudLink } from "./resolve-model-pricing.js";
 
 import { ProviderFallbackChain } from "../llm/fallback/index.js";
 import { createFallbackChainResolver } from "./fallback-chain-resolver.js";
+import { TurnPrimaryPins } from "./turn-primary-pins.js";
 import { isLocalLinkWithoutModel } from "./local-link-availability.js";
 import { explainLocalEngineState, readLocalEngineState } from "./local-engine-state.js";
 import { isCloudLink } from "./cloud-link.js";
+import { identifyLocalServer } from "./local-server-identity.js";
 import { createLocalOutOfMemoryPort, type LocalModelRestarter } from "./local-out-of-memory.js";
 import { createLocalFirstWindowResolver } from "./local-first-window.js";
 import { createRuntimePromptPreview, buildRuntimePromptInput } from "./composition/runtime-prompt-preview.js";
@@ -126,7 +129,7 @@ import { AgentLoop } from "../agent/agent-loop.js";
 import { TurnUsageMeter } from "../analytics/index.js";
 
 import { installGlobalErrorHandlers } from "../error-reporting/index.js";
-import { PermissionHooks, SessionHookEngine, ToolHookEngine, installToolHooks } from "../hooks/index.js";
+import { PermissionHooks, SessionHookEngine, ToolHookEngine, installTaskCompletedHooks, installToolHooks } from "../hooks/index.js";
 import { activePolicy, installPolicy, loadPolicy, policyRuleMatch } from "../policy/index.js";
 
 /**
@@ -415,6 +418,14 @@ export async function createAgentRuntime(
   const shellJobs = new ShellJobRegistry({
     jobMaxMs: config.tools.shell.jobMaxMs,
     maxJobs: config.tools.shell.maxJobs,
+    // A Safe Mode job that planted a protected path after its last
+    // result (ATO-3028): no tool result will say so, so it is logged.
+    onProtectedLeft: (record, left) =>
+      logger.warn("a stopped shell job left protected paths that can run code outside the sandbox", {
+        sessionId: record.sessionId,
+        jobId: record.id,
+        paths: left.paths,
+      }),
   });
   // Full outputs of clipped local tool results, one temp folder per
   // session (ATO-663): removed with the session, and folders left by
@@ -469,6 +480,8 @@ export async function createAgentRuntime(
     // `.env` advice (ATO-345).
     ...(options.analyticsSurface === "tui" ? { webSearchKeyHelp: "integrations-hub" as const } : {}),
   });
+  // TaskCompleted hooks when `plan.update` marks a step done (ATO-2462).
+  installTaskCompletedHooks(toolRegistry, sessionHooks, (id) => sessionStore.load(id)?.plan);
 
   // Vision provider wiring is deferred until after `profileManager` is
   // built so the provider can read the **current** model profile
@@ -485,6 +498,20 @@ export async function createAgentRuntime(
   const providers = await connectRuntimeProviders(config, logger, localProfile, connectedLocal);
   const { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveActiveModelName, resolveRouteVision } = providers;
   builtProviderIds = () => providerRegistry.listIds();
+  // ATO-3920: each running turn keeps the provider and model it started
+  // on; a switch applies from the next message.
+  const turnPrimaryPins = new TurnPrimaryPins({
+    registry: providerRegistry,
+    chain: fallbackChain,
+    liveChatModel: (id) => {
+      const entry = resolveLlmConfig(getConfig()).providers.find((p) => p.id === id);
+      return entry?.defaultChatModel ?? entry?.model ?? null;
+    },
+  });
+  // The provider the current turn builds its steps for when the active
+  // one moved since it started; undefined (the live active) otherwise.
+  const turnDivergedPrimary = (): string | undefined =>
+    turnPrimaryPins.divergedProviderFor(traces.turnContext.getStore()?.sessionId);
   fileIndexVision.attach({ registry: providerRegistry, readLlm: () => resolveLlmConfig(getConfig()), localModelsUrl: () => getConfig().localModels.url });
   // ATO-2394: Privacy Shield's opt-in local name pass (`privacy.shield.localNames`).
   installPrivacyNameDetector({ providerRegistry, sideCallSlotId: () => slotManager.sideCallSlotId(), logger });
@@ -578,7 +605,7 @@ export async function createAgentRuntime(
   const { prepareLocalLink, llmComplete, llmCompleteStream } = connectRuntimeFallback(options, {
     fallbackChain, resolveActiveLlmSlice, localBackend: connectedLocal.localBackend, profileManager,
     costAccumulator, turnUsageMeter, sessionUsage, dailySpend, resolveModelPricing, resolveCatalogContextWindow,
-    providerRegistry, usageHistory,
+    providerRegistry, usageHistory, turnPrimaryPins,
   });
   // Smart approval (ATO-465): off unless `agent.smartApproval`, read live.
   installRiskReviewer({
@@ -632,7 +659,8 @@ export async function createAgentRuntime(
   };
   const compactionPromptInput = (state: SessionState) => buildRuntimePromptInput(getConfig(), promptPreviewDeps, state);
   const compactionRoute = (id: string, pin?: string) => {
-    const providerId = pin ?? fallbackChain.standingOverrideFor(id) ?? providerRegistry.activeText.id;
+    const providerId = pin ?? fallbackChain.standingOverrideFor(id)
+      ?? turnPrimaryPins.divergedProviderFor(id) ?? providerRegistry.activeText.id;
     const slice = resolveActiveLlmSlice(providerId);
     // The entry's explicit output ceiling: a summary call's reasoning reserve stays under it.
     const outputCap = resolveLlmConfig(getConfig()).providers.find((p) => p.id === slice.provider.id)?.maxOutputTokens;
@@ -697,6 +725,8 @@ export async function createAgentRuntime(
   // for the next few turns, not a setting, and a "look but do not touch"
   // that survived a restart would be a mystery rather than a memory.
   let planMode = false;
+  // ATO-4205: the plan flag a chat picked for itself; others follow `planMode`.
+  const sessionPlanModes = new SessionOverrides<boolean>();
 
   // What this runtime rebuilt on purpose, so the loop can label the
   // stable-prefix change that follows as expected (ATO-316).
@@ -714,7 +744,8 @@ export async function createAgentRuntime(
     // call rather than by the next process. Same reason the approval
     // gate is the single live switch rather than a boolean copied into
     // each tool registration.
-    isPlanMode: () => planMode,
+    isPlanMode: (sessionId?: string) =>
+      (sessionId !== undefined ? sessionPlanModes.get(sessionId) : undefined) ?? planMode,
     prefixInvalidations,
     // The gate itself, not a copied level: a batch of approval-gated calls
     // runs in order when nothing in it would ask (`--no-approval`), and the
@@ -774,6 +805,9 @@ export async function createAgentRuntime(
     // instead of "Retry" (ATO-1578). Read live, like the engine state.
     isCloudLink: (providerId: string | undefined) =>
       isCloudLink(providerId, resolveLlmConfig(getConfig())),
+    // Ollama / LM Studio on this machine refusing: named, with how to start it (ATO-4038).
+    describeLocalServer: (providerId: string | undefined) =>
+      identifyLocalServer(providerId, resolveLlmConfig(getConfig())),
     // The same reading with why, so the turn's error report says what the
     // wait decided on (ATO-1432).
     explainLocalEngineState: (providerId: string | undefined) => {
@@ -792,13 +826,19 @@ export async function createAgentRuntime(
     // A pinned turn (`RunTurnOptions.providerId`, a fusion worker on the
     // local leg) is built for the pinned link's wire shape, not the
     // active provider's that the four getters below describe.
-    contextProviderId: (sessionId: string) => fallbackChain.standingOverrideFor(sessionId) ?? undefined,
+    // ATO-3920: a turn whose active provider moved since it started is
+    // built (and priced) for the provider it started on.
+    contextProviderId: (sessionId: string) =>
+      fallbackChain.standingOverrideFor(sessionId) ?? turnPrimaryPins.divergedProviderFor(sessionId),
     // The task spend ceiling (ATO-1108) prices each step's completion the
     // way compaction prices its own: cache-aware, unpriced (local) = $0.
     priceCompletion: (result: CompletionResult, providerId: string | undefined) =>
       compactionCost(result, providerId ?? providerRegistry.activeText.id),
-    resolveLlmSlice: (providerId: string, model?: string) => {
+    resolveLlmSlice: (providerId: string, requestedModel?: string) => {
       const slice = resolveActiveLlmSlice(providerId);
+      // ATO-3920: sized for the model the running turn started on.
+      const model = requestedModel
+        ?? turnPrimaryPins.divergedModelFor(traces.turnContext.getStore()?.sessionId, providerId);
       // A per-turn cloud model (ATO-1148) is sized and flagged as that
       // model, not the entry's default one.
       const turnModel = model !== undefined && !slice.isLlamaServer ? model : undefined;
@@ -891,23 +931,23 @@ export async function createAgentRuntime(
   });
   Object.defineProperty(loopDeps, "toolTransport", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().transport,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).transport,
   });
   Object.defineProperty(loopDeps, "toolCallAdapter", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().adapter,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).adapter,
   });
   Object.defineProperty(loopDeps, "supportsSlotAffinity", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().slotAffinity,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).slotAffinity,
   });
   Object.defineProperty(loopDeps, "supportsParallelTools", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().parallelTools,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).parallelTools,
   });
   Object.defineProperty(loopDeps, "strictTools", {
     enumerable: true,
-    get: () => resolveActiveLlmSlice().strictTools,
+    get: () => resolveActiveLlmSlice(turnDivergedPrimary()).strictTools,
   });
   const loop = new AgentLoop(
     loopDeps as typeof loopDeps & {
@@ -1000,7 +1040,7 @@ export async function createAgentRuntime(
   const turnService = createRuntimeTurnService(config, {
     sessions: { sessionStore, turnContext, turnRequests, turnPreviousReplies, turnsWithoutQuestions },
     execution: { loop, turnController, steeringInbox, shellJobs, slotManager, llmComplete },
-    inference: { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveRouteVision, resolveActiveModelName, fallbackChain,
+    inference: { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveRouteVision, resolveActiveModelName, fallbackChain, turnPrimaryPins,
       resolveLocalContextWindow: createLocalFirstWindowResolver({ liveWindow: () => connectedLocal.getLiveProfile().contextWindow,
         catalogWindow: (id) => resolveCatalogContextWindow(id), readConfig: () => getConfig() }),
       localFirst: { escalation: localFirstEscalation, todaySpendUsd: () => dailySpend.peek().usd } },
@@ -1011,6 +1051,7 @@ export async function createAgentRuntime(
     sessionHooks,
     pluginMonitors: createPluginMonitorStarter({
       shellJobs, stateDir: config.paths.stateDir, logger, envPassthrough: () => getConfig().tools.shell.envPassthrough,
+      tools: toolRegistry, // ATO-3921: `on-skill-invoke` monitors start on the skill's first use
     }),
   });
   const { steer, controlGoal } = turnService;
@@ -1051,6 +1092,7 @@ export async function createAgentRuntime(
     outcomeLog: fusionOutcomes,
     steerWorker: (sessionId, text) => steeringInbox.push(sessionId, text),
     orchestratorTurnSpendUsd: (sessionId) => turnUsageMeter.peekCostUsd(sessionId),
+    turnOriginOf: (sessionId) => turnController.busyTurns().find((t) => t.sessionId === sessionId)?.origin,
   });
 
   const mailTrigger = createRuntimeMailTrigger({
@@ -1267,11 +1309,14 @@ export async function createAgentRuntime(
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {
       localModelRestarter = restarter;
     },
-    getApprovalLevel: () => approvals.getLevel(),
-    setApprovalLevel: (level) => approvals.setLevel(level),
-    getPlanMode: () => planMode,
-    setPlanMode: (on: boolean) => {
-      planMode = on;
+    getApprovalLevel: (sessionId?: string) => approvals.getLevel(sessionId),
+    setApprovalLevel: (level: number, sessionId?: string) =>
+      sessionId === undefined ? approvals.setLevel(level) : approvals.setSessionLevel(sessionId, level),
+    getPlanMode: (sessionId?: string) =>
+      (sessionId !== undefined ? sessionPlanModes.get(sessionId) : undefined) ?? planMode,
+    setPlanMode: (on: boolean, sessionId?: string) => {
+      if (sessionId === undefined) planMode = on;
+      else sessionPlanModes.set(sessionId, on);
     },
     beginShutdown: () => lifecycle.beginShutdown(),
     // The file index stops after the rest; it holds no session state.

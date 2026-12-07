@@ -350,7 +350,8 @@ export interface StepDependencies {
 
 /** Where the step reads the approval posture from — structurally an `ApprovalGate`. */
 export interface StepApprovalPostureSource {
-  getLevel(): BatchApprovalPosture["level"];
+  /** With a session id, the level that session runs at (its own, ATO-4205). */
+  getLevel(sessionId?: string): BatchApprovalPosture["level"];
   sessionGrants?(sessionId: string): {
     categories: NonNullable<BatchApprovalPosture["grantedCategories"]>;
   };
