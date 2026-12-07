@@ -215,6 +215,10 @@ import {
 } from "./mouse/mouse-registry.js";
 import type { MouseSource } from "./mouse/mouse-source.js";
 import { arrowKey } from "./mouse/synthetic-key.js";
+import type { StarterUpgradeVerb } from "./local-models/starter-upgrade-verbs.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
+import { modelUpgradeHotkey, modelUpgradePromptVisible } from "./local-models/model-upgrade-key-bindings.js";
+import { ModelUpgradeLine } from "./local-models/model-upgrade-line.js";
 
 export { makeTuiEventBus } from "./make-event-bus.js";
 
@@ -305,6 +309,10 @@ export interface TuiAppCallbacks {
    * menu as usual.
    */
   onStarterPickAnother?(): boolean;
+  /** ATO-4567: `/model upgrade [verb]`, the bigger model offered after the starter. */
+  onLocalModelsUpgradeRequested?(verb: StarterUpgradeVerb): void;
+  /** ATO-4567: the bigger-model line above the composer was answered with its keys. */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
   /**
    * The word was typed and Enter pressed (and the desktop question
    * answered, when the desktop app shares the state folder).
@@ -2213,6 +2221,7 @@ export function TuiApp({
         state.vimMode && vimClaimsEsc(vimEscClaim.current),
       ) !== null ||
       appendLocalHotkey(state, input, key) !== null ||
+      modelUpgradeHotkey(state, input, key) !== null ||
       codingModeMenuOwnsKey(state, key),
     [state],
   );
@@ -3025,6 +3034,11 @@ export function TuiApp({
                 {!state.projectTrustPrompt && state.appendLocalPrompt ? (
                   <Box flexShrink={0}>
                     <AppendLocalQuestionModal prompt={state.appendLocalPrompt} />
+                  </Box>
+                ) : null}
+                {state.modelUpgradePrompt && modelUpgradePromptVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <ModelUpgradeLine prompt={state.modelUpgradePrompt} />
                   </Box>
                 ) : null}
                 {state.updatePrompt ? (

@@ -393,6 +393,15 @@ describe("dispatchSlashCommand", () => {
     ]);
   });
 
+  it("captures /model upgrade [verb] for the starter upgrade offer (ATO-4567)", () => {
+    expect(dispatchSlashCommand("/model upgrade").localModelsUpgradeVerb).toBe("");
+    expect(dispatchSlashCommand("/model upgrade switch").localModelsUpgradeVerb).toBe("switch");
+    expect(dispatchSlashCommand("/models upgrade not-now").localModelsUpgradeVerb).toBe("not-now");
+    const wrong = dispatchSlashCommand("/model upgrade now");
+    expect(wrong.localModelsUpgradeVerb).toBeUndefined();
+    expect(wrong.systemMessage).toContain("usage: /model upgrade");
+  });
+
   it("captures /models use <id> for orchestrator dispatch", () => {
     const result = dispatchSlashCommand("/models use qwen-3.5-4b");
     expect(result.localModelsUseModelId).toBe("qwen-3.5-4b");

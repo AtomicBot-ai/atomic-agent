@@ -40,6 +40,7 @@ import type { ContextUsageState } from "../session/context-usage.js";
 import type { SessionUsageState } from "../session/usage-meter.js";
 import type { RewindPoint } from "../session/session-rewind.js";
 import type { ModelRingState } from "./model-ring/model-ring.js";
+import type { ModelUpgradePrompt } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * Every action the reducer knows how to fold into `TuiState`. All side
@@ -442,6 +443,8 @@ export type TuiAction =
   | { type: "append_local_asked"; prompt: AppendLocalPrompt }
   /** That question was answered or put off. */
   | { type: "append_local_closed" }
+  /** ATO-4567: the bigger-model line after the starter; `null` hides it. */
+  | { type: "model_upgrade_prompt_set"; prompt: ModelUpgradePrompt | null }
   /** User accepted: the install script is now running. */
   | { type: "update_started" }
   /** The install script settled. */

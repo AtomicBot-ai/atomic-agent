@@ -558,6 +558,8 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return { ...state, appendLocalPrompt: action.prompt };
     case "append_local_closed":
       return { ...state, appendLocalPrompt: null };
+    case "model_upgrade_prompt_set":
+      return { ...state, modelUpgradePrompt: action.prompt };
     case "update_started":
       return appendFeed(
         { ...state, updatePrompt: null, updateStatus: "running" },

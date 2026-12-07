@@ -43,6 +43,8 @@ import { handleUninstallKey } from "./uninstall/uninstall-key-bindings.js";
 import type { UninstallChoice } from "./uninstall/uninstall-state.js";
 import { handleIssueReportKey } from "./issue-report/issue-report-key-bindings.js";
 import { isShellSecretRequest } from "./secret-input/secret-input-keys.js";
+import { handleModelUpgradeKey } from "./local-models/model-upgrade-key-bindings.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * Number of **terminal rows** a single PageUp / PageDown keypress
@@ -55,6 +57,8 @@ const CHAT_PAGE_DELTA = 8;
 const CHAT_WHEEL_ARROW_DELTA = 2;
 
 export interface AppKeyCallbacks {
+  /** Optional: the bigger-model line was answered (ATO-4567). */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
   /**
    * Resolve a pending approval. `grant` records a session-scoped point
    * exception alongside the approval: `"category"` (`s`) silences the
@@ -460,6 +464,11 @@ export function handleAppKey(
   // The last-resort fallback question (ATO-1461) waits behind the trust
   // question and claims only y / k / n / t / Esc the same way.
   if (!state.projectTrustPrompt && state.appendLocalPrompt && handleAppendLocalKey(input, key, ctx)) {
+    return true;
+  }
+  // The bigger-model line (ATO-4567) claims only its ctrl chords and Esc
+  // on an empty composer, and only when nothing above is asking.
+  if (state.modelUpgradePrompt && handleModelUpgradeKey(input, key, ctx)) {
     return true;
   }
   // The update offer claims only y / n / Esc; anything else (Ctrl+C in
