@@ -78,6 +78,18 @@ describe("model_download_* properties (ATO-4754)", () => {
     ).toBeNull();
   });
 
+  it("leaves ms out of a finish that does not know it (an adopted download)", () => {
+    const props = modelDownloadEventProperties({
+      ...started,
+      name: "model_download_finished",
+      result: "ok",
+      percentReached: 100,
+      projectorSkipped: false,
+    });
+    expect(props).not.toBeNull();
+    expect(props).not.toHaveProperty("ms");
+  });
+
   it("leaves size_gb out when it is not a real size", () => {
     expect(modelDownloadEventProperties({ ...started, sizeGb: undefined })).not.toHaveProperty("size_gb");
     expect(modelDownloadEventProperties({ ...started, sizeGb: -1 })).not.toHaveProperty("size_gb");
