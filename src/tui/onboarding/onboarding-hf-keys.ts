@@ -65,7 +65,7 @@ function startHuggingFacePull(
     // a Ctrl+C mid-download keeps the choice (same as a curated pick).
     persistUserLocalModelsConfig({ mode: "managed" });
     ctx.dispatch({ type: "onboarding_local_model_picked", modelId: def.id });
-    ctx.callbacks.onLocalModelsPullRequested?.(def.id);
+    ctx.callbacks.onLocalModelsPullRequested?.(def.id, undefined, "onboarding");
   } catch (err) {
     ctx.dispatch({
       type: "onboarding_error_set",

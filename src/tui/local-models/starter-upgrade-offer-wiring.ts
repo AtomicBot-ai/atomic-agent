@@ -16,7 +16,7 @@ export interface StarterUpgradeHost {
   pullModel(
     id: LocalModelId,
     mode: "with-mmproj" | "gguf-only",
-    opts: { askNotify: false; land: false },
+    opts: { askNotify: false; land: false; trigger: "upgrade" },
   ): Promise<void>;
   setActive(id: LocalModelId): Promise<void>;
   isTurnRunning(): boolean;
@@ -42,7 +42,7 @@ export function starterUpgradeOfferFor(host: StarterUpgradeHost): StarterUpgrade
     emit: (action) => host.emit(action),
     memoryPath: () => starterUpgradeMemoryPath(getConfig().paths.stateDir),
     download: (model) =>
-      host.pullModel(model.id, model.supportsVision ? "with-mmproj" : "gguf-only", { askNotify: false, land: false }),
+      host.pullModel(model.id, model.supportsVision ? "with-mmproj" : "gguf-only", { askNotify: false, land: false, trigger: "upgrade" }),
     isDownloaded: (model) => isModelDownloaded(getConfig().paths.localModelsDataDir, model),
     jobState: (model) => upgradeJobState(getConfig().paths.localModelsDataDir, model),
     switchTo: (model) => host.setActive(model.id),

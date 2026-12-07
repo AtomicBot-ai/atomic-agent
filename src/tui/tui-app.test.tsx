@@ -469,6 +469,93 @@ describe("TuiApp (smoke)", () => {
     unmount();
   });
 
+  it("a chord that runs a slash command is counted once, as the command (ATO-4756)", async () => {
+    const bus = makeTuiEventBus();
+    const acts: [string, string][] = [];
+    const { lastFrame, stdin, unmount } = render(
+      <TuiApp
+        session={SESSION}
+        bus={bus}
+        callbacks={{ ...noopCallbacks(), onUiAction: (action, via) => void acts.push([action, via]) }}
+      />,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    stdin.write(String.fromCharCode(7));
+    await new Promise((r) => setTimeout(r, 30));
+    stdin.write("t");
+    await waitForFrame(lastFrame, (t) => t.includes("Tasks"));
+    await new Promise((r) => setTimeout(r, 30));
+    // `/tasks` already said it; the tab change it caused is not sent again.
+    expect(acts).toEqual([["/tasks", "menu"]]);
+    unmount();
+  });
+
+  it("a chord for a menu node with no slash command is counted as menu:<id> via shortcut (ATO-4756)", async () => {
+    const bus = makeTuiEventBus();
+    const acts: [string, string][] = [];
+    const { lastFrame, stdin, unmount } = render(
+      <TuiApp
+        session={SESSION}
+        bus={bus}
+        callbacks={{ ...noopCallbacks(), onUiAction: (action, via) => void acts.push([action, via]) }}
+      />,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    stdin.write(String.fromCharCode(7));
+    await new Promise((r) => setTimeout(r, 30));
+    stdin.write("L");
+    await waitForFrame(lastFrame, (t) => t.includes("OBSERVE"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(acts).toEqual([["menu:go.observe.llm-logs", "shortcut"]]);
+    unmount();
+  });
+
+  it("typing /tasks and Enter is counted once, as the command (ATO-4756)", async () => {
+    const bus = makeTuiEventBus();
+    const acts: [string, string][] = [];
+    const { lastFrame, stdin, unmount } = render(
+      <TuiApp
+        session={SESSION}
+        bus={bus}
+        callbacks={{ ...noopCallbacks(), onUiAction: (action, via) => void acts.push([action, via]) }}
+      />,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    for (const ch of "/tasks") {
+      stdin.write(ch);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    stdin.write("\r");
+    await waitForFrame(lastFrame, (t) => t.includes("MANAGE"));
+    await new Promise((r) => setTimeout(r, 30));
+    // The tab change the command caused is not sent a second time.
+    expect(acts).toEqual([["/tasks", "slash"]]);
+    unmount();
+  });
+
+  it("a nav-slot key change sends one tab:<id> via shortcut (ATO-4756)", async () => {
+    const bus = makeTuiEventBus();
+    const acts: [string, string][] = [];
+    const { lastFrame, stdin, unmount } = render(
+      <TuiApp
+        session={SESSION}
+        bus={bus}
+        callbacks={{ ...noopCallbacks(), onUiAction: (action, via) => void acts.push([action, via]) }}
+      />,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    // Ctrl+B steps to the next nav slot (`applyNavSlot`): a plain tab
+    // change with no slash command or menu node behind it.
+    stdin.write(String.fromCharCode(2));
+    await waitForFrame(lastFrame, (t) => /OBSERVE|MANAGE/.test(t));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(acts).toHaveLength(1);
+    expect(acts[0]?.[0]).toMatch(/^tab:(?!chat$)[a-z-]+$/);
+    expect(acts[0]?.[1]).toBe("shortcut");
+    unmount();
+  });
+
   it("an armed ctrl+g is visible in the hint strip and disarms itself when no chord follows", async () => {
     const bus = makeTuiEventBus();
     const { lastFrame, stdin, unmount } = render(

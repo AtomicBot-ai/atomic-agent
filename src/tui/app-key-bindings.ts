@@ -110,7 +110,7 @@ export interface AppKeyCallbacks {
   onWhileBusyModePersistRequested?(mode: WhileBusySubmitMode): void;
   /** Open a fresh OS terminal window running atomic-agent (Ctrl+N, `/window`). */
   onNewWindowRequested?(): void;
-  onQuit(): void;
+  onQuit(how?: "quit" | "ctrl_c"): void;
   /** Optional — called when Enter is pressed on the focused sidebar row. */
   onSessionSwitchRequested?(sessionId: string): void;
   /** Shift+↑/↓ in the rail: put the selected session on slot `toIndex`. */
@@ -168,7 +168,8 @@ export interface AppKeyContext {
   menuLeaderArmed: boolean;
   setMenuLeaderArmed: (armed: boolean) => void;
   /** Navigate to a place, or run an action's slash command. */
-  activateMenuNode: (node: MenuNode) => void;
+  /** `via` is `shortcut` for a `ctrl+g` chord, `menu` (the default) from the open menu. */
+  activateMenuNode: (node: MenuNode, via?: "menu" | "shortcut") => void;
   /**
    * Switches the transcript cap to auto, for `a` on the open context
    * panel. Optional: surfaces without a config writer simply do not
@@ -579,7 +580,7 @@ export function handleAppKey(
     ctx.setMenuLeaderArmed(false);
     const node = resolveLeaderChord(input, key);
     if (node) {
-      ctx.activateMenuNode(node);
+      ctx.activateMenuNode(node, "shortcut");
       return true;
     }
     // An unclaimed *bare* key is swallowed rather than passed on: a
@@ -616,7 +617,7 @@ export function handleAppKey(
     if (composerOwnsCtrlC(state, ctx.menuLeaderArmed)) return false;
     if (ctrlCArmed) {
       // Quit first, so the turn it stops reports `cancel_by: app`.
-      callbacks.onQuit();
+      callbacks.onQuit("ctrl_c");
       callbacks.onAbort();
       dispatch({ type: "quit_requested" });
       return true;

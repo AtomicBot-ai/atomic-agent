@@ -32,12 +32,14 @@ import type { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { AgentMetrics } from "../../tracing/agent-metrics.js";
 import { wakeReasonSource, type TurnController, type TurnEventHook, type TurnOrigin } from "../turn-controller.js";
 import { cancelFieldsFor, createTurnCancelPhaseWatch } from "./turn-cancel-phase.js";
+import { createTurnErrorCategoryWatch, errorCategoryFieldsFor, thrownTurnOutcome } from "./turn-error-category.js";
 import type { SteeringInbox } from "../steering-inbox.js";
 import { TurnsInFlight } from "../turns-in-flight.js";
 import { checkpointState, turnProgressFor, type TurnCheckpointOptions } from "../turn-checkpoints.js";
 import type { TurnProgress } from "../../session/turn-progress.js";
 import type { createRuntimeTraces } from "./runtime-traces.js";
 import type { createRuntimeObservability } from "./runtime-observability.js";
+import type { RuntimeAppSession } from "./runtime-app-session.js";
 import type { RuntimeProviders } from "./runtime-inference.js";
 import { captureModelModePolicy, resolveModelMode, type ModelModePolicy } from "../../llm/model-mode.js";
 import type { GoalSpec, GoalState } from "../../agent/goal/index.js";
@@ -141,7 +143,10 @@ export interface RuntimeTurnDependencies {
   };
   traces: Pick<RuntimeTraces, "ensureRecorder" | "pinSession" | "readContextUsage" | "clearContextUsage" | "releaseSession">;
   telemetry: {
-    observability: Pick<ReturnType<typeof createRuntimeObservability>, "getAnalytics">;
+    observability: Pick<ReturnType<typeof createRuntimeObservability>, "getAnalytics"> & {
+      /** ATO-4755: counts a TUI turn and its outcome for `app_closed`. */
+      appSession?: Pick<RuntimeAppSession, "beginTurn">;
+    };
     analyticsStateStore: AnalyticsStateStore;
     turnUsageMeter: TurnUsageMeter;
     /** Session spend and account limits (ATO-569); absent in narrow test rigs. */
@@ -1050,12 +1055,18 @@ export function createRuntimeTurnService(
       return turnController.enqueue(submission);
     }
     const startedAt = Date.now();
+    // ATO-4755: `app_closed` counts the person's turns in this TUI only; a
+    // Telegram, Discord or HTTP turn running in the same process does not.
+    const settleAppTurn = origin === "tui" ? observability.appSession?.beginTurn() : undefined;
     // ATO-4565: what the turn was doing if it gets stopped (`cancel_phase`).
     const cancelWatch = createTurnCancelPhaseWatch();
+    // ATO-4753: why the turn failed, if it does (`error_category`).
+    const errorWatch = createTurnErrorCategoryWatch();
     const watchedSubmission = {
       ...submission,
       eventHook: (event: AgentLoopEvent) => {
         cancelWatch.observe(event);
+        errorWatch.observe(event);
         runOptions.eventHook?.(event);
       },
     };
@@ -1088,6 +1099,7 @@ export function createRuntimeTurnService(
       // One snapshot only: snapshot() empties the turn's bucket, so the
       // analytics event and the caller's usage both read from `context`.
       const context = servedContext();
+      const errorCategory = errorCategoryFieldsFor(result.reason, errorWatch);
       captureMessageSent(observability.getAnalytics(), analyticsStateStore, {
         ...context,
         latencyMs: Date.now() - startedAt,
@@ -1095,7 +1107,9 @@ export function createRuntimeTurnService(
         outcome: result.reason,
         toolCalls: countTurnToolCalls(result.session.turns),
         ...cancelFieldsFor(result.reason, runOptions.signal, cancelWatch),
+        ...errorCategory,
       });
+      settleAppTurn?.(result.reason, errorCategory.errorCategory);
       // The same totals reach the caller, e.g. the OpenAI-compatible
       // endpoint's `usage` (ATO-276).
       return context.promptTokens !== undefined && context.completionTokens !== undefined
@@ -1109,11 +1123,18 @@ export function createRuntimeTurnService(
           }
         : result;
     } catch (error) {
+      // A turn stopped before it could resolve (aborted while queued) is
+      // `cancelled`, like a resolved cancelled turn, not a failure.
+      const outcome = thrownTurnOutcome(error, runOptions.signal);
+      const errorCategory = errorCategoryFieldsFor(outcome, errorWatch, { error });
       captureMessageSent(observability.getAnalytics(), analyticsStateStore, {
         ...servedContext(),
         latencyMs: Date.now() - startedAt,
-        outcome: "failed",
+        outcome,
+        ...cancelFieldsFor(outcome, runOptions.signal, cancelWatch),
+        ...errorCategory,
       });
+      settleAppTurn?.(outcome, errorCategory.errorCategory);
       throw error;
     }
   };
