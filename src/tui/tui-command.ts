@@ -977,6 +977,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void orchestrator.localModels.toggleBackendAutoUpdate(),
         onLocalModelsRemoveConfirmed: (id) =>
           void orchestrator.localModels.removeLocalModel(id),
+        onLocalModelsUpgradeRequested: (verb) =>
+          void orchestrator.localModels.starterUpgrade.command(verb),
         onLocalModelsStatusRequested: () =>
           orchestrator.localModels.emitStatusLine(),
         onLocalModelsDaemonStartRequested: () =>

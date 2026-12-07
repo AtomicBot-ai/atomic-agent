@@ -572,6 +572,8 @@ export function runSlashCommand(
       reportUnknownLocalModel(result.localModelsUseModelId, dispatch);
     }
   }
+  if (result.localModelsUpgradeVerb !== undefined)
+    callbacks.onLocalModelsUpgradeRequested?.(result.localModelsUpgradeVerb);
   if (result.triggerLocalModelsStatus)
     void callbacks.onLocalModelsStatusRequested?.();
   if (result.telegramVerb) {

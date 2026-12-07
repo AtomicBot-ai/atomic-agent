@@ -213,6 +213,7 @@ import {
 } from "./mouse/mouse-registry.js";
 import type { MouseSource } from "./mouse/mouse-source.js";
 import { arrowKey } from "./mouse/synthetic-key.js";
+import type { StarterUpgradeVerb } from "./local-models/starter-upgrade-verbs.js";
 
 export { makeTuiEventBus } from "./make-event-bus.js";
 
@@ -301,6 +302,8 @@ export interface TuiAppCallbacks {
    * menu as usual.
    */
   onStarterPickAnother?(): boolean;
+  /** ATO-4567: `/model upgrade [verb]`, the bigger model offered after the starter. */
+  onLocalModelsUpgradeRequested?(verb: StarterUpgradeVerb): void;
   /**
    * The word was typed and Enter pressed (and the desktop question
    * answered, when the desktop app shares the state folder).

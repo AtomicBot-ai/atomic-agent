@@ -143,7 +143,7 @@ import {
 import { resolveLlmConfig } from "../../llm/provider/registry/provider-types.js";
 import { activeTextProviderIsLlamaServer } from "../../llm/provider/registry/active-text-provider.js";
 import { ChatPullMirror, downloadProgressFor } from "../local-turn-gate.js";
-import { upgradeAfterStarter } from "./starter-upgrade.js";
+import { starterUpgradeOfferFor } from "./starter-upgrade-offer.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
 
@@ -442,6 +442,14 @@ export class LocalModelsOrchestrator {
    * the first-run flow.
    */
   private hfLookup: AbortController | null = null;
+
+  /** ATO-4567: after the starter, ask about the bigger model, fetch it in the background, ask to switch. */
+  readonly starterUpgrade = starterUpgradeOfferFor({
+    emit: (action) => this.bus.emit(action),
+    pullModel: (id, mode, opts) => this.pullModel(id, mode, opts),
+    setActive: (id) => this.setActive(id),
+    isTurnRunning: () => this.hooks?.isTurnRunning?.() ?? false,
+  });
 
   constructor(
     private readonly bus: TuiEventBus & { emit(action: unknown): void },
@@ -758,6 +766,14 @@ export class LocalModelsOrchestrator {
         return;
       }
 
+      // ATO-4567: the upgrade after the starter is fetched without
+      // switching; the offer asks first.
+      if (opts?.land === false) {
+        this.bus.emit({ type: "local_models_pull_finished", kind: "chat" });
+        removeDownloadJob(dataDir, downloadJobId("chat", id));
+        await this.refresh();
+        return;
+      }
       this.bus.emit({ type: "local_models_pull_finished", kind: "chat" });
       const finished = await this.finishChatPull(
         def,
@@ -966,15 +982,13 @@ export class LocalModelsOrchestrator {
   }
 
   /**
-   * ATO-1045: after the starter lands, name the best model for this
-   * machine and its size. ATO-1475: only a suggestion, the download starts
-   * when the person runs `/models pull`. Fire and forget: the landing never
-   * waits on the device probe, and a failure leaves the starter as it is.
+   * ATO-1045 / ATO-4567: after the starter lands, offer the best model for
+   * this machine (ATO-1475: asked before it downloads). Fire and forget:
+   * the landing never waits on the device probe, and a failure leaves the
+   * starter as it is.
    */
   private async followStarterWithUpgrade(def: LocalModelDef): Promise<void> {
-    const line = await upgradeAfterStarter(def);
-    if (!line) return;
-    this.bus.emit({ type: "runtime_info", line });
+    await this.starterUpgrade.afterStarterLanded(def);
   }
 
   /**
@@ -1414,6 +1428,13 @@ export class LocalModelsOrchestrator {
         if (job.status === "done" && !isModelDownloaded(dataDir, def)) {
           // Finished, then removed by the operator: nothing to land.
           removeDownloadJob(dataDir, job.id);
+          continue;
+        }
+        // ATO-4567: the upgrade the person asked to be asked about before
+        // switching. The offer resumes it or asks; landing it here would
+        // switch unasked.
+        if (this.starterUpgrade.adopt(def)) {
+          if (job.status === "done") removeDownloadJob(dataDir, job.id);
           continue;
         }
         this.bus.emit({
@@ -3986,6 +4007,11 @@ export interface PullOptions {
   askNotify?: boolean;
   /** Adopted, not asked for here: its landing waits for a running turn. */
   unattended?: boolean;
+  /**
+   * `false`: fetch the files and stop, no switch (ATO-4567: the upgrade
+   * after the starter asks "switch now / later" first). Default lands.
+   */
+  land?: boolean;
 }
 
 /** `"Qwen 3.5 4B (gguf)"` → `"Qwen 3.5 4B"`: the phase is worker detail. */
