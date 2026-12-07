@@ -14,16 +14,15 @@ describe("runtime app session (ATO-4755)", () => {
       let t = 0;
       const session = createRuntimeAppSession(() => client, () => t);
       session.noteAction("tab:models");
-      session.noteMessageSent("reply");
-      session.noteMessageSent("cancelled");
+      session.beginTurn()("reply");
+      session.beginTurn()("failed", "transport");
       t = 90_000;
       session.noteClosing(how);
-      session.captureClosed();
       expect(client.capture).toHaveBeenCalledWith("app_closed", {
         session_minutes: 1.5,
         turns_in_session: 2,
         how,
-        last_actions: ["tab:models", "msg:reply", "msg:cancelled"],
+        last_actions: ["tab:models", "turn:reply", "turn:failed/transport"],
       });
     },
   );
@@ -37,6 +36,51 @@ describe("runtime app session (ATO-4755)", () => {
     session.captureClosed();
     expect(client.capture).toHaveBeenCalledTimes(1);
     expect(client.capture.mock.calls[0]?.[1]).toMatchObject({ how: "window_closed" });
+  });
+
+  it("captures at the moment the host says how it ends, not at the flush", () => {
+    const client = fakeClient();
+    const session = createRuntimeAppSession(() => client);
+    session.noteClosing("quit");
+    expect(client.capture).toHaveBeenCalledTimes(1);
+    session.captureClosed();
+    expect(client.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a turn still running at quit as a turn, ending the ring with turn:cancelled", () => {
+    const client = fakeClient();
+    const session = createRuntimeAppSession(() => client);
+    session.beginTurn()("reply");
+    const settle = session.beginTurn();
+    session.noteClosing("ctrl_c");
+    expect(client.capture.mock.calls[0]?.[1]).toMatchObject({
+      turns_in_session: 2,
+      last_actions: ["turn:reply", "turn:cancelled"],
+    });
+    settle("cancelled");
+    session.captureClosed();
+    expect(client.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a turn only once", () => {
+    const client = fakeClient();
+    const session = createRuntimeAppSession(() => client);
+    const settle = session.beginTurn();
+    settle("reply");
+    settle("reply");
+    session.noteClosing("quit");
+    expect(client.capture.mock.calls[0]?.[1]).toMatchObject({ turns_in_session: 1, last_actions: ["turn:reply"] });
+  });
+
+  it("tries again at the flush when the capture on the spot threw", () => {
+    let fail = true;
+    const capture = vi.fn(() => { if (fail) throw new Error("down"); });
+    const session = createRuntimeAppSession(() => ({ capture }) as unknown as AnalyticsClient);
+    session.noteClosing("quit");
+    fail = false;
+    session.captureClosed();
+    session.captureClosed();
+    expect(capture).toHaveBeenCalledTimes(2);
   });
 
   it("sends nothing when the host never said how it ends", () => {

@@ -173,14 +173,14 @@ describe("runtime observability construction phases", () => {
       name: "model_download_finished", modelId: "qwen-3.5-4b", source: "curated", hasProjector: false,
       trigger: "settings", projectorOnly: false, result: "failed", ms: 1, percentReached: 3, projectorSkipped: false,
     });
-    component.appSession.noteMessageSent("reply");
+    controls.reportUiAction("tab:models", "shortcut");
+    component.appSession.beginTurn()("reply");
     component.appSession.noteClosing("ctrl_c");
-    component.appSession.captureClosed();
     const closed = capture.mock.calls.find(([name]) => name === "app_closed");
     expect(closed?.[1]).toMatchObject({
       turns_in_session: 1,
       how: "ctrl_c",
-      last_actions: ["/report", "onboarding:local_pick", "download:failed", "msg:reply"],
+      last_actions: ["cmd:report", "onb:local_pick", "download:failed", "tab:models", "turn:reply"],
     });
   });
 

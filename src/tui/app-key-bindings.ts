@@ -110,7 +110,7 @@ export interface AppKeyCallbacks {
   onWhileBusyModePersistRequested?(mode: WhileBusySubmitMode): void;
   /** Open a fresh OS terminal window running atomic-agent (Ctrl+N, `/window`). */
   onNewWindowRequested?(): void;
-  onQuit(): void;
+  onQuit(how?: "quit" | "ctrl_c"): void;
   /** Optional — called when Enter is pressed on the focused sidebar row. */
   onSessionSwitchRequested?(sessionId: string): void;
   /** Shift+↑/↓ in the rail: put the selected session on slot `toIndex`. */

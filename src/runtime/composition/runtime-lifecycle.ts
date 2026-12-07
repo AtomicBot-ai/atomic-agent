@@ -58,8 +58,9 @@ export interface RuntimeLifecycleResources {
   readonly taskStore: Pick<TaskStore, "close">;
   readonly analytics: Pick<AnalyticsClient, "shutdown"> | null;
   /**
-   * ATO-4755: queue the run's last events (`app_closed`) right before the
-   * analytics flush, after stopped turns have settled. Must not throw.
+   * ATO-4755: `app_closed` is captured when the host says how it ends;
+   * this is its last chance, right before the analytics flush, when that
+   * capture threw. A no-op once it went out. Must not throw.
    */
   readonly beforeAnalyticsFlush?: () => void;
   readonly errorReporter: Pick<SentryClient, "shutdown"> | null;

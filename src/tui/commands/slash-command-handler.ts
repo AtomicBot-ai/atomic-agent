@@ -32,7 +32,7 @@ import { isStarterUpgradeVerb, type StarterUpgradeVerb } from "../local-models/s
 
 export interface SlashDispatchCallbacks {
   onAbort(): void;
-  onQuit(): void;
+  onQuit(how?: "quit" | "ctrl_c"): void;
 }
 
 export interface SlashDispatchResult {

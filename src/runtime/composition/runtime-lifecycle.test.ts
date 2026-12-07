@@ -67,7 +67,7 @@ describe("runtime lifecycle ownership", () => {
     expect(events).toEqual(order);
   });
 
-  it("queues the last events after stopped turns settle and right before the analytics flush (ATO-4755)", async () => {
+  it("gives a late app_closed one more chance after stopped turns settle, right before the analytics flush (ATO-4755)", async () => {
     const events: string[] = [];
     const { resources } = fixture(events);
     const lifecycle = createRuntimeLifecycle({

@@ -8,21 +8,31 @@ import {
 
 /**
  * One run of the app, for `app_closed` (ATO-4755): when it started, how
- * many person's turns it sent (`message_sent`), its last actions, and how
- * the host says it is ending. The TUI is the host that says so
- * (`runtime.reportAppClosing`); the event is sent once, from shutdown,
- * after stopped turns had their chance to settle and before analytics is
- * flushed, so it rides the same bounded flush. A host that never says how
- * it ends (serve, the sidecar, one-shot `run`) sends no `app_closed`.
+ * many of the person's TUI turns it ran, its last actions, and how the
+ * host says it is ending. The TUI is the host that says so
+ * (`runtime.reportAppClosing`), and the event is captured at that moment,
+ * while the analytics client is still open; shutdown's flush then sends
+ * it. A TUI turn still running at that moment counts as a turn and ends
+ * the ring with `turn:cancelled`: the quit is what stops it. A host that
+ * never says how it ends (serve, the sidecar, one-shot `run`) sends no
+ * `app_closed`.
  */
 export interface RuntimeAppSession {
   /** An allowlisted action word (`recent-actions.ts`); `null` is ignored. */
   noteAction(word: string | null): void;
-  /** A `message_sent` went out with `outcome`. */
-  noteMessageSent(outcome: string | undefined): void;
-  /** How the app is ending; the first call wins. */
+  /**
+   * A TUI turn began. The returned call settles it with its
+   * `message_sent` outcome; a settle after `app_closed` went out, or a
+   * second one, does nothing.
+   */
+  beginTurn(): (outcome: string | undefined, errorCategory?: string) => void;
+  /** How the app is ending; the first call wins and captures `app_closed`. */
   noteClosing(how: AppClosedHow): void;
-  /** Send `app_closed`, at most once, and only after `noteClosing`. */
+  /**
+   * Capture `app_closed` if the host said how it ends and it has not gone
+   * out yet. Shutdown calls it before the flush, for a `how` whose capture
+   * on the spot threw; otherwise it does nothing.
+   */
   captureClosed(): void;
 }
 
@@ -33,30 +43,41 @@ export function createRuntimeAppSession(
   const startedAt = now();
   const recent = createRecentActions();
   let turns = 0;
+  const inFlight = new Set<symbol>();
   let how: AppClosedHow | null = null;
   let sent = false;
+  const captureClosed = (): void => {
+    if (sent || how === null) return;
+    // The quit stops whatever is still running: count it as stopped.
+    const running = inFlight.size;
+    try {
+      captureAppClosed(getAnalytics(), {
+        sessionMinutes: (now() - startedAt) / 60_000,
+        turnsInSession: turns + running,
+        how,
+        lastActions: running > 0 ? [...recent.list(), "turn:cancelled"] : recent.list(),
+      });
+      sent = true;
+    } catch {
+      // Analytics never holds up the exit; shutdown tries once more.
+    }
+  };
   return {
     noteAction: (word) => recent.push(word),
-    noteMessageSent(outcome) {
-      turns += 1;
-      recent.push(messageOutcomeWord(outcome));
+    beginTurn() {
+      const token = Symbol("turn");
+      inFlight.add(token);
+      return (outcome, errorCategory) => {
+        if (!inFlight.delete(token) || sent) return;
+        turns += 1;
+        recent.push(messageOutcomeWord(outcome, errorCategory));
+      };
     },
     noteClosing(next) {
-      how ??= next;
+      if (how !== null) return;
+      how = next;
+      captureClosed();
     },
-    captureClosed() {
-      if (sent || how === null) return;
-      sent = true;
-      try {
-        captureAppClosed(getAnalytics(), {
-          sessionMinutes: (now() - startedAt) / 60_000,
-          turnsInSession: turns,
-          how,
-          lastActions: recent.list(),
-        });
-      } catch {
-        // Analytics never holds up the exit.
-      }
-    },
+    captureClosed,
   };
 }

@@ -31,6 +31,7 @@ import { estimateTokens } from "../../prompt/token-budget.js";
 import { routeTurnProvider } from "./runtime-turn-router.js";
 import { resolveStepGrammar } from "../../agent/step/step-inference.js";
 import { TurnCancelledError } from "../../agent/turn-cancel-reason.js";
+import { createRuntimeAppSession } from "./runtime-app-session.js";
 
 // The real router, watched: the size facts it is handed (ATO-2537).
 vi.mock("./runtime-turn-router.js", async (importOriginal) => {
@@ -512,6 +513,22 @@ describe("runtime turn ownership recipes", () => {
 
     const sent = capture.mock.calls.find(([name]) => name === "message_sent");
     expect(sent?.[1]).toMatchObject({ step_count: 1, tool_calls: 2 });
+  });
+
+  it("app_closed counts only the person's TUI turns, not Telegram, Discord or HTTP turns in the same process (ATO-4755)", async () => {
+    const capture = vi.fn();
+    const appSession = createRuntimeAppSession(() => ({ capture }) as never);
+    fixture.deps.telemetry.observability.appSession = appSession;
+
+    await fixture.service.runTurn(session("tui"), "request", { origin: "tui" });
+    await fixture.service.runTurn(session("telegram"), "request", { origin: "telegram" });
+    await fixture.service.runTurn(session("discord"), "request", { origin: "discord" });
+    await fixture.service.runTurn(session("http"), "request", { origin: "http" });
+    appSession.noteClosing("quit");
+
+    const closed = capture.mock.calls.find(([name]) => name === "app_closed");
+    expect(closed?.[1]).toMatchObject({ turns_in_session: 1 });
+    expect((closed?.[1] as { last_actions: string[] }).last_actions.filter((w) => w.startsWith("turn:"))).toHaveLength(1);
   });
 
   it("a per-turn model is refused before enqueue on a local provider or without a provider (ATO-1148)", async () => {

@@ -27,18 +27,27 @@ describe("recent actions (ATO-4755)", () => {
   });
 
   it("builds each feeder's word from its closed list", () => {
-    expect(uiActionWord("/report")).toBe("/report");
+    expect(uiActionWord("/report")).toBe("cmd:report");
     expect(uiActionWord("tab:models")).toBe("tab:models");
-    expect(onboardingStepWord("local_pick")).toBe("onboarding:local_pick");
-    expect(messageOutcomeWord("reply")).toBe("msg:reply");
+    expect(uiActionWord("menu:go.manage.tasks")).toBe("menu:go.manage.tasks");
+    expect(onboardingStepWord("local_pick")).toBe("onb:local_pick");
+    expect(messageOutcomeWord("reply")).toBe("turn:reply");
+    expect(messageOutcomeWord("max_steps")).toBe("turn:max_steps");
     expect(messageOutcomeWord(undefined)).toBeNull();
     expect(downloadResultWord("cancelled")).toBe("download:cancelled");
   });
 
+  it("adds the error category to a failed turn only, and only a known one", () => {
+    expect(messageOutcomeWord("failed", "transport")).toBe("turn:failed/transport");
+    expect(messageOutcomeWord("failed")).toBe("turn:failed");
+    expect(messageOutcomeWord("failed", "Exploded at /home/x")).toBe("turn:failed");
+    expect(messageOutcomeWord("cancelled", "transport")).toBe("turn:cancelled");
+  });
+
   it("hands out a copy, not its own array", () => {
     const ring = createRecentActions();
-    ring.push("/report");
+    ring.push("cmd:report");
     (ring.list() as string[]).push("tab:x");
-    expect(ring.list()).toEqual(["/report"]);
+    expect(ring.list()).toEqual(["cmd:report"]);
   });
 });

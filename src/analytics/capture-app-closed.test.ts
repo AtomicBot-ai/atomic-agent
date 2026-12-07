@@ -6,7 +6,7 @@ const context = {
   sessionMinutes: 12.345,
   turnsInSession: 4,
   how: "quit" as const,
-  lastActions: ["tab:models", "msg:reply"],
+  lastActions: ["tab:models", "turn:reply"],
 };
 
 describe("app_closed (ATO-4755)", () => {
@@ -17,7 +17,7 @@ describe("app_closed (ATO-4755)", () => {
       session_minutes: 12.3,
       turns_in_session: 4,
       how: "quit",
-      last_actions: ["tab:models", "msg:reply"],
+      last_actions: ["tab:models", "turn:reply"],
     });
   });
 
