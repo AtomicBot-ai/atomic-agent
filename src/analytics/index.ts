@@ -171,3 +171,11 @@ export type {
   ModelDownloadStartedEvent,
   ModelDownloadTrigger,
 } from "./model-download-event-properties.js";
+export {
+  createUiActionCap,
+  isNavigationAction,
+  isUiActionWord,
+  UI_ACTION_CAP_PER_RUN,
+  UI_ACTION_VIA,
+} from "./ui-action-words.js";
+export type { UiActionCap } from "./ui-action-words.js";

@@ -53,7 +53,7 @@ TUI navigation is counted the same way (ATO-4756), with action words in the desk
 
 `via` takes more of the desktop's `UI_VIA` words here: `shortcut` (a key, a `ctrl+g` chord), `click` (a mouse press), `menu`, and `other` when the change came more than a second after the last key or click (a step that finished on its own). An unknown `via` is sent as `other` (it used to be `slash`).
 
-Every tail comes from a registry in code: the `TuiTab` union, the menu registry, `ComposerBackendKind`; [ui-action-words.ts](ui-action-words.ts) drops anything not shaped like a slash name or `tab:` / `menu:` / `backend:` plus a lowercase id. One input is counted once: when a slash command or a menu node already sent its `ui_action`, the tab change it causes is not sent again. At most 200 `ui_action` per process, the desktop's cap per app session (`runtime.reportUiAction`).
+Every tail comes from a registry in code: the `TuiTab` union, the menu registry, `ComposerBackendKind`; [ui-action-words.ts](ui-action-words.ts) drops anything not shaped like a slash name or `tab:` / `menu:` / `backend:` plus a lowercase id. One input is counted once: when a slash command or a menu node already sent its `ui_action`, the tab change it causes is not sent again. At most 200 navigation `ui_action` (`tab:` / `menu:` / `backend:`) per process, the desktop's cap per app session (`runtime.reportUiAction`); slash commands stay uncapped, as before.
 
 
 ## `update_checked` from the terminal

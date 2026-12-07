@@ -30,9 +30,15 @@ export function isUiActionWord(action: string): boolean {
   return SLASH_ACTION.test(action) || NAV_ACTION.test(action);
 }
 
+/** A navigation act (`tab:` / `menu:` / `backend:`), the only words the cap counts. */
+export function isNavigationAction(action: string): boolean {
+  return NAV_ACTION.test(action);
+}
+
 /**
  * The desktop caps `ui_action` at 200 per app session
- * (desktop/ANALYTICS.md); the terminal caps it at 200 per process.
+ * (desktop/ANALYTICS.md); the terminal caps its navigation acts at 200
+ * per process. Slash commands stay uncapped, as before ATO-4756.
  */
 export const UI_ACTION_CAP_PER_RUN = 200;
 
