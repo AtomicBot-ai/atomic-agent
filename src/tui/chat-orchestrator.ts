@@ -776,7 +776,8 @@ export class ChatOrchestrator {
         if (getConfig().localModels.managed.modelId === modelId) {
           if (!await this.localModels.startDaemon()) return;
         }
-        else await this.localModels.setActive(modelId as import("../local-llm/index.js").LocalModelId);
+        // The composer's fusion worker pick: a selector, for the download it may start.
+        else await this.localModels.setActive(modelId as import("../local-llm/index.js").LocalModelId, { trigger: "selector" });
         if (!stillWanted() || getConfig().localModels.managed.modelId !== modelId) return;
       }
       await this.runMode.setMode("fusion", { stillWanted, fusion: {

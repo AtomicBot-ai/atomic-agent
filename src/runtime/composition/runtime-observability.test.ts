@@ -131,6 +131,21 @@ describe("runtime observability construction phases", () => {
     expect(report).toHaveBeenCalledTimes(200);
   });
 
+  it("caps only navigation: a slash command still sends after 200 navigation events (ATO-4756)", async () => {
+    const events: string[] = [];
+    vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));
+    const report = vi.spyOn(analytics, "captureUiAction").mockReturnValue(true);
+    const config = getConfig();
+    config.analytics.enabled = true;
+    const controls = createRuntimeObservability(config, {}).createControls();
+    for (let i = 0; i < 200; i += 1) controls.reportUiAction("tab:models", "shortcut");
+    controls.reportUiAction("menu:go.observe.llm-logs", "menu");
+    expect(report).toHaveBeenCalledTimes(200);
+    for (let i = 0; i < 3; i += 1) controls.reportUiAction("/report", "slash");
+    expect(report).toHaveBeenCalledTimes(203);
+    expect(report).toHaveBeenLastCalledWith(expect.anything(), "/report", "slash");
+  });
+
   it("does not count a dropped ui_action against the cap (ATO-4756)", async () => {
     const events: string[] = [];
     vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));
@@ -138,7 +153,7 @@ describe("runtime observability construction phases", () => {
     const config = getConfig();
     config.analytics.enabled = true;
     const controls = createRuntimeObservability(config, {}).createControls();
-    for (let i = 0; i < 205; i += 1) controls.reportUiAction("bad word", "shortcut");
+    for (let i = 0; i < 205; i += 1) controls.reportUiAction("tab:models", "shortcut");
     expect(report).toHaveBeenCalledTimes(205);
   });
 

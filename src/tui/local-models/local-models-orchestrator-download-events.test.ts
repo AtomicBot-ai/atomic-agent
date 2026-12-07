@@ -128,15 +128,11 @@ describe("LocalModelsOrchestrator — model_download_* events (ATO-4754)", () =>
   let actions: { type: string }[];
   let orchestrator: LocalModelsOrchestrator;
 
-  beforeEach(() => {
-    stateDir = mkdtempSync(join(tmpdir(), "local-models-dl-events-"));
-    process.env.ATOMIC_AGENT_STATE_DIR = stateDir;
-    resetConfigCache();
-    previousFetch = globalThis.fetch;
-    events = [];
-    actions = [];
-    const worker = inProcessWorker();
-    orchestrator = new LocalModelsOrchestrator(
+  let worker: ReturnType<typeof inProcessWorker>;
+
+  /** A fresh orchestrator over the same state dir: the next launch. */
+  function makeOrchestrator(sink: TerminalProductEvent[]): LocalModelsOrchestrator {
+    const next = new LocalModelsOrchestrator(
       { emit: (action: unknown) => void actions.push(action as { type: string }), subscribe: () => () => {} },
       {
         spawnDownload: worker.spawnDownload,
@@ -145,12 +141,24 @@ describe("LocalModelsOrchestrator — model_download_* events (ATO-4754)", () =>
         staleGraceMs: 10,
         isTurnRunning: () => false,
         heldLandingPollMs: 5,
-        onModelDownloadEvent: (event) => void events.push(event),
+        onModelDownloadEvent: (event) => void sink.push(event),
       },
     );
-    vi.spyOn(orchestrator, "refresh").mockResolvedValue();
-    vi.spyOn(orchestrator, "startDaemon").mockResolvedValue(true);
-    vi.spyOn(orchestrator, "startEmbeddingPairing").mockResolvedValue();
+    vi.spyOn(next, "refresh").mockResolvedValue();
+    vi.spyOn(next, "startDaemon").mockResolvedValue(true);
+    vi.spyOn(next, "startEmbeddingPairing").mockResolvedValue();
+    return next;
+  }
+
+  beforeEach(() => {
+    stateDir = mkdtempSync(join(tmpdir(), "local-models-dl-events-"));
+    process.env.ATOMIC_AGENT_STATE_DIR = stateDir;
+    resetConfigCache();
+    previousFetch = globalThis.fetch;
+    events = [];
+    actions = [];
+    worker = inProcessWorker();
+    orchestrator = makeOrchestrator(events);
     stubBackendInstalled(getConfig().paths.localModelsDataDir);
   });
 
@@ -207,12 +215,96 @@ describe("LocalModelsOrchestrator — model_download_* events (ATO-4754)", () =>
     expect(events[1]).toMatchObject({ result: "failed", percentReached: 0 });
   });
 
-  it("reports nothing for a download adopted from an earlier launch", async () => {
+  it("sends only the finish for a download adopted from an earlier launch", async () => {
     globalThis.fetch = vi.fn(
       async () => new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } }),
     ) as typeof fetch;
     await orchestrator.pullModel("qwen-3.5-4b", "gguf-only", { askNotify: false, unattended: true });
-    expect(events).toEqual([]);
+    expect(events.map((e) => e.name)).toEqual(["model_download_finished"]);
+    expect(events[0]).toMatchObject({ result: "ok", trigger: "other", modelId: "qwen-3.5-4b" });
+  });
+
+  it("a detached download gets exactly one finish when the next launch adopts it done", async () => {
+    const gate = gatedBody();
+    let fetchCount = 0;
+    globalThis.fetch = vi.fn(async () => {
+      fetchCount += 1;
+      return fetchCount === 1
+        ? new Response(gate.body, { status: 200, headers: { "content-length": "2" } })
+        : new Response(bodyOf(["zz"]), { status: 200, headers: { "content-length": "2" } });
+    }) as typeof fetch;
+    const first = orchestrator.pullModel("qwen-3.5-4b", "gguf-only", { trigger: "settings" });
+    await waitFor(() => events.length === 1);
+    // A second pull of the same kind detaches the first watch.
+    const second = orchestrator.pullModel("qwen-3.5-9b", "gguf-only", { trigger: "settings" });
+    await waitFor(() => events.length >= 2);
+    gate.release();
+    await Promise.all([first, second]);
+    const dataDir = getConfig().paths.localModelsDataDir;
+    await waitFor(() => readDownloadJob(dataDir, "chat-qwen-3.5-4b")?.status === "done");
+    const forFirst = (list: TerminalProductEvent[]) =>
+      list.filter((e) => "modelId" in e && e.modelId === "qwen-3.5-4b").map((e) => e.name);
+    // This launch saw it start and never saw it end.
+    expect(forFirst(events)).toEqual(["model_download_started"]);
+
+    const nextLaunch: TerminalProductEvent[] = [];
+    const next = makeOrchestrator(nextLaunch);
+    next.adoptBackgroundDownloads();
+    await waitFor(() => readDownloadJob(dataDir, "chat-qwen-3.5-4b") === null);
+    expect(forFirst(nextLaunch)).toEqual(["model_download_finished"]);
+    expect(nextLaunch[0]).toMatchObject({ result: "ok", trigger: "other" });
+  });
+
+  it("a pause sends no finish, and resuming the job sends no second started", async () => {
+    const gate = gatedBody();
+    let fetchCount = 0;
+    globalThis.fetch = vi.fn(async () => {
+      fetchCount += 1;
+      return fetchCount === 1
+        ? new Response(gate.body, { status: 200, headers: { "content-length": "2" } })
+        : new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } });
+    }) as typeof fetch;
+    const pull = orchestrator.pullModel("qwen-3.5-4b", "gguf-only", { trigger: "settings" });
+    await waitFor(() => events.length === 1);
+    const def = getLocalModelDef("qwen-3.5-4b");
+    const dataDir = getConfig().paths.localModelsDataDir;
+    const dest = resolveModelFilePath(dataDir, def.id, def.filename);
+    await waitFor(() => existsSync(resolvePartialPath(dest)));
+    await orchestrator.pausePull("chat");
+    gate.release();
+    await pull;
+    expect(events.map((e) => e.name)).toEqual(["model_download_started"]);
+
+    await orchestrator.pullModel("qwen-3.5-4b", "gguf-only", { trigger: "settings" });
+    expect(events.map((e) => e.name)).toEqual(["model_download_started", "model_download_finished"]);
+    expect(events[1]).toMatchObject({ result: "ok" });
+  });
+
+  it("a model added from Hugging Face is reported with trigger settings", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } }),
+    ) as typeof fetch;
+    await orchestrator.addHuggingFaceChoice(
+      {
+        repoId: "acme/tiny-GGUF",
+        revision: "main",
+        choices: [{ path: "tiny-Q4_K_M.gguf", filename: "tiny-Q4_K_M.gguf", sizeBytes: 4, fileSizeGb: 0, sizeLabel: "4 B" }],
+        mmproj: null,
+        hidden: null,
+      },
+      0,
+    );
+    await waitFor(() => events.length >= 1);
+    expect(events[0]).toMatchObject({ name: "model_download_started", trigger: "settings" });
+  });
+
+  it("a model picked in the composer selector is reported with trigger selector", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } }),
+    ) as typeof fetch;
+    await orchestrator.setActive("qwen-3.5-4b", { trigger: "selector" });
+    await waitFor(() => events.length >= 1);
+    expect(events[0]).toMatchObject({ name: "model_download_started", modelId: "qwen-3.5-4b", trigger: "selector" });
   });
 
   it("reports nothing when the files are already on disk", async () => {

@@ -187,3 +187,11 @@ export {
   captureAppClosed,
 } from "./capture-app-closed.js";
 export type { AppClosedContext, AppClosedHow } from "./capture-app-closed.js";
+export {
+  createUiActionCap,
+  isNavigationAction,
+  isUiActionWord,
+  UI_ACTION_CAP_PER_RUN,
+  UI_ACTION_VIA,
+} from "./ui-action-words.js";
+export type { UiActionCap } from "./ui-action-words.js";

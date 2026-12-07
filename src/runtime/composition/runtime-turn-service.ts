@@ -32,7 +32,7 @@ import type { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { AgentMetrics } from "../../tracing/agent-metrics.js";
 import { wakeReasonSource, type TurnController, type TurnEventHook, type TurnOrigin } from "../turn-controller.js";
 import { cancelFieldsFor, createTurnCancelPhaseWatch } from "./turn-cancel-phase.js";
-import { createTurnErrorCategoryWatch, errorCategoryFieldsFor } from "./turn-error-category.js";
+import { createTurnErrorCategoryWatch, errorCategoryFieldsFor, thrownTurnOutcome } from "./turn-error-category.js";
 import type { SteeringInbox } from "../steering-inbox.js";
 import { TurnsInFlight } from "../turns-in-flight.js";
 import { checkpointState, turnProgressFor, type TurnCheckpointOptions } from "../turn-checkpoints.js";
@@ -1119,11 +1119,15 @@ export function createRuntimeTurnService(
           }
         : result;
     } catch (error) {
+      // A turn stopped before it could resolve (aborted while queued) is
+      // `cancelled`, like a resolved cancelled turn, not a failure.
+      const outcome = thrownTurnOutcome(error, runOptions.signal);
       captureMessageSent(observability.getAnalytics(), analyticsStateStore, {
         ...servedContext(),
         latencyMs: Date.now() - startedAt,
-        outcome: "failed",
-        ...errorCategoryFieldsFor("failed", errorWatch, { error }),
+        outcome,
+        ...cancelFieldsFor(outcome, runOptions.signal, cancelWatch),
+        ...errorCategoryFieldsFor(outcome, errorWatch, { error }),
       });
       observability.appSession?.noteMessageSent("failed");
       throw error;

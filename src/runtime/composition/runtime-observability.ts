@@ -15,6 +15,7 @@ import {
   captureStarterSuggestionShown,
   captureUiAction,
   createUiActionCap,
+  isNavigationAction,
   captureUpdateChecked,
   captureUpdateInstalled,
   createTelemetryToggle,
@@ -182,11 +183,16 @@ export function createRuntimeObservability(
     const reportLocalEngineFailed = (context: LocalEngineFailedContext): void => {
       captureLocalEngineFailed(analytics, context);
     };
-    // ATO-4756: at most 200 `ui_action` per process, as the desktop caps
-    // it per app session; navigation can fire one per key.
+    // ATO-4756: at most 200 navigation `ui_action` (`tab:` / `menu:` /
+    // `backend:`) per process, as the desktop caps it per app session;
+    // navigation can fire one per key. Slash commands stay uncapped.
     const uiActionCap = createUiActionCap();
     const reportUiAction = (action: string, via: UiActionVia): void => {
       appSession.noteAction(uiActionWord(action));
+      if (!isNavigationAction(action)) {
+        captureUiAction(analytics, action, via);
+        return;
+      }
       if (!uiActionCap.allows()) return;
       if (captureUiAction(analytics, action, via)) uiActionCap.count();
     };
