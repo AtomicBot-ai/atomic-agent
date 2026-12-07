@@ -72,6 +72,14 @@ describe("runtime app session (ATO-4755)", () => {
     expect(client.capture.mock.calls[0]?.[1]).toMatchObject({ turns_in_session: 1, last_actions: ["turn:reply"] });
   });
 
+  it("a dropped turn is not counted and no longer counts as running", () => {
+    const client = fakeClient();
+    const session = createRuntimeAppSession(() => client);
+    session.beginTurn()(null);
+    session.noteClosing("quit");
+    expect(client.capture.mock.calls[0]?.[1]).toMatchObject({ turns_in_session: 0, last_actions: [] });
+  });
+
   it("tries again at the flush when the capture on the spot threw", () => {
     let fail = true;
     const capture = vi.fn(() => { if (fail) throw new Error("down"); });
