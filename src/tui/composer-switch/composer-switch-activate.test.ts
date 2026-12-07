@@ -11,6 +11,7 @@ import {
   localState,
 } from "./composer-switch-fixtures.js";
 import { selectComposerSwitchRows } from "./composer-switch-rows.js";
+import { selectLocalRows } from "../llm-panel/llm-panel-row-builders.js";
 import type { ComposerSwitchKind } from "./composer-switch-state.js";
 
 function harness(state: TuiState) {
@@ -22,6 +23,7 @@ function harness(state: TuiState) {
     onProvidersSetActiveText: vi.fn(),
     onProvidersSelectChatModel: vi.fn(),
     onLocalModelsSetActiveRequested: vi.fn(),
+    onLocalModelsPullRequested: vi.fn(),
     onLocalModelsUseManagedRequested: vi.fn(),
     onLocalModelsDaemonStartRequested: vi.fn(),
     onLocalModelsDaemonStopRequested: vi.fn(),
@@ -35,6 +37,7 @@ function harness(state: TuiState) {
     onProvidersSetActiveText: ReturnType<typeof vi.fn>;
     onProvidersSelectChatModel: ReturnType<typeof vi.fn>;
     onLocalModelsSetActiveRequested: ReturnType<typeof vi.fn>;
+    onLocalModelsPullRequested: ReturnType<typeof vi.fn>;
     onLocalModelsUseManagedRequested: ReturnType<typeof vi.fn>;
   };
   const pick = (kind: ComposerSwitchKind, label: string): void => {
@@ -109,6 +112,28 @@ describe("picking a model", () => {
     expect(
       app.callbacks.onLocalModelsSetActiveRequested,
     ).not.toHaveBeenCalled();
+  });
+
+  it("a not-downloaded local model row starts its download as a selector pick (ATO-4754)", () => {
+    const base = localState();
+    const state: TuiState = {
+      ...base,
+      localModelsPanel: {
+        ...base.localModelsPanel,
+        rows: base.localModelsPanel.rows.map((row) => ({ ...row, downloaded: false, active: false })),
+      },
+    };
+    const llmRow = selectLocalRows(state).find((row) => row.kind === "localTextModel");
+    if (!llmRow || llmRow.kind !== "localTextModel") throw new Error("no local model row");
+    expect(llmRow.model.downloaded).toBe(false);
+    const app = harness(state);
+    runComposerSwitchRow(
+      { id: `model:local:${llmRow.model.id}`, label: llmRow.model.id, detail: "not downloaded", active: false, intent: { kind: "llmRow", row: llmRow } },
+      state,
+      (action) => app.actions.push(action),
+      app.callbacks,
+    );
+    expect(app.callbacks.onLocalModelsPullRequested).toHaveBeenCalledWith("qwen-3.5-4b", "with-mmproj", "selector");
   });
 
   it("re-selects the model when local is picked out of custom mode", () => {

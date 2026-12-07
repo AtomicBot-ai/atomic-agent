@@ -86,7 +86,7 @@ export function activateComposerSwitchRow(
       });
       return;
     }
-    triggerLlmPrimary(llmRow, state, dispatch, callbacks);
+    triggerLlmPrimary(llmRow, state, dispatch, callbacks, "selector");
     return;
   }
   if (row.intent.kind === "fusionWorkerModel") {
@@ -313,7 +313,7 @@ function activateLocal(
     callbacks.onLocalModelsSetActiveRequested?.(ready.model.id, "selector");
   }
   if (leavingFusion(state)) setActiveLocal();
-  triggerLlmPrimary(ready, state, dispatch, callbacks);
+  triggerLlmPrimary(ready, state, dispatch, callbacks, "selector");
 }
 
 function isLocalTextRow(
