@@ -943,8 +943,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onIssueReportCloseRequested: () => orchestrator.issueReport.close(),
         onLocalModelsAutoRefreshStart: () =>
           orchestrator.localModels.startAutoRefresh(),
-        onLocalModelsPullRequested: (id, mode) =>
-          void orchestrator.localModels.pullModel(id, mode),
+        onLocalModelsPullRequested: (id, mode) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.pullModel(id, mode);
+        },
         onLocalModelsPullCancelRequested: (kind) =>
           void orchestrator.localModels.cancelPull(kind),
         onLocalModelsPullPauseRequested: (kind) =>
@@ -952,8 +954,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onComposerEngineRequested: (engine, leg) => { void orchestrator.chooseComposerEngine(engine, leg); },
         onComposerFusionModelRequested: (leg, model) => { void orchestrator.chooseComposerFusionModel(leg, model); },
         onLocalModelsEngineRequested: (engine) => { void orchestrator.localModels.chooseEngine(engine); },
-        onLocalModelsSetActiveRequested: (id) =>
-          void orchestrator.localModels.setActive(id),
+        onLocalModelsSetActiveRequested: (id) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.setActive(id);
+        },
         onLocalModelsUseManagedRequested: () =>
           void orchestrator.localModels.useManagedMode(),
         onLocalModelsBackendPullRequested: () =>
