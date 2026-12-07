@@ -92,3 +92,16 @@ describe("prepareCommand with shell lines", () => {
     expect(() => prepareCommandNow(opts, "missing", "")).toThrow("command /missing is not available");
   });
 });
+
+// The desktop menu and the terminal both go through this route; `/дописать` was skipped before it got here.
+describe("own commands named in a non-Latin script", () => {
+  it("lists and renders them, whatever case and composition the name arrives in", () => {
+    put(join(opts.claudeCommandsDir!, "дописать.md"), "---\ndescription: Дописать факты\n---\nДописать: $ARGUMENTS\n");
+    put(join(opts.claudeCommandsDir!, "ёлка.md"), "Ёлка\n!`echo hi`\n");
+    const catalog = listCommandCatalog(opts);
+    expect(catalog.rows.map(r => r.name)).toEqual(["дописать", "ёлка"]);
+    expect(catalog.own.problems).toEqual([]);
+    expect(prepareCommandNow(opts, "Дописать", "some args")).toEqual({ text: "Дописать: some args", source: "claude" });
+    expect(commandRunsShell(opts, "ЁЛКА".normalize("NFD"))).toBe(true);
+  });
+});

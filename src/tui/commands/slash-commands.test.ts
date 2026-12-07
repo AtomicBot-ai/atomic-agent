@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   filterSlashCommands,
+  pluginSlashCommands,
   resolveSlashCommand,
   SLASH_COMMANDS,
 } from "./slash-commands.js";
+import { dispatchSlashCommand } from "./slash-command-handler.js";
 
 describe("SLASH_COMMANDS registry", () => {
   it("contains the expected baseline commands", () => {
@@ -87,5 +89,23 @@ describe("resolveSlashCommand", () => {
 
   it("returns null for unknown commands", () => {
     expect(resolveSlashCommand("does-not-exist")).toBeNull();
+  });
+});
+
+// Own commands named in a non-Latin script (`~/.claude/commands/дописать.md`) go the whole way: palette, Enter, render.
+describe("own commands named in a non-Latin script", () => {
+  const own = pluginSlashCommands([
+    { name: "дописать", command: "дописать", description: "Дописать факты", source: "claude" },
+    { name: "статья", command: "статья", description: "Написать статью", argumentHint: "<тема>", source: "claude" },
+  ]);
+
+  it("shows them in the palette for a Cyrillic prefix", () => {
+    expect(filterSlashCommands("доп", own).map(c => c.name)).toContain("дописать");
+    expect(filterSlashCommands("Стат", own).map(c => c.name)).toContain("статья");
+  });
+
+  it("resolves the typed name and hands the arguments to the command", () => {
+    expect(resolveSlashCommand("Дописать", own)?.pluginCommand).toBe("дописать");
+    expect(dispatchSlashCommand("/дописать some args", own).pluginCommandInvocation).toEqual({ name: "дописать", args: "some args" });
   });
 });
