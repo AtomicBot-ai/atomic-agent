@@ -1631,6 +1631,22 @@ function wireIpc(client: AgentClient): void {
     if (answer !== "keep" && answer !== "off") return { ok: false, error: "answer must be keep or off" };
     try { return await client.answerAppendLocalQuestion(answer); } catch (err) { return { ok: false, error: String(err) }; }
   });
+  // ATO-4569 / ATO-4570: the post-reply offers (renderer/post-reply-offer.js). Checked here; the agent checks them again.
+  ipcMain.handle("agent:postReplyOffer", async (_event, sessionId: unknown) => {
+    if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) return { ok: false, error: "invalid session id" };
+    try { return await client.postReplyOffer(sessionId); } catch (err) { return { ok: false, error: String(err) }; }
+  });
+  ipcMain.handle("agent:postReplyOfferAnswer", async (_event, body: unknown) => {
+    const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    const offer = b.offer === "repeat_task" || b.offer === "connect_channel" ? b.offer : null;
+    const answer = b.answer === "accept" || b.answer === "no_thanks" || b.answer === "later" ? b.answer : null;
+    const cadence = b.cadence === "daily" || b.cadence === "weekdays" || b.cadence === "weekly" ? b.cadence : undefined;
+    const sessionId = typeof b.sessionId === "string" && b.sessionId.length <= 256 ? b.sessionId : undefined;
+    if (!offer || !answer) return { ok: false, error: "invalid answer" };
+    try {
+      return await client.postReplyOfferAnswer({ offer, answer, ...(cadence ? { cadence } : {}), ...(sessionId ? { sessionId } : {}) });
+    } catch (err) { return { ok: false, error: String(err) }; }
+  });
   // ATO-1250: the project-trust question (renderer/project-trust.js). Every field is checked here; the agent checks them again.
   ipcMain.handle("agent:projectTrust", async (_event, sessionId: unknown) => {
     try { return await client.projectTrust(skillSession(sessionId)); } catch (err) { return { supported: true, ok: false, error: String(err) }; }
