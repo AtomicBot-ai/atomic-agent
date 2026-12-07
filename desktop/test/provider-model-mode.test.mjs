@@ -83,6 +83,8 @@ test("desktop saves a context policy for new providers after the v75 migration",
       [{ id: "azure-openai", kind: "openai-compatible", baseUrl: "https://my-team.openai.azure.com/openai", defaultChatModel: "m" }, "cloud"],
       [{ id: "bedrock", kind: "openai-compatible", baseUrl: "https://bedrock-mantle.eu-west-1.api.aws", defaultChatModel: "m" }, "cloud"],
       [{ id: "lookalike", kind: "openai-compatible", baseUrl: "https://openai.azure.com.example.com", defaultChatModel: "m" }, "local"],
+      // ATO-4576: OpenUncensored's fixed root.
+      [{ id: "openuncensored", kind: "openai-compatible", baseUrl: "https://api.openuncensored.com", defaultChatModel: "m" }, "cloud"],
       [{ id: "lemonade", kind: "openai-compatible", baseUrl: "http://localhost:13305", defaultChatModel: "m" }, "local"],
       [{ id: "manual", kind: "gemini", modelMode: "local", modelModes: { exact: "cloud" } }, "local"],
     ];

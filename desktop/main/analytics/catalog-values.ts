@@ -20,6 +20,7 @@ export const PROVIDER_PRESETS = [
   "fireworks", "hyperbolic", "lmstudio", "mistral", "moonshot", "nous", "novita", "ollama", "ollama-cloud",
   "perplexity", "dashscope", "sambanova", "sarvam", "together", "xai", "local-llama", "custom",
   "wandb", "azure-openai", "bedrock", "lemonade", "foundry-local",
+  "openuncensored",
 ] as const;
 /**
  * ATO-1195 / ATO-816: presets for an app the user already runs on this
