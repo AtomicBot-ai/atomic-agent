@@ -87,3 +87,12 @@ The TUI sends the desktop's product events where it has the same action (ATO-457
 | `skill_action` | `action` (`enable` / `disable` / `remove`) | After that action on the Skills tab succeeded. |
 
 `message_sent` also carries `tool_calls`: how many tool calls the turn made, counted back from the transcript to the previous turn's reply ([count-turn-tool-calls.ts](count-turn-tool-calls.ts); the desktop's `chat_turn_ui` uses the same name). `step_count` stays: it counts inferences, and one inference can run several calls. Sent for every surface's `message_sent`, a count only.
+
+## Why a turn was cancelled, on `message_sent`
+
+A cancelled turn (`outcome: cancelled`) also carries `cancel_phase` and, when the host said who stopped it, `cancel_by` (ATO-4565). The names and values follow the desktop's `chat_turn_ui` (ATO-1026), so one breakdown reads both surfaces.
+
+- `cancel_phase`: what the turn was doing ([turn-cancel-phase.ts](../runtime/composition/turn-cancel-phase.ts)): `waiting_first` (nothing came back yet, "stopped before the first token"), `provider_wait`, `tool`, `waiting_next`, `generating`.
+- `cancel_by`: `user` (Esc then `1`, Ctrl+C then `1`, `/abort`), `app` (the app quitting: Ctrl+C twice, `/quit`), `window_closed` (SIGHUP: the terminal window was closed), `signal` (SIGTERM or SIGINT from outside the app). The TUI aborts the turn with a `TurnCancelledError` that carries it ([turn-cancel-reason.ts](../agent/turn-cancel-reason.ts)); other hosts send none, so the property is absent there.
+
+Enum words only. On shutdown the runtime waits for stopped turns to settle (`SHUTDOWN_TURN_GRACE_MS`) before it flushes analytics, so the event of a turn stopped by a quit or a closed window is sent when the turn ends inside that wait.

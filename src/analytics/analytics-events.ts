@@ -97,6 +97,12 @@ export interface AppInstalledContext {
  *  - `toolCalls`   — tool calls the turn made (ATO-4571), sent as
  *                    `tool_calls`, the desktop's name on `chat_turn_ui`.
  *                    A count only, never a tool name or argument.
+ *  - `cancelPhase` / `cancelBy` (ATO-4565)
+ *                  — on a cancelled turn only: what the turn was doing
+ *                    when it was stopped (`waiting_first` is "before the
+ *                    first token") and who stopped it (`user`, `app`,
+ *                    `window_closed`, `signal`). Same property names as
+ *                    the desktop's `chat_turn_ui`. Enum words only.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -117,6 +123,8 @@ export interface MessageEventContext {
   genMs?: number;
   genTokensPerS?: number;
   toolCalls?: number;
+  cancelPhase?: string;
+  cancelBy?: string;
 }
 
 /**
@@ -303,6 +311,10 @@ export function captureMessageSent(
       ? { gen_tokens_per_s: context.genTokensPerS }
       : {}),
     ...(context.toolCalls !== undefined ? { tool_calls: context.toolCalls } : {}),
+    ...(context.cancelPhase !== undefined
+      ? { cancel_phase: context.cancelPhase }
+      : {}),
+    ...(context.cancelBy !== undefined ? { cancel_by: context.cancelBy } : {}),
   });
 }
 
