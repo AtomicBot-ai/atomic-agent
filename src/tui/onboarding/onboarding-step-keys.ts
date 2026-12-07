@@ -193,7 +193,7 @@ function handleLocalPickKey(
       type: "onboarding_local_model_picked",
       modelId: row.pick.id,
     });
-    ctx.callbacks.onLocalModelsPullRequested?.(row.pick.id as LocalModelId);
+    ctx.callbacks.onLocalModelsPullRequested?.(row.pick.id as LocalModelId, undefined, "onboarding");
     return true;
   }
   return false;
@@ -282,6 +282,8 @@ function handleWaitOrJumpKey(
       // so the id round-trips through state as a string.
       ctx.callbacks.onLocalModelsPullRequested?.(
         onboarding.localModelId as LocalModelId,
+        undefined,
+        "onboarding",
       );
     }
     return true;

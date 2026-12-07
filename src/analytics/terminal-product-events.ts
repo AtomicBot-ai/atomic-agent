@@ -1,5 +1,9 @@
 import { APPROVAL_CATEGORY_LABELS } from "../approval/approval-level.js";
 import type { AnalyticsClient } from "./analytics-client.js";
+import {
+  modelDownloadEventProperties,
+  type ModelDownloadEvent,
+} from "./model-download-event-properties.js";
 
 /**
  * Product events the terminal sends where the desktop already has one
@@ -47,7 +51,8 @@ export type TerminalProductEvent =
   | { name: "mcp_server_added"; result: "ok" | "error" }
   | { name: "mcp_server_action"; action: "toggle" | "restart" | "remove" }
   | { name: "skill_installed"; result: "ok" | "error"; riskAcknowledged: boolean }
-  | { name: "skill_action"; action: "enable" | "disable" | "remove" };
+  | { name: "skill_action"; action: "enable" | "disable" | "remove" }
+  | ModelDownloadEvent;
 
 const CHOICES: readonly ApprovalChoice[] = [
   "allow_once", "allow_in_chat", "allow_always", "deny", "abort", "deny_with_text",
@@ -127,6 +132,9 @@ export function terminalProductEventProperties(
       const action = oneOf(SKILL_ACTIONS, event.action);
       return action === null ? null : { action };
     }
+    case "model_download_started":
+    case "model_download_finished":
+      return modelDownloadEventProperties(event);
     default:
       return null;
   }

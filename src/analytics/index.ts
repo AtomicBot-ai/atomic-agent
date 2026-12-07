@@ -159,3 +159,15 @@ export {
   messageErrorCategoryProps,
 } from "./message-error-category.js";
 export type { MessageErrorCategory } from "./message-error-category.js";
+export {
+  MODEL_DOWNLOAD_RESULTS,
+  MODEL_DOWNLOAD_TRIGGERS,
+  modelDownloadEventProperties,
+} from "./model-download-event-properties.js";
+export type {
+  ModelDownloadEvent,
+  ModelDownloadFinishedEvent,
+  ModelDownloadResult,
+  ModelDownloadStartedEvent,
+  ModelDownloadTrigger,
+} from "./model-download-event-properties.js";

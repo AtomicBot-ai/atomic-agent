@@ -551,6 +551,8 @@ export interface TuiAppCallbacks {
   onLocalModelsPullRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
     mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
+    /** Where it was asked for, for `model_download_*` (ATO-4754); the Models pane when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
    * `x` in the Models tab: cancel the download in flight for `kind` and

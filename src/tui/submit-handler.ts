@@ -562,7 +562,7 @@ export function runSlashCommand(
     callbacks.onSkillHubInstall?.(result.skillHubInstallId);
   if (result.localModelsPullModelId) {
     if (isKnownLocalModelId(result.localModelsPullModelId)) {
-      callbacks.onLocalModelsPullRequested?.(result.localModelsPullModelId);
+      callbacks.onLocalModelsPullRequested?.(result.localModelsPullModelId, undefined, "other");
     } else {
       reportUnknownLocalModel(result.localModelsPullModelId, dispatch);
     }

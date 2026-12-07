@@ -463,6 +463,8 @@ export class ChatOrchestrator {
       onLocalEngineFailed: (failure) => {
         runtime.reportLocalEngineFailed?.({ engine: "atomic-core", stage: failure.stage, reasonCode: failure.reasonCode });
       },
+      // ATO-4754: the desktop's model download events, sent from the TUI.
+      onModelDownloadEvent: (event) => runtime.reportProductEvent?.(event),
       // "Set up Telegram to get pinged": the hub is synced first so the
       // row exists to land on, then the tab is opened on that row.
       openIntegration: (id, message) => {

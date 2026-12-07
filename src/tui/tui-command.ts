@@ -964,9 +964,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onIssueReportCloseRequested: () => orchestrator.issueReport.close(),
         onLocalModelsAutoRefreshStart: () =>
           orchestrator.localModels.startAutoRefresh(),
-        onLocalModelsPullRequested: (id, mode) => {
+        onLocalModelsPullRequested: (id, mode, trigger) => {
           orchestrator.starter.noteUserPick();
-          void orchestrator.localModels.pullModel(id, mode);
+          void orchestrator.localModels.pullModel(id, mode, { trigger: trigger ?? "settings" });
         },
         onLocalModelsPullCancelRequested: (kind) =>
           void orchestrator.localModels.cancelPull(kind),

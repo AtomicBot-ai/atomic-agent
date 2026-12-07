@@ -148,6 +148,8 @@ import { ChatPullMirror, downloadProgressFor } from "../local-turn-gate.js";
 import { starterUpgradeOfferFor } from "./starter-upgrade-offer-wiring.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
+import type { ModelDownloadTrigger, TerminalProductEvent } from "../../analytics/index.js";
+import { beginModelDownloadReport, type ModelDownloadReport } from "./model-download-report.js";
 
 /**
  * Human-readable summary of how the configured device preference
@@ -230,6 +232,11 @@ export interface LocalModelsOrchestratorHooks {
    * offers "download again". For `local_engine_failed`.
    */
   onLocalEngineFailed?: (failure: CoreFailureInfo) => void;
+  /**
+   * `model_download_started` / `model_download_finished` for a chat model
+   * the operator asked for (ATO-4754). The composition root sends it on.
+   */
+  onModelDownloadEvent?: (event: TerminalProductEvent) => void;
   /**
    * Test seams for the download worker. The defaults launch a detached
    * copy of this program; a test substitutes an in-process runner so
@@ -738,6 +745,7 @@ export class LocalModelsOrchestrator {
       if (!isBackendDownloaded(dataDir, getConfig().localModels.managed.engine)) return;
     }
 
+    let report: ModelDownloadReport | null = null;
     try {
       const wantGguf = mode !== "mmproj-only";
       const wantMmproj =
@@ -753,8 +761,18 @@ export class LocalModelsOrchestrator {
             ? "with-mmproj"
             : "gguf-only"
           : "mmproj-only";
+        // ATO-4754: an adopted download (`unattended`) was started by an
+        // earlier launch, so this one reports neither end of it.
+        report = opts?.unattended
+          ? null
+          : beginModelDownloadReport(def, {
+              trigger: opts?.trigger ?? "other",
+              projectorOnly: workerMode === "mmproj-only",
+              send: (event) => this.hooks?.onModelDownloadEvent?.(event),
+            });
         const watched = await this.runDownloadJob("chat", id, workerMode, opts);
         if (watched.outcome === "detached") return;
+        report?.finish(watched.outcome === "done" ? "ok" : "cancelled", watched.job);
         if (watched.outcome === "cancelled" || watched.outcome === "paused") {
           this.bus.emit({
             type: "local_models_pull_failed",
@@ -804,6 +822,10 @@ export class LocalModelsOrchestrator {
       // the follow-up again.
       removeDownloadJob(dataDir, downloadJobId("chat", id));
     } catch (e) {
+      report?.finish(
+        isAbortError(e) ? "cancelled" : "failed",
+        readDownloadJob(dataDir, downloadJobId("chat", id)),
+      );
       if (isAbortError(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bus.emit({
@@ -4026,6 +4048,8 @@ export interface PullOptions {
    * after the starter asks "switch now / later" first). Default lands.
    */
   land?: boolean;
+  /** Where the pull was asked for, for `model_download_*` (ATO-4754). Default `other`. */
+  trigger?: ModelDownloadTrigger;
 }
 
 /** `"Qwen 3.5 4B (gguf)"` → `"Qwen 3.5 4B"`: the phase is worker detail. */
