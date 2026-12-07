@@ -32,6 +32,15 @@ export type {
   UpdateCheckedContext,
 } from "./analytics-events.js";
 export { reportLocalEngineFailed } from "./report-local-engine-failed.js";
+export { reportUpdateInstalled } from "./report-update-installed.js";
+export {
+  captureUpdateInstalled,
+  UPDATE_INSTALLED_EVENT,
+} from "./capture-update-installed.js";
+export type {
+  UpdateInstalledContext,
+  UpdateInstalledVia,
+} from "./capture-update-installed.js";
 export {
   parseSurface,
   resolveSurface,
