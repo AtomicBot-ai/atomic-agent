@@ -790,6 +790,10 @@ export class ChatOrchestrator {
           onLine: (line) =>
             this.bus.emit({ type: "runtime_info", line: `[update] ${line}` }),
         });
+        this.runtime.reportUpdateInstalled?.({
+          version: this.pendingUpdateVersion,
+          via: "tui",
+        });
         this.bus.emit({
           type: "update_finished",
           ok: true,
