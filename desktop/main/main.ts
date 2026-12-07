@@ -64,6 +64,7 @@ import { wireLanDiscoveryIpc } from "./lan-discovery-ipc.js";
 import { wireTaskControlsIpc } from "./task-controls-ipc.js";
 import { wireWorkboardIpc } from "./workboard-ipc.js";
 import { wireIdeasIpc } from "./ideas-ipc.js";
+import { wireStarterSuggestionsIpc } from "./starter-suggestions-ipc.js";
 import { wireUsageIpc } from "./usage-ipc.js";
 import { wireLogbookIpc } from "./logbook-ipc.js";
 import { createLogbookTray } from "./logbook-tray.js";
@@ -3539,6 +3540,8 @@ function wireIpc(client: AgentClient): void {
   wireWorkboardIpc({ client });
   // ATO-458: suggested tasks on the empty chat screen (ideas-ipc.ts, renderer/suggestion-cards.js).
   wireIdeasIpc({ client });
+  // ATO-4566: the starter cards made specific to the working folder (renderer/folder-starters.js).
+  wireStarterSuggestionsIpc({ client });
   wireUsageIpc({ client });   // ATO-2442: Settings › Usage (usage-ipc.ts, renderer/usage-tab.js)
   // ATO-2482: Settings › Models › Sampling (`atag models sampling`).
   wireModelSamplingIpc();

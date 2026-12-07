@@ -1495,6 +1495,10 @@ export class AgentClient extends EventEmitter {
   refreshIdeas = () => this.request<unknown>("POST", "/api/ideas/refresh", {});
   acceptIdea = (id: string) => this.request<unknown>("POST", `/api/ideas/${encodeURIComponent(id)}/accept`, {});
   dismissIdea = (id: string) => this.request<unknown>("POST", `/api/ideas/${encodeURIComponent(id)}/dismiss`, {});
+  /* ATO-4566 — three first tasks for the empty chat, from the names at the
+     top of the folder (starter-suggestions-ipc.ts). 404 "no route" on an older agent. */
+  starterSuggestions = (dir: string) =>
+    this.request<unknown>("GET", `/api/starter-suggestions?dir=${encodeURIComponent(dir)}`);
   health = () => this.json<unknown>("/health");
   /** ATO-134: /health without its llama probe (agent `?llama=0`; an older one ignores it and probes) — for busyTurns before a switch. */
   turnsHealth = () => this.json<unknown>("/health?llama=0");

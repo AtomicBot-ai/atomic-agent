@@ -548,6 +548,8 @@ contextBridge.exposeInMainWorld("atomic", {
   ideasRefresh: () => ipcRenderer.invoke("agent:ideasRefresh"),
   ideaAccept: (id: string) => ipcRenderer.invoke("agent:ideaAccept", id),
   ideaDismiss: (id: string) => ipcRenderer.invoke("agent:ideaDismiss", id),
+  /** ATO-4566: starter cards from the working folder's names (main/starter-suggestions-ipc.ts). */
+  starterSuggestions: (dir: string) => ipcRenderer.invoke("agent:starterSuggestions", dir),
   health: () => ipcRenderer.invoke("agent:health"),
   /** ATO-134: whether the agent runs a turn this window does not stream (a scheduled task, Telegram), for a switch to wait on. */
   agentBusyAnywhere: () => ipcRenderer.invoke("agent:busyAnywhere"),
