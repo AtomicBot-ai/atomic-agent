@@ -577,6 +577,8 @@ export interface TuiAppCallbacks {
   onLocalModelsEngineRequested?(engine: "atomic-core" | "llama-server"): void;
   onLocalModelsSetActiveRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
+    /** For the download a model not on disk starts (ATO-4754); the LLM / Models panes when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
    * Persist `localModels.mode: "managed"` without picking a model — the

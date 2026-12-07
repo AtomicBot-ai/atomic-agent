@@ -570,7 +570,7 @@ export function runSlashCommand(
   if (result.localModelsEngine) callbacks.onLocalModelsEngineRequested?.(result.localModelsEngine);
   if (result.localModelsUseModelId) {
     if (isKnownLocalModelId(result.localModelsUseModelId)) {
-      callbacks.onLocalModelsSetActiveRequested?.(result.localModelsUseModelId);
+      callbacks.onLocalModelsSetActiveRequested?.(result.localModelsUseModelId, "other");
     } else {
       reportUnknownLocalModel(result.localModelsUseModelId, dispatch);
     }

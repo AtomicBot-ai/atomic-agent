@@ -280,6 +280,33 @@ describe("LocalModelsOrchestrator — model_download_* events (ATO-4754)", () =>
     expect(events[1]).toMatchObject({ result: "ok" });
   });
 
+  it("a model added from Hugging Face is reported with trigger settings", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } }),
+    ) as typeof fetch;
+    await orchestrator.addHuggingFaceChoice(
+      {
+        repoId: "acme/tiny-GGUF",
+        revision: "main",
+        choices: [{ path: "tiny-Q4_K_M.gguf", filename: "tiny-Q4_K_M.gguf", sizeBytes: 4, fileSizeGb: 0, sizeLabel: "4 B" }],
+        mmproj: null,
+        hidden: null,
+      },
+      0,
+    );
+    await waitFor(() => events.length >= 1);
+    expect(events[0]).toMatchObject({ name: "model_download_started", trigger: "settings" });
+  });
+
+  it("a model picked in the composer selector is reported with trigger selector", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(bodyOf(["gg", "uf"]), { status: 200, headers: { "content-length": "4" } }),
+    ) as typeof fetch;
+    await orchestrator.setActive("qwen-3.5-4b", { trigger: "selector" });
+    await waitFor(() => events.length >= 1);
+    expect(events[0]).toMatchObject({ name: "model_download_started", modelId: "qwen-3.5-4b", trigger: "selector" });
+  });
+
   it("reports nothing when the files are already on disk", async () => {
     const dataDir = getConfig().paths.localModelsDataDir;
     const def = getLocalModelDef("qwen-3.5-4b");
