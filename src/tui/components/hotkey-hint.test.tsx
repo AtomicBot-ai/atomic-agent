@@ -532,6 +532,7 @@ describe("HotkeyHint queue affordances", () => {
       <HotkeyHint
         state={chatState({ status: "running", abortArmed: true })}
         ctrlCArmed
+        width={120}
       />,
     );
     const out = (lastFrame() ?? "").replace(ANSI, "");

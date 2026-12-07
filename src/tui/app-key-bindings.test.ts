@@ -836,6 +836,8 @@ describe("handleAppKey", () => {
       ctrlCArmed: false,
       setCtrlCArmed: vi.fn(),
       sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
     });
     expect(handled).toBe(true);
     expect(onAbort).not.toHaveBeenCalled();
@@ -875,6 +877,8 @@ describe("handleAppKey", () => {
       ctrlCArmed: false,
       setCtrlCArmed,
       sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
     });
     expect(handled).toBe(true);
     expect(onAbort).not.toHaveBeenCalled();
@@ -902,6 +906,8 @@ describe("handleAppKey", () => {
       ctrlCArmed: true,
       setCtrlCArmed: vi.fn(),
       sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
     });
     expect(handled).toBe(true);
     // Quit first: the turn it stops reports `cancel_by: app`, not `user`.
