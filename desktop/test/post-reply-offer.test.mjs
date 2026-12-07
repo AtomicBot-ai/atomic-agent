@@ -88,6 +88,18 @@ test('asks once more when the agent still holds the chat, and counts nothing mea
   assert.equal(again.asked.length, 2);
 });
 
+test('an offer the agent no longer knows (restarted, 409) is put away quietly', async () => {
+  const {pro, tracked} = harness([{ok: true, offer: repeat}], [{ok: false, error: 'no such offer was shown in that chat', stale: true}]);
+  await pro.turnDone(done);
+  const res = await pro.answer('accept', 'daily');
+  assert.equal(res.stale, true);
+  assert.equal(pro.visibleFor(7, 's1', false), false, 'the line is gone');
+  assert.deepEqual(tracked, [['post_reply_offer_shown', {offer: 'repeat_task'}]], 'no accept or dismiss is reported');
+  const src = readFileSync(new URL('../renderer/post-reply-offer.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(res\.stale\) \{ render\(\); return; \}/, 'no "Could not schedule it" toast for a stale offer');
+  assert.match(readFileSync(new URL('../main/agent-client.ts', import.meta.url), 'utf8'), /res\.status === 409\) return \{ ok: false, error: errorMessage\(text, res\.status\), stale: true \}/);
+});
+
 test('a failed schedule keeps the offer up', async () => {
   const {pro} = harness([{ok: true, offer: repeat}], [{ok: false, error: 'tasks subsystem disabled'}]);
   await pro.turnDone(done);

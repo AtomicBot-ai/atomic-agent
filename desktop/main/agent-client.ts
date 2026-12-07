@@ -2156,14 +2156,14 @@ export class AgentClient extends EventEmitter {
   }
 
   /** ATO-4569 / ATO-4570: `POST /api/offers/post-reply/answer`; accepting the repeat creates the scheduled task. */
-  async postReplyOfferAnswer(body: PostReplyOfferAnswerBody): Promise<{ supported: false } | { ok: true; task?: { id: string; scheduledFor: number | null } } | { ok: false; error: string }> {
+  async postReplyOfferAnswer(body: PostReplyOfferAnswerBody): Promise<{ supported: false } | { ok: true; task?: { id: string; scheduledFor: number | null } } | { ok: false; error: string; stale?: true }> {
     return this.postReplyOfferPost("/api/offers/post-reply/answer", body, 30_000, (json) => ({
       ok: true as const,
       ...((json as { task?: { id: string; scheduledFor: number | null } }).task ? { task: (json as { task: { id: string; scheduledFor: number | null } }).task } : {}),
     }));
   }
 
-  private async postReplyOfferPost<T>(path: string, body: unknown, timeoutMs: number, done: (json: unknown) => T): Promise<{ supported: false } | T | { ok: false; error: string }> {
+  private async postReplyOfferPost<T>(path: string, body: unknown, timeoutMs: number, done: (json: unknown) => T): Promise<{ supported: false } | T | { ok: false; error: string; stale?: true }> {
     try {
       const res = await fetch(`${this.base()}${path}`, {
         method: "POST",
@@ -2173,6 +2173,9 @@ export class AgentClient extends EventEmitter {
       });
       const text = await res.text();
       if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      // 409: the agent does not know this offer (it restarted since showing
+      // it, or it was answered already). The line is stale, not an error.
+      if (res.status === 409) return { ok: false, error: errorMessage(text, res.status), stale: true };
       if (!res.ok) return { ok: false, error: errorMessage(text, res.status) };
       return done(JSON.parse(text));
     } catch (err) {

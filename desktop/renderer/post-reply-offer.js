@@ -18,7 +18,7 @@ const proHourOk = (h) => Number.isInteger(h) && h >= 0 && h <= 23;
 const proHourText = (h) => String(proHourOk(h) ? h : PRO_DEFAULT_HOUR).padStart(2, '0') + ':00';
 
 /* `api.next(sessionId)`   → {supported:false} | {ok:true, offer, busy?} | {ok:false, error}
-   `api.answer(body)`      → {supported:false} | {ok:true, task?} | {ok:false, error}
+   `api.answer(body)`      → {supported:false} | {ok:true, task?} | {ok:false, error, stale?}
    `track(event, props)`   → analytics, fixed words only. */
 function createPostReplyOffer(api, track) {
   const st = {offer: null, itemId: null, sessionId: null, busy: false, supported: null, serial: 0, hour: PRO_DEFAULT_HOUR};
@@ -74,6 +74,12 @@ function createPostReplyOffer(api, track) {
       const body = {offer: offer.kind, answer, sessionId: st.sessionId, ...(cadence ? {cadence} : {}), ...(repeat ? {hour: st.hour} : {})};
       const res = await Promise.resolve().then(() => api.answer(body)).catch((e) => ({ok: false, error: String(e)}));
       st.busy = false;
+      if (res && res.stale) {
+        // The agent no longer knows this offer (it restarted since): put
+        // the line away quietly; there is nothing the person can fix.
+        clear();
+        return {...res, offer};
+      }
       if (answer === 'no_thanks') {
         // Put away whatever the agent said: asking twice to stop is worse.
         clear();
@@ -153,6 +159,7 @@ async function proAct(v) {
     act('settings:telegram'); telegramAct('pair');
     return;
   }
+  if (res.stale) { render(); return; }
   if (answer === 'accept' && res.ok) {
     const label = (PRO_CADENCES.find(([id]) => id === cadence) || PRO_CADENCES[0])[1];
     toast('Scheduled', label + ' at ' + proHourText(hour) + ', local time. It runs as a scheduled task.', 'info', {label: 'Open', act: 'settings:tasks'});
