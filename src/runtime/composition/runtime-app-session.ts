@@ -22,10 +22,10 @@ export interface RuntimeAppSession {
   noteAction(word: string | null): void;
   /**
    * A TUI turn began. The returned call settles it with its
-   * `message_sent` outcome; a settle after `app_closed` went out, or a
-   * second one, does nothing.
+   * `message_sent` outcome, or drops it uncounted with `null`; a settle
+   * after `app_closed` went out, or a second one, does nothing.
    */
-  beginTurn(): (outcome: string | undefined, errorCategory?: string) => void;
+  beginTurn(): (outcome: string | undefined | null, errorCategory?: string) => void;
   /** How the app is ending; the first call wins and captures `app_closed`. */
   noteClosing(how: AppClosedHow): void;
   /**
@@ -68,7 +68,7 @@ export function createRuntimeAppSession(
       const token = Symbol("turn");
       inFlight.add(token);
       return (outcome, errorCategory) => {
-        if (!inFlight.delete(token) || sent) return;
+        if (!inFlight.delete(token) || sent || outcome === null) return;
         turns += 1;
         recent.push(messageOutcomeWord(outcome, errorCategory));
       };
