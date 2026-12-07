@@ -11900,7 +11900,7 @@ function onChatEvent(ev) {
   }
   /* ATO-483: the person's fallback provider answered instead of the one they
      picked. The agent words it ("OpenRouter is rate-limited, switched to
-     Gemini (gemini-2.5-flash)."); one line in the transcript, before the
+     Gemini (gemini-3.5-flash-lite)."); one line in the transcript, before the
      reply, so a switch is never silent. An agent without a `notice` (none
      sends this frame yet) is worded here from the ids. */
   if (ev.kind === 'provider_switched') {
@@ -28578,7 +28578,8 @@ function llmChatRow(p, modelId) {
   // formatter the CLI does not print, so every kind gets the generic effect here.
   return {kind:'cloudChatModel', id:'cloud-text:' + p.id + ':' + modelId, provider:p, providerId:p.id, modelId, active, available:hasKey,
     primaryAction: !hasKey ? 'configure' : active ? 'current' : 'use',
-    enterEffect: !hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId,
+    enterEffect: (!hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId)
+      + (p.kind === 'gemini' && geminiRedirectHint(modelId) ? ' · ' + geminiRedirectHint(modelId) : ''),   // ATO-4600 (gemini-redirect.js)
     text: p.id + '/' + modelId + ' [text]'};
 }
 function llmEmbRow(p, modelId) {
