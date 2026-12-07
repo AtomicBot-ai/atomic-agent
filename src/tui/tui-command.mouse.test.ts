@@ -39,6 +39,8 @@ const trackingCalls = vi.hoisted(() => ({
 }));
 const orchestratorCalls = vi.hoisted(() => ({
   quits: 0,
+  /** What each `quit(by)` was told (ATO-4565: `message_sent`'s `cancel_by`). */
+  quitBy: [] as Array<string | undefined>,
   /** The options object each `new ChatOrchestrator(...)` received. */
   options: [] as Array<Record<string, unknown>>,
 }));
@@ -107,8 +109,9 @@ vi.mock("./chat-orchestrator.js", () => ({
       adoptBackgroundDownloads: () => {},
     };
     start(): void {}
-    quit(): void {
+    quit(by?: string): void {
       orchestratorCalls.quits += 1;
+      orchestratorCalls.quitBy.push(by);
     }
     async checkForUpdate(): Promise<void> {}
     async shutdown(): Promise<void> {}
@@ -420,6 +423,33 @@ describe("tuiCommand mouse wiring", () => {
     stdin.emit("data", sgrPress(5, 3));
     expect(app.seen).toHaveLength(0);
     await app.stop();
+  });
+
+  it("a quit by signal tells the orchestrator which one: SIGHUP is the window closing (ATO-4565)", async () => {
+    writeMouseConfig(true);
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation(() => undefined as never);
+    try {
+      for (const [signal, by] of [
+        ["SIGHUP", "window_closed"],
+        ["SIGTERM", "signal"],
+      ] as const) {
+        const before = process.listeners(signal);
+        const app = await bootTui();
+        const added = process
+          .listeners(signal)
+          .filter((listener) => !before.includes(listener));
+        expect(added).toHaveLength(1);
+        orchestratorCalls.quitBy.length = 0;
+        // Node calls a signal listener with the signal's name.
+        (added[0] as (name: string) => void)(signal);
+        expect(orchestratorCalls.quitBy).toEqual([by]);
+        await app.stop();
+      }
+    } finally {
+      exitSpy.mockRestore();
+    }
   });
 
   it("a second signal restores the terminal and exits instead of hanging", async () => {

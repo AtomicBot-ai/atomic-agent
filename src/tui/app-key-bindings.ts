@@ -358,6 +358,21 @@ export function codingModeMenuOwnsKey(state: TuiState, key: Key): boolean {
   return key.upArrow || key.downArrow || key.return || key.escape;
 }
 
+/**
+ * No overlay owns the keys the abort confirm uses (ATO-4565): the slash
+ * palette, the theme / session / rewind pickers and any panel modal. The
+ * same set Esc stands down for before it arms the abort.
+ */
+function abortConfirmFree(state: TuiState): boolean {
+  return (
+    !state.slashPaletteOpen &&
+    !state.themePickerOpen &&
+    !state.sessionPickerOpen &&
+    !state.rewindPicker &&
+    !isPanelModalOpen(state)
+  );
+}
+
 export function handleAppKey(
   input: string,
   key: Key,
@@ -585,8 +600,9 @@ export function handleAppKey(
     setCtrlCArmed(true);
     if (state.status === "running") {
       // ATO-4565: a running reply is stopped only after `1`, as with Esc;
-      // a second Ctrl+C still quits (Claude Code, Codex CLI).
-      dispatch({ type: "abort_armed" });
+      // a second Ctrl+C still quits (Claude Code, Codex CLI). Not armed
+      // under the overlays Esc stands down for: a `1` typed there is theirs.
+      if (abortConfirmFree(state)) dispatch({ type: "abort_armed" });
     } else if (state.status === "awaiting_approval") {
       callbacks.onAbort();
       dispatch({ type: "abort_requested" });
@@ -693,6 +709,7 @@ export function handleAppKey(
   if (
     state.status === "running" &&
     input === "1" &&
+    abortConfirmFree(state) &&
     !key.ctrl &&
     (state.abortArmed || (key.meta && !ctx.vimClaimsEsc))
   ) {

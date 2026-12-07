@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createEmptySessionState } from "../session/session-state.js";
 import type { AgentRuntime } from "../runtime/bootstrap.js";
 import { ChatOrchestrator, MAX_QUEUED_MESSAGES } from "./chat-orchestrator.js";
+import { turnCancelBy } from "../agent/turn-cancel-reason.js";
 import { makeTuiEventBus } from "./make-event-bus.js";
 import type { LocalTurnGateFacts } from "./local-turn-gate.js";
 import type { TuiAction } from "./tui-action.js";
@@ -256,6 +257,32 @@ describe("ChatOrchestrator abort", () => {
       noticeLines(actions).filter((l) => l.startsWith("aborted:")),
     ).toEqual([]);
   });
+});
+
+describe("ChatOrchestrator cancel reason (ATO-4565)", () => {
+  for (const [label, stop, by] of [
+    ["the person's stop", (o: ChatOrchestrator) => o.abortCurrentTurn(), "user"],
+    ["a quit", (o: ChatOrchestrator) => o.quit(), "app"],
+    ["a closed window", (o: ChatOrchestrator) => o.quit("window_closed"), "window_closed"],
+  ] as const) {
+    it(`aborts the running turn with who stopped it: ${label}`, async () => {
+      let signal: AbortSignal | undefined;
+      const runTurn = vi.fn((_text: string, opts: { signal: AbortSignal }) => {
+        signal = opts.signal;
+        return abortableTurn(opts.signal);
+      });
+      const orchestrator = new ChatOrchestrator(stubRuntime(runTurn), makeTuiEventBus(), {
+        maxSteps: 5,
+        llamaUrl: "http://127.0.0.1:8080",
+        readGateFacts: cloudGateFacts,
+      });
+      orchestrator.sendMessage("running");
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1));
+      stop(orchestrator);
+      await settle();
+      expect(turnCancelBy(signal)).toBe(by);
+    });
+  }
 });
 
 describe("ChatOrchestrator queue bound", () => {

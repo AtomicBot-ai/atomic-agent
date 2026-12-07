@@ -915,6 +915,30 @@ describe("handleAppKey", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "quit_requested" });
   });
 
+  it("Ctrl+C then `1` under the slash palette does not stop the turn (ATO-4565)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.status = "running";
+    state.slashPaletteOpen = true;
+    const dispatch = vi.fn();
+    const onAbort = vi.fn();
+    const ctx = {
+      state,
+      dispatch,
+      callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit: vi.fn() },
+      ctrlCArmed: false,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+    };
+    handleAppKey("c", emptyKey({ ctrl: true }), ctx);
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_armed" });
+    // Even with the abort already armed, a `1` the palette owns is not the confirm.
+    handleAppKey("1", emptyKey(), { ...ctx, state: { ...state, abortArmed: true } });
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_requested" });
+  });
+
   it("Ctrl+C on a turn waiting for an approval still stops it at once", () => {
     const state = createInitialTuiState(stubSession());
     state.status = "awaiting_approval";
