@@ -27,6 +27,11 @@ import {
   type UpdateCheckedContext,
   type UpdateInstalledContext,
 } from "../../analytics/index.js";
+import {
+  capturePostReplyOffer,
+  type PostReplyOfferEventKind,
+  type PostReplyOfferEventProps,
+} from "../../analytics/post-reply-offer-events.js";
 import { getAppVersion } from "../../version.js";
 import { captureTerminalProductEvent, type TerminalProductEvent } from "../../analytics/index.js";
 import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
@@ -201,6 +206,13 @@ export function createRuntimeObservability(
     const reportProductEvent = (event: TerminalProductEvent): void => {
       captureTerminalProductEvent(analytics, event);
     };
+    // ATO-4569 / ATO-4570: the post-reply offers, fixed words only.
+    const reportPostReplyOffer = (
+      kind: PostReplyOfferEventKind,
+      props: PostReplyOfferEventProps,
+    ): void => {
+      capturePostReplyOffer(analytics, kind, props);
+    };
     return {
       setAnalyticsEnabled,
       reportOnboardingStep,
@@ -213,6 +225,7 @@ export function createRuntimeObservability(
       interviewInviteIdentity,
       reportInterviewInvite,
       reportProductEvent,
+      reportPostReplyOffer,
     };
   };
 

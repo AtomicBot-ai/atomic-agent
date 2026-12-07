@@ -107,6 +107,8 @@ export const ROUTE_SCOPES: Readonly<Record<string, HttpScope>> = {
   // ATO-1461: the answer is written to llm.fallback.appendLocal.
   "GET /api/fallback/local-question": "read",
   "POST /api/fallback/local-question": "admin",
+  "POST /api/offers/post-reply": "chat",
+  "POST /api/offers/post-reply/answer": "chat",
   "POST /api/memory/embeddings/reconnect": "admin",
   // Sessions.
   "GET /api/sessions": "read",

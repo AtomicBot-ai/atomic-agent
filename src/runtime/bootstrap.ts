@@ -180,6 +180,7 @@ export async function createAgentRuntime(
     interviewInviteIdentity,
     reportInterviewInvite,
     reportProductEvent,
+    reportPostReplyOffer,
   } = observability.createControls();
 
   const traces = createRuntimeTraces(config, options, logger);
@@ -1310,6 +1311,7 @@ export async function createAgentRuntime(
     interviewInviteIdentity,
     reportInterviewInvite,
     reportProductEvent,
+    reportPostReplyOffer,
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {
       localModelRestarter = restarter;
     },

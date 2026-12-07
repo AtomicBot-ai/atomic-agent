@@ -53,6 +53,10 @@ import {
   createFallbackLocalQuestionStatusHandler,
 } from "./route-fallback-local-question.js";
 import {
+  createPostReplyOfferAnswerHandler,
+  createPostReplyOfferNextHandler,
+} from "./route-post-reply-offers.js";
+import {
   createAckUndeliveredSteersHandler,
   createDeleteSessionHandler,
   createGetSessionHandler,
@@ -345,6 +349,8 @@ export function buildRouteTable(options: RouteTableOptions = {}): RouteDefinitio
     // ATO-1461: the one-time "Keep the local model as the last-resort fallback?" question.
     { method: "GET", path: "/api/fallback/local-question", handler: createFallbackLocalQuestionStatusHandler() },
     { method: "POST", path: "/api/fallback/local-question", handler: createFallbackLocalQuestionAnswerHandler() },
+    { method: "POST", path: "/api/offers/post-reply", handler: createPostReplyOfferNextHandler() },
+    { method: "POST", path: "/api/offers/post-reply/answer", handler: createPostReplyOfferAnswerHandler() },
     {
       method: "POST",
       path: "/api/mcp/servers/{name}/restart",

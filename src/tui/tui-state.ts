@@ -1,6 +1,7 @@
 import type { StarterSuggestionsView } from "./starter-suggestions/starter-suggestions-actions.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import {
   clampApprovalLevel,
   type ApprovalLevel,
@@ -815,6 +816,12 @@ export interface TuiState {
    */
   modelUpgradePrompt: ModelUpgradePrompt | null;
   /**
+   * The one-line offer after a good answer (ATO-4569, ATO-4570): repeat
+   * the task on a schedule, or get results in Telegram. Drives the
+   * PostReplyOfferLine above the composer, in its own chat only.
+   */
+  postReplyOffer: PostReplyOfferPrompt | null;
+  /**
    * Persistent "a newer release exists" fact behind the status-bar
    * banner. Set alongside {@link updatePrompt} and — unlike the prompt —
    * NOT cleared by `update_dismissed`: skipping the modal means "not
@@ -1200,6 +1207,7 @@ export function createInitialTuiState(
     projectTrustPrompt: null,
     appendLocalPrompt: null,
     modelUpgradePrompt: null,
+    postReplyOffer: null,
     updateBanner: null,
     updateStatus: "idle",
     ringBufferSize,
