@@ -36,7 +36,8 @@ test('every Settings section names a glyph that exists', () => {
   const sections = vm.runInContext(constText('SETTINGS_SECTIONS') + '; SETTINGS_SECTIONS', vm.createContext({}));
   const glyphs = glyphNames();
   const missing = sections.filter(([, , icon]) => !glyphs.has(icon)).map(([id, , icon]) => id + ' -> ' + icon);
-  assert.deepEqual(missing, []);
+  // The sections come from a vm context, so compare plain text rather than arrays of two realms.
+  assert.equal(missing.join(', '), '');
 });
 
 test('My apps has its own glyph', () => {
