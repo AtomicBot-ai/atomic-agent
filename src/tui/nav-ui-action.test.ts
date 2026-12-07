@@ -50,13 +50,45 @@ describe("navigation tracker (ATO-4756)", () => {
     expect(tracker.via()).toBe("other");
   });
 
+  /** A deferred-task queue run by hand: one call ends a synchronous pass. */
+  function passes() {
+    const queue: (() => void)[] = [];
+    return {
+      defer: (task: () => void) => void queue.push(task),
+      endPass: () => { for (const task of queue.splice(0)) task(); },
+    };
+  }
+
   it("remembers that the current input already sent a ui_action, until the next input", () => {
-    const tracker = createNavUiActionTracker(() => 0);
+    const p = passes();
+    const tracker = createNavUiActionTracker(() => 0, p.defer);
     tracker.noteInput("shortcut");
     expect(tracker.acted()).toBe(false);
     tracker.noteActed();
     expect(tracker.acted()).toBe(true);
+    p.endPass();
     tracker.noteInput("click");
+    expect(tracker.acted()).toBe(false);
+  });
+
+  it("keeps a mark set earlier in the same pass when a listener notes the key late", () => {
+    // The editor's Enter submits `/tasks` before TuiApp's listener sees the key.
+    const p = passes();
+    const tracker = createNavUiActionTracker(() => 0, p.defer);
+    tracker.noteActed();
+    tracker.noteInput("shortcut");
+    expect(tracker.acted()).toBe(true);
+    p.endPass();
+    tracker.noteInput("shortcut");
+    expect(tracker.acted()).toBe(false);
+  });
+
+  it("a consumed mark suppresses exactly one tab change", () => {
+    const p = passes();
+    const tracker = createNavUiActionTracker(() => 0, p.defer);
+    tracker.noteInput("shortcut");
+    tracker.noteActed();
+    tracker.consumeActed();
     expect(tracker.acted()).toBe(false);
   });
 });
