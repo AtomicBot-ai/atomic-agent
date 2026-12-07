@@ -1,5 +1,8 @@
 import { handleUpdateKey } from "./update/update-key-bindings.js";
 import { handleProjectTrustKey } from "./project-trust/project-trust-key-bindings.js";
+import { handlePostReplyOfferKey } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import type { PostReplyOfferAnswer } from "./post-reply-offer/post-reply-offer-state.js";
+import type { RepeatCadence } from "../runtime/offers/index.js";
 import { handleAppendLocalKey } from "./append-local-question/append-local-question-key-bindings.js";
 import { CODING_MODES, type CodingMode } from "./coding-mode/coding-mode.js";
 import type { IssueReportLevel } from "./issue-report/report-levels.js";
@@ -129,6 +132,8 @@ export interface AppKeyCallbacks {
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
   /** Optional — the startup last-resort fallback question was answered: `y` keeps, `n` turns off (ATO-1461). */
   onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** Optional: the post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(answer: PostReplyOfferAnswer, cadence?: RepeatCadence, hour?: number): void;
   /**
    * Optional — called when the user presses any key after a self-update
    * settled (`updateStatus === "done"`) to re-exec the freshly-installed
@@ -472,6 +477,13 @@ export function handleAppKey(
   // The update offer claims only y / n / Esc; anything else (Ctrl+C in
   // particular) falls through to the normal handlers below.
   if (state.updatePrompt && handleUpdateKey(input, key, ctx)) {
+    return true;
+  }
+  // The post-reply offer (ATO-4569, ATO-4570) waits behind every startup
+  // question and claims only its chords, Esc and the arrows on an empty
+  // composer, and only on the chat view with no menu, palette, picker or
+  // confirm up (`postReplyOfferVisible`), so it never takes their keys.
+  if (state.postReplyOffer && handlePostReplyOfferKey(input, key, ctx)) {
     return true;
   }
   // The mode menu is a dropdown on the composer's toolbar, so it takes

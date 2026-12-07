@@ -142,6 +142,8 @@ import { UpdateModal } from "./update/update-modal.js";
 import { ProjectTrustModal } from "./project-trust/project-trust-modal.js";
 import { AppendLocalQuestionModal } from "./append-local-question/append-local-question-modal.js";
 import { appendLocalHotkey } from "./append-local-question/append-local-question-key-bindings.js";
+import { postReplyOfferHotkey, postReplyOfferVisible } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import { PostReplyOfferLine } from "./post-reply-offer/post-reply-offer-line.js";
 import { UpdateIndicator } from "./update/update-indicator.js";
 import { UpdateRestartPrompt } from "./update/update-restart-prompt.js";
 import { META_SLOT_SHRINK } from "./components/prompt-meta-bar.js";
@@ -1033,6 +1035,12 @@ export interface TuiAppCallbacks {
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
   /** Startup last-resort fallback question answered (ATO-1461). */
   onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** The post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(
+    answer: import("./post-reply-offer/post-reply-offer-state.js").PostReplyOfferAnswer,
+    cadence?: import("../runtime/offers/index.js").RepeatCadence,
+    hour?: number,
+  ): void;
   /** Self-update settled: user pressed a key to re-exec the new binary. */
   onUpdateRestart?(): void;
   /**
@@ -2194,6 +2202,7 @@ export function TuiApp({
       ) !== null ||
       appendLocalHotkey(state, input, key) !== null ||
       modelUpgradeHotkey(state, input, key) !== null ||
+      postReplyOfferHotkey(state, input, key) !== null ||
       codingModeMenuOwnsKey(state, key),
     [state],
   );
@@ -3019,6 +3028,11 @@ export function TuiApp({
                       current={state.updatePrompt.current}
                       latest={state.updatePrompt.latest}
                     />
+                  </Box>
+                ) : null}
+                {state.postReplyOffer && postReplyOfferVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <PostReplyOfferLine offer={state.postReplyOffer} />
                   </Box>
                 ) : null}
                 {state.updateStatus === "running" ? (

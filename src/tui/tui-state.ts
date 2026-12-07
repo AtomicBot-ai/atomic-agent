@@ -1,5 +1,6 @@
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import {
   clampApprovalLevel,
   type ApprovalLevel,
@@ -801,6 +802,12 @@ export interface TuiState {
    */
   appendLocalPrompt: AppendLocalPrompt | null;
   /**
+   * The one-line offer after a good answer (ATO-4569, ATO-4570): repeat
+   * the task on a schedule, or get results in Telegram. Drives the
+   * PostReplyOfferLine above the composer, in its own chat only.
+   */
+  postReplyOffer: PostReplyOfferPrompt | null;
+  /**
    * ATO-4567: the bigger-model question after the starter (download it?
    * then switch to it?). Drives the ModelUpgradeLine above the composer.
    */
@@ -1190,6 +1197,7 @@ export function createInitialTuiState(
     updatePrompt: null,
     projectTrustPrompt: null,
     appendLocalPrompt: null,
+    postReplyOffer: null,
     modelUpgradePrompt: null,
     updateBanner: null,
     updateStatus: "idle",

@@ -1098,6 +1098,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
         },
         onProjectTrustAnswered: (answer) => void orchestrator.projectTrust.answer(answer),
         onAppendLocalAnswered: (answer) => orchestrator.appendLocalQuestion.answer(answer),
+        onPostReplyOfferAnswered: (answer, cadence, hour) => orchestrator.postReplyOffers.answer(answer, cadence, hour),
         onMouseSupportRequested: setMouseEnabled,
         // A drag that started on dead content (no target claimed the
         // press) — the terminal-agnostic selection trigger. Same

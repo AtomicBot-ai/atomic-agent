@@ -59,3 +59,13 @@ A failed check (offline, rate limit) sends nothing. The check, and so the event,
 ## Local turn speed on `message_sent`
 
 A turn served by a local llama-server also carries `prefill_ms` (time spent reading the prompt), `gen_ms` (time spent generating) and `gen_tokens_per_s`, summed over the turn's completions from llama.cpp's own `timings` (ATO-1026, [turn-usage-meter.ts](turn-usage-meter.ts) `recordTiming`). Completions with a `usage` block (cloud providers, subscription CLIs) and OpenAI-compatible servers that report zero times add nothing, so cloud turns carry none of the three. Model loading time is not in these figures: llama-server does not report it per completion.
+
+## Post-reply offers
+
+The one-line offers after a good answer (ATO-4569, ATO-4570; rules in [post-reply offers](../runtime/offers/README.md)) send one event per outcome, the same names and properties on the terminal and the desktop ([post-reply-offer-events.ts](post-reply-offer-events.ts)):
+
+- `post_reply_offer_shown`: `offer` (`repeat_task` / `connect_channel`).
+- `post_reply_offer_accepted`: `offer`; `cadence` (`daily` / `weekdays` / `weekly`) on `repeat_task`.
+- `post_reply_offer_dismissed`: `offer`; `reason` (`no_thanks`, never offered again, or `later`).
+
+Fixed words only: never the request, the schedule's time, a chat or task id. Dropped while analytics is off. Wiring: the terminal's `PostReplyOfferOrchestrator` → `runtime.reportPostReplyOffer` → `capturePostReplyOffer`; the desktop's own client with the same allowlist.

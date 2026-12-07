@@ -94,6 +94,7 @@ import { withReportHint } from "./chat/format-agent-error-for-chat.js";
 import { formatProviderRefusalForChat, isAccountStateFailure } from "./chat/format-provider-refusal-for-chat.js";
 import { rejectedKeyProviderId } from "./chat/rejected-key-provider.js";
 import { withoutMcpAppPage } from "../mcp/mcp-apps.js";
+import { dropOfferOnNavigation, moveOfferCadence, moveOfferHour } from "./post-reply-offer/post-reply-offer-reducer.js";
 import type { TuiAction } from "./tui-action.js";
 import type { RunOutcome, StreamingToolCall, TuiState } from "./tui-state.js";
 
@@ -107,6 +108,9 @@ function clearContextCompaction(state: TuiState, sessionId: string): TuiState {
 }
 
 export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
+  // Leaving the chat drops the post-reply offer (ATO-4569/4570) before any
+  // slice handles the navigation, whichever slice that is.
+  state = dropOfferOnNavigation(state, action);
   // First in the chain, and only ever claims an action while the
   // first-run flow is open. Several actions belong to two owners then —
   // a finished model pull, a saved provider — and the flow has to see
@@ -452,7 +456,8 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       if (action.sessionId !== state.session.sessionId) return state;
       return { ...appendUserMessage(state, action.text), pendingModelMessage: { sessionId: action.sessionId, text: action.text } };
     case "message_submitted":
-      return startNewRun(state);
+      // A new message is the answer "not now" to a standing offer.
+      return startNewRun(state.postReplyOffer ? { ...state, postReplyOffer: null } : state);
     case "turn_gate_blocked": {
       state = { ...state, pendingModelMessage: null };
       const withMessage = appendChatMessage(
@@ -558,6 +563,14 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return { ...state, appendLocalPrompt: action.prompt };
     case "append_local_closed":
       return { ...state, appendLocalPrompt: null };
+    case "post_reply_offer_shown":
+      return { ...state, postReplyOffer: action.prompt };
+    case "post_reply_offer_closed":
+      return { ...state, postReplyOffer: null };
+    case "post_reply_offer_cadence_moved":
+      return moveOfferCadence(state, action.delta);
+    case "post_reply_offer_hour_moved":
+      return moveOfferHour(state, action.delta);
     case "model_upgrade_prompt_set":
       return { ...state, modelUpgradePrompt: action.prompt };
     case "update_started":

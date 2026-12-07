@@ -174,6 +174,7 @@ export async function createAgentRuntime(
     reportUpdateChecked,
     interviewInviteIdentity,
     reportInterviewInvite,
+    reportPostReplyOffer,
   } = observability.createControls();
 
   const traces = createRuntimeTraces(config, options, logger);
@@ -1262,6 +1263,7 @@ export async function createAgentRuntime(
     reportUpdateChecked,
     interviewInviteIdentity,
     reportInterviewInvite,
+    reportPostReplyOffer,
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {
       localModelRestarter = restarter;
     },
