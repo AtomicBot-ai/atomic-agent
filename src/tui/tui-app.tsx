@@ -34,7 +34,7 @@ import {
   shouldNotify,
 } from "./terminal-notify.js";
 import { pushTurnEnd, readReadyPush, schedulePushForApproval } from "./phone-push.js";
-import { armApprovalNotification } from "./approval-notify.js";
+import { useApprovalNotification } from "./hooks/use-approval-notification.js";
 import { CodingModeChip } from "./coding-mode/coding-mode-chip.js";
 import { CodingModePopup } from "./coding-mode/coding-mode-popup.js";
 import { IssueReportPopup } from "./issue-report/issue-report-popup.js";
@@ -1302,22 +1302,11 @@ export function TuiApp({
   // ATO-4568: the same wait raises the terminal and OS note, on the
   // turn-end switch (`tui.notify.enabled`) and its TTY gate; answering
   // the prompt first cancels it. See `approval-notify.ts`.
-  const waitingApprovalCategory = state.pendingApproval?.category;
-  useEffect(() => {
-    if (waitingApprovalId === null || waitingApprovalTool === null) return;
-    return armApprovalNotification({
-      approval: { tool: waitingApprovalTool, category: waitingApprovalCategory },
-      notify,
-      isTTY: Boolean(process.stderr.isTTY),
-      workingDir: session.workingDir,
-    });
-  }, [
-    waitingApprovalId,
-    waitingApprovalTool,
-    waitingApprovalCategory,
+  useApprovalNotification({
+    approval: state.pendingApproval,
     notify,
-    session.workingDir,
-  ]);
+    workingDir: session.workingDir,
+  });
 
   useEffect(() => {
     if (state.uiMode === "debug" && state.activeTab === "tasks") {
