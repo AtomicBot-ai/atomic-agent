@@ -656,7 +656,7 @@ describe("LocalModelsOrchestrator — pulls through the download worker", () => 
       expect(getConfig().localModels.managed.modelId).toBeNull();
       expect(readDownloadJob(dataDir, "chat-qwen-3.5-4b")).toBeNull();
       expect(
-        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as { text: string }).text)),
+        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as unknown as { text: string }).text)),
       ).toBe(true);
     });
 
@@ -700,7 +700,7 @@ describe("LocalModelsOrchestrator — pulls through the download worker", () => 
 
       orchestrator.adoptBackgroundDownloads();
       await waitFor(() =>
-        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as { text: string }).text)),
+        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as unknown as { text: string }).text)),
       );
 
       expect(existsSync(resolveModelFilePath(dataDir, def.id, def.filename))).toBe(true);
