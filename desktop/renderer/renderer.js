@@ -1010,6 +1010,8 @@ const ENGF = {f: null, said: 0, dismissed: 0, fresh: false};
    because the GPU build could not load it ({at}, or null). Said once on the app
    line, and kept as one line in Settings › Models. */
 const CPUFB = {on: null, said: 0};
+/* ATO-4601: main's word that the last start warned about the model's quant type ({text, at}). Said once on the app line. */
+const QUANTW = {said: 0};
 
 let BUILD = null;
 /* Provider ids whose key was saved without ever being checked. Read from
@@ -9850,6 +9852,11 @@ function cpufbApply(n) {
   }
   if (llmVisible()) llmRepaint();
 }
+function quantwApply(n) {
+  if (!n || typeof n !== 'object' || typeof n.text !== 'string' || !(Number(n.at) > 0) || QUANTW.said === Number(n.at)) return;
+  QUANTW.said = Number(n.at);
+  appSay(n.text, 'caution');
+}
 /* ATO-858: after the switch the agent keeps `localModels.managed.backendVariant: "cpu"`,
    so later starts run the CPU build with no switch in their output and main's word
    goes back to null. The saved setting says the model is still on the CPU build.
@@ -13185,6 +13192,9 @@ if (BR) {
   // ATO-374: the agent moved the local model to the CPU build; a window opened later hears it too.
   if (BR.onEngineCpuFallback) BR.onEngineCpuFallback(cpufbApply);
   if (BR.engineCpuFallback) BR.engineCpuFallback().then((n) => { if (n) cpufbApply(n); }).catch(() => {});
+  // ATO-4601: the model's quant type is one the engine runs wrong; a window opened later hears it too.
+  if (BR.onEngineQuantWarning) BR.onEngineQuantWarning(quantwApply);
+  if (BR.engineQuantWarning) BR.engineQuantWarning().then((n) => { if (n) quantwApply(n); }).catch(() => {});
   // The launch installing Core's backend before the model starts: its bar, and a word that it is happening.
   if (BR.onEngineLaunchInstall) BR.onEngineLaunchInstall(engfLaunchInstall);
   if (BR.engineLaunchInstall) BR.engineLaunchInstall().then((st) => { if (st && st.running) engfLaunchInstall(st); }).catch(() => {});
