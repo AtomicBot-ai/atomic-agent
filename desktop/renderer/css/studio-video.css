@@ -70,7 +70,7 @@
 .studio-video .studio-tag.cloud { background:var(--brand-wash); color:var(--accent); }
 .studio-video .studio-tag.local, .studio-video .studio-tag.ok { background:var(--success-tint); color:var(--success); }
 .studio-video .studio-tag.tight, .studio-video .studio-tag.warn { background:var(--amber-wash); color:var(--amber-text); }
-.studio-video .studio-tag.bad { background:var(--critical-wash); color:var(--critical); }
+.studio-video .studio-tag.bad { background:var(--critical-wash); color:var(--critical-text); }
 .studio-video .studio-pop { position:absolute; left:var(--s4); right:var(--s4); bottom:120px; z-index:5; max-height:min(460px, 70vh); display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:var(--r-pop); background:var(--lift); box-shadow:var(--sh-pop); }
 .studio-video .studio-video-plist { overflow:auto; display:flex; flex-direction:column; gap:2px; }
 .studio-video .studio-pop-g { display:flex; align-items:center; gap:6px; padding:8px 8px 4px; font-size:var(--fs-label); font-weight:600; color:var(--ink-3); }

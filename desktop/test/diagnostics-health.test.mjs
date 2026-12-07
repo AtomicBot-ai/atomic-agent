@@ -81,6 +81,17 @@ test('the engine that did not install is red with Download again, unless it cann
   assert.equal(fixture({DWATCH: {kind: 'restarting'}}).rows().engine.tone, 'wait');
 });
 
+test('ATO-1751: the server that kept stopping says why and offers Restart', () => {
+  let r = fixture({DWATCH: {kind: 'gave_up', deaths: 3, fault: 'ggml_metal: failed to allocate buffer: out of memory', why: 'not enough memory for this model'}}).rows();
+  assert.equal(r.engine.tone, 'bad');
+  assert.equal(r.engine.value, 'The local model server stopped 3 times: not enough memory for this model');
+  assert.equal(r.engine.title, 'ggml_metal: failed to allocate buffer: out of memory');
+  eq(r.engine.fix, {act: 'diag:startModel', label: 'Restart model server'});
+  r = fixture({DWATCH: {kind: 'gave_up', deaths: 3, fault: null, why: null}}).rows();
+  assert.equal(r.engine.value, 'The local model server stopped 3 times: no reason found in its log');
+  eq(r.engine.fix, {act: 'diag:startModel', label: 'Restart model server'});
+});
+
 test('ATO-1745: a damaged or missing model file offers Download model again, never Start model', () => {
   const down = {LLMP: {status: {daemonRunning: false, health: 'down'}, daemonPhase: null}, SET: {health: {llamaReachable: false}}};
   for (const reason of ['model_file_corrupt', 'model_file_missing']) {

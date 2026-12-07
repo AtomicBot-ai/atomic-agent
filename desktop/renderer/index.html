@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="css/shell.css">
+<link rel="stylesheet" href="css/low-disk.css">
 <link rel="stylesheet" href="css/overlays.css">
 <link rel="stylesheet" href="css/agent-hub.css">
 <link rel="stylesheet" href="css/workboard.css">
@@ -17,6 +18,7 @@
 <link rel="stylesheet" href="css/chat.css">
 <link rel="stylesheet" href="css/question-card.css">
 <link rel="stylesheet" href="css/composer.css">
+<link rel="stylesheet" href="css/composer-fit.css">
 <link rel="stylesheet" href="css/voice-replies.css">
 <link rel="stylesheet" href="css/attachments.css">
 <link rel="stylesheet" href="css/diff-lines.css">
@@ -38,6 +40,7 @@
 <link rel="stylesheet" href="css/model-share.css">
 <link rel="stylesheet" href="css/model-sampling.css">
 <link rel="stylesheet" href="css/file-preview.css">
+<link rel="stylesheet" href="css/quote-reply.css">
 <link rel="stylesheet" href="css/slide-thumbs.css">
 <link rel="stylesheet" href="css/file-preview-extras.css">
 <link rel="stylesheet" href="css/canvas-pane.css">
@@ -66,6 +69,7 @@
 <link rel="stylesheet" href="css/agent-jobs.css">
 <link rel="stylesheet" href="css/local-first-switch.css">
 <link rel="stylesheet" href="css/research-card.css">
+<link rel="stylesheet" href="css/approval-banner.css">
 </head>
 <body>
 <div id="desktop">
@@ -73,6 +77,8 @@
   <div id="stage">
     <div id="window">
       <div id="toolbar"></div>
+      <!-- ATO-2820: "Your disk is almost full" (low-disk.js draws it, render() never does). -->
+      <div id="lowdisk" hidden></div>
       <div id="main">
         <aside id="sidebar"></aside>
         <section id="content"></section>
@@ -108,6 +114,7 @@
 <script src="fusion-panel.js"></script>
 <script src="fusion-reasoning.js"></script>
 <script src="fusion-roles.js"></script>
+<script src="fusion-auto-place.js"></script>
 <script src="fusion-brief.js"></script>
 <!-- Feature modules declare functions only; renderer.js boots the app and calls them. -->
 <!-- ATO-2744: a failed panel's sentence with the raw words under Details; used by the modules below. -->
@@ -125,6 +132,8 @@
 <script src="usage-tab.js"></script>
 <script src="mcp-smart-add.js"></script>
 <script src="mcp-catalog.js"></script>
+<script src="mcp-catalog-search.js"></script>
+<script src="mcp-server-mark.js"></script>
 <script src="session-titles.js"></script>
 <!-- ATO-1094: the grey next-step suggestion in the composer, Tab takes it. -->
 <script src="next-step.js"></script>
@@ -197,6 +206,8 @@
 <script src="pet-settings.js"></script>
 <!-- ATO-2741: the approval card's words per category, shared with the desktop pet's bubble. -->
 <script src="approval-words.js"></script>
+<!-- "<chat> needs your approval": another chat waits for an approval (renderer.js chatView). -->
+<script src="approval-banner.js"></script>
 <!-- ATO-556: the card an atomicagent:// link opens (install only on a click). -->
 <script src="deeplink.js"></script>
 <!-- ATO-1492: an MCP server's question to the person (never through the approval card). -->
@@ -296,12 +307,14 @@
 <!-- ATO-2530: where a saved key comes from (from 1Password); renderer.js draws it in Settings › Models. -->
 <script src="secret-source.js"></script>
 <script src="disk-space.js"></script>
+<script src="low-disk.js"></script>
 <!-- ATO-2413: the cloud model list's deadline, cache and self-start in Settings › Models -->
 <script src="llm-model-list.js"></script>
 <!-- ATO-2012: the note under a llama.cpp address that answers but has no model. -->
 <script src="llama-model-warning.js"></script>
 <!-- ATO-1747: "Sign in with ChatGPT" through the bundled agent, no terminal -->
 <script src="chatgpt-oauth-step.js"></script>
+<script src="chatgpt-oauth-kind.js"></script>
 <!-- ATO-2511: the ChatGPT sign-in provider's name, mark and Sign out in Settings › Models -->
 <script src="subscription-oauth-row.js"></script>
 <!-- ATO-1186: a reply's tok/s (W2: the composer status line is gone) -->
@@ -328,6 +341,7 @@
 <script src="local-cpu-moe.js"></script>
 <!-- ATO-2482: per-model sampling, model default or your own (Settings › Models). -->
 <script src="model-sampling.js"></script>
+<script src="model-quant-quality.js"></script>
 <script src="memory-graph.js"></script>
 <!-- ATO-41: Diagnostics' All settings, every config.json key with value, default and description. -->
 <script src="all-settings.js"></script>
@@ -337,6 +351,8 @@
 <script src="task-schedule-picker.js"></script>
 <script src="overnight.js"></script>
 <script src="import-facts-steps.js"></script>
+<script src="import-facts-logic.js"></script>
+<script src="import-facts-view.js"></script>
 <script src="import-facts.js"></script>
 <script src="fit-test.js"></script>
 <!-- ATO-2106: Settings › Models › "Models folder": where models are kept, and moving them. -->
@@ -388,6 +404,8 @@
 <script src="project-tree.js"></script>
 <!-- ATO-464: a finished turn's steps fold into one summary line. -->
 <script src="turn-summary.js"></script>
+<!-- ATO-3935: the running turn's finished steps fold too; reasoning rows no longer break a run. -->
+<script src="live-fold.js"></script>
 <!-- ATO-1272: the transcript draws its newest part; earlier rows are one "Show earlier" row. -->
 <script src="chat-window.js"></script>
 <!-- ATO-486: the live plan above the composer -->
@@ -402,6 +420,8 @@
 <script src="incognito-chat.js"></script>
 <!-- W2: the composer's mode chip: Chat · Goal · Run overnight · Voice conversation -->
 <script src="composer-mode.js"></script>
+<!-- ATO-4205: the approval mode chip (Ask first · Plan · Auto · Bypass) is per chat. -->
+<script src="chat-coding-mode.js"></script>
 <!-- ATO-965: /status, a snapshot of the running turn. -->
 <script src="status-snapshot.js"></script>
 <!-- A reply's videos and the progress of long tool calls (video.generate). -->
@@ -424,6 +444,8 @@
 <script src="mcp-app-bridge.js"></script>
 <script src="ui-render.js"></script>
 <script src="ui-render-act.js"></script>
+<!-- ATO-3037 / ATO-3038: a reopened chat draws its canvas pages and ui.render cards again. -->
+<script src="history-cards.js"></script>
 <script src="artifact-png.js"></script>
 <script src="tool-failures.js"></script>
 <!-- ATO-1249: the side panel's Steps and Reasoning, newest first, with a switch. -->
@@ -460,6 +482,16 @@
 <script src="cli-outdated-line.js"></script>
 <script src="ctx-reply-reserve.js"></script>
 <script src="path-rule-line.js"></script>
+<!-- ATO-3919: a provider set up while a turn runs switches on when it ends. -->
+<script src="provider-switch-queue.js"></script>
+<!-- ATO-3938: Back in the provider wizard keeps the entry it is editing. -->
+<script src="wiz-back.js"></script>
+<!-- ATO-4206: reply to a selected passage of a reply; the quotes wait on the draft and show in the bubble. -->
+<script src="quote-reply.js"></script>
+<script src="quote-bubble.js"></script>
+<script src="quote-popover.js"></script>
+<script src="quote-popover-follow.js"></script>
+<script src="quote-popover-wire.js"></script>
 <script src="renderer.js"></script>
 <!-- ATO-2754: "Checking running chats…" while a quit waits for the agent. -->
 <script src="quit-checking.js"></script>

@@ -11,7 +11,13 @@ import {
   privacyVaultFor,
   setPrivacyShieldEnabled,
 } from "../../privacy/index.js";
-import type { PrivacyNamesStatus, PrivacyShieldControl, PrivacyShieldStats } from "../runtime-contract.js";
+import type {
+  PrivacyNamesStatus,
+  PrivacyShieldControl,
+  PrivacyShieldCoverage,
+  PrivacyShieldStats,
+} from "../runtime-contract.js";
+import { privacyShieldCoverage } from "./runtime-privacy-coverage.js";
 import { persistPrivacyLocalNames, privacyNamesStatus } from "./runtime-privacy-names-status.js";
 
 export interface PrivacyShieldDeps {
@@ -21,6 +27,8 @@ export interface PrivacyShieldDeps {
   persistNames?: (enabled: boolean) => void;
   /** The names status as config says now (ATO-2527). */
   namesStatus?: () => PrivacyNamesStatus;
+  /** Whether the active chat provider is covered, as config says now (ATO-3029). */
+  coverage?: () => PrivacyShieldCoverage;
 }
 
 /**
@@ -34,6 +42,7 @@ export function createPrivacyShieldControl(deps: PrivacyShieldDeps = {}): Privac
   const persist = deps.persist ?? persistPrivacyShield;
   const persistNames = deps.persistNames ?? persistPrivacyLocalNames;
   const namesStatus = deps.namesStatus ?? (() => privacyNamesStatus());
+  const coverage = deps.coverage ?? (() => privacyShieldCoverage());
   return {
     isEnabled: () => isPrivacyShieldEnabled(),
     async setEnabled(enabled: boolean): Promise<void> {
@@ -46,6 +55,7 @@ export function createPrivacyShieldControl(deps: PrivacyShieldDeps = {}): Privac
       const vault = privacyVaultFor(sessionId).stats();
       return { ...totals, session: { masked: vault.distinct, lastRequest: vault.lastRequest } };
     },
+    coverage,
     // The name pass reads the key from config per request, so persisting
     // it is all a toggle needs (runtime-privacy-names.ts).
     localNames: {

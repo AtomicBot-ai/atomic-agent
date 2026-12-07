@@ -150,7 +150,8 @@ test("pure parts: which CLI an entry runs and where the hint goes", () => {
 });
 
 test("hooks: the menu's provider and model rows, the step's end, and index.html", () => {
-  const provider = slice("  if (row.type === 'provider') {\n    SEL.busy = true;", "  if (row.type === 'cloudModel') {");
+  // ATO-3981: the branch now asks the project's own model first, so it no longer opens on SEL.busy.
+  const provider = slice("  if (row.type === 'provider') {\n", "  if (row.type === 'cloudModel') {");
   assert.match(provider, /if \(typeof subSwitchCheck === 'function'\) subSwitchCheck\(row\.id\);/);
   const model = slice("  if (row.type === 'cloudModel') {", "  if (row.type === 'localModel') {");
   assert.match(model, /bswReport\(res, 'Selected chat model ' \+ pid \+ '\/' \+ row\.id \+ '\.'\); if \(typeof subSwitchCheck === 'function'\) subSwitchCheck\(pid\);/);

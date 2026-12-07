@@ -76,6 +76,9 @@ contextBridge.exposeInMainWorld("atomic", {
   start: () => ipcRenderer.invoke("agent:start"),
   /** ATO-274: `reason` is "setup_finished" when setup closing asks, "telegram" from the Telegram tab (ATO-900); analytics only. */
   restart: (reason?: "setup_finished" | "telegram") => ipcRenderer.invoke("agent:restart", reason),
+  // ATO-2769: the give-up card's ways out of a settings file the agent refused (main/config-repair-ipc.ts).
+  openConfig: () => ipcRenderer.invoke("agent:openConfig"),
+  repairConfig: (field: string) => ipcRenderer.invoke("agent:repairConfig", field),
   onStatus: (cb: (payload: unknown) => void) => on("agent:status", cb),
   onLog: (cb: (payload: unknown) => void) => on("agent:log", cb),
   /** ATO-767: the automatic restarts after an unexpected exit (agent-auto-restart.ts). */
@@ -130,21 +133,27 @@ contextBridge.exposeInMainWorld("atomic", {
   worktreeNewChat: (projectId: string) => ipcRenderer.invoke("worktree:newChat", projectId),
   worktreeList: (projectId: string) => ipcRenderer.invoke("worktree:list", projectId),
   worktreeRemove: (projectId: string, path: string) => ipcRenderer.invoke("worktree:remove", projectId, path),
-  codingMode: (mode?: string) => ipcRenderer.invoke("agent:codingMode", mode),
+  /** ATO-4205: with `sessionId`, the mode of that chat only. */
+  codingMode: (mode?: string, sessionId?: string) => ipcRenderer.invoke("agent:codingMode", mode, sessionId),
 
   /** One turn of the agent loop, streamed back over `onChat`. */
   // ATO-42: `projectId` puts a NEW chat (no sessionId yet) in that project from its first turn.
   /** ATO-490: `reasoning` is the chat's level (low | medium | high); absent for Auto. */
   /** ATO-1148: `turnModel` is the chat's project cloud model; absent for the agent's own. */
+  /** ATO-2285: `commandModel` is an own slash command's `model:` as the agent resolved it; it wins for this turn. */
+  /** ATO-4205: `codingMode` is the mode a fresh chat picked before it had an id. */
   chat: (messages: Array<{ role: string; content: string }>, sessionId?: string, projectId?: string, reasoning?: string,
-    turnModel?: { providerId: string; model: string } | null) =>
+    turnModel?: { providerId: string; model: string } | null, commandModel?: { providerId: string; model: string } | null, codingMode?: string | null) =>
     ipcRenderer.invoke("agent:chat", {
       messages, sessionId, ...(projectId ? { projectId } : {}), ...(reasoning ? { reasoning } : {}), ...(turnModel ? { turnModel } : {}),
+      ...(commandModel ? { commandModel } : {}),
+      ...(codingMode ? { codingMode } : {}),
     }),
   /** ATO-1148: each working folder's own cloud model (main/project-model.ts). */
   projectModels: () => ipcRenderer.invoke("app:projectModels"),
-  setProjectModel: (dir: string, pick: { providerId: string; model: string } | null) =>
-    ipcRenderer.invoke("app:setProjectModel", { dir, providerId: pick ? pick.providerId : null, model: pick ? pick.model : null }),
+  /** ATO-3981: `listedFor` is whose model list the model came from; main refuses it under another provider. */
+  setProjectModel: (dir: string, pick: { providerId: string; model: string; listedFor?: string } | null) =>
+    ipcRenderer.invoke("app:setProjectModel", { dir, providerId: pick ? pick.providerId : null, model: pick ? pick.model : null, listedFor: pick?.listedFor ?? null }),
   cancel: (turnId: string) => ipcRenderer.invoke("agent:cancel", turnId),
   onChat: (cb: (payload: unknown) => void) => on("agent:chat", cb),
 
@@ -276,6 +285,10 @@ contextBridge.exposeInMainWorld("atomic", {
   keyEnv: () => ipcRenderer.invoke("app:keyEnv"),
   // ATO-507: free space on the models disk, {freeBytes, totalBytes, path} | null
   diskSpace: () => ipcRenderer.invoke("app:diskSpace"),
+  // ATO-2819: the low disk level the window may have missed while loading
+  // ({freeBytes, level, path} | null), then every change of it.
+  diskLow: () => ipcRenderer.invoke("app:diskLow"),
+  onDiskLow: (cb: (payload: unknown) => void) => on("disk:low", cb),
   // ATO-577 / ATO-579: Settings › Diagnostics' Doctor and Data rows.
   doctorRun: (fix: boolean) => ipcRenderer.invoke("doctor:run", fix === true),
   // ATO-41: every config.json key with value, default and description (`atag config list --json`).
@@ -877,6 +890,8 @@ contextBridge.exposeInMainWorld("atomic", {
   fusionWorkerReasoning: (level: string) => ipcRenderer.invoke("cli:fusionWorkerReasoning", level),
   /** ATO-1754: one Fusion role's provider and model, providerId null clearing it (main/fusion-roles-ipc.ts). */
   fusionRole: (req: { role: string; providerId: string | null; model?: string }) => ipcRenderer.invoke("cli:fusionRole", req),
+  /** ATO-2818: llm.runMode.fusion.autoPlace / autoPlaceProvider, off removing the key (main/fusion-auto-place-ipc.ts). */
+  fusionAutoPlace: (req: { on?: boolean; providerId?: string | null }) => ipcRenderer.invoke("cli:fusionAutoPlace", req),
   composerEngine: (engine: string, leg?: string) => ipcRenderer.invoke("cli:composerEngine", engine, leg),
   fusionModel: (leg: string, model: string) => ipcRenderer.invoke("cli:fusionModel", leg, model),
   fusionWorkerModel: (id: string) => ipcRenderer.invoke("cli:fusionWorkerModel", id),

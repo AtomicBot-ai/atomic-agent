@@ -35,7 +35,7 @@ import { browserScenarioDir, buildBrowserPageRenderer, buildBrowserTools, UserSi
 import type { BrowserBackend } from "../../tools/browser/browser-backend.js";
 import { registerOsScreenTools, registerOsTools, type DeclaredInputsRegistry, type LspPoolRef, type ShellJobRegistry, type WebSearchKeyHelp } from "../../tools/os/index.js";
 import { registerVerifyTools, runChecks } from "../../tools/verify/index.js";
-import { registerGithubTools } from "../../tools/github/index.js";
+import { guardAutofixDefaultBranchPush, registerGithubTools } from "../../tools/github/index.js";
 import { resolveGithubToken } from "../../github/index.js";
 import { registerSkillTools, skillNameForPath, trackSkillEdits } from "../../tools/skill/index.js";
 import { SkillChangeRecorder, skillCuratorPaths } from "../../skills/curator/index.js";
@@ -58,7 +58,8 @@ import { registerVideoTools, VIDEO_GENERATE_TOOL, VIDEO_RENDER_HTML_TOOL } from 
 import { AUDIO_TRANSCRIBE_TOOL, registerAudioListenTools, registerAudioTools } from "../../tools/audio/index.js";
 import { captureImageGenerated, captureVideoGenerated } from "../../analytics/analytics-events.js";
 import type { AnalyticsClient } from "../../analytics/analytics-client.js";
-import { buildFusionDelegateTool, readSlotOccupancy, servedModelName, type FusionDelegateDeps } from "../../tools/fusion/index.js";
+import { buildFusionDelegateTool, readSlotOccupancy, servedModelName, turnCanAsk, type FusionDelegateDeps } from "../../tools/fusion/index.js";
+import type { TurnOrigin } from "../turn-controller.js";
 import { MintedSessionMetadata, buildSubagentRunTool } from "../../tools/subagent/index.js";
 import { confineReads } from "../../tools/read-scope/index.js";
 import { McpManager, buildMcpPromptGetTool, buildMcpPromptListTool, buildMcpResourceListTool, buildMcpResourceReadTool, buildMcpToolDescriptors, createMcpSamplingHandler, mergeMcpDescriptors, applyMcpToolNameRule, buildMcpToolNameRule } from "../../mcp/index.js";
@@ -333,6 +334,11 @@ export function registerRuntimeCoreTools(input: {
     // `github.pr.autofix` pushes obey the same switch as os.git.push (ATO-2331).
     isRemoteSyncEnabled: () => getConfig().git.remoteSync,
     stateDir: () => config.paths.stateDir,
+  });
+  // While autofix is on for a repo, os.git.push refuses its default branch (ATO-2516).
+  guardAutofixDefaultBranchPush(toolRegistry, {
+    stateDir: () => config.paths.stateDir,
+    isRemoteSyncEnabled: () => getConfig().git.remoteSync,
   });
   // Skill scripts inherit the shell's filtered environment and its
   // passthrough list (ATO-877): one answer to "which keys reach a child".
@@ -659,6 +665,8 @@ export async function connectRuntimeMcpCatalog(input: {
   const pluginMcp = safePluginMcpServers(config.paths.stateDir, ownServerNames, logger);
   const mcpServerConfigs = [...ownServers, ...pluginMcp.servers];
   const mcpEnabled = mcpServerConfigs.length > 0;
+  /** Set by `createRefreshMcp`; a reconnect before it exists has nothing to rebuild yet. */
+  let refreshMcpAfterReconnect: (() => Promise<void>) | null = null;
   const mcpManager = new McpManager(mcpServerConfigs, {
     toolRegistry,
     logger,
@@ -704,14 +712,25 @@ export async function connectRuntimeMcpCatalog(input: {
     ...(mcpAppsUiFromEnv() ? { appsUi: true } : {}),
     // Admin MCP allowlist (ATO-587), read live so a refreshed policy applies on restart.
     serverPolicy: (server) => mcpServerPolicy(activePolicy(), server),
+    // A reconnect or session renewal changed a server's tools, or a server
+    // that gave up reconnecting dropped them (ATO-4082): rebuild the prompt
+    // catalog and grammar the way a live add does.
+    onCatalogChanged: () => {
+      void refreshMcpAfterReconnect?.().catch(() => {});
+    },
     ...(options.handlers?.onChannelStatus
       ? {
           onStatus: (status) =>
             options.handlers!.onChannelStatus!({
               channel: `mcp:${status.name}`,
-              // The channel contract has no sign-in state; "down" with
-              // "Sign in required" as the error says the same thing.
-              state: status.state === "needs_auth" ? "down" : status.state,
+              // The channel contract has no sign-in or reconnect state;
+              // "down" with "Sign in required" / the reconnect countdown as
+              // the error says the same thing (the Telegram reconnect does
+              // the same, ATO-4082).
+              state:
+                status.state === "needs_auth" || status.state === "reconnecting"
+                  ? "down"
+                  : status.state,
               ...(status.lastError ? { lastError: status.lastError } : {}),
             }),
         }
@@ -916,6 +935,7 @@ export async function connectRuntimeMcpCatalog(input: {
   // (`os.git.status`) and MCP tools the static catalog does not hold.
   toolRegistry.register(buildToolViewTool({ deferred: toolSearchCatalog }));
   const createRefreshMcp = () => {
+    refreshMcpAfterReconnect = () => refreshMcp();
 
 
     /**
@@ -996,11 +1016,13 @@ export function registerRuntimeFusionAndReadScope(input: {
   orchestratorTurnSpendUsd?: FusionDelegateDeps["orchestratorTurnSpendUsd"];
   runCheckpoints?: FusionDelegateDeps["runCheckpoints"];
   outcomeLog?: FusionDelegateDeps["outcomeLog"];
+  /** Where the turn running on a session came from (`TurnController.busyTurns`), for auto-place's question (ATO-2816). */
+  turnOriginOf?: (sessionId: string) => TurnOrigin | undefined;
 }): void {
   const { config, toolRegistry, runTurn, createEphemeralSession, resolveOriginalRequest, declaredInputs,
     prepareLocalLink, emitAgentLoopEventFor, resolveCurrentRunMode, providerRegistry,
     llama, approvals, dangerous, slotManager, workingDir, logger, turnBudget,
-    orchestratorTurnSpendUsd, liveWorkers, steerWorker, runCheckpoints, sessionUsage, outcomeLog, costAccumulator } = input;
+    orchestratorTurnSpendUsd, liveWorkers, steerWorker, runCheckpoints, sessionUsage, outcomeLog, costAccumulator, turnOriginOf } = input;
   // Every worker session minted here, by id, so subagent.run reads the
   // caller's own depth stamp (ATO-1670). Worker sessions are never stored.
   const mintedSessions = new MintedSessionMetadata();
@@ -1072,6 +1094,8 @@ export function registerRuntimeFusionAndReadScope(input: {
       // so the speed a worker's time limit is sized from is the speed
       // its own completions run at.
       localTokensPerSecond: () => llama.measuredTokensPerSecond(),
+      // Auto-place asks a person only on a turn one started (ATO-2813).
+      canAskOperator: (sessionId) => turnCanAsk(turnOriginOf?.(sessionId)),
       ...localLegSeams,
       // ATO-1562: a llama.cpp server that is not this agent's own serves
       // whatever it loaded; its worker rows are labelled with that name.
@@ -1219,6 +1243,15 @@ export function registerRuntimeFusionAndReadScope(input: {
         const entry = resolved.providers.find((p) => p.id === providerId);
         return { providerId, model: entry?.defaultChatModel ?? entry?.model ?? providerId };
       },
+      // Every configured provider, for a task that names another
+      // connected model (ATO-4179). Local as `isCloudProvider` below decides.
+      listConnectedModels: () =>
+        resolveLlmConfig(getConfig()).providers.map((entry) => ({
+          providerId: entry.id,
+          model: entry.defaultChatModel ?? entry.model ?? entry.id,
+          models: (entry.userModels ?? []).map((m) => m.id),
+          local: entry.kind === "llama-server" || isLocalServerUrl(entry.baseUrl ?? entry.url),
+        })),
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,

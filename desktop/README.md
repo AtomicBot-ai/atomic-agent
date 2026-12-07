@@ -342,7 +342,11 @@ Real, driven by the running agent:
   `main/project-tree.ts`), without what .gitignore leaves out (`git check-ignore`) or, outside a
   checkout, the mention walk's skipped folders; git marks M / A / R / U / C on files and a dot on
   folders with changes (`main/project-tree-git.ts`); only inside the preview roots, never out of
-  the folder by `..` or a link (`renderer/project-tree.js`).
+  the folder by `..` or a link (`renderer/project-tree.js`). A .pptx deck shows its slides as
+  pictures (ATO-2410, ATO-2517; `main/slide-render.ts`): LibreOffice's PDF, else Quick Look on
+  macOS or PowerPoint on Windows, else (and on a Mac for a deck with charts, which Quick Look
+  drops) the app's own pure-JS drawing from the deck's XML (`main/pptx-deck.ts`: shapes, text,
+  pictures, tables, charts), marked "Approximate rendering". **Show text** gives the text cards.
 - the transcript: your message in a bubble on the right — text-width, capped
   at 480px, with the outgoing-tail corner, the way a chat app draws your own
   side — then the streamed reply, reasoning, and tool cards on the left with no
@@ -402,6 +406,15 @@ Real, driven by the running agent:
   when none was measured. Settings › General › Always show steps (off by
   default, kept per window profile like the theme) leaves every finished
   turn open, as before.
+- a running turn folds too (ATO-3935, `renderer/live-fold.js`), like Claude
+  Desktop and Claude Code: once two of its steps have finished they are one
+  line with a summary by kind, `Ran 6 commands, edited 2 files, searched the
+  web`, and the step still going is drawn live under it. The line opens in
+  place and stays open, also after the turn ends (finished lines use the same
+  words). A failure that needs the person and an approval still asking stay
+  in sight outside the line. A reasoning row between two calls of one tool no
+  longer breaks the `Ran commands · 3 times` fold; it is inside the run and
+  drawn when the run is opened. Always show steps turns all of this off.
 - file paths and URLs in replies: files are chips that open in the default
   app, with a right-click menu (Open · Show in Finder · Copy Path · Save As…);
   URLs open in the browser. A mentioned path only becomes a chip when it
@@ -918,6 +931,10 @@ Honestly degraded, and labelled as such in the UI:
   server's config and names the `<your ...>` values to replace
   ([mcp-catalog.js](renderer/mcp-catalog.js), a copy of
   `src/mcp/mcp-catalog-data.ts` checked by its test, ATO-1131).
+  An address, a command or JSON typed into the catalog search shows one card
+  above the results: the catalog's own card when it is a catalog server, else
+  "Add <host>", which opens the custom step with the text already in the box
+  ([mcp-catalog-search.js](renderer/mcp-catalog-search.js), ATO-3916).
 - **LLM** is the TUI's four panes. Local rows come from `atag models list`
   minus the ids `models list-embeddings` lists (the chat route never picks an
   embedding model, and which models those are is a fact the CLI publishes —
@@ -1040,9 +1057,10 @@ Honestly degraded, and labelled as such in the UI:
   the most precise 4-bit-or-more quant that fits and answers at 20 tok/s or
   more, moved to the front so both pick lists open on it as "Recommended".
   **Experts in RAM (ATO-2455).** The agent sees the GPU, so main reads its
-  `models recommend --json` once in the background (`main/moe-fit.ts`, never
-  on a Mac): a mixture-of-experts model that overflows a GPU with memory of
-  its own gets "Fits, experts in RAM" on its Local models row (with the
+  `models recommend --json` once in the background (`main/moe-fit.ts`): a
+  mixture-of-experts model that overflows a GPU with memory of its own, or on
+  a Mac the share of RAM the GPU may use while RAM still holds it all
+  (ATO-3939, core #2206), gets "Fits, experts in RAM" on its Local models row (with the
   agent's speed estimate in the tooltip) and on its Hugging Face quants
   (`withDedicatedGpu`, the agent's rule copied). Advanced › Engine has
   "Experts on CPU: Auto / Off / 8 / 16 / 32" (`renderer/local-cpu-moe.js`,
@@ -2553,3 +2571,5 @@ Local mode shows the backend and model controls only; the engine is not named or
 ### Fusion models by role (ATO-1754)
 
 Settings › Models › Fusion lists the five task roles the planner hands out (plan, build, review, explore, utility) under the worker reasoning row, one row each ([renderer/fusion-roles.js](renderer/fusion-roles.js)). A row picks a provider (**Workers' model (default)** first, then every configured provider) and, for a cloud or OpenAI-compatible provider, a model from the same `providerModels` list the Cloud tab uses, with its deadline and session cache ([renderer/llm-model-list.js](renderer/llm-model-list.js)). The first model choice, **Default**, names the model the agent runs for a role with no model of its own: the workers' model on the workers' provider, the planner's model on the planner's provider, otherwise the entry's default; the saved line names it the same way. A llama-server entry shows **Loaded on the server** instead of a list, since it serves the model it loaded. A second local entry, while the planner or the workers already hold a local model and `mixLocalModels` is not set, says it runs on the workers' model, as the agent does. Each change is one compare-and-swap write of `llm.runMode.fusion.roles` and `roleModels` through `cli:fusionRole` ([main/fusion-roles-ipc.ts](main/fusion-roles-ipc.ts)); the plan in [main/fusion-roles.ts](main/fusion-roles.ts) follows the agent's `withFusionRolePin` (a new provider without a model drops the old model, clearing removes both, no empty map is written, unknown roles stay). It applies after Restart Agent Runtime. The terminal has the same through `/runmode roles` and `/runmode role <role> <provider> [model] | off`.
+
+Between the worker reasoning row and the roles, Settings › Models › Fusion has **Send tasks too big for this machine to the cloud** ([renderer/fusion-auto-place.js](renderer/fusion-auto-place.js)), off by default. It is the agent's "local or cloud" rule (`llm.runMode.fusion.autoPlace`): a task the local model would not finish within its time limit at the measured speed goes to the cloud model picked in the list under the switch (`autoPlaceProvider`; every configured provider that is not a local llama.cpp server, first **None: ask me**). The cloud model is never guessed: with none picked the agent asks, or the task stays local. The grey line says it only works within the turn spending cap (`turnBudgetUsd`), and says to set one first when there is none. Each change is one compare-and-swap write through `cli:fusionAutoPlace` ([main/fusion-auto-place-ipc.ts](main/fusion-auto-place-ipc.ts), plan in [main/fusion-auto-place.ts](main/fusion-auto-place.ts)); off removes `autoPlace` and keeps the provider. It applies after Restart Agent Runtime. The terminal has the same through `/runmode autoplace on [provider] | off`.

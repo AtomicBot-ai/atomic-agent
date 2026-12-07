@@ -1,10 +1,11 @@
 ---
 name: pr-autofix
 description: Fix a PR's failing CI, conflicts or review comments, pushing to its branch only; opt-in per PR, at most 3 tries. Use for /pr-autofix, "fix PR #N", "watch PR #N".
-version: 2.0.0
+version: 2.1.0
 requires_tools:
   - github.pr.checks
   - github.pr.autofix
+  - github.pr.review.reply
   - os.git.commit
 dangerous: true
 ---
@@ -78,9 +79,18 @@ PR in the background and start a fix round only when one is needed.
    message such as `fix(ci): <what was wrong>` or `fix(review): <what>`.
 8. **Push once.** `github.pr.autofix` `"action": "push"`. Wait for the
    user's approval; if they decline, stop.
-9. **Report** in a few lines: what was wrong (check, conflict, which review
-   points), what you changed (files), the attempt number, and that CI is
-   running again. Do not reply on GitHub; the user does that.
+9. **Reply on GitHub to each review comment you addressed**, only after the
+   push went through. An inline comment: `github.pr.review.reply` with the
+   PR `number` and the `commentId` that `github.pr.checks` showed, a short
+   reply saying what changed (for example "Renamed to `count` in abc1234.").
+   A review body or a conversation comment: `github.pr.review.reply` cannot
+   answer it, use `github.issue.comment` on the PR. Each reply is a draft
+   the user approves before it is posted; if they decline, do not post it
+   another way. Do not reply to comments you did not change code for unless
+   the user asks; say why in the report instead.
+10. **Report** in a few lines: what was wrong (check, conflict, which review
+   points), what you changed (files), the attempt number, which comments you
+   replied to, and that CI is running again.
 
 Example calls:
 
@@ -90,6 +100,7 @@ Example calls:
 [{ "tool": "github.pr.autofix", "args": { "action": "prepare", "number": 42 } }]
 [{ "tool": "github.pr.autofix", "args": { "action": "merge-base", "number": 42 } }]
 [{ "tool": "github.pr.autofix", "args": { "action": "push", "number": 42 } }]
+[{ "tool": "github.pr.review.reply", "args": { "number": 42, "commentId": 1234567, "body": "Renamed to `count` in abc1234." } }]
 ```
 
 ## Watching in the background

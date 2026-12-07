@@ -27,6 +27,13 @@ export {
   type ModelRamFigures,
 } from "./catalog/model-memory-words.js";
 export {
+  engineRunsModel,
+  engineTooOldMessage,
+  engineRequirementNote,
+  engineUpstreamBuild,
+  isOfferedOnEngine,
+} from "./catalog/engine-model-gate.js";
+export {
   recommendedModelFor,
   type RecommendedModelOptions,
 } from "./catalog/recommended-model.js";

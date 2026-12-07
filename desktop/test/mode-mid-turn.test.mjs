@@ -58,13 +58,14 @@ test('the reconnect re-assert still waits for the turn (unchanged path)', () => 
 test('agent side: POST /api/coding-mode has no busy gate and moves the live switches', () => {
   const route = readFileSync(new URL('../../src/http/route-coding-mode.ts', import.meta.url), 'utf8');
   const set = route.slice(route.indexOf('const set: HttpHandler'));
-  assert.match(set, /ctx\.runtime\.setApprovalLevel\(resolved\.approvalLevel\)/);
-  assert.match(set, /ctx\.runtime\.setPlanMode\(resolved\.planMode\)/);
+  // ATO-4205: with the chat's id when the desktop sends one.
+  assert.match(set, /ctx\.runtime\.setApprovalLevel\(resolved\.approvalLevel(, sessionId)?\)/);
+  assert.match(set, /ctx\.runtime\.setPlanMode\(resolved\.planMode(, sessionId)?\)/);
   assert.doesNotMatch(set, /isBusy|busy/);
   // Read per tool call: the plan flag through a getter, the level on the gate itself.
   const boot = readFileSync(new URL('../../src/runtime/bootstrap.ts', import.meta.url), 'utf8');
-  assert.match(boot, /isPlanMode: \(\) => planMode/);
-  assert.match(boot, /setApprovalLevel: \(level\) => approvals\.setLevel\(level\)/);
+  assert.match(boot, /isPlanMode: \((sessionId\?: string)?\) =>[^,]*planMode/);
+  assert.match(boot, /setApprovalLevel: \(level(: number, sessionId\?: string)?\) =>\s*(sessionId === undefined \? )?approvals\.setLevel\(level\)/);
 });
 
 test('loaded before renderer.js', () => {

@@ -1,4 +1,5 @@
 import { buildCloudSubcallRequest } from "../llm/provider/cloud-subcall.js";
+import { readEmitField } from "../llm/provider/emit-call-args.js";
 import type {
   CompletionRequest,
   CompletionResult,
@@ -136,22 +137,18 @@ export function plainCompleteMaxTokens(requested: number | undefined): number {
 /**
  * The answer out of a completion, whichever shape it came back in: the
  * synthetic tool's `text` argument on a `native_tools` link, otherwise
- * `content` with any reasoning block taken out.
+ * `content` with any reasoning block taken out. A call written out as
+ * the whole answer is read as the call (`readEmitField`); a bare object
+ * is not, since that may be what the user asked for.
  */
 export function extractPlainCompleteText(
   completion: Pick<CompletionResult, "content" | "toolCalls">,
 ): string {
-  const args = completion.toolCalls?.[0]?.function?.arguments;
-  if (typeof args === "string" && args.length > 0) {
-    try {
-      const parsed = JSON.parse(args) as { text?: unknown };
-      if (typeof parsed.text === "string" && parsed.text.trim().length > 0) {
-        return parsed.text.trim();
-      }
-    } catch {
-      // Fall through to the prose answer.
-    }
-  }
+  const emitted = readEmitField(completion, "emit_answer", "text", {
+    bareObject: false,
+    wholeAnswer: true,
+  })?.text.trim();
+  if (emitted) return emitted;
   return stripTitleReasoning(completion.content ?? "").trim();
 }
 

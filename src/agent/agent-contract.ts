@@ -1,3 +1,4 @@
+import type { LocalServerIdentity } from "../llm/reliability/local-server-not-answering.js";
 import type { ContextCompactionControl, CompactionEvent } from "./compaction-control.js";
 import type { SessionUsageState } from "../session/usage-meter.js";
 import type { ToolRole } from "../tools/tool-roles.js";
@@ -125,9 +126,10 @@ export interface AgentLoopDependencies {
    * Plan mode, read per call. A getter rather than a boolean so a mode
    * the operator flips mid-session is observed by the next tool call
    * rather than by the next process — the same reasoning the approval
-   * gate uses for `approvalRequired`.
+   * gate uses for `approvalRequired`. Asked with the turn's session id:
+   * plan mode is chosen per chat (ATO-4205).
    */
-  isPlanMode?: () => boolean;
+  isPlanMode?: (sessionId?: string) => boolean;
   /**
    * The live approval gate, read by the step when a batch of
    * approval-gated calls arrives: if nothing in it would ask a human
@@ -255,6 +257,14 @@ export interface AgentLoopDependencies {
    * (embedders, tests): every link reads as not cloud, so "Retry" stays.
    */
   isCloudLink?: (providerId: string | undefined) => boolean;
+  /**
+   * Which local server app a link is, Ollama or LM Studio on this machine
+   * (ATO-4038). `undefined` means the active text provider; null for any
+   * other link. A refused connection to one is then reported by name
+   * with how to start it, while the turn waits and after. Absent
+   * (embedders, tests): the plain transport error, as before.
+   */
+  describeLocalServer?: (providerId: string | undefined) => LocalServerIdentity | null;
   /**
    * `localEngineState` with the reason as a fixed word (ATO-1432). Asked
    * in its place by the outage wait when given, so the turn can report
@@ -593,6 +603,13 @@ export interface RunTurnOptions {
    * Unpriced completions (a local model) count as $0.
    */
   taskMaxCostUsd?: number;
+  /**
+   * The setting `taskMaxCostUsd` came from, named by a `cost_ceiling`
+   * stop as the one to raise (ATO-2802). Absent:
+   * `agent.task.maxCostUsd`. A local-first turn's cloud ceiling
+   * (`llm.fallback.localFirstMaxTurnUsd` / `localFirstMaxDayUsd`) sets it.
+   */
+  taskMaxCostSetting?: string;
   /**
    * Re-plan cadence in steps (ATO-609). Defaults to
    * `config.agent.task.replanEveryNSteps`; `0` is off. See

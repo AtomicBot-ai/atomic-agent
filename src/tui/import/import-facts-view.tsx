@@ -48,7 +48,7 @@ function FactsForm({ facts }: { facts: ImportFactsUiState }): ReactElement {
       <Text color={facts.cloud ? theme.colors.warn : theme.colors.muted}>    reads with: {importFactsModelLine(facts)}</Text>
       <Row focused={facts.focus === "start"}>Find facts</Row>
       <Box marginTop={1}>
-        <Text color={theme.colors.muted}>↑↓ move · space toggle · type to edit · Enter on Find facts = start · Esc back</Text>
+        <Text color={theme.colors.muted}>↑↓ move · space toggle · type to edit · enter on Find facts = start · esc back</Text>
       </Box>
     </Box>
   );
@@ -64,7 +64,7 @@ function FactsRunning({ facts }: { facts: ImportFactsUiState }): ReactElement {
       <Text>
         Reading your messages with {who}: part {chunksDone} of {chunksTotal || "…"}, {candidates} found
       </Text>
-      <Text color={theme.colors.muted}>Esc stops and keeps what was found</Text>
+      <Text color={theme.colors.muted}>esc stops and keeps what was found</Text>
     </Box>
   );
 }
@@ -74,7 +74,7 @@ function FactsReview({ facts, maxRows }: { facts: ImportFactsUiState; maxRows: n
     return (
       <Box flexDirection="column">
         <Text>Nothing about you was found in these chats.</Text>
-        <Text color={theme.colors.muted}>Esc back</Text>
+        <Text color={theme.colors.muted}>esc back</Text>
       </Box>
     );
   }
@@ -98,7 +98,7 @@ function FactsReview({ facts, maxRows }: { facts: ImportFactsUiState; maxRows: n
         );
       })}
       <Box marginTop={1}>
-        <Text color={theme.colors.muted}>↑↓ move · space tick/untick · Enter save ticked · Esc discard</Text>
+        <Text color={theme.colors.muted}>↑↓ move · space tick/untick · enter save ticked · esc discard</Text>
       </Box>
     </Box>
   );
@@ -112,7 +112,7 @@ function FactsDone({ facts }: { facts: ImportFactsUiState }): ReactElement {
         Saved {r.saved}, skipped {r.skipped} (already known){r.conflicts ? `, ${r.conflicts} kept as they were (you set them differently)` : ""}
         {r.failed ? `, ${r.failed} failed` : ""}
       </Text>
-      <Text color={theme.colors.muted}>See them with /memory. Enter or Esc to go back.</Text>
+      <Text color={theme.colors.muted}>See them with /memory. enter or esc to go back.</Text>
     </Box>
   );
 }

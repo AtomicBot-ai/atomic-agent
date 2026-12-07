@@ -1,4 +1,7 @@
+import { readSessionArchived } from "../../session/session-archived.js";
 import type { SessionStore } from "../../session/session-store.js";
+import type { TrashPlace } from "../../session/session-trash-place.js";
+import { restoreSessionFromTrash } from "../../session/session-trash-restore.js";
 import type { TrashedSessionSummary } from "../../session/session-trash-list.js";
 
 /**
@@ -10,7 +13,10 @@ import type { TrashedSessionSummary } from "../../session/session-trash-list.js"
  * place the terminal shows them, and the way back: like Gemini CLI's
  * `/chat list` and `/chat resume <tag>`, a numbered list in the chat and a
  * command that takes a number from it (or the id, or a unique start of it).
- * Restore clears the flag only; the chat keeps its place, title and folder.
+ * Restore clears the flag and, since ATO-3925, puts the chat back where it
+ * sat (`restoreSessionFromTrash`): its chat folder, its archive flag, and
+ * (through the caller, `restoredPlace.pinned`) its pin on the rail, as the
+ * desktop's Restore does. The chat keeps its title and its place in time.
  */
 
 export type SessionsTrashRequest =
@@ -40,7 +46,7 @@ export function parseSessionsArgs(
   return { usage: SESSIONS_USAGE };
 }
 
-type TrashStore = Pick<SessionStore, "listTrashed" | "setSessionTrashed">;
+type TrashStore = Pick<SessionStore, "listTrashed" | "setSessionTrashed" | "load" | "setSessionArchived">;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -103,8 +109,9 @@ export function resolveTrashTarget(
 export function runSessionsTrash(
   store: TrashStore,
   request: SessionsTrashRequest,
+  stateDir: string,
   now: number = Date.now(),
-): { text: string; restoredId?: string } {
+): { text: string; restoredId?: string; restoredPlace?: TrashPlace } {
   let rows: TrashedSessionSummary[];
   try {
     rows = store.listTrashed();
@@ -114,12 +121,23 @@ export function runSessionsTrash(
   if (request.verb === "list") return { text: formatTrashList(rows, now) };
   const found = resolveTrashTarget(rows, request.target);
   if ("error" in found) return { text: found.error };
-  let saved: ReturnType<TrashStore["setSessionTrashed"]>;
+  let restored: ReturnType<typeof restoreSessionFromTrash>;
   try {
-    saved = store.setSessionTrashed(found.id, false, now);
+    restored = restoreSessionFromTrash(store, stateDir, found.id, now);
   } catch {
     return { text: `Could not restore ${trashedChatName(found)}. Try again in a moment.` };
   }
-  if (saved === null) return { text: `${trashedChatName(found)} is no longer on this machine.` };
-  return { text: `Restored ${trashedChatName(found)}. It is back in your chats.`, restoredId: found.id };
+  if (restored === null) return { text: `${trashedChatName(found)} is no longer on this machine.` };
+  return {
+    text: restoredText(trashedChatName(found), restored.folder, readSessionArchived(restored.state.metadata)),
+    restoredId: found.id,
+    restoredPlace: restored.place,
+  };
+}
+
+/** What a restore says: where the chat went back to. */
+export function restoredText(name: string, folder: boolean, archived: boolean): string {
+  if (archived) return `Restored ${name}. It is back in your archived chats.`;
+  if (folder) return `Restored ${name}. It is back in its folder.`;
+  return `Restored ${name}. It is back in your chats.`;
 }

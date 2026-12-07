@@ -25,6 +25,10 @@ A file written before the desktop flag existed has only `appInstalledSent`; it r
 
 Writes merge the file's current flags first (a flag only goes from `false` to `true`) and keep keys this build does not know, because both surfaces may have the file open at once. Older builds rewrite the file with only the keys they know, so an older terminal can drop `appInstalledSentDesktop`; the desktop then reports once more.
 
+## `install_page` on `app_installed`
+
+`app_installed` also carries `install_page`: the atomicagent.io article the install came from, so we can tell which posts bring installs. It comes from `ATOMIC_AGENT_INSTALL_PAGE`, else the first line of `<stateDir>/install-page`, which `scripts/install.sh` / `install.ps1` write from the same variable (the first recorded page is kept). The only values that can leave the machine are `/blog/<slug>/` and `/compare/<slug>/`, slug `a-z`, `0-9` and `-`, 1 to 80 characters ([resolve-install-page.ts](resolve-install-page.ts) `parseInstallPage`: an `https://atomicagent.io` origin, a `?query` and a `#hash` are stripped first; anything else is dropped and nothing is sent). It is the only path-like value analytics sends: a narrow exception to ATO-419's "one fixed word" rule, approved by the product owner, because it can only ever be one of our own public article paths, never a URL, a host or anything the operator typed. `install_source` stays a fixed word list. It is sent on `app_installed` only, not stamped on every event, and goes out only when analytics is on.
+
 ## Team and CI tags
 
 Two tags mark runs that are not a person at a keyboard. Neither one stops events; `ATOMIC_AGENT_ANALYTICS=off` (or `DO_NOT_TRACK=1`) is the only way to send nothing.
@@ -51,6 +55,15 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 - `update_required`: `true` when the release policy (`src/update/update-policy.ts`, ATO-1125) lists the running version as broken or below its minimum; `required_reason` is then `broken` or `below-minimum`.
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
+
+## `update_installed` from the terminal
+
+A successful self-update of the terminal sends one `update_installed`, the same event name the desktop app sends for its own updates; `surface` tells them apart. An update re-runs the installer, which downloads the same release archive a new install does, so the metrics digest (`sosidudku1/atomic-metrics-bot`) subtracts these from the GitHub download count instead of guessing updates from version changes. `app_version` on the event is the version updated from, since the old binary is still running.
+
+- `via`: `tui` (the in-app update offer, `ChatOrchestrator.runUpdate`) or `cli` (`atomic-agent update`, sent through a one-shot client: [report-update-installed.ts](report-update-installed.ts)).
+- `version`: the version installed, without the `v`, when it is known and a plain version; otherwise left out.
+
+Only a finished update counts: a failed or cancelled one sends nothing, and a re-run of `install.sh` by hand sends nothing either. Dropped while analytics is off, like every event.
 
 ## Local turn speed on `message_sent`
 

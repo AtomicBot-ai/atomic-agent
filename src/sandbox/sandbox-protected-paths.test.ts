@@ -5,11 +5,10 @@ import { join } from "node:path";
 
 import { startCommandJob } from "./command-job.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, findBwrap, wrapWithOsSandbox } from "./os-sandbox.js";
+import { bwrapProtectedArgs } from "./bwrap-protected-args.js";
 import {
-  bwrapProtectedArgs,
   findProtectedPaths,
   SEATBELT_GIT_PATTERN,
-  SEATBELT_GIT_WRITABLE_PATTERNS,
   SEATBELT_PROTECTED_PATTERNS,
 } from "./sandbox-protected-paths.js";
 
@@ -19,11 +18,10 @@ import {
  * run code later outside the sandbox.
  */
 
-// The two Seatbelt rules: the names, and everything in a `.git` but git's data.
+// The two Seatbelt rules: the names, and everything in a `.git` (ATO-3933).
 const protectedOnMac = (path: string) =>
   SEATBELT_PROTECTED_PATTERNS.some((re) => new RegExp(re).test(path)) ||
-  (new RegExp(SEATBELT_GIT_PATTERN).test(path) &&
-    !SEATBELT_GIT_WRITABLE_PATTERNS.some((re) => new RegExp(re).test(path)));
+  new RegExp(SEATBELT_GIT_PATTERN).test(path);
 
 describe("Seatbelt protected-write patterns", () => {
   it("cover hooks, git config, rc files, .envrc and editor configs at any depth", () => {
@@ -72,35 +70,36 @@ describe("Seatbelt protected-write patterns", () => {
       "/w/.git/rebase-merge/done",
       "/w/.git/rebase-merge",
       "/w/.git/rebase-apply/patch",
+      "/w/.git/logs/HEAD",
+      "/w/.git/logs/refs/heads/main",
+      "/w/.git/worktrees/wt/logs/HEAD",
+      // ATO-3933: objects and the state files too. A rewritten object or an
+      // `objects/info/alternates` is written out by the user's next
+      // checkout; `MERGE_AUTOSTASH` names a commit `git merge --abort` applies.
+      "/w/.git/objects/ab/cdef",
+      "/w/.git/objects/info/alternates",
+      "/w/.git/ORIG_HEAD",
+      "/w/.git/FETCH_HEAD.lock",
+      "/w/.git/COMMIT_EDITMSG",
+      "/w/.git/worktrees/wt/ORIG_HEAD",
+      "/w/.git/modules/a/b/objects/pack/p.pack",
+      "/w/.git/MERGE_AUTOSTASH",
+      "/w/.git/MERGE_AUTOSTASH.lock",
+      "/w/.git/MERGE_HEAD",
+      "/w/.git/lfs/objects/ab/cd/x",
+      "/w/.git/rr-cache/x/preimage",
     ]) {
       expect(protectedOnMac(path), path).toBe(true);
     }
   });
 
-  it("leave ordinary project files and git's own data writable", () => {
+  it("leave ordinary project files writable", () => {
     for (const path of [
       "/w/src/config",
-      "/w/.git/objects/ab/cdef",
-      "/w/.git/refs/heads/main",
-      "/w/.git/index",
-      "/w/.git/index.lock",
-      "/w/.git/HEAD",
-      "/w/.git/HEAD.lock",
-      "/w/.git/ORIG_HEAD",
-      "/w/.git/COMMIT_EDITMSG",
-      "/w/.git/packed-refs.lock",
-      "/w/.git/logs/HEAD",
-      "/w/.git/refs/stash",
-      "/w/.git/worktrees/wt/HEAD",
-      "/w/.git/worktrees/wt/index",
-      "/w/.git/modules/sub/refs/heads/main",
-      "/w/.git/modules/a/b/objects/pack/p.pack",
-      // Review round 2: data git writes that were blocked by mistake.
-      "/w/.git/ADD_EDIT.patch",
-      "/w/.git/MERGE_AUTOSTASH",
-      "/w/.git/MERGE_AUTOSTASH.lock",
-      "/w/.git/reftable/tables.list",
-      "/w/.git/gitk.cache",
+      "/w/src/refs/heads/main",
+      "/w/src/index",
+      "/w/src/objects/ab/cd",
+      "/w/MERGE_AUTOSTASH",
       "/w/.gitignore",
       "/w/.config/gitk",
       "/w/.github/workflows/ci.yml",
@@ -122,11 +121,13 @@ describe("Seatbelt protected-write patterns", () => {
     });
     const lines = buildSeatbeltProfile(p).split("\n");
     const deny = lines.findIndex((l) => l.startsWith("(deny file-write* (regex"));
-    const git = lines.findIndex((l) => l.startsWith("(deny file-write* (require-all"));
+    const git = lines.indexOf('(deny file-write* (regex #"/\\.git(/.*)?$"))');
     const lastAllow = Math.max(...lines.map((l, i) => (/^\(allow [^)]*file-write\*/.test(l) ? i : -1)));
     expect(deny).toBeGreaterThan(lastAllow);
     expect(git).toBeGreaterThan(lastAllow);
-    expect(lines[git]).toContain('(regex #"/\\.git(/.*)?$") (require-not (require-any');
+    expect(git).toBeGreaterThan(-1);
+    // ATO-3933: no exception inside a `.git`.
+    expect(lines.some((l) => l.includes(SEATBELT_GIT_PATTERN) && l.includes("require-not"))).toBe(false);
   });
 });
 
@@ -270,14 +271,24 @@ describe.skipIf(!realSeatbelt)("a sandboxed command cannot plant a git hook (mac
 
   it("refuses the hook, the config, commondir, a hooksPath folder, a renamed .git and a new .vscode", async () => {
     work = realpathSync(mkdtempSync(join(tmpdir(), "atomic-sbx-2471-run-")));
-    const gitData = "mkdir -p .git/objects/ab && echo x > .git/objects/ab/cd && echo x > .git/index.lock";
-    await plant(work, [...ATTACK, "mkdir -p .vscode", "mkdir -p sub/.git/hooks", gitData].join("; "));
+    // ATO-3933: objects and the state files are not writable either.
+    const gitData =
+      "mkdir -p .git/objects/ab; echo x > .git/objects/ab/cd; echo x > .git/ORIG_HEAD; echo x > .git/MERGE_AUTOSTASH";
+    // ATO-2825: the refs, HEAD and the index are not git data a command may write.
+    const refs = [
+      "echo x > .git/index.lock",
+      "echo x > .git/index",
+      "echo 'ref: refs/heads/evil' > .git/HEAD",
+      "echo x > .git/packed-refs",
+      "mkdir -p .git/refs/heads && echo x > .git/refs/heads/evil",
+    ].join("; ");
+    await plant(work, [...ATTACK, "mkdir -p .vscode", "mkdir -p sub/.git/hooks", gitData, refs].join("; "));
     expectNoHook(work);
     expect(existsSync(join(work, ".vscode"))).toBe(false);
     expect(existsSync(join(work, "sub/.git"))).toBe(false);
-    // git's own data stays writable, so git still commits in the sandbox.
-    expect(existsSync(join(work, ".git/objects/ab/cd"))).toBe(true);
-    expect(existsSync(join(work, ".git/index.lock"))).toBe(true);
+    for (const name of ["objects/ab/cd", "ORIG_HEAD", "MERGE_AUTOSTASH", "index.lock", "index", "HEAD", "packed-refs", "refs"]) {
+      expect(existsSync(join(work, ".git", name)), name).toBe(false);
+    }
   });
 });
 

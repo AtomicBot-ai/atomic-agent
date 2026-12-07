@@ -179,10 +179,10 @@ function SubmitHint({ form }: { form: TaskCreateFormState }): ReactElement {
         color={canSubmit ? theme.colors.success : theme.colors.muted}
         bold={form.focus === "submit"}
       >
-        Ctrl+Enter submit
+        ctrl+enter submit
       </Text>
       <Text color={theme.colors.muted}>
-        {"  "}· Tab next · Shift+Tab back · Esc cancel
+        {"  "}· tab next · shift+tab back · esc cancel
         {form.submitting ? " · submitting…" : ""}
       </Text>
     </Box>

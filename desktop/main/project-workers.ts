@@ -19,6 +19,7 @@
 import type { Dirent } from "node:fs";
 import { cp, lstat, mkdir, readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { FILTER_CONFIG_ARGS, filterOffArgs } from "./git-filter-off.js";
 import { gitSafeArgs } from "./git-safe-args.js";
 
 export const MAX_WORKERS = 3;
@@ -147,9 +148,22 @@ export async function makeWorkerDir(
 
   const top = await gitTop(projectFolder, exec, platform);
   if (top) {
+    // ATO-3676 (decision 03.12, option A in ATO-3675): the copy is written with the repository's own
+    // clean/smudge filters off, so no program the repo names runs; the standard Git LFS filter and the
+    // user's global filters stay on (git-filter-off.ts). A repo with git-crypt gets its files in the
+    // copy as they are stored. A config that cannot be read means no copy, not an unguarded one.
+    const off = await filterOffArgs(top, async (dir) => {
+      try {
+        const { stdout } = await exec("git", [...gitSafeArgs(platform), "-C", dir, ...FILTER_CONFIG_ARGS], { timeout: 15000 });
+        return { code: 0, out: stdout };
+      } catch {
+        return null;
+      }
+    });
+    if (!off.ok) return { ok: false, error: "Couldn't make a worker copy of this folder with git.", detail: off.reason, reason: "git" };
     try {
       // No hook of the project's own repo runs on checkout (ATO-2532).
-      await exec("git", [...gitSafeArgs(platform), "-C", top, "worktree", "add", "--detach", root, "HEAD"], { timeout: 120000 });
+      await exec("git", [...gitSafeArgs(platform), "-C", top, ...off.args, "worktree", "add", "--detach", root, "HEAD"], { timeout: 120000 });
     } catch (e) {
       return { ok: false, error: "Couldn't make a worker copy of this folder with git.", detail: errRaw(e), reason: "git" };
     }

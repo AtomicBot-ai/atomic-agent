@@ -6,7 +6,10 @@ export interface ParsedSlashCommand {
 /**
  * Identify a slash command from a raw buffer. Returns `null` if the
  * buffer does not start with `/` or only contains whitespace — allowing
- * the caller to fall back to normal message submission.
+ * the caller to fall back to normal message submission. The name is
+ * compared in NFC, the form own command names are listed in, so a
+ * command named in any script (`/дописать`) is found however the
+ * terminal composed the letters.
  */
 export function parseSlashCommand(raw: string): ParsedSlashCommand | null {
   const trimmed = raw.trimStart();
@@ -14,12 +17,12 @@ export function parseSlashCommand(raw: string): ParsedSlashCommand | null {
   const body = trimmed.slice(1);
   const firstSpace = body.search(/\s/);
   if (firstSpace === -1) {
-    const name = body.trim().toLowerCase();
+    const name = body.trim().normalize("NFC").toLowerCase();
     if (name.length === 0) return null;
     return { name, args: "" };
   }
   return {
-    name: body.slice(0, firstSpace).trim().toLowerCase(),
+    name: body.slice(0, firstSpace).trim().normalize("NFC").toLowerCase(),
     args: body.slice(firstSpace + 1).trim(),
   };
 }

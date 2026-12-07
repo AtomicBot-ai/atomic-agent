@@ -13,7 +13,7 @@ export function notifyPromptHint(
 ): string {
   const mark = (choice: LocalModelsNotifyChoice, text: string): string =>
     current === choice ? `${text} ✓` : text;
-  return `${mark("telegram", "t Telegram")} · ${mark("discord", "d Discord")} · ${mark("email", "e E-mail")} · ${mark("push", "p Phone push")} · ${mark("off", "n no")} · Esc not now`;
+  return `${mark("telegram", "t Telegram")} · ${mark("discord", "d Discord")} · ${mark("email", "e E-mail")} · ${mark("push", "p Phone push")} · ${mark("off", "n no")} · esc not now`;
 }
 
 /**

@@ -6,9 +6,10 @@
  * checkout, changes and commits elsewhere in it are not read.
  *
  * The folder's own `.git/config` can name programs git runs. Every call
- * starts with gitSafePrefix(), the list the desktop hardened in ATO-2532
- * (desktop/main/git-safe-args.ts) so nothing is lost now that the desktop
- * reads mentions through core:
+ * starts with gitSafePrefix() (src/tools/os/git/git-safe-prefix.ts, one
+ * list shared with the os.git.* tools since ATO-2806), the list the
+ * desktop hardened in ATO-2532 (desktop/main/git-safe-args.ts) so nothing
+ * is lost now that the desktop reads mentions through core:
  *  - `--no-pager`: git never starts `core.pager`;
  *  - `--no-optional-locks`: a read does not rewrite the index (and so
  *    fires no `post-index-change` hook);
@@ -18,7 +19,12 @@
  *  - `log.showSignature=false`, together with the explicit `--pretty=medium`
  *    in logArgs (a repo's `format.pretty` with `%G?` would verify a signed
  *    commit): `git log` never runs `gpg.program`;
- *  - `protocol.ext.allow=never`: no `ext::` remote helper command.
+ *  - `protocol.ext.allow=never`: no `ext::` remote helper command;
+ *  - `diff.submodule=short`: no child diff inside a submodule.
+ * `@diff` and the changed-file list compare working-tree files, which runs
+ * a repo's clean filter: they read the folder's own filters first and turn
+ * them off, real Git LFS and the user's global filters excepted
+ * (filterOffArgs, ATO-3677 / ATO-2785 / ATO-3956).
  * `--no-ext-diff --no-textconv` stop the configured external diff and
  * textconv programs; `--submodule=short` keeps git from diffing inside a
  * submodule, whose own config those flags do not reach, and
@@ -31,28 +37,19 @@
 import { execFile } from "node:child_process";
 
 import { buildCommandEnv } from "../sandbox/command-env.js";
+import {
+  FILTER_CONFIG_ARGS,
+  IGNORE_DIRTY_SUBMODULES,
+  filterOffFromConfig,
+  repoScopeListing,
+} from "../tools/os/git/git-filter-off.js";
+import { gitNullPath, gitSafePrefix } from "../tools/os/git/git-safe-prefix.js";
+
+export { gitNullPath, gitSafePrefix };
 
 export const GIT_TIMEOUT_MS = 5_000;
 /** Most output kept from git before the message's own caps apply. */
 export const GIT_MAX_OUTPUT = 1024 * 1024;
-
-/** The "no folder" path for `core.hooksPath` on this platform. */
-export function gitNullPath(platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32" ? "NUL" : "/dev/null";
-}
-
-/** Global options in front of every git call made here (they go before the subcommand). */
-export function gitSafePrefix(platform: NodeJS.Platform = process.platform): string[] {
-  return [
-    "--no-pager",
-    "--no-optional-locks",
-    "-c", "core.fsmonitor=false",
-    "-c", "core.untrackedCache=false",
-    "-c", `core.hooksPath=${gitNullPath(platform)}`,
-    "-c", "log.showSignature=false",
-    "-c", "protocol.ext.allow=never",
-  ];
-}
 
 /** gitSafePrefix() for this platform. */
 export const GIT_SAFE_PREFIX: readonly string[] = gitSafePrefix();
@@ -69,28 +66,43 @@ export type RunGit = (cwd: string, args: readonly string[]) => Promise<GitOutput
 // `--submodule=short`: with a repo's `diff.submodule=diff` git runs a child
 // diff inside each changed submodule, which reads that submodule's own
 // `diff.external` (the -c prefix reaches it, --no-ext-diff does not).
-// `--ignore-submodules=dirty` (F1979-R3.1): to tell whether a submodule's
-// work tree is dirty, `git diff HEAD` starts a child `git status` inside
-// it, which applies the submodule's own clean filters to stat-dirty files.
-// With `dirty` git reads only the submodule's checked-out commit (no child)
-// and still shows a moved submodule. The parent's own filters: ATO-2785.
+// `--ignore-submodules=dirty`: comparing a submodule's working tree starts
+// a child `git status` there, which runs that submodule's own clean filter
+// (review round 1 of ATO-2806, git-filter-off.ts).
 const DIFF_FLAGS = [
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
   "--submodule=short",
-  "--ignore-submodules=dirty",
+  IGNORE_DIRTY_SUBMODULES,
   "--relative",
 ];
 
-/** `git diff HEAD`: staged and unstaged changes to tracked files under the folder. */
-export function diffArgs(): string[] {
-  return ["diff", "HEAD", ...DIFF_FLAGS, "--", "."];
+/**
+ * `git diff HEAD`: staged and unstaged changes to tracked files under the
+ * folder. `filterOff` (from filterOffArgs) goes in front of the subcommand.
+ */
+export function diffArgs(filterOff: readonly string[] = []): string[] {
+  return [...filterOff, "diff", "HEAD", ...DIFF_FLAGS, "--", "."];
 }
 
 /** `git diff HEAD --name-only`: the changed tracked files under the folder, relative to it. */
-export function changedFilesArgs(): string[] {
-  return ["diff", "HEAD", "--name-only", "-z", ...DIFF_FLAGS, "--", "."];
+export function changedFilesArgs(filterOff: readonly string[] = []): string[] {
+  return [...filterOff, "diff", "HEAD", "--name-only", "-z", ...DIFF_FLAGS, "--", "."];
+}
+
+/**
+ * The `-c` pairs that turn off the folder's clean/smudge filters, read
+ * once per mention with `git` (git-filter-off.ts). Throws when the config
+ * cannot be read whole or a filter cannot be turned off, so the caller
+ * skips the diff rather than running the repo's program.
+ */
+export async function filterOffArgs(git: RunGit, cwd: string): Promise<string[]> {
+  const out = await git(cwd, FILTER_CONFIG_ARGS);
+  if (out.cut) throw new Error("git config output was cut; cannot tell which filters to turn off");
+  const off = filterOffFromConfig(repoScopeListing(out.text));
+  if (!off.ok) throw new Error(off.reason);
+  return off.args;
 }
 
 /** `git log -n<count> --stat -p` for the commits that touch the folder. */

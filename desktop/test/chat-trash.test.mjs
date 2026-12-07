@@ -121,7 +121,8 @@ test("ATO-2747: Trash IPC answers in plain words, never the raw message, status 
   assert.match(empty, /failed: out\.failed, total: out\.total/);
   const restore = ipc.slice(ipc.indexOf('ipcMain.handle("chatTrash:restore"'), ipc.indexOf('ipcMain.handle("chatTrash:forget"'));
   assert.match(restore, /entry: before\.find/, "restore answers with where the chat sat");
-  assert.match(ipc, /trashPut\(readTrash\(trashPath\(\)\), id, title, Date\.now\(\), coercePlace\(payload\)\)/);
+  assert.match(ipc, /trashPut\(readTrash\(trashPath\(\)\), id, title, Date\.now\(\), place\)/);
+  assert.match(ipc, /const place = coercePlace\(payload\);/);
   assert.match(src("../preload/preload.ts"), /ipcRenderer\.invoke\("chatTrash:put", \{ \.\.\.\(place \|\| \{\}\), id, title \}\)/);
 });
 
@@ -143,7 +144,8 @@ test("wiring: put stamps the chat before it is listed in Trash, restore clears i
   const ipc = src("../main/chat-trash-ipc.ts");
   const put = ipc.slice(ipc.indexOf('ipcMain.handle("chatTrash:put"'), ipc.indexOf('ipcMain.handle("chatTrash:restore"'));
   const restore = ipc.slice(ipc.indexOf('ipcMain.handle("chatTrash:restore"'), ipc.indexOf('ipcMain.handle("chatTrash:forget"'));
-  assert.ok(put.includes("await stamp(id, true)") && put.indexOf("await stamp(id, true)") < put.indexOf("writeTrash("), "put stamps first");
+  // ATO-3932: the stamp also carries where the chat sat, so match up to the flag.
+  assert.ok(put.includes("await stamp(id, true, place)") && put.indexOf("await stamp(id, true") < put.indexOf("writeTrash("), "put stamps first");
   assert.match(put, /if \(refused\) return failed\("hide", refused\);/);
   assert.ok(restore.includes("await stamp(id, false)") && restore.indexOf("await stamp(id, false)") < restore.indexOf("writeTrash("), "restore clears first");
   assert.match(ipc, /client\.sessionRoute\(sid, path, method, body, 10_000\)/);

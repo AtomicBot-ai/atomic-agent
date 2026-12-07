@@ -32,6 +32,15 @@ export type {
   UpdateCheckedContext,
 } from "./analytics-events.js";
 export { reportLocalEngineFailed } from "./report-local-engine-failed.js";
+export { reportUpdateInstalled } from "./report-update-installed.js";
+export {
+  captureUpdateInstalled,
+  UPDATE_INSTALLED_EVENT,
+} from "./capture-update-installed.js";
+export type {
+  UpdateInstalledContext,
+  UpdateInstalledVia,
+} from "./capture-update-installed.js";
 export {
   parseSurface,
   resolveSurface,
@@ -60,6 +69,12 @@ export type {
   InstallChannel,
   InstallSourceTag,
 } from "./resolve-analytics-dimensions.js";
+export {
+  INSTALL_PAGE_ENV,
+  INSTALL_PAGE_FILE,
+  parseInstallPage,
+  resolveInstallPage,
+} from "./resolve-install-page.js";
 export {
   INSTALL_ID_FILE_ENV,
   isValidInstallId,

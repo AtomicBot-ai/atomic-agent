@@ -157,6 +157,13 @@ export class ChatTurnTracker {
     }
   }
 
+  /** ATO-1699: the open turns parked on an approval card, for a closed window's wait (close-while-working.ts). */
+  waitingOnAnswer(): number {
+    let n = 0;
+    for (const t of this.turns.values()) if (t.phase === "approval") n += 1;
+    return n;
+  }
+
   /**
    * The person answered an approval (main's agent:approve, after the agent
    * took the answer). Allowed, the approved tool runs: "tool"; denied, the

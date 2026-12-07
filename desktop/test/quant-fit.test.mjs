@@ -93,11 +93,12 @@ test('experts in RAM: a 35B-A3B on an 8 GB card and 32 GB of RAM', () => {
   assert.deepEqual(quantFitFor(22.4, withGpu, 3 / 35), {tier: 'fits', label: 'Fits, experts in RAM', placement: 'split'});
   // Same size, dense: the old RAM verdict.
   assert.equal(quantFitFor(22.4, withGpu).label, 'Tight fit');
-  // No facts, off, or a Mac: no split.
+  // No facts or off: no split. A Mac gets the unified rule instead (ATO-3939), never the card's.
   assert.equal(withDedicatedGpu(pc, null), pc);
   assert.equal(withDedicatedGpu(pc, {...facts, cpuMoe: 'off'}), pc);
   const mac = quantMachine('darwin', 32 * GB, 'Apple M2 Pro');
-  assert.equal(withDedicatedGpu(mac, facts), mac);
+  assert.equal(withDedicatedGpu(mac, facts).dedicatedGpuGb, undefined);
+  assert.equal(withDedicatedGpu(mac, facts).unifiedSplit, true);
   const repoOut = rateRepoChoices(
     {repoId: 'unsloth/Qwen3.6-35B-A3B-GGUF', revision: 'main', choices: [choice('Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf', 22.4)], mmproj: null, hidden: null},
     withGpu,
@@ -128,4 +129,33 @@ test('experts in RAM: the pick stays a quant that fits fully, not a 61 GB BF16',
   const onSmall = rateRepoChoices(qwen(list), small);
   assert.equal(onSmall.choices[0].path, 'Qwen3-30B-A3B-Q4_K_M.gguf');
   assert.equal(onSmall.choices[0].fit.placement, 'split');
+});
+
+// ATO-3939 (desktop part of core #2206): on Apple silicon a mixture-of-experts quant past
+// the GPU's share of RAM fits with experts in RAM when the whole model still fits RAM
+// minus the launch's headroom (max(4 GiB, 25%)) and 2 GB for cache and compute.
+test('experts in RAM on a Mac: an 80B-A3B at 45 GB on 64 GB, not on 32 GB, not dense, not with cpuMoe off', () => {
+  const {withDedicatedGpu, forecastDecodeSpeed} = require('../out/main/quant-fit.js');
+  const facts = {dedicatedGpu: false, gpuBudgetGb: null, cpuMoe: 'auto', byId: {}};
+  const mac64 = withDedicatedGpu(quantMachine('darwin', 64 * GB, 'Apple M4 Max'), facts);
+  const share = 3 / 80;
+  const fit = quantFitFor(45, mac64, share);
+  assert.deepEqual(fit, {tier: 'fits', label: 'Fits, experts in RAM', placement: 'split'});
+  // Dense at the same size: the old RAM verdict.
+  assert.equal(quantFitFor(45, mac64).placement, 'ram');
+  // Past RAM minus headroom (48 GB here): no split.
+  assert.notEqual(quantFitFor(47, mac64, share).placement, 'split');
+  // Within the GPU's share: fits whole, as before.
+  assert.equal(quantFitFor(30, mac64, share).placement, 'gpu');
+  // 32 GB Mac: 24 GB is left after the headroom, a 30 GB model is too big.
+  const mac32 = withDedicatedGpu(quantMachine('darwin', 32 * GB, 'Apple M2 Pro'), facts);
+  assert.equal(quantFitFor(30, mac32, share).label, 'Too big');
+  // cpuMoe off, or an agent that gave no facts: no split on a Mac either.
+  assert.notEqual(quantFitFor(45, withDedicatedGpu(quantMachine('darwin', 64 * GB, 'Apple M4 Max'), {...facts, cpuMoe: 'off'}), share).placement, 'split');
+  assert.notEqual(quantFitFor(45, quantMachine('darwin', 64 * GB, 'Apple M4 Max'), share).placement, 'split');
+  // The speed counts the CPU's share of the reads: slower than if it all sat in the GPU's share.
+  const split = forecastDecodeSpeed(45, share, mac64, fit);
+  const whole = forecastDecodeSpeed(45, share, mac64, {tier: 'fits', label: 'Fits well', placement: 'gpu'});
+  assert.ok(split.tokPerSec < whole.tokPerSec, `${split.tokPerSec} < ${whole.tokPerSec}`);
+  assert.match(split.label, /estimate/);
 });

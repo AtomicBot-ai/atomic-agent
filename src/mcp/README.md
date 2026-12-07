@@ -14,6 +14,7 @@ This area owns mcp client and tool catalog. Read [AGENTS.md](AGENTS.md) before c
 - [mcp-catalog.ts](mcp-catalog.ts) and [mcp-catalog-data.ts](mcp-catalog-data.ts): the built-in server catalog the add flows pick from
 - [mcp-elicitation-handler.ts](mcp-elicitation-handler.ts)
 - [mcp-oauth-flow.ts](mcp-oauth-flow.ts): browser sign-in for remote servers, see docs/client.md
+- [mcp-reconnect.ts](mcp-reconnect.ts) and [mcp-server-reconnector.ts](mcp-server-reconnector.ts): automatic reconnect of a server whose connection dropped, see docs/client.md
 
 ## Ownership and dependencies
 

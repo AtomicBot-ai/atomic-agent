@@ -19,6 +19,11 @@ import type { CpuMoePreference, MoeShape } from "./cpu-moe.js";
  * each extra layer of experts on the CPU costs speed, so the window is
  * not pushed to the full GPU cap. A pinned count, `"off"`, a pinned
  * context and a model that fits are left as they were.
+ *
+ * On unified memory (Apple silicon) the refit counts the experts off the
+ * GPU's share only: they still sit in RAM, so the system headroom and
+ * the cache's share of RAM are weighed with the whole model
+ * (`systemModelSizeGb`).
  */
 export const CPU_MOE_AUTO_CONTEXT = 65_536;
 

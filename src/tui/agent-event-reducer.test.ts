@@ -2685,7 +2685,7 @@ describe("a parked turn in the chat", () => {
     expect(texts).toHaveLength(2);
     expect(texts[0]).toContain("The model is not answering (no connection)");
     expect(texts[0]).toContain("retries by itself for up to 5 min");
-    expect(texts[0]).toContain("Esc stops it");
+    expect(texts[0]).toContain("esc stops it");
     expect(next.messages.find((m) => m.text === texts[0])?.variant).toBe("warn");
     expect(texts[1]).toBe(
       "The model is answering again after 23 s — the turn continues.",

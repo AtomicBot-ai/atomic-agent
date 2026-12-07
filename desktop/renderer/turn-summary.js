@@ -86,27 +86,38 @@ function turnFoldsOf(log, opts) {
     if (!reply || reply.k !== 'assistant' || (o.runningId && reply.id === o.runningId)) { i = j - 1; continue; }
     const rows = [];
     for (let x = i + 1; x < j; x++) if (turnFoldable(log[x])) rows.push(x);
-    const tools = rows.filter((x) => log[x].k === 'tool');
-    if (tools.length || rows.length >= 2) {
-      out.set(rows[0], {
-        at: rows[0], replyId: reply.id, replyAt: j, rows,
-        tools: tools.length,
-        reasons: rows.filter((x) => log[x].k === 'reason').length,
-        approvals: rows.filter((x) => log[x].k === 'approval').length,
-        failed: tools.filter((x) => failedOf(log[x])).length,
-        // ATO-1145: each call the agent allowed by itself, with the row it belongs to.
-        auto: tools.flatMap((x) => (Array.isArray(log[x].autoApproved) ? log[x].autoApproved : []).map((a) => Object.assign({row: log[x]}, a))),
-        // ATO-2505 / ATO-2529: what an argument check caught and what the security rules refused (approval-security.js).
-        security: tools.flatMap((x) => (Array.isArray(log[x].security) ? log[x].security : []).map((r) => Object.assign({row: log[x]}, r))),
-      });
-    }
+    if (rows.some((x) => log[x].k === 'tool') || rows.length >= 2) out.set(rows[0], turnFoldOf(log, rows, j, failedOf));
     i = j - 1;
   }
   return out;
 }
 
-/** The line's words: "Used 4 tools", or for thinking alone "Reasoned in 3 steps". */
+/** One fold over `rows` (indices of `log`, in order) whose turn the reply at
+    index `j` closes. Shared with the running turn's fold (live-fold.js). */
+function turnFoldOf(log, rows, j, failedOf) {
+  const tools = rows.filter((x) => log[x].k === 'tool');
+  return {
+    at: rows[0], replyId: log[j].id, replyAt: j, rows,
+    tools: tools.length,
+    // ATO-3935: the calls' names, for the summary by kind ("Ran 6 commands, edited 2 files").
+    names: tools.map((x) => log[x].name),
+    reasons: rows.filter((x) => log[x].k === 'reason').length,
+    approvals: rows.filter((x) => log[x].k === 'approval').length,
+    failed: tools.filter((x) => failedOf(log[x])).length,
+    // ATO-1145: each call the agent allowed by itself, with the row it belongs to.
+    auto: tools.flatMap((x) => (Array.isArray(log[x].autoApproved) ? log[x].autoApproved : []).map((a) => Object.assign({row: log[x]}, a))),
+    // ATO-2505 / ATO-2529: what an argument check caught and what the security rules refused (approval-security.js).
+    security: tools.flatMap((x) => (Array.isArray(log[x].security) ? log[x].security : []).map((r) => Object.assign({row: log[x]}, r))),
+  };
+}
+
+/** The line's words: the calls by kind ("Ran 6 commands, edited 2 files",
+    ATO-3935, live-fold.js), "Used 4 tools" when the names are not known, or
+    for thinking alone "Reasoned in 3 steps". */
 function turnSumLabel(f) {
+  const kinds = typeof stepKindsLabel === 'function' ? stepKindsLabel
+    : typeof require === 'function' ? require('./live-fold.js').stepKindsLabel : null;
+  if (f.tools && kinds && Array.isArray(f.names) && f.names.length === f.tools) return kinds(f.names);
   if (f.tools) return 'Used ' + f.tools + ' tool' + (f.tools === 1 ? '' : 's');
   return 'Reasoned in ' + f.reasons + ' step' + (f.reasons === 1 ? '' : 's');
 }
@@ -150,4 +161,4 @@ function turnSumHTML(f, open, ms, deps) {
     + (typeof turnSecurityHTML === 'function' ? turnSecurityHTML(f, deps) : '') + '</div></div>';
 }
 
-if (typeof module !== 'undefined') module.exports = {STEPS_KEY, STEPS, TURN_OPEN, TURN_AUTO_OPEN, stepsAlwaysSet, autoApprovedOf, autoViaText, turnFoldable, turnFoldsOf, turnSumLabel, turnAutoHTML, turnSumHTML};
+if (typeof module !== 'undefined') module.exports = {STEPS_KEY, STEPS, TURN_OPEN, TURN_AUTO_OPEN, stepsAlwaysSet, autoApprovedOf, autoViaText, turnFoldable, turnFoldOf, turnFoldsOf, turnSumLabel, turnAutoHTML, turnSumHTML};

@@ -247,6 +247,19 @@ export interface CommandListing {
   hiddenProjectCommands: number;
   errors: string[];
 }
+/**
+ * ATO-2441: the agent's `POST /api/commands/render` answer. ATO-2285: an own
+ * command's `model:` comes back resolved as `turnModel` (the fields for
+ * `POST /v1/chat/completions`, that one turn only) or as `modelRefused`
+ * (why it cannot be used; the turn runs on the current model).
+ */
+export interface CommandRendered {
+  text: string;
+  source: string;
+  model?: string;
+  turnModel?: { provider_id: string; provider_model: string };
+  modelRefused?: string;
+}
 export interface ProjectTrustAnswerBody {
   sessionId?: string;
   workingDir?: string;
@@ -303,6 +316,12 @@ export interface PrivacyShieldStatus {
    * from an agent without the names switch.
    */
   localNames: unknown;
+  /**
+   * ATO-3033: `{ shielded, provider, kind }` for the active chat provider
+   * (ATO-3029), as the agent sent it (renderer/privacy-shield.js checks the
+   * shape), or null from an agent without it.
+   */
+  coverage: unknown;
 }
 
 /** The `error.message` of an agent's JSON error body, else the HTTP status. */
@@ -1693,9 +1712,10 @@ export class AgentClient extends EventEmitter {
    * The composer's coding mode, applied live on the runtime by
    * /api/coding-mode exactly as the TUI does — no config write, no
    * restart. Older agents have no such route; a 404 is reported as
-   * unsupported so the chip can say why it is off.
+   * unsupported so the chip can say why it is off. With a `sessionId` the
+   * mode is that chat's own (ATO-4205); without one, the standing mode.
    */
-  async codingMode(mode?: string): Promise<{
+  async codingMode(mode?: string, sessionId?: string): Promise<{
     ok: boolean; supported: boolean; mode?: string; approvalLevel?: number;
     planMode?: boolean; baseLevel?: number; error?: string;
     // The route returns its own copy of the mode's label/detail/tone/summary.
@@ -1705,10 +1725,11 @@ export class AgentClient extends EventEmitter {
     look?: { label: string; detail: string; tone: string; summary: string };
   }> {
     try {
-      const res = await fetch(`${this.base()}/api/coding-mode`, {
+      const query = mode === undefined && sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      const res = await fetch(`${this.base()}/api/coding-mode${query}`, {
         method: mode === undefined ? "GET" : "POST",
         headers: this.headers(),
-        ...(mode === undefined ? {} : { body: JSON.stringify({ mode }) }),
+        ...(mode === undefined ? {} : { body: JSON.stringify(sessionId ? { mode, sessionId } : { mode }) }),
         signal: AbortSignal.timeout(10_000),
       });
       if (res.status === 404) return { ok: false, supported: false, error: "this agent has no coding-mode route" };
@@ -2060,7 +2081,7 @@ export class AgentClient extends EventEmitter {
    * stream, so this waits as long as they do (at most 10 lines of 60 s).
    * A line that was not allowed answers `code: "command_refused"`.
    */
-  async commandRender(body: { name: string; args?: string; sessionId?: string }): Promise<{ ok: true; data: { text: string; source: string; model?: string } } | { ok: false; code?: string; error: string }> {
+  async commandRender(body: { name: string; args?: string; sessionId?: string }): Promise<{ ok: true; data: CommandRendered } | { ok: false; code?: string; error: string }> {
     try {
       const res = await fetch(`${this.base()}/api/commands/render`, {
         method: "POST",
@@ -2074,7 +2095,7 @@ export class AgentClient extends EventEmitter {
         try { code = (JSON.parse(text) as { error?: { code?: string } }).error?.code; } catch { /* not JSON */ }
         return { ok: false, ...(typeof code === "string" ? { code } : {}), error: errorMessage(text, res.status) };
       }
-      return { ok: true, data: JSON.parse(text) as { text: string; source: string; model?: string } };
+      return { ok: true, data: JSON.parse(text) as CommandRendered };
     } catch (err) {
       return { ok: false, error: requestErrorText(err) };
     }
@@ -2218,11 +2239,12 @@ export class AgentClient extends EventEmitter {
       const text = await res.text();
       if (res.status === 404 && /No route for/.test(text)) return { supported: false };
       if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
-      const body = JSON.parse(text) as { enabled?: unknown; masked?: unknown; localNames?: unknown };
+      const body = JSON.parse(text) as { enabled?: unknown; masked?: unknown; localNames?: unknown; coverage?: unknown };
       if (typeof body.enabled !== "boolean") return { supported: true, ok: false, error: "the agent sent no Privacy Shield state" };
       const masked = typeof body.masked === "number" && Number.isFinite(body.masked) && body.masked >= 0 ? Math.floor(body.masked) : null;
       const names = body.localNames !== null && typeof body.localNames === "object" ? body.localNames : null;
-      return { supported: true, ok: true, data: { enabled: body.enabled, masked, localNames: names } };
+      const coverage = body.coverage !== null && typeof body.coverage === "object" ? body.coverage : null;
+      return { supported: true, ok: true, data: { enabled: body.enabled, masked, localNames: names, coverage } };
     } catch (err) {
       return { supported: true, ok: false, error: requestErrorText(err) };
     }

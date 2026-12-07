@@ -301,3 +301,10 @@ body.electron .popover{-webkit-app-region:no-drag}
 .selpop .wizgrp{flex:none;padding:10px 10px 4px;font:600 var(--fs-label)/1.3 var(--font-ui);letter-spacing:.01em;color:var(--ink-3)}
 .selpop .wizgrp:first-child{padding-top:2px}
 .selpop .wizkinds .modelrow > .tk-chip{flex:none}
+
+/* ---- Session (ATO-2545): Environment, Context ---- */
+.sespop .seshd{margin:6px 8px 2px;font:600 var(--fs-label)/1.4 var(--font-ui);color:var(--ink-2)}
+.sespop .seskv{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:3px 8px;font-size:var(--fs-cap)}
+.sespop .seskey{flex:none;color:var(--ink-2)}
+.sespop .sesval{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.sespop .sesfiles{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:3px 8px 6px;font-size:var(--fs-cap)}

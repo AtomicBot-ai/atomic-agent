@@ -235,6 +235,6 @@ describe("empty table copy", () => {
       searchQuery: "digest ",
     });
     expect(text.headline).toContain("digest");
-    expect(text.detail).toContain("Esc");
+    expect(text.detail).toContain("esc");
   });
 });

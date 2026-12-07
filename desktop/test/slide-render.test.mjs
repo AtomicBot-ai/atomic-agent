@@ -15,7 +15,7 @@ const {
   sofficeCandidates, findSoffice, slidesRenderableWith, converterPlans, pickOutput, isAttachmentName,
   inlineAttachments, quickLookWidth, QLMANAGE, QUICKLOOK_DEFAULT_WIDTH, deckLinksOut,
 } = require("../out/main/slide-render-plan.js");
-const { renderSlides, slidesRenderable } = require("../out/main/slide-render.js");
+const { renderSlides, slidesConverterFound, slidesRenderable } = require("../out/main/slide-render.js");
 const { fpOfficeHtml, ofSlidesDoc } = require("../renderer/office-preview.js");
 const { fpPdfBase64, fpSlidesZoom, FP_HTML_CSP } = require("../renderer/file-preview.js");
 
@@ -102,8 +102,10 @@ test("a machine can draw slides with LibreOffice anywhere, or Quick Look on a Ma
   assert.equal(slidesRenderableWith("win32", null, () => true), false);
   assert.equal(slidesRenderableWith("darwin", null, (p) => p === QLMANAGE), true);
   assert.equal(slidesRenderableWith("darwin", null, () => false), false);
-  assert.equal(slidesRenderable("linux", { exists: () => false }), false);
-  assert.equal(slidesRenderable("linux", { env: { PATH: "/x" }, exists: (p) => p === "/x/soffice" }), true);
+  assert.equal(slidesConverterFound("linux", { exists: () => false }), false);
+  assert.equal(slidesConverterFound("linux", { env: { PATH: "/x" }, exists: (p) => p === "/x/soffice" }), true);
+  // ATO-2517: with no program the app draws the slides itself, so the panel always asks.
+  assert.equal(slidesRenderable("linux", { exists: () => false }), true);
 });
 
 test("the converters to try, in order, as plain arguments", () => {

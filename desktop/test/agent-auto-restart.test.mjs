@@ -224,3 +224,46 @@ test("the window's words are main's, without em dashes", () => {
   assert.equal(AGENT_RESTARTED_LINE, "The agent stopped unexpectedly and was restarted.");
   assert.ok(renderer.includes('data-act="agent:restart">Restart agent</button>'));
 });
+
+// ATO-2765: the cause is handed the newest exit, including one seen while an attempt was starting.
+test("the give-up cause is asked with the last exit's code and signal", async () => {
+  const seen = [];
+  const { r, f } = standIn({ answer: "error", cause: (exit) => { seen.push(exit); return "x"; } });
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 2_000 });
+  await f.tick(); await f.tick(); await f.tick();
+  assert.equal(f.notices.at(-1).kind, "gave_up");
+  assert.deepEqual(seen.at(-1), { exitCode: 1, signal: null, uptimeMs: 2_000 });
+});
+
+// ATO-2769: a refused setting rides on the give-up notice, so the card offers Repair settings.
+test("the give-up notice carries the settings field the agent refused", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "tui.mouse";
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  const last = f.notices.at(-1);
+  assert.equal(last.kind, "gave_up");
+  assert.equal(last.configField, "tui.mouse");
+});
+
+// ATO-3959: a refusal Repair cannot fix keeps its field for Open settings but says no Repair.
+test("the give-up notice says when Repair settings cannot fix the refused field", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "llm.providers[1].id";
+  r.deps.configRepairable = () => false;
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  const last = f.notices.at(-1);
+  assert.equal(last.kind, "gave_up");
+  assert.equal(last.configField, "llm.providers[1].id");
+  assert.equal(last.configRepair, false);
+});
+
+test("a repairable refused field carries no configRepair flag", async () => {
+  const { r, f } = standIn({ answer: "error", cause: () => "bad setting" });
+  r.deps.configField = () => "tui.mouse";
+  r.deps.configRepairable = () => true;
+  r.exited("running", { exitCode: 1, signal: null, uptimeMs: 500 });
+  await f.tick(); await f.tick(); await f.tick();
+  assert.equal("configRepair" in f.notices.at(-1), false);
+});

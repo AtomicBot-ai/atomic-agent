@@ -145,7 +145,7 @@ export interface PushTargetInput {
 }
 
 /** Branch names a fix is never pushed to, whatever the PR says. */
-const PROTECTED_NAMES = new Set(["main", "master", "trunk", "develop"]);
+export const AUTOFIX_PROTECTED_BRANCHES: ReadonlySet<string> = new Set(["main", "master", "trunk", "develop"]);
 
 /**
  * Where may this autofix push go? Only to the open PR's own head
@@ -169,7 +169,7 @@ export function checkAutofixPushTarget(
       reason: `the head branch lives in ${pr.headRepo || "a deleted fork"}, not ${input.repoSlug}; autofix only pushes to branches in the PR's own repository`,
     };
   }
-  if (head === input.defaultBranch || PROTECTED_NAMES.has(head)) {
+  if (head === input.defaultBranch || AUTOFIX_PROTECTED_BRANCHES.has(head)) {
     return {
       ok: false,
       reason: `refusing to push to ${head}: it is the default or a protected branch`,

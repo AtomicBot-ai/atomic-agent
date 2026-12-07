@@ -8,9 +8,13 @@ import { FileIndex, rerankerFromEnv } from "../../tools/files/index.js";
 import type { MediaTextOptions, VisionModel } from "../../tools/os/media-text/media-text.js";
 import { createFallbackOcrEngine } from "../../tools/os/media-text/fallback-ocr-engine.js";
 import { tesseractDataDir } from "../../tools/os/media-text/tesseract-data.js";
-import { createTesseractOcrEngine } from "../../tools/os/media-text/tesseract-ocr-engine.js";
+import { createTesseractOcrEngine, type TesseractOcrEngineOptions } from "../../tools/os/media-text/tesseract-ocr-engine.js";
 import { createVisionOcrEngine } from "../../tools/os/media-text/vision-ocr-engine.js";
 import type { OcrEngine } from "../../tools/os/read-document/extractors/ocr-engine.js";
+import type { OcrUnavailableEvent } from "../../tools/files/file-text.js";
+
+/** Appended to the vision engine's reason: how My files gets a vision model (ATO-2502). */
+export const LOCAL_VISION_HINT = "serve a vision-capable model on this computer or the local network";
 
 /** Wait before the first catch-up walk, like the memory embedding backfill. */
 const FILE_INDEX_START_DELAY_MS = 15_000;
@@ -65,7 +69,7 @@ export function createRuntimeFileIndex(args: {
       vectorWeight: config.memory.embeddings.vectorWeight,
       reranker: rerankerFromEnv(args.env ?? process.env, (message) => logger.warn(message)),
       media: readers.media,
-      ocr: { engine: readers.ocr },
+      ocr: { engine: readers.ocr, onUnavailable: warnOcrUnavailableOnce(logger) },
     });
     if (readers.enabled()) index.requeueSkipped();
     index.startAfter(args.startDelayMs ?? FILE_INDEX_START_DELAY_MS);
@@ -86,6 +90,8 @@ export function createRuntimeFileIndex(args: {
 export function fileIndexReaders(deps: {
   readConfig: () => Pick<AtomicAgentConfig, "paths" | "vision">;
   localVision: () => VisionModel | undefined;
+  /** Test seam: where tesseract.js is loaded from. */
+  tesseract?: Pick<TesseractOcrEngineOptions, "load" | "location">;
 }): { enabled: () => boolean; media: () => MediaTextOptions | undefined; ocr: () => OcrEngine | undefined } {
   const enabled = (): boolean => {
     const vision = deps.readConfig().vision;
@@ -98,11 +104,17 @@ export function fileIndexReaders(deps: {
   // no vision model is ready (ATO-2502). Which one leads when both are
   // there waits for the Russian-scan measurement.
   const engine = createFallbackOcrEngine([
-    createVisionOcrEngine({
-      vision: deps.localVision,
-      maxImageBytes: deps.readConfig().vision.maxImageBytes,
+    withUnavailableHint(
+      createVisionOcrEngine({
+        vision: deps.localVision,
+        maxImageBytes: deps.readConfig().vision.maxImageBytes,
+      }),
+      LOCAL_VISION_HINT,
+    ),
+    createTesseractOcrEngine({
+      ...deps.tesseract,
+      dataDir: () => tesseractDataDir(deps.readConfig().paths.localModelsDataDir),
     }),
-    createTesseractOcrEngine({ dataDir: () => tesseractDataDir(deps.readConfig().paths.localModelsDataDir) }),
   ]);
   return {
     enabled,
@@ -118,5 +130,37 @@ export function fileIndexReaders(deps: {
       };
     },
     ocr: () => (enabled() ? engine : undefined),
+  };
+}
+
+/** The engine with `: <hint>` after its unavailable reason, so a skipped scan says how to enable it. */
+function withUnavailableHint(engine: OcrEngine, hint: string): OcrEngine {
+  return {
+    id: engine.id,
+    async unavailableReason(languages) {
+      const reason = await engine.unavailableReason(languages);
+      return reason === undefined ? undefined : `${reason}: ${hint}`;
+    },
+    recognizePdfPages: (request) => engine.recognizePdfPages(request),
+  };
+}
+
+/**
+ * One warning per file index (one per process), not one per page or per
+ * file (ATO-2502): the first PDF whose scanned pages stay unread because
+ * no OCR engine can run says how many pages, why and how to enable it.
+ * Every later file carries the same reason in the My files status.
+ */
+export function warnOcrUnavailableOnce(logger: Pick<StructuredLogger, "warn">): (event: OcrUnavailableEvent) => void {
+  let warned = false;
+  return (event) => {
+    if (warned) return;
+    warned = true;
+    const pages = event.pages === 1 ? "1 scanned page" : `${event.pages} scanned pages`;
+    logger.warn(
+      `My files: ${pages} in ${event.path} had no text and were not read, because OCR is not available (${event.reason}); ` +
+        "other scans are skipped the same way until then",
+      { path: event.path, pages: event.pages },
+    );
   };
 }

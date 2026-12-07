@@ -13,6 +13,7 @@ import {
 } from "../../../github/index.js";
 import { gitPushEgress } from "../../../approval/egress-tool-destinations.js";
 import { requireBranchName } from "./git-checkout.js";
+import { branchUsesLfs, pushLfsObjects } from "./git-push-lfs.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
 export interface OsGitPushOptions extends GitRemoteToolOptions {
@@ -100,12 +101,15 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
         ctx.signal,
       );
 
+      // No repository hooks on the push either: a hook would run with the
+      // token in its environment. LFS objects go up first, explicitly.
+      const probe = { repo, workingDir: ctx.workingDir, signal: ctx.signal };
+      const lfs = await branchUsesLfs(probe, branch);
+      if (lfs) await pushLfsObjects(probe, remote, branch, invocation.env);
       const result = await runGit({
-        repo,
-        workingDir: ctx.workingDir,
+        ...probe,
         args: invocation.args,
         env: invocation.env,
-        signal: ctx.signal,
         timeoutMs: 120_000,
       });
       if (result.exitCode !== 0) {
@@ -134,6 +138,7 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
           branch,
           setUpstream,
           authenticated: invocation.authenticated,
+          lfs,
           remoteUrl,
           repoRoot: result.repoRoot,
         },

@@ -45,7 +45,7 @@ export function SessionPicker(props: SessionPickerProps): ReactElement {
     return (
       <Box borderStyle="round" borderColor={theme.colors.accent} paddingX={1}>
         <Text color={theme.colors.muted}>
-          {`searching sessions for "${truncate(query, 40)}"… Esc to dismiss`}
+          {`searching sessions for "${truncate(query, 40)}"… esc to dismiss`}
         </Text>
       </Box>
     );
@@ -55,7 +55,7 @@ export function SessionPicker(props: SessionPickerProps): ReactElement {
       <Box borderStyle="round" borderColor={theme.colors.warn} paddingX={1}>
         <Text color={theme.colors.warn}>
           {query.length > 0
-            ? `no loaded session matches "${truncate(query, 40)}" — Esc to dismiss`
+            ? `no loaded session matches "${truncate(query, 40)}" — esc to dismiss`
             : "no persisted sessions yet"}
         </Text>
       </Box>
@@ -81,7 +81,7 @@ export function SessionPicker(props: SessionPickerProps): ReactElement {
         {query.length > 0
           ? `sessions matching "${truncate(query, 40)}" (${sessions.length})`
           : `sessions (${sessions.length}${morePages ? "+" : ""})`}{" "}
-        — Enter to load, Esc to dismiss
+        — enter to load, esc to dismiss
         {query.length > 0 ? "" : ", type to search"}
       </Text>
       {hiddenBefore > 0 ? (

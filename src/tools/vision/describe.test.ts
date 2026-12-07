@@ -249,6 +249,23 @@ describe("buildVisionDescribeTool", () => {
     expect(call.images[0]!.mimeType).toBe("image/png");
   });
 
+  // ATO-3948: the provider masks the prompt with this chat's vault.
+  it("names the chat the call serves, so Privacy Shield uses its vault", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "vision-tool-"));
+    const path = join(tmp, "image.png");
+    await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const provider = fakeProvider();
+    const tool = buildVisionDescribeTool({
+      provider,
+      maxImagesPerCall: 2,
+      maxImageBytes: 1024,
+    });
+    await tool.run({ prompt: "describe", path }, ctx(tmp));
+    const call = (provider.describeImage as ReturnType<typeof vi.fn>).mock
+      .calls[0]![0] as VisionRequest;
+    expect(call.sessionId).toBe("s-test");
+  });
+
   it("forwards loaded image bytes to the provider and returns its text", async () => {
     const tmp = await mkdtemp(join(tmpdir(), "vision-tool-"));
     const path = join(tmp, "image.png");

@@ -1,0 +1,57 @@
+/* ---- ATO-3943: the composer's control row in a narrow chat column ---------
+   With the Files panel open (or a small window, or the chat popped out) the
+   row used to overflow: every chip but the model one was `flex:none`, so the
+   model name shrank to nothing and the mode chip ("Bypass") was pushed out of
+   the frame and clipped. Claude Desktop and Cursor never let a composer chip
+   leave the frame; they give way in a fixed order. So does this row, measured
+   on the row itself (a container query, not the window: the side panels take
+   width the window still has):
+
+     <= 600px  the cost chip hides (its figures stay in the context panel)
+     <= 520px  Where / Provider / Mode (Chat, Goal…) go icon-only
+     <= 440px  Reasoning and Fusion's workers go icon-only
+     <= 360px  the permission chip goes icon-only (shield + its tone)
+     <= 280px  the model name goes; its mark stays
+
+   Between the steps the model name truncates with an ellipsis. An icon-only
+   chip keeps its tooltip and aria-label, which already name it. The permission
+   chip never shrinks or hides: it is last in the row and always inside.
+   test/composer-fit.test.mjs reads this order from the file. */
+
+.cfoot{container:cfoot / inline-size}
+
+/* The guard under the steps: icons never shrink, the chips that can give way
+   do (to an icon's width, the label ending in an ellipsis), the permission
+   chip and Fusion's swap never do. */
+.cfoot .cchip > svg,.cfoot .cchip > .logo,.cfoot .cchip > .tk-ico{flex:none}
+.cfoot .cchip.modechip,.cfoot .cchip.providerchip,.cfoot .cchip.modelchip,.cfoot .cchip.reasonchip,
+.cfoot .cchip.workerschip,.cfoot .cchip.cmodepick,.cfoot .cchip.setupchip,.cfoot .cchip.pullchip{
+  flex:0 1 auto;min-width:30px;overflow:hidden}
+.cfoot .cchip.modelchip .cval{min-width:5ch}
+.cfoot .cchip.cmodechip,.cfoot .cchip.fzswap{flex:none}
+.cfoot .usagechip{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+@container cfoot (max-width:600px){
+  .cfoot .usagechip{display:none}
+}
+@container cfoot (max-width:520px){
+  .cfoot .cchip.modechip > .cval,.cfoot .cchip.modechip > svg.chev,
+  .cfoot .cchip.providerchip > .cval,.cfoot .cchip.providerchip > svg.chev,
+  .cfoot .cchip.cmodepick > .cval,.cfoot .cchip.cmodepick > svg.chev{display:none}
+  .cfoot .cchip.modechip,.cfoot .cchip.providerchip,.cfoot .cchip.cmodepick{padding:0 8px;gap:0}
+  .cfoot .cchip.providerchip > .logo,.cfoot .cchip.providerchip > .tk-ico{margin-left:-2px;margin-right:-2px}
+}
+@container cfoot (max-width:440px){
+  .cfoot .cchip.reasonchip > .cval,
+  .cfoot .cchip.workerschip > .cval,.cfoot .cchip.workerschip > svg.chev{display:none}
+  .cfoot .cchip.reasonchip,.cfoot .cchip.workerschip{padding:0 8px;gap:0}
+}
+@container cfoot (max-width:360px){
+  .cfoot .cchip.cmodechip > .cval,.cfoot .cchip.cmodechip > svg.chev{display:none}
+  .cfoot .cchip.cmodechip{padding:0 8px;gap:0}
+}
+@container cfoot (max-width:280px){
+  .cfoot .cchip.modelchip > .cval,.cfoot .cchip.modelchip > svg.chev{display:none}
+  .cfoot .cchip.modelchip{padding:0 8px;gap:0}
+  .cfoot .cchip.modelchip > .logo,.cfoot .cchip.modelchip > .tk-ico{margin-left:-2px;margin-right:-2px}
+}

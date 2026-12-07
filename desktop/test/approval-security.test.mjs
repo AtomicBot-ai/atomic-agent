@@ -101,3 +101,19 @@ test('the renderer draws both card lines and loads the module before renderer.js
   const html = readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.ok(html.indexOf('src="approval-security.js"') > 0 && html.indexOf('src="approval-security.js"') < html.indexOf('src="renderer.js"'));
 });
+
+test('a call held in every mode does not claim it runs unasked in Bypass (ATO-3982)', () => {
+  // Before: the Category line came from the level alone, so a card raised
+  // in Bypass by the egress hold said "runs without asking only in Bypass mode".
+  const held = S.apprSecurityFields({ egress: [{ kind: 'script', host: null, direction: 'outbound', label: 'a script fed to a shell or interpreter (cannot be read)', unapproved: true }] });
+  assert.equal(S.apprEveryModeCap(held), 'asks in every mode, Bypass included (sends data to a script fed to a shell or interpreter (cannot be read), which no one approved yet)');
+  const newHost = S.apprSecurityFields({ egress: [out('x.io', { unapproved: true })] });
+  assert.match(S.apprEveryModeCap(newHost), /^asks in every mode, Bypass included \(sends data to x\.io, which no one approved yet\)$/);
+  const finding = S.apprSecurityFields({ securityFinding: { rule: 'dangerous.read_credentials', reason: 'reads a credential file (~/.ssh/id_rsa)', confidence: 0.9 }, askEveryLevel: true });
+  assert.equal(S.apprEveryModeCap(finding), 'asks in every mode, Bypass included (security check: reads a credential file (~/.ssh/id_rsa))');
+  // A known host and no finding: the level decides, as before.
+  assert.equal(S.apprEveryModeCap(S.apprSecurityFields({ egress: [out('github.com')] })), '');
+  assert.equal(S.apprEveryModeCap({}), '');
+  const src = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  assert.match(src, /apprEveryModeCap\(m\) \? esc\(apprEveryModeCap\(m\)\)\s*\/\* ATO-3982 \*\/\s*: '<span title="approval level/);
+});

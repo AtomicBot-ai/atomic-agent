@@ -25,6 +25,7 @@ import { BUNDLED_CORE_VERSION } from "./core-bundle.js";
 export { managedDataDir } from "./local-llama-key.js";
 // r7 models — the description + RAM figures `atag models list` cannot print.
 import { curatedMeta } from "./model-catalog.js";
+import { describeQuant, type ModelQuant } from "./model-quant.js";   // ATO-3986
 import { projectorOnDisk } from "./pull-projector.js";
 import { pruneIncompleteProviders } from "./provider-hygiene.js";
 // ATO-1639: keys in the OS keychain, saved and read through the agent.
@@ -533,12 +534,20 @@ export interface CatalogModel {
   purpose?: string;
   /** ATO-492: mixture of experts (catalogue `moe`). */
   moe?: boolean;
+  /** ATO-3986: how the catalogue's weights file is quantized (model-quant.ts). */
+  quant?: ModelQuant;
   /** ATO-2455: fits this machine with experts in RAM (moe-fit.ts, from the agent). */
   expertsInRam?: { tier: "fits" | "tight"; speed: string | null };
   tag?: string;
   uncensored?: boolean;
   /** A launch's model: the chat's "New: <name>" card (catalogue `spotlight`). */
   spotlight?: boolean;
+}
+
+/** ATO-3986: the catalogue file's quant, as a spreadable field; nothing when the name names none. */
+function quantOf(filename: string): { quant?: ModelQuant } {
+  const quant = describeQuant(filename);
+  return quant === null ? {} : { quant };
 }
 
 /**
@@ -583,6 +592,7 @@ export async function modelsList(): Promise<{ ok: boolean; models?: CatalogModel
             ...(meta.recommendRank ? { recommendRank: meta.recommendRank } : {}),
             ...(meta.purpose ? { purpose: meta.purpose } : {}),
             ...(meta.moe ? { moe: true } : {}),
+            ...quantOf(meta.filename),
             ...(meta.tag ? { tag: meta.tag } : {}),
             ...(meta.uncensored ? { uncensored: true } : {}),
             ...(meta.spotlight ? { spotlight: true } : {}),
@@ -2911,8 +2921,8 @@ export function isKeylessLocalProviderEntry(entry: ProviderEntry): boolean {
 }
 
 /** src/llm/provider/openai/network-server-address.ts isOtherComputerOnNetworkUrl: a
-    private-network address (RFC 1918, link-local, unique-local, .local/.lan/.internal/
-    .home.arpa or a single-label name) that is not this machine. */
+    private-network address (RFC 1918, link-local, unique-local, Tailscale 100.64.0.0/10,
+    .local/.lan/.internal/.home.arpa/.ts.net or a single-label name) that is not this machine. */
 export function isOtherComputerOnNetworkUrl(url: string): boolean {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, ""); } catch { return false; }
@@ -2920,11 +2930,12 @@ export function isOtherComputerOnNetworkUrl(url: string): boolean {
   const v4 = host.split(".");
   if (v4.length === 4 && v4.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) {
     const [a, b] = v4.map(Number) as [number, number];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
   }
   if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
   if (!host.includes(".")) return true;
-  return [".local", ".lan", ".internal", ".home.arpa"].some((suffix) => host.endsWith(suffix));
+  return [".local", ".lan", ".internal", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix));
 }
 
 /** Ready to route to: a key, or a keyless local server (isCloudTextProviderReady) — and never a key the agent will refuse to send (backlog 32). */

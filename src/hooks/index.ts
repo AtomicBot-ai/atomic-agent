@@ -12,3 +12,7 @@ export type { SessionHookEngineOptions, TurnStartFacts, TurnStartOutcome, TurnSt
 export { interpretSessionHookRun, sessionVerdictFromJson, combineSessionVerdicts } from "./session-hook-output.js";
 export type { SessionHookVerdict } from "./session-hook-output.js";
 export { PermissionHooks } from "./permission-hooks.js";
+export { TaskCompletedHooks, installTaskCompletedHooks, newlyCompletedSteps, withTaskCompletedHooks, TASK_LIST_TOOL } from "./task-completed-hooks.js";
+export type { CompletedStep } from "./task-completed-hooks.js";
+export { IdlePromptNotifier, idlePromptInput, IDLE_PROMPT_DELAY_MS, IDLE_PROMPT_TYPE } from "./idle-prompt-notifier.js";
+export type { IdleClock } from "./idle-prompt-notifier.js";

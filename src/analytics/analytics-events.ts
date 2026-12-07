@@ -33,6 +33,12 @@ export interface AppInstalledContext {
   /** Install channel enum (also stamped globally). */
   installChannel?: string;
   /**
+   * The atomicagent.io article the install came from, already validated by
+   * `parseInstallPage` (`/blog/<slug>/` or `/compare/<slug>/`). Sent as
+   * `install_page` on this event only; omitted when undefined.
+   */
+  installPage?: string;
+  /**
    * Which surface is installing. The desktop has its own "sent" flag in
    * the shared state file, so terminal and desktop each report once
    * (ATO-1227); `tui`, `cli` and no value share the terminal's flag.
@@ -138,6 +144,9 @@ export async function captureAppInstalled(
   const delivered = await client.captureConfirmed(ANALYTICS_EVENTS.appInstalled, {
     ...(context.installChannel !== undefined
       ? { install_channel: context.installChannel }
+      : {}),
+    ...(context.installPage !== undefined
+      ? { install_page: context.installPage }
       : {}),
     ...(otherSurfaceInstalled !== undefined
       ? { other_surface_installed: otherSurfaceInstalled }

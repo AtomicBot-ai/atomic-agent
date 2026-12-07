@@ -15,6 +15,11 @@ export interface ShellEgressFacts {
    * as sending data to a host nobody knows (`UNREADABLE_SCRIPT_EGRESS`).
    */
   commandUnreadable?: boolean;
+  /**
+   * Code a readable heredoc feeds an interpreter (`python3 - <<'EOF'`,
+   * `shellHeredocScripts`): scanned like `python3 -c <code>` (ATO-3982).
+   */
+  heredocScripts?: readonly { program: string; code: string }[];
   /** The files the call writes (`shellWriteTargets`), absolute. */
   targetPaths?: readonly string[];
   /** The environment the command inherits; a test seam. */
@@ -52,7 +57,8 @@ export function shellEgress(
   cwd: string,
   facts: ShellEgressFacts = {},
 ): EgressDestination[] {
-  const found = scanEgress(commandSegments, {
+  const inline = (facts.heredocScripts ?? []).map(({ program, code }) => [program, "-c", code]);
+  const found = scanEgress([...commandSegments, ...inline], {
     gitRemote: (remote, chdir) =>
       gitRemoteUrls(chdir === undefined ? cwd : resolve(cwd, chdir), remote),
     gitStateWritten: writesGitState(facts.targetPaths ?? []),

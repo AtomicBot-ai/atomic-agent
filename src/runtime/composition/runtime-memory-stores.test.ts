@@ -128,6 +128,18 @@ describe("runtime memory stores construction", () => {
     expect(healthSamples()).toMatchObject([{ tags: { outcome: "unreachable", model: "nomic-embed-text-v1.5" } }]);
   });
 
+  it("tells the logger, not the terminal, that the embedding model is unavailable", async () => {
+    enabledEmbedding();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(health, "checkLlamaServer").mockResolvedValue({ reachable: false, status: 0, kind: "llama-server", error: "refused", latencyMs: 1 });
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    stores = await createRuntimeMemoryStores({ config, metrics, logger, onProfileEvicted: unexpected });
+    expect(stores.embeddingHealth).toBe("unreachable");
+    expect(stderr).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(String(logger.warn.mock.calls[0]?.[0])).toMatch(/search falls back to keywords$/);
+  });
+
   it("retains the already-created client when a later embedding attachment fails", async () => {
     enabledEmbedding();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);

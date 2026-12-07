@@ -264,6 +264,8 @@ export interface SlashDispatchResult {
   /** `/runmode role ...` / `/runmode roles`: set or list the fusion roles. */
   readonly runModeRole?: import("./dispatch-run-mode.js").RunModeCommand["role"];
   readonly runModeListRoles?: boolean;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817). */
+  readonly runModeAutoPlace?: import("./dispatch-run-mode.js").RunModeCommand["autoPlace"];
   /**
    * `/status` (ATO-965): print a status snapshot of the running turn. It
    * is built from `TuiState`, which this pure dispatcher cannot see, so
@@ -491,7 +493,7 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       if (parsed.args === "show") return pureActions([], { compactionVerb: "show" });
       // Any other text says what the summary must keep, like `/compact keep the failing test names`.
       const invalid = compactionInstructionsError(parsed.args);
-      if (invalid) return pureActions([], { systemMessage: `Usage: /compact [show | what to keep]; ${invalid}.` });
+      if (invalid) return pureActions([], { systemMessage: `usage: /compact [show | what to keep]; ${invalid}.` });
       const instructions = normalizeCompactionInstructions(parsed.args);
       return pureActions([], { compactionVerb: "run", ...(instructions ? { compactionInstructions: instructions } : {}) });
     }
@@ -710,6 +712,7 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
         return pureActions([], { runModeWorkers: cmd.workers });
       if (cmd.role !== undefined) return pureActions([], { runModeRole: cmd.role });
       if (cmd.listRoles) return pureActions([], { runModeListRoles: true });
+      if (cmd.autoPlace !== undefined) return pureActions([], { runModeAutoPlace: cmd.autoPlace });
       if (cmd.swap) return pureActions([], { runModeVerb: "swap" });
       return pureActions([], { runModeVerb: cmd.status ? "status" : cmd.mode });
     }
@@ -783,7 +786,7 @@ function dispatchSteerSub(args: string): SlashDispatchResult {
   return pureActions([{ type: "while_busy_mode_changed", mode: "steer" }], {
     setWhileBusyMode: "steer",
     systemMessage:
-      "Enter now steers the running turn (Ctrl+T or /queue switches back)",
+      "enter now steers the running turn (ctrl+t or /queue switches back)",
   });
 }
 
@@ -827,10 +830,10 @@ function dispatchModeSub(args: string): SlashDispatchResult {
 }
 
 export const ENHANCE_USAGE =
-  "Usage: /enhance <your prompt>, or type a prompt and pick Enhance prompt from the menu. Rewrites it in the composer for you to review; nothing is sent.";
+  "usage: /enhance <your prompt>, or type a prompt and pick Enhance prompt from the menu. Rewrites it in the composer for you to review; nothing is sent.";
 
 export const SIDE_QUESTION_USAGE =
-  "Usage: /btw <question>. Asks a quick side question about this chat; the model runs no tools and nothing is saved to the session.";
+  "usage: /btw <question>. Asks a quick side question about this chat; the model runs no tools and nothing is saved to the session.";
 
 export const FEEDBACK_USAGE =
   "usage: `/feedback` opens the form for a 15 min call with the team · `/feedback never` hides the invite for good";
@@ -881,6 +884,7 @@ function pureActions(
     runModeWorkers: undefined,
     runModeRole: undefined,
     runModeListRoles: undefined,
+    runModeAutoPlace: undefined,
     ...overrides,
   };
 }

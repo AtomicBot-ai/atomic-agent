@@ -1,8 +1,9 @@
 /**
  * ATO-2332: the chat Trash's routes (main/chat-trash.ts says what it keeps):
  *
- *   chatTrash:list     -> { ok, entries }   purges what is past 30 days first, then follows
- *                      the agent's mark (ATO-2474, chat-trash-sync.ts)
+ *   chatTrash:list     -> { ok, entries, restored }   purges what is past 30 days first, then follows
+ *                      the agent's mark (ATO-2474, chat-trash-sync.ts); `restored`: entries the
+ *                      terminal took out of Trash since (ATO-3932)
  *   chatTrash:put      { id, title, pinned?, archived?, folder? } -> { ok, entry }   Delete… on a
  *                      chat row: stamps metadata.trashed on the agent first (its search leaves
  *                      the chat out); the entry keeps where the chat sat (ATO-2747)
@@ -29,7 +30,7 @@ import { requestErrorText, type AgentClient } from "./agent-client.js";
 import { followAgent } from "./chat-trash-sync.js";
 import {
   TRASH_ERRORS, coercePlace, emptyTrash, purgeExpired, readTrash, stampTrashed, trashDrop, trashPut, writeTrash,
-  type TrashEntry, type TrashErrorKind,
+  type TrashEntry, type TrashErrorKind, type TrashPlace,
 } from "./chat-trash.js";
 
 const PURGE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -61,8 +62,8 @@ function failed(kind: TrashErrorKind, detail?: string): { ok: false; error: stri
 
 export function wireChatTrashIpc(client: Pick<AgentClient, "deleteSession" | "sessionRoute" | "sessions">): void {
   const remove = (id: string) => client.deleteSession(id);
-  const stamp = (id: string, trashed: boolean) =>
-    stampTrashed((sid, path, method, body) => client.sessionRoute(sid, path, method, body, 10_000), id, trashed);
+  const stamp = (id: string, trashed: boolean, place?: TrashPlace) =>
+    stampTrashed((sid, path, method, body) => client.sessionRoute(sid, path, method, body, 10_000), id, trashed, place);
 
   const purge = () => inQueue(async () => {
     const before = readTrash(trashPath());
@@ -78,7 +79,8 @@ export function wireChatTrashIpc(client: Pick<AgentClient, "deleteSession" | "se
     try {
       const out = await purge();
       const followed = await follow().catch(() => null);
-      return { ok: true, entries: followed ? followed.entries : out.entries };
+      // ATO-3932: `restored` are the entries the terminal took out of Trash; the window puts their pin back and rereads the folders.
+      return { ok: true, entries: followed ? followed.entries : out.entries, restored: followed ? followed.restored : [] };
     } catch (err) {
       return { ...failed("list", detailOf(err)), entries: readTrash(trashPath()) };
     }
@@ -89,11 +91,12 @@ export function wireChatTrashIpc(client: Pick<AgentClient, "deleteSession" | "se
     if (!id) return failed("missing");
     const rawTitle = (payload as { title?: unknown }).title;
     const title = typeof rawTitle === "string" ? rawTitle : "";
-    // The agent first: a chat its search could still read is not called "in Trash".
-    const refused = await stamp(id, true);
+    const place = coercePlace(payload);
+    // The agent first: a chat its search could still read is not called "in Trash". It keeps the place too (ATO-3932).
+    const refused = await stamp(id, true, place);
     if (refused) return failed("hide", refused);
     try {
-      const entries = trashPut(readTrash(trashPath()), id, title, Date.now(), coercePlace(payload));
+      const entries = trashPut(readTrash(trashPath()), id, title, Date.now(), place);
       writeTrash(trashPath(), entries);
       return { ok: true, entry: entries.find((e) => e.id === id) as TrashEntry };
     } catch (err) {

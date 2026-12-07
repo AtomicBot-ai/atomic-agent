@@ -200,7 +200,7 @@ describe("PrivacyOrchestrator", () => {
     const settled = actions.find((a) => a.type === "privacy_action_settled");
     expect(settled?.message).toBe("privacy shield on");
     const synced = actions.filter((a) => a.type === "privacy_synced").pop();
-    expect(synced?.shield).toEqual({ supported: true, enabled: true, masked: 4, sessionMasked: null });
+    expect(synced?.shield).toEqual({ supported: true, enabled: true, masked: 4, sessionMasked: null, uncovered: null });
   });
 
   it("toggleShield() does nothing to a runtime without the control", async () => {

@@ -31,6 +31,7 @@ import {
 } from "../../llm/provider/openrouter/fetch-openrouter-chat-catalog.js";
 import { fetchOpenAiCompatModels } from "../../llm/provider/openai/fetch-openai-compat-models.js";
 import { fetchGeminiModels } from "../../llm/provider/gemini/fetch-gemini-models.js";
+import { isNonChatModelId } from "../../cli/models-search-command.js";
 import { OPENAI_COMPAT_DEFAULT_BASE_URL } from "./providers-model-options.js";
 import { isProvidersAction } from "./providers-actions.js";
 import type { ProviderRow } from "./providers-panel-state.js";
@@ -158,7 +159,9 @@ export class ProvidersOrchestrator {
       // `fileEntry` carries this service's header contract
       // (`apiKeyHeader` / `headers`) when it came from a preset, so
       // discovery authenticates exactly the way chat turns will.
-      const models = await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry);
+      const models = chatModelIds(
+        await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry),
+      );
       this.bus.emit({
         type: "providers_chat_model_picker_loaded",
         generation,
@@ -210,7 +213,9 @@ export class ProvidersOrchestrator {
       const models =
         provider.kind === "gemini"
           ? await fetchGeminiModels(apiKey)
-          : await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry);
+          : chatModelIds(
+              await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry),
+            );
       this.bus.emit({
         type: "providers_inline_models_loaded",
         providerId: id,
@@ -438,7 +443,10 @@ export class ProvidersOrchestrator {
       // Both checks are over; from here Esc has nothing to cancel and
       // must not interrupt the save that follows.
       this.wizardVerifyAbort = null;
-      const built = saveProviderWizardToConfig(wizard);
+      const built = saveProviderWizardToConfig(
+        wizard,
+        gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+      );
       const exists = this.runtime.providerRegistry
         .listIds()
         .includes(built.entry.id);
@@ -713,4 +721,13 @@ function listChatModelOptionsForEntry(
   if (entry.defaultChatModel) out.add(entry.defaultChatModel);
   if (entry.model) out.add(entry.model);
   return [...out];
+}
+
+/**
+ * A fetched `/v1/models` list without the ids the chat route cannot use
+ * (speech, transcription, guard models). Live lists only: a model the
+ * operator configured stays on its own row.
+ */
+function chatModelIds(ids: readonly string[]): readonly string[] {
+  return ids.filter((id) => !isNonChatModelId(id));
 }

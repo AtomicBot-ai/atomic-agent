@@ -60,6 +60,7 @@ import { wireProjectTreeIpc } from "./project-tree-ipc.js";
 import { wireWindowSnapshotIpc } from "./window-snapshot-ipc.js";
 import { wireFusionReasoningIpc } from "./fusion-reasoning-ipc.js";
 import { wireFusionRolesIpc } from "./fusion-roles-ipc.js";
+import { wireFusionAutoPlaceIpc } from "./fusion-auto-place-ipc.js";
 import { wireLanDiscoveryIpc } from "./lan-discovery-ipc.js";
 import { wireTaskControlsIpc } from "./task-controls-ipc.js";
 import { wireWorkboardIpc } from "./workboard-ipc.js";
@@ -187,7 +188,8 @@ import { syncHfEndpoint, writeHfMirror, type HfMirrorSources } from "./hf-mirror
 import { quantMachine, rateRepoChoices, withDedicatedGpu } from "./quant-fit.js";   // ATO-450: a badge, a speed estimate and the pick per quant
 import { forgetMoeFitFacts, moeFitFactsNow, withExpertsInRam } from "./moe-fit.js";   // ATO-2455: fits with experts in RAM
 import { readWorkspace, startupWorkspace, writeWorkspace } from "./workspace-pref.js";
-import { LOCAL_MODEL_SHARED_NOTE, moveProjectModel, readProjectModels, turnModelFor, writeProjectModel, type ProjectModelPick } from "./project-model.js";
+import { LOCAL_MODEL_SHARED_NOTE, moveProjectModel, readProjectModels, turnModelFor, validPick, writeProjectModel, type ProjectModelPick } from "./project-model.js";
+import { projectPickMismatch } from "./project-model.js";   // ATO-3981
 import { instructionsFileFor } from "./project-instructions-file.js";
 import { probeLinuxSandbox, sandboxVerdict } from "./linux-sandbox.js";
 import { noteGpuCrash, readGpuState, setHardwareAcceleration, writeGpuState } from "./gpu-fallback.js";   // #680: the chosen folder survives a relaunch
@@ -195,7 +197,8 @@ import { STARTER_MODEL_ID, starterStillWanted, starterVerdict } from "./starter-
 import { localPickTakenLive, parseRecommendJson, parseUpgradeDeclined, upgradeDownloadLabel, upgradeStillWanted, upgradeVerdict, type UpgradeModel } from "./upgrade-model.js";
 import { cleanRemoteUrl, readRemoteAgent, writeRemoteAgent, type KeyBox } from "./remote-agent.js";
 import { createBinCache, envPath, fsIsExecutable, withSkillBins } from "./skill-bins.js";
-import { quitsOnLastWindow, readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
+import { CloseWhileWorking, lastWindowAction } from "./close-while-working.js";
 import { blockerWanted, KEEP_AWAKE_MODES, KEEP_AWAKE_POLL_MS, KeepAwakeBlocker, readKeepAwakeMode, workRunning, writeKeepAwakeMode, type KeepAwakeMode } from "./keep-awake.js";
 import {
   activateProvider,
@@ -373,13 +376,18 @@ import { wireEditorOpenIpc } from "./editor-open-ipc.js";
 import { PreviewOpenedFiles, previewSaveScope, type PreviewSaveGuard } from "./preview-save-scope.js";
 import { previewSaveConfirmDialog } from "./preview-save-sensitive.js";
 import { slideOutcome, slidesRenderable } from "./slide-render.js";
-import { diskSpaceAt, modelsDirOf } from "./disk-space.js";
+import { diskSpaceAt, modelsDirOf, type DiskSpace } from "./disk-space.js";
+import { createLowDiskWatch } from "./low-disk.js";
 import { buildLocalGgufModelDef, resolveLocalGgufFile } from "./local-gguf.js";
 import { discoverLocalModels, registerDiscoveredModel } from "./local-models-found.js";
 // Analytics and error reporting (desktop/ANALYTICS.md): one-line hooks below, the logic in these folders.
 import * as A from "./analytics/index.js";
 import { AgentMemoryTracker } from "./agent-memory-sample.js";
 import { appMemoryBytes } from "./app-memory.js";
+import { agentExitCauseLine, type AgentExitFacts } from "./agent-exit-cause.js";
+import { invalidConfigFieldOf, invalidConfigSentence, type InvalidConfigField } from "./config-repair.js";
+import { wireConfigRepairIpc } from "./config-repair-ipc.js";
+import { ConfigRefusalTracker } from "./config-refusal.js";
 import { lastErrorCategory, lastErrorSentence, reportAgentExit, reportRendererError, wireProcessErrorReporting, wireWindowErrorReporting } from "./sentry/index.js";
 import { nextCloseWord, type AgentCloseWord } from "./sentry/agent-exit-context.js";
 // ATO-229: app updates, only ever on a click (main/updater.ts).
@@ -469,6 +477,15 @@ const FAKE_FREE_DISK_GB = (() => {
   const n = hit ? Number(hit.slice("--fake-free-disk=".length)) : NaN;
   return Number.isFinite(n) && n >= 0 ? n : null;
 })();
+
+/** Free space at `dir`, or the `--fake-free-disk` reading (ATO-507, and the low disk banner ATO-2819). */
+async function measureDisk(dir: string): Promise<DiskSpace> {
+  if (FAKE_FREE_DISK_GB !== null) {
+    const freeBytes = Math.round(FAKE_FREE_DISK_GB * 1024 ** 3);
+    return { freeBytes, totalBytes: Math.max(freeBytes, 512 * 1024 ** 3), path: dir };
+  }
+  return diskSpaceAt(dir).catch(() => null);
+}
 
 /**
  * TEST ONLY — `--fake-update=<version>` (ATO-229, main/updater.ts): every
@@ -1410,15 +1427,27 @@ let agentLinesSinceStart = 0;
 /** ATO-2416: why the current agent said it was closing (serve's own INFO line), and whether the OS is ending the session. */
 let agentClosedBy: AgentCloseWord | null = null;
 let osEnding = false;
-/** ATO-1285: the current agent's last error in plain words, for the card shown once the automatic restarts ran out. */
-function agentExitCause(): string | null {
+/**
+ * ATO-1285: the current agent's last error in plain words, for the card shown once the automatic restarts ran out.
+ * ATO-2765: when its lines named nothing, the exit itself (agent-exit-cause.ts), so a silent exit is not a blank card.
+ */
+function agentExitCause(exit: AgentExitFacts | null): string | null {
   const n = Math.min(agentSaidSinceStart, AGENT_SAID.length);
-  if (n === 0) return null;
   const since = Date.now() - LAST_WORDS_MS;
-  const at = AGENT_SAID_AT.slice(-n);
-  const lines = AGENT_SAID.slice(-n).filter((_, i) => (at[i] ?? 0) >= since);
-  return lastErrorSentence(lastErrorCategory(lines));
+  const at = n > 0 ? AGENT_SAID_AT.slice(-n) : [];
+  const lines = n > 0 ? AGENT_SAID.slice(-n).filter((_, i) => (at[i] ?? 0) >= since) : [];
+  // ATO-2769: a refused setting names its field, so the card can say which one and offer to repair it.
+  const bad = agentInvalidConfig();
+  const fromLines = bad ? invalidConfigSentence(bad) : lines.length > 0 ? lastErrorSentence(lastErrorCategory(lines)) : null;
+  return agentExitCauseLine(fromLines, exit, lines.length);
 }
+/** ATO-2769: the settings field the current agent refused, from its own lines since it started, or null. */
+function agentInvalidConfig(): InvalidConfigField | null {
+  const n = Math.min(agentSaidSinceStart, AGENT_SAID.length);
+  return n > 0 ? invalidConfigFieldOf(AGENT_SAID.slice(-n)) : null;
+}
+/** ATO-2769: the value each refused setting held when the agent refused it, so Repair removes only that. */
+const configRefusals = new ConfigRefusalTracker(() => join(DESKTOP_STATE_DIR, "config.json"));
 /** ATO-1111: the running agent's last `[atomic-agent] memory …` sample, for the exit report. */
 const agentMemory = new AgentMemoryTracker();
 
@@ -1513,6 +1542,7 @@ const SWITCH_BUSY_CHECK_MS = 5_000;
 function wireIpc(client: AgentClient): void {
   // Analytics: chat_turn_ui, one per turn (analytics/chat-turns.ts).
   const chatTurns = new A.ChatTurnTracker((summary) => { A.turnEnded(); A.track("chat_turn_ui", { ...summary }); });
+  chatTurnsNow = chatTurns;   // ATO-1699: the closed window's wait asks which chats wait for an answer
   /* B01 QA, ATO-198: the turns main is streaming, for a page that loads
      while they run (the window closed with ⌘W and opened again from the
      Dock, a reload, a renderer brought back after a crash). The page that
@@ -1538,6 +1568,7 @@ function wireIpc(client: AgentClient): void {
     if (ev.kind === "done" || ev.kind === "aborted" || (ev.kind === "error" && !p)) {
       liveTurns.delete(rec.turnId);
       appUpdater()?.turnsChanged();   // ATO-229: a Restart that waits for this turn
+      closeWhileWorking.turnsChanged();   // ATO-1699: the last one's end quits a closed app
       void syncKeepAwake();   // ATO-592: and drops it after the last one
     }
   });
@@ -1603,6 +1634,14 @@ function wireIpc(client: AgentClient): void {
     A.agentRestarting(A.restartTriggerFromWindow(reason));
     await client.stop();
     return client.start();
+  });
+  // ATO-2769: the give-up card's Open settings / Repair, for a settings file the agent refused (config-repair-ipc.ts).
+  wireConfigRepairIpc({
+    configPath: () => join(DESKTOP_STATE_DIR, "config.json"),
+    lastInvalidField: agentInvalidConfig,
+    refusals: configRefusals,
+    restart: async () => { A.agentRestarting("manual"); await client.stop(); return client.start(); },
+    say: sayDesktop,
   });
 
   const resource = <T>(name: string, fn: () => Promise<T>) => {
@@ -1745,10 +1784,16 @@ function wireIpc(client: AgentClient): void {
      switch's restart puts it back on the new agent before the turns waiting
      for that restart go (restartsAgent below). */
   let lastCodingMode: string | null = null;
-  ipcMain.handle("agent:codingMode", async (_event, mode: unknown) => {
+  /* ATO-4205: the mode each chat picked; a restart puts every one back (restartsAgent below). */
+  const chatCodingModes = new Map<string, string>();
+  ipcMain.handle("agent:codingMode", async (_event, mode: unknown, sessionId: unknown) => {
     const want = typeof mode === "string" ? mode : undefined;
-    const res = await client.codingMode(want);
-    if (want !== undefined && res.ok) lastCodingMode = res.mode ?? want;
+    const sid = typeof sessionId === "string" && sessionId ? sessionId : undefined;
+    const res = await client.codingMode(want, sid);
+    if (want !== undefined && res.ok) {
+      if (sid) chatCodingModes.set(sid, res.mode ?? want);
+      else lastCodingMode = res.mode ?? want;
+    }
     if (res.ok) chatTurns.setCodingMode(res.mode ?? want);
     return res;
   });
@@ -1837,7 +1882,7 @@ function wireIpc(client: AgentClient): void {
   });
   registerChatWorktreeIpc(ipcMain, chatWorktrees);
   ipcMain.handle("agent:chat", async (_event, payload: unknown) => {
-    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel } = payload as {
+    const { messages, sessionId, projectId, reasoning: reasoningRaw, turnModel: askedModel, commandModel: commandModelRaw, codingMode: askedMode } = payload as {
       messages?: Array<{ role: string; content: string }>;
       sessionId?: string;
       /** ATO-42: the project a NEW chat starts in (a stored chat's own project wins). */
@@ -1845,6 +1890,10 @@ function wireIpc(client: AgentClient): void {
       reasoning?: unknown;
       /** ATO-1148: the chat's project cloud model (renderer/project-model.js). */
       turnModel?: unknown;
+      /** ATO-2285: an own slash command's `model:`, resolved by the agent (renderer/own-commands.js). */
+      commandModel?: unknown;
+      /** ATO-4205: the mode picked on a fresh chat before it had an id. */
+      codingMode?: unknown;
     };
     // ATO-561: a chat open in its own window takes turns from that window only.
     { const owned = chatPopoutTurnRefused(sessionId, _event.sender); if (owned) return { ok: false, error: owned }; }
@@ -1862,12 +1911,15 @@ function wireIpc(client: AgentClient): void {
        here, with its own line, until the generation ends and the model is on
        its way back; a cloud turn never asks. */
     // ATO-1148: checked against the config as it is now; a pick whose provider went (or is local) runs on the agent's own model.
-    const turnModel = askedModel === undefined || askedModel === null ? null
-      : turnModelFor(askedModel, (await readWholeConfig().catch(() => null))?.config?.llm?.providers, { remote: client.isRemote });
+    // ATO-2285: a command's model was resolved and checked by the agent that runs the turn (remote included); it wins.
+    const commandModel = commandModelRaw === undefined || commandModelRaw === null ? null : validPick(commandModelRaw);
+    const turnModel = commandModel ?? (askedModel === undefined || askedModel === null ? null
+      : turnModelFor(askedModel, (await readWholeConfig().catch(() => null))?.config?.llm?.providers, { remote: client.isRemote }));
     // A turn on a project's cloud model never needs the local model Studio holds.
     const held = !turnModel && chatRouteIsLocal() ? await gpuShare.chatTurn().catch(() => null) : null;
-    if (held) return holdForStudio(held, clean, sessionId, queuedAt, projectId, reasoning);
-    return startTurn(randomUUID(), clean, sessionId, queuedAt, false, projectId, reasoning, turnModel);
+    const newChatMode = typeof askedMode === "string" && askedMode ? askedMode : undefined;
+    if (held) return holdForStudio(held, clean, sessionId, queuedAt, projectId, reasoning, newChatMode);
+    return startTurn(randomUUID(), clean, sessionId, queuedAt, false, projectId, reasoning, turnModel, undefined, newChatMode);
   });
 
   async function startTurn(
@@ -1881,6 +1933,8 @@ function wireIpc(client: AgentClient): void {
     turnModel: ProjectModelPick | null = null,
     /** ATO-1173: a worker chat works in its own copy of the project folder (project-workers-ipc.ts). */
     workDir?: string,
+    /** ATO-4205: the mode a fresh chat picked before it had an id, applied to that chat before its first turn. */
+    newChatMode?: string,
   ): Promise<{ ok: true; turnId: string } | { ok: false; error: string }> {
     /* Backlog 18 (its second review): a restart a switch held back for the
        turns runs as the last one ends (backend-switch restartAfterSwitch), and
@@ -1924,6 +1978,15 @@ function wireIpc(client: AgentClient): void {
       const pid = proj.project.id;
       updateProjects(DESKTOP_STATE_DIR, (d) => assignChat(d, chatId, pid), () => send("projects:changed"));
     }
+    if (newChatMode) {
+      // The chat's id is fixed here so its own mode is set before the turn runs in it.
+      chatId ??= newChatSessionId();
+      // Noted first, so a switch's restart that lands meanwhile puts it back too.
+      chatCodingModes.set(chatId, newChatMode);
+      await client.codingMode(newChatMode, chatId);
+      // The turn still starts with no await after the last look (see above).
+      for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) await r;
+    }
     /* W2 QA: a chat in a project with no disk folder (a chat folder, which the
        sidebar draws as a project, and where it wins over a project by path)
        takes that one's instructions. */
@@ -1945,6 +2008,7 @@ function wireIpc(client: AgentClient): void {
     queuedAt: number,
     projectId?: unknown,
     reasoning?: ReasoningLevel,
+    newChatMode?: string,
   ): { ok: true; turnId: string } {
     const turnId = randomUUID();
     const known = typeof sessionId === "string" && sessionId ? sessionId : null;
@@ -1969,7 +2033,7 @@ function wireIpc(client: AgentClient): void {
       heldForStudio.delete(turnId);
       if (dropped) return;
       client.emit("chat", { turnId, kind: "provider_recovered", payload: { waited_ms: Date.now() - queuedAt, studio: true } });
-      const res = await startTurn(turnId, clean, sessionId, queuedAt, true, projectId, reasoning);
+      const res = await startTurn(turnId, clean, sessionId, queuedAt, true, projectId, reasoning, null, undefined, newChatMode);
       if (!res.ok) client.emit("chat", { turnId, kind: "error", error: res.error });
     });
     return { ok: true, turnId };
@@ -2008,6 +2072,7 @@ function wireIpc(client: AgentClient): void {
 
   // ATO-2755: a notification (and the phone push) when a chat waits for your OK (approval-notify-ipc.ts).
   const approvalNote = wireApprovalNotify(client, { mainWindow: () => win, showMainWindow: openWindowAgain, quiet: SMOKE || FIRST_RUN_PROBE });
+  approvalNoteNow = approvalNote;   // ATO-1699: the closed window's ask is skipped while one of these is up
   /* ATO-2391: the desktop pet answers through this same function when no window card takes its click. */
   const approveFromUi = async (payload: unknown) => {
     const { approvalId, decision, reason } = payload as {
@@ -2068,11 +2133,13 @@ function wireIpc(client: AgentClient): void {
     ok: true, remote: client.isRemote, folders: readProjectModels(app.getPath("userData")), localNote: LOCAL_MODEL_SHARED_NOTE,
   }));
   ipcMain.handle("app:setProjectModel", async (_event, payload: unknown) => {
-    const { dir, providerId, model } = (payload ?? {}) as { dir?: unknown; providerId?: unknown; model?: unknown };
+    const { dir, providerId, model, listedFor } = (payload ?? {}) as { dir?: unknown; providerId?: unknown; model?: unknown; listedFor?: unknown };
     if (typeof dir !== "string" || !dir.trim() || dir.length > 4096) return { ok: false, error: "a folder is required" };
     if (client.isRemote) return { ok: false, error: "A remote agent keeps one model for every chat" };
     let pick: ProjectModelPick | null = null;
     if (providerId !== null && providerId !== undefined) {
+      const mismatch = projectPickMismatch(providerId, listedFor);   // ATO-3981
+      if (mismatch) return { ok: false, error: mismatch };
       pick = turnModelFor({ providerId, model }, (await readWholeConfig().catch(() => null))?.config?.llm?.providers);
       if (!pick) return { ok: false, error: LOCAL_MODEL_SHARED_NOTE + "; only a cloud model can be a project's own" };
     }
@@ -2751,12 +2818,19 @@ function wireIpc(client: AgentClient): void {
   // Null when it cannot be read; the window then blocks nothing.
   ipcMain.handle("app:diskSpace", async () => {
     const dir = modelsDirOf(managedDataDirNow());
-    if (FAKE_FREE_DISK_GB !== null) {
-      const freeBytes = Math.round(FAKE_FREE_DISK_GB * 1024 ** 3);
-      return { freeBytes, totalBytes: Math.max(freeBytes, 512 * 1024 ** 3), path: dir };
-    }
-    return diskSpaceAt(dir).catch(() => null);
+    return measureDisk(dir);
   });
+  // ATO-2819: the worse of the data and models disks, at start and every 10
+  // minutes; the window hears `disk:low` when the level changes and asks
+  // `app:diskLow` for the level it may have missed while loading.
+  const lowDisk = createLowDiskWatch({
+    dirs: () => [DESKTOP_STATE_DIR, modelsDirOf(managedDataDirNow())],
+    measure: measureDisk,
+    send: (report) => send("disk:low", report),
+  });
+  ipcMain.handle("app:diskLow", () => lowDisk.current());
+  lowDisk.start();
+  app.once("will-quit", () => lowDisk.stop());
 
   // Item 6 (sidebar): pin + read state, in userData — never in the agent config.
   // ATO-165: the row's right-click menu is the window's own now (renderer chatMenuHTML),
@@ -2890,6 +2964,10 @@ function wireIpc(client: AgentClient): void {
          at once. So main puts back the last mode the window set first, and the
          turns waiting for this restart (agent:chat) go after it. */
       if (lastCodingMode && !quitting && client.status.state === "connected") await client.codingMode(lastCodingMode);
+      for (const [sid, mode] of chatCodingModes) {
+        if (quitting || client.status.state !== "connected") break;
+        await client.codingMode(mode, sid);
+      }
     },
     /* ATO-1021: the route as the file now names it, taken live by the running
        agent. Only a single-mode cloud route: a local one moves a daemon, and
@@ -3493,6 +3571,7 @@ function wireIpc(client: AgentClient): void {
   // ATO-606: the Fusion workers' reasoning level (Settings › Models, `/runmode reasoning`).
   wireFusionReasoningIpc();
   wireFusionRolesIpc();   // ATO-1754: Settings › Models › Fusion › Models by role
+  wireFusionAutoPlaceIpc();   // ATO-2818: Settings › Models › Fusion › tasks too big for this machine
   // ATO-1684: the subscription step's live sign-in check (subscription-cli-live-check-ipc.ts).
   wireSubscriptionLiveCheckIpc();
   // ATO-1067: "Find on my network", model servers on other PCs of this network (view-only).
@@ -4285,6 +4364,8 @@ function wireIpc(client: AgentClient): void {
     },
     armed: !SMOKE,
     cause: agentExitCause,
+    configField: () => agentInvalidConfig()?.field ?? null,
+    configRepairable: () => configRefusals.repairable(),   // ATO-3959
   });
   client.on("chat", (event) => send("agent:chat", event));
   client.on("chat", (event) => turnNotifier.observe(event));
@@ -4331,7 +4412,7 @@ function wireIpc(client: AgentClient): void {
   client.on("mcpElicitationClosed", (event) => send("agent:mcpElicitationClosed", event));
   // Analytics and error reporting: counts, enums and exit codes only.
   client.on("chat", (event) => chatTurns.observe(event));
-  client.on("approval", (event) => chatTurns.approval(event));
+  client.on("approval", (event) => { chatTurns.approval(event); closeWhileWorking.turnsChanged(); });   // ATO-1699: a closed window's wait says so at once
   client.on("status", (status: { state?: string }) => A.agentStatus(status));
   client.on("start-failed", (detail) => A.agentStartFailed(detail));
   client.on("orphan-reaped", () => A.noteOrphanReaped());
@@ -4384,6 +4465,7 @@ function wireIpc(client: AgentClient): void {
       AGENT_SAID_AT.push(Date.now());
       if (AGENT_SAID.length > 40) { AGENT_SAID.shift(); AGENT_SAID_AT.shift(); }
       agentSaidSinceStart += 1;
+      configRefusals.observe(line);
     }
     appendAgentLog(`${new Date().toISOString()} ${agentLogTag(event.stream, event.level)} ${line}`);
   });
@@ -11715,6 +11797,7 @@ void app.whenReady().then(async () => {
 
 /** The window again, once it was closed: the Dock (activate), the tray icon (ATO-598). */
 function openWindowAgain(): void {
+  closeWhileWorking.cancel();   // ATO-1699: back in the window, the pending quit is dropped
   if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore();
     win.show();
@@ -11803,6 +11886,67 @@ function watchKeepAwake(): void {
   });
 }
 
+/* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
+   the executable's icon is the fallback. getFileIcon on Linux often answers
+   a blank image, and a blank tray icon cannot be clicked. */
+async function trayIcon(): Promise<ReturnType<typeof nativeImage.createEmpty>> {
+  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
+  return bundled && existsSync(bundled)
+    ? nativeImage.createFromPath(bundled)
+    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+}
+
+/* ATO-1699 review round 1: the chats parked on an approval card and the
+   approval notifier, set by wireIpc; Electron drops a click handler of a
+   notification nobody holds. */
+let chatTurnsNow: { waitingOnAnswer(): number } | null = null;
+let approvalNoteNow: { showingAny(): boolean } | null = null;
+const heldWaitNotes = new Set<Notification>();
+
+/* ATO-1699: the window closed with chats still working and Keep Running off:
+   the app waits in the tray for them, then quits (close-while-working.ts). */
+const closeWhileWorking = new CloseWhileWorking({
+  makeTray: async () => {
+    const icon = await trayIcon();
+    if (icon.isEmpty()) return null;
+    const t = new Tray(icon.resize({ width: 16, height: 16 }));
+    t.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Atomic Agent", click: () => openWindowAgain() },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]));
+    if (process.platform !== "darwin") t.on("click", () => openWindowAgain());
+    return t;
+  },
+  working: () => workingChatCount(liveTurnRecords()),
+  // The turns this window does not stream (a scheduled task, a Telegram or Discord reply), as the quit's question counts them.
+  // No answer at all is null, "unknown", not 0: a loaded agent is the one whose /health is slow (review round 1).
+  background: async () => {
+    const client = agent;
+    if (!client || client.isRemote) return 0;   // no local agent, or one this quit does not stop
+    if (client.status.state !== "connected") return null;
+    const sample = await sampleAgentBusy({ tasks: () => client.runningTaskCount(), health: () => client.turnsHealth() });
+    if (sample.tasks === null && sample.busyTurns === null && !sample.origins) return null;
+    const work = backgroundQuitWork(workingChatCount(liveTurnRecords()), sample);
+    return work.tasks + work.background;
+  },
+  agentAlive: () => !!agent && (agent.status.state === "connected" || agent.status.state === "starting"),
+  // A chat parked on an approval card: nobody can answer it with the window closed.
+  waitingForYou: () => chatTurnsNow?.waitingOnAnswer() ?? 0,
+  askForAnswer: () => {
+    if (SMOKE || FIRST_RUN_PROBE || approvalNoteNow?.showingAny()) return;   // ATO-2755 already raised one for this request
+    if (!Notification.isSupported()) { openWindowAgain(); return; }
+    const n = new Notification({ title: "Atomic Agent is waiting for your answer", body: "A chat needs your OK before it can finish. Click to open it." });
+    heldWaitNotes.add(n);
+    n.on("click", () => { heldWaitNotes.delete(n); openWindowAgain(); });
+    n.on("close", () => { heldWaitNotes.delete(n); });
+    n.show();
+  },
+  windowOpen: () => !!win && !win.isDestroyed(),
+  quit: () => app.quit(),
+  every: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return () => clearInterval(t); },
+});
+
 /** The tray icon while Keep Running is on, none while it is off. */
 async function syncTray(): Promise<void> {
   const userData = app.getPath("userData");
@@ -11812,13 +11956,7 @@ async function syncTray(): Promise<void> {
     return;
   }
   if (tray) return;
-  /* The app's own icon, shipped as resources/tray.png (electron-builder.cjs);
-     the executable's icon is the fallback. getFileIcon on Linux often answers
-     a blank image, and a blank tray icon cannot be clicked. */
-  const bundled = app.isPackaged ? join(process.resourcesPath, "tray.png") : "";
-  const icon = bundled && existsSync(bundled)
-    ? nativeImage.createFromPath(bundled)
-    : await app.getFileIcon(process.execPath, { size: "small" }).catch(() => nativeImage.createEmpty());
+  const icon = await trayIcon();
   // Turned off, or made by another call, while the icon was read.
   if (tray || !readBackgroundPrefs(userData).keepRunning) return;
   // No image to show: no tray, so window-all-closed quits as before rather than leave an app nobody can reach.
@@ -11843,7 +11981,15 @@ app.on("window-all-closed", () => {
   fileTranscriber.kill();
   // ATO-598: unless Keep Running is on, closing the last window quits off macOS;
   // and with no tray icon to come back through, it quits anyway.
-  if (quitsOnLastWindow(process.platform, readBackgroundPrefs(app.getPath("userData"))) || (process.platform !== "darwin" && !tray)) app.quit();
+  // ATO-1699: unless chats or background turns still run: the app waits in the tray for them, then quits.
+  const action = lastWindowAction({
+    platform: process.platform,
+    prefs: readBackgroundPrefs(app.getPath("userData")),
+    keepRunningTray: tray !== null,
+  });
+  // A smoke run or the first-run probe ends on its own terms: no wait.
+  if (action === "quit-when-done" && (SMOKE || FIRST_RUN_PROBE)) app.quit();
+  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
@@ -11894,7 +12040,8 @@ app.on("before-quit", (event) => {
      and its Quit is a choice like the Dock's: asked there too. */
   const windowUp = !!win && !win.isDestroyed();
   const installing = appUpdater()?.state().phase === "installing";
-  const inTray = tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning;
+  // ATO-1699: so is the Quit of the icon a closed window left while its chats finish.
+  const inTray = (tray !== null && readBackgroundPrefs(app.getPath("userData")).keepRunning) || closeWhileWorking.active();
   if (!SMOKE && !FIRST_RUN_PROBE && !quitShutdown && !queuedQuitAsked && !installing && (windowUp || process.platform === "darwin" || inTray)) {
     /* ATO-1696: a turn still running asks too (in the chat on screen or one
        left in the background); one dialog when there are both. */
@@ -11928,6 +12075,7 @@ app.on("before-quit", (event) => {
       queuedQuitAsked = true;
     }
   }
+  closeWhileWorking.cancel();   // ATO-1699: the quit goes; the waiting icon goes with it
   // Item 2 (voice input): BEFORE the guard below. `if (!agent) return` skips
   // everything after it whenever the agent is not running, which is exactly
   // the degraded state in which someone is most likely to be poking at the

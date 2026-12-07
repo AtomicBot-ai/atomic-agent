@@ -163,6 +163,7 @@ const FORMS: Record<string, CompactToolForm> = {
   "github.issue.create": { summary: "File an issue.", tier: RARE },
   "github.issue.comment": { summary: "Comment on an issue or PR.", tier: RARE },
   "github.pr.checks": { summary: "CI, conflict and review status of a PR.", tier: RARE },
+  "github.pr.review.reply": { summary: "Reply in a PR review-comment thread.", tier: RARE },
   "github.pr.autofix": { summary: "Opt-in PR autofix: enable, prepare, merge-base, push, watch.", tier: RARE },
   "os.proc.list": { summary: "List processes.", tier: RARE },
   "os.proc.kill": { summary: "Signal a process (may require approval).", tier: RARE },
@@ -298,7 +299,7 @@ const FORMS: Record<string, CompactToolForm> = {
     tier: RARE,
   },
   "subagent.run": {
-    summary: "Hand a self-contained part of the work to a subagent on your model; call it alone.",
+    summary: "Hand a self-contained part of the work to a subagent on your model or another connected one; call it alone.",
     tier: RARE,
   },
   reply: {

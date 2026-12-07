@@ -99,18 +99,21 @@ export function scrubVersionsExpr() {
 
 /** What a throwaway folder looks like on every shot, whatever its real name. */
 export const PLACEHOLDER_DIR = '/tmp/atag-visual-ws';
+/** The same for the throwaway state dir (guard.md's path in Settings › Privacy). */
+export const PLACEHOLDER_STATE_DIR = '/tmp/atag-visual-state';
 
 /**
- * Pure: the text with every given folder path replaced by PLACEHOLDER_DIR,
- * and the folder's own name by its placeholder name. The temp folders get a
- * random suffix per run (and a per-user prefix per machine), so without this
- * the workspace switcher and "Working in ..." differ on every run.
+ * Pure: the text with every given folder path replaced by `placeholder`,
+ * and the folder's own name by the placeholder's name. The temp folders
+ * get a random suffix per run (and a per-user prefix per machine), so
+ * without this the workspace switcher and "Working in ..." differ on every
+ * run.
  */
-export function scrubPaths(text, paths) {
+export function scrubPaths(text, paths, placeholder = '/tmp/atag-visual-ws') {
   let out = String(text);
   const list = [...new Set(paths.filter(Boolean))].sort((a, b) => b.length - a.length);
-  for (const p of list) out = out.split(p).join(PLACEHOLDER_DIR);
-  const base = PLACEHOLDER_DIR.split('/').pop();
+  for (const p of list) out = out.split(p).join(placeholder);
+  const base = placeholder.split('/').pop();
   for (const p of list) {
     const name = p.split(/[\\/]/).filter(Boolean).pop();
     if (name && name !== base) out = out.split(name).join(base);
@@ -119,17 +122,17 @@ export function scrubPaths(text, paths) {
 }
 
 /** The same as scrubPaths, on visible text nodes. */
-export function scrubPathsExpr(paths) {
+export function scrubPathsExpr(paths, placeholder = PLACEHOLDER_DIR) {
   return `(() => {
     const scrub = ${scrubPaths.toString()};
-    const PLACEHOLDER_DIR = ${JSON.stringify(PLACEHOLDER_DIR)};
     const paths = ${JSON.stringify(paths)};
+    const placeholder = ${JSON.stringify(placeholder)};
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let n, hits = 0;
     while ((n = w.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest('script,style,textarea,input')) continue;
-      const v = scrub(n.nodeValue, paths);
+      const v = scrub(n.nodeValue, paths, placeholder);
       if (v !== n.nodeValue) { n.nodeValue = v; hits++; }
     }
     return hits;
@@ -206,7 +209,7 @@ export async function waitQuiet(app, { quietMs = 800, timeout = 8000 } = {}) {
 
 /** Everything a shot needs right before the capture. `quick` skips the
     quiet wait, for a screen that would leave by itself while it waits. */
-export async function readyForShot(app, v, { quick = false, scrubDirs = [] } = {}) {
+export async function readyForShot(app, v, { quick = false, scrubDirs = [], scrubStateDirs = [] } = {}) {
   await app.eval(injectCssExpr());
   /* The pointer goes to the bottom-right corner, away from the sidebar,
      the toolbar and the composer, so no hover state is in the picture. */
@@ -214,5 +217,6 @@ export async function readyForShot(app, v, { quick = false, scrubDirs = [] } = {
   if (!quick) await waitQuiet(app);
   await app.eval(scrubVersionsExpr());
   if (scrubDirs.length) await app.eval(scrubPathsExpr(scrubDirs));
+  if (scrubStateDirs.length) await app.eval(scrubPathsExpr(scrubStateDirs, PLACEHOLDER_STATE_DIR));
   await app.eval(TWO_FRAMES_EXPR);
 }

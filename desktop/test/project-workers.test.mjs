@@ -69,6 +69,7 @@ test("a folder in git gets a detached worktree of HEAD, by execFile argv (no she
   assert.equal(r.dir, root);
   assert.deepEqual(calls.map((c) => [c.file, c.args]), [
     ["git", [...S.gitSafeArgs("darwin"), "-C", project, "rev-parse", "--show-toplevel"]],
+    ["git", [...S.gitSafeArgs("darwin"), "-C", project, "config", "-z", "--list", "--show-scope"]],
     ["git", [...S.gitSafeArgs("darwin"), "-C", project, "worktree", "add", "--detach", root, "HEAD"]],
   ]);
   // ATO-2532: the project's own hooks and fsmonitor never run.
@@ -92,13 +93,14 @@ test("a project on a subfolder of a repo works in the same subfolder of its work
   assert.equal(r.ok, true);
   assert.equal(r.dir, join(state, "worktrees", "pweb-1-1", "apps", "web"));
   const safe = S.gitSafeArgs("linux").length;
-  assert.deepEqual(calls[1].args.slice(safe, safe + 2), ["-C", top]);
+  assert.deepEqual(calls[2].args.slice(safe, safe + 4), ["-C", top, "worktree", "add"]);
 });
 
 test("a failed git worktree add is an error, not a copy", async () => {
   const project = tmp("repo");
   const { exec } = stubExec((file, args) => {
     if (args.includes("rev-parse")) return project;
+    if (args.includes("config")) return "";
     throw new Error("fatal: invalid reference: HEAD\nmore");
   });
   const r = await W.makeWorkerDir(project, tmp("state"), "p-1-1", exec, "linux");
@@ -113,6 +115,7 @@ test("ATO-2744: git's stderr is what Details keeps, not execFile's \"Command fai
   const project = tmp("repo2");
   const { exec } = stubExec((file, args) => {
     if (args.includes("rev-parse")) return project;
+    if (args.includes("config")) return "";
     throw Object.assign(new Error("Command failed: git -C " + project + " worktree add --detach /s HEAD\nfatal: invalid reference: HEAD\n"),
       { stderr: "fatal: invalid reference: HEAD\n" });
   });

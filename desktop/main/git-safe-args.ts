@@ -26,6 +26,8 @@
  *    submodule, where `--no-ext-diff` does not reach and the submodule's
  *    own `diff.external` runs (review round 2, R2-1979.A).
  *
+ * A repo's clean/smudge filters are turned off by git-filter-off.ts for the
+ * calls that compare working-tree files (status, worktree remove; ATO-3674).
  * Diff calls add `--no-ext-diff --no-textconv --submodule=short` themselves
  * (the agent's src/mentions/mention-git.ts since ATO-2472). The system
  * config (`GIT_CONFIG_NOSYSTEM`) is left alone: it belongs to the machine's admin, not to the folder.

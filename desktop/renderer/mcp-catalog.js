@@ -379,15 +379,22 @@ function mcpCatalogMissing(id, vals) {
 
 const MCP_REQUIRES = {node: 'Needs Node.js on this computer.', uv: 'Needs uv (Python) on this computer.'};
 
-/* One card per server, for the list under the search box. */
-function mcpCatalogCardsHTML(q, h) {
-  const items = mcpCatalogFilter(q);
-  if (!items.length) return '<p class="tk-help sd-cat-none">No server matches. <a href="#" data-act="mcp:custom">Add a custom server</a></p>';
-  return items.map((e) => '<button class="sd-cat-card" data-act="mcp:catalog:' + h.esc(e.id) + '">'
+function mcpCatalogCardHTML(e, h) {
+  return '<button class="sd-cat-card" data-act="mcp:catalog:' + h.esc(e.id) + '">'
     + '<span class="sd-cat-ic">' + (h.mark ? h.mark(e) : h.esc(e.title.slice(0, 1))) + '</span>'
     + '<span class="sd-cat-t">' + h.esc(e.title) + '</span>'
     + '<span class="sd-cat-d">' + h.esc(e.description) + '</span>'
-    + (e.auth === 'oauth' ? '<span class="sd-cat-d sd-cat-oauth">Sign in after adding</span>' : '') + '</button>').join('');
+    + (e.auth === 'oauth' ? '<span class="sd-cat-d sd-cat-oauth">Sign in after adding</span>' : '') + '</button>';
+}
+/* One card per server, for the list under the search box. h.offer (ATO-3916,
+   mcp-catalog-search.js) is the card for an address or command typed into
+   the search; it goes first and replaces the "no match" line. */
+function mcpCatalogCardsHTML(q, h) {
+  const items = mcpCatalogFilter(q);
+  const offer = h.offer || '';
+  /* ATO-3915: one line across the whole grid; "Add a custom server" is the button under the grid, never repeated here. */
+  if (!items.length) return offer || '<p class="tk-help sd-cat-none">No server matches.</p>';
+  return offer + items.map((e) => mcpCatalogCardHTML(e, h)).join('');
 }
 
 /* The short form for one server: what it does, its fields, the folded config. */
@@ -434,5 +441,5 @@ const MCP_CATALOG_LOGOS = {
 
 if (typeof module !== 'undefined') {
   module.exports = {MCP_CATALOG, MCP_CATALOG_LOGOS, mcpCatalogList, mcpCatalogEntry, mcpCatalogJson, mcpCatalogPlaceholders, mcpCatalogUnfilled, mcpCatalogHTML,
-    mcpCatalogFilter, mcpCatalogFill, mcpCatalogMissing, mcpCatalogCardsHTML, mcpCatalogFormHTML, mcpCatalogPreview};
+    mcpCatalogFilter, mcpCatalogFill, mcpCatalogMissing, mcpCatalogCardHTML, mcpCatalogCardsHTML, mcpCatalogFormHTML, mcpCatalogPreview};
 }

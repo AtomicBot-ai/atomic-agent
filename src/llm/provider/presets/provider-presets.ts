@@ -367,6 +367,24 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     note: "hosted Ollama, models listed without a key",
   },
   {
+    id: "openuncensored",
+    label: "OpenUncensored",
+    // Gateway for uncensored (abliterated) open-weight models. Probed
+    // 2026-12-07 with the headers below: `/v1/models` answers 200 with a
+    // `data` array (62 models, `context_length` and `pricing` per model)
+    // with or without a key, `/v1/chat/completions` with a bogus `ou-…`
+    // key answers 401 `invalid_api_key`, and a bogus sibling path 404s.
+    // Chat lives under `/v1`; `<root>/chat/completions` is 404.
+    baseUrl: "https://api.openuncensored.com",
+    envVar: "OPENUNCENSORED_API_KEY",
+    listsModelsWithoutKey: true,
+    // The service asks apps to name themselves for its usage stats, the
+    // way OpenRouter's attribution headers work. Not a secret and not
+    // required for auth; the operator can drop them in config.json.
+    headers: { "X-Title": "Atomic Agent", "HTTP-Referer": "https://atomicagent.io" },
+    note: "uncensored open-weight models; models listed without a key",
+  },
+  {
     id: "perplexity",
     label: "Perplexity",
     // Chat is `/chat/completions` here, not `/v1/...`: see openai-chat-path.ts.

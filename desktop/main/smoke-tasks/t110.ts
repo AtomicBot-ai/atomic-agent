@@ -209,7 +209,11 @@ async function reasoningSteps(js: Js, check: Check): Promise<void> {
         {kind: 'assistant_tool_call', tool: 'os.fs.list', args: {path: '.'}, reasoning: 'smoke t110: three'},
         {kind: 'tool_result', tool: 'os.fs.list', status: 'ok', summary: 'total: 0 entries'},
       ]).filter((m) => m.k === 'reason').map((m) => m.steps + ': ' + m.text);
-      box.innerHTML = renderItems();
+      // ATO-3935: a running turn folds its finished steps into one line; with
+      // Always show steps nothing folds, so every step's reasoning row is drawn.
+      const always = STEPS.always;
+      STEPS.always = true;
+      try { box.innerHTML = renderItems(); } finally { STEPS.always = always; }
       const discs = [...box.querySelectorAll('.disc span')].map((s) => s.textContent);
       return {rows, lastReason, afterCall, stored, discs};
     } finally {
@@ -221,7 +225,7 @@ async function reasoningSteps(js: Js, check: Check): Promise<void> {
   })()`);
   if (r.skipped) { check("T110 ATO-207: the probe ran (the window was idle)", false, "a turn or a request was in the way"); return; }
   check(
-    "T110 ATO-207: a live turn draws each step's reasoning as its own row, above that step's call, numbered by step",
+    "T110 ATO-207: a live turn draws each step's reasoning as its own row, above that step's call, numbered by step (Always show steps on)",
     !r.err && show(r.rows) === show(["user", "reason 1: smoke t110: first the name, Nadya", "tool", "reason 2: smoke t110: then the drink",
       "tool", "reason 3: smoke t110: now the answer", "assistant"])
       && show(r.discs) === show(["Reasoning", "Reasoning", "Reasoning"]),
