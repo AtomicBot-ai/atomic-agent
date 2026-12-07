@@ -1055,9 +1055,6 @@ export function createRuntimeTurnService(
       return turnController.enqueue(submission);
     }
     const startedAt = Date.now();
-    // ATO-4755: `app_closed` counts the person's turns in this TUI only; a
-    // Telegram, Discord or HTTP turn running in the same process does not.
-    const settleAppTurn = origin === "tui" ? observability.appSession?.beginTurn() : undefined;
     // ATO-4565: what the turn was doing if it gets stopped (`cancel_phase`).
     const cancelWatch = createTurnCancelPhaseWatch();
     // ATO-4753: why the turn failed, if it does (`error_category`).
@@ -1094,6 +1091,10 @@ export function createRuntimeTurnService(
         ...usage,
       };
     };
+    // ATO-4755: `app_closed` counts the person's turns in this TUI only; a
+    // Telegram, Discord or HTTP turn running in the same process does not.
+    // Taken right before the try, whose finally always releases it.
+    const settleAppTurn = origin === "tui" ? observability.appSession?.beginTurn() : undefined;
     try {
       const result = await turnController.enqueue(watchedSubmission);
       // One snapshot only: snapshot() empties the turn's bucket, so the
@@ -1136,6 +1137,10 @@ export function createRuntimeTurnService(
       });
       settleAppTurn?.(outcome, errorCategory.errorCategory);
       throw error;
+    } finally {
+      // A no-op after a settle above; otherwise the turn is dropped
+      // uncounted rather than left looking like it is still running.
+      settleAppTurn?.(null);
     }
   };
 
