@@ -56,6 +56,10 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
 
+## `starter_suggestion_shown` from the terminal
+
+When the TUI's empty chat draws its starter suggestions (ATO-4566: "Sort the 214 files in Downloads", "Explain this project", built from the names at the top of the working folder, [starter suggestions](../starter-suggestions/README.md)), it sends one `starter_suggestion_shown`, once per appearance of the empty chat. No properties: never the folder, a file name or a suggestion's text. Its own name on purpose: the desktop's `suggestion_shown` counts the next-step suggestion (ATO-1096), a different thing. Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `SplashBanner` → `TuiAppCallbacks.onStarterSuggestionsShown` → `runtime.reportStarterSuggestionShown` → `captureStarterSuggestionShown`.
+
 ## `update_installed` from the terminal
 
 A successful self-update of the terminal sends one `update_installed`, the same event name the desktop app sends for its own updates; `surface` tells them apart. An update re-runs the installer, which downloads the same release archive a new install does, so the metrics digest (`sosidudku1/atomic-metrics-bot`) subtracts these from the GitHub download count instead of guessing updates from version changes. `app_version` on the event is the version updated from, since the old binary is still running.

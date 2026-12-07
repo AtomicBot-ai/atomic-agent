@@ -209,6 +209,8 @@ export const ROUTE_SCOPES: Readonly<Record<string, HttpScope>> = {
   "POST /api/ideas/refresh": "chat",
   "POST /api/ideas/{id}/accept": "chat",
   "POST /api/ideas/{id}/dismiss": "chat",
+  // ATO-4566: file names in a folder of this computer; a viewer may not list folders.
+  "GET /api/starter-suggestions": "chat",
   // ATO-2534: the logbook; reading the state is harmless, changing it or claiming the mark is not.
   "GET /api/logbook": "read",
   "PATCH /api/logbook/settings": "admin",

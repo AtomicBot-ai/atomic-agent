@@ -285,6 +285,15 @@ describe("TuiApp mouse", () => {
   it("ignores a click that lands on no target", async () => {
     const app = mountApp();
     await waitUntil(() => app.frame().includes("☰ Menu"), "the Run screen");
+    // The start page fills in its folder suggestions asynchronously
+    // (ATO-4566): wait for the frame to settle before taking "before".
+    let settled = app.frame();
+    for (let i = 0; i < 40; i++) {
+      await delay(100);
+      const next = app.frame();
+      if (next === settled) break;
+      settled = next;
+    }
     const before = app.frame();
     app.mouse.emit(click(0, 0));
     await delay(150);

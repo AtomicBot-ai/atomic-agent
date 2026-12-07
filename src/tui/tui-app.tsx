@@ -144,6 +144,7 @@ import { UpdateModal } from "./update/update-modal.js";
 import { ProjectTrustModal } from "./project-trust/project-trust-modal.js";
 import { AppendLocalQuestionModal } from "./append-local-question/append-local-question-modal.js";
 import { appendLocalHotkey } from "./append-local-question/append-local-question-key-bindings.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
 import { UpdateIndicator } from "./update/update-indicator.js";
 import { UpdateRestartPrompt } from "./update/update-restart-prompt.js";
 import { META_SLOT_SHRINK } from "./components/prompt-meta-bar.js";
@@ -1077,6 +1078,11 @@ export interface TuiAppCallbacks {
    * `action` is the command name only (`/report`), never its arguments.
    */
   onUiAction?(action: string, via: "slash" | "palette" | "menu"): void;
+  /**
+   * ATO-4566: the empty chat drew its starter suggestions. Counted as
+   * `starter_suggestion_shown`, no properties: never the folder or the text.
+   */
+  onStarterSuggestionsShown?(): void;
 }
 
 export interface TuiAppProps {
@@ -2221,6 +2227,7 @@ export function TuiApp({
         state.vimMode && vimClaimsEsc(vimEscClaim.current),
       ) !== null ||
       appendLocalHotkey(state, input, key) !== null ||
+      starterSuggestionKeyAction(state, input, key) !== null ||
       modelUpgradeHotkey(state, input, key) !== null ||
       codingModeMenuOwnsKey(state, key),
     [state],
@@ -2801,6 +2808,7 @@ export function TuiApp({
                       dispatch={dispatch}
                       onPlanExecute={executePlan}
                       onPlanDismiss={dismissPlan}
+                      onStarterSuggestionsShown={callbacks.onStarterSuggestionsShown}
                     />
                   ) : (
                     <DebugPane

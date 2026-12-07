@@ -709,6 +709,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onOpenUrlRequested: (url) => openUrlFromChat(url, bus),
         onOpenLocalFileRequested: (path) => openLocalFileFromChat(path, bus),
         onUiAction: (action, via) => runtime.reportUiAction?.(action, via),
+        onStarterSuggestionsShown: () => runtime.reportStarterSuggestionShown?.(),
         onMemoryDumpRequested: () => orchestrator.dumpProfile(),
         onSkillCatalogRequested: () => orchestrator.dumpSkillCatalog(),
         onPersistLlamaUrl: (nextUrl) =>

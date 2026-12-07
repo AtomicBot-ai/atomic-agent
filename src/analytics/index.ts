@@ -153,3 +153,4 @@ export type {
   WorkspaceChosenVia,
 } from "./terminal-product-events.js";
 export { countTurnToolCalls } from "./count-turn-tool-calls.js";
+export { captureStarterSuggestionShown, STARTER_SUGGESTION_SHOWN_EVENT } from "./capture-starter-suggestion-shown.js";

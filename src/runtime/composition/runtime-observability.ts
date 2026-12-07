@@ -12,6 +12,7 @@ import {
   captureLocalEngineFailed,
   captureModelConfigured,
   captureOnboardingStep,
+  captureStarterSuggestionShown,
   captureUiAction,
   captureUpdateChecked,
   captureUpdateInstalled,
@@ -175,6 +176,9 @@ export function createRuntimeObservability(
     const reportUpdateChecked = (context: UpdateCheckedContext): void => {
       captureUpdateChecked(analytics, context);
     };
+    const reportStarterSuggestionShown = (): void => {
+      captureStarterSuggestionShown(analytics);
+    };
     const reportUpdateInstalled = (context: UpdateInstalledContext): void => {
       captureUpdateInstalled(analytics, context);
     };
@@ -204,6 +208,7 @@ export function createRuntimeObservability(
       reportLocalEngineFailed,
       reportUiAction,
       reportUpdateChecked,
+      reportStarterSuggestionShown,
       reportUpdateInstalled,
       interviewInviteIdentity,
       reportInterviewInvite,
