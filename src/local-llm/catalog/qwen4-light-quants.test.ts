@@ -43,6 +43,7 @@ describe("light Qwen 4 quants (ATO-4589)", () => {
       expect(def.fileSizeGb, def.id).toBeLessThan(main.fileSizeGb);
       expect(def.minRamGb, def.id).toBeGreaterThan(def.fileSizeGb);
       expect(def.recommendedRamGb, def.id).toBeGreaterThan(def.minRamGb);
+      expect(def.description, def.id).toContain(`with ${def.recommendedRamGb} GB RAM`);
     }
   });
 

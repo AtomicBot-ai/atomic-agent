@@ -45,7 +45,7 @@ const LIGHT_QUANTS: readonly LightQuant[] = [
     id: "qwen-4-35b-a3b-q2-k-xl",
     quant: "UD-Q2_K_XL",
     weightsBytes: 16_161_538_144,
-    description: "Qwen 4, 2-bit, text only, 16 GB GPU with 32 GB RAM",
+    description: "Qwen 4, 2-bit, text only, 16 GB GPU with 40 GB RAM",
     minRamGb: 32,
     recommendedRamGb: 40,
   },
