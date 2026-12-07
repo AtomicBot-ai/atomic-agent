@@ -56,6 +56,10 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
 
+## `starter_suggestion_shown` from the terminal
+
+When the TUI's empty chat draws its starter suggestions (ATO-4566: "Sort the 214 files in Downloads", "Explain this project", built from the names at the top of the working folder, [starter suggestions](../starter-suggestions/README.md)), it sends one `starter_suggestion_shown`, once per appearance of the empty chat. No properties: never the folder, a file name or a suggestion's text. Its own name on purpose: the desktop's `suggestion_shown` counts the next-step suggestion (ATO-1096), a different thing. Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `SplashBanner` → `TuiAppCallbacks.onStarterSuggestionsShown` → `runtime.reportStarterSuggestionShown` → `captureStarterSuggestionShown`.
+
 ## `update_installed` from the terminal
 
 A successful self-update of the terminal sends one `update_installed`, the same event name the desktop app sends for its own updates; `surface` tells them apart. An update re-runs the installer, which downloads the same release archive a new install does, so the metrics digest (`sosidudku1/atomic-metrics-bot`) subtracts these from the GitHub download count instead of guessing updates from version changes. `app_version` on the event is the version updated from, since the old binary is still running.
@@ -68,3 +72,41 @@ Only a finished update counts: a failed or cancelled one sends nothing, and a re
 ## Local turn speed on `message_sent`
 
 A turn served by a local llama-server also carries `prefill_ms` (time spent reading the prompt), `gen_ms` (time spent generating) and `gen_tokens_per_s`, summed over the turn's completions from llama.cpp's own `timings` (ATO-1026, [turn-usage-meter.ts](turn-usage-meter.ts) `recordTiming`). Completions with a `usage` block (cloud providers, subscription CLIs) and OpenAI-compatible servers that report zero times add nothing, so cloud turns carry none of the three. Model loading time is not in these figures: llama-server does not report it per completion.
+
+## Desktop events the terminal also sends
+
+The TUI sends the desktop's product events where it has the same action (ATO-4571), with the same event name and property names, so a dashboard unions both surfaces and splits them by `surface` (`tui` here). Fixed words and counts only: never a path, a server or skill name, a token, a task's prompt, a tool argument or any text. Every value is checked against its list in [terminal-product-events.ts](terminal-product-events.ts); an unknown approval category is sent as `other`, any other value outside its list drops the event. One runtime method carries all of them: `runtime.reportProductEvent` → `captureTerminalProductEvent`. Dropped while analytics is off, offline, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`.
+
+| Event | Properties | Sent when (wiring) |
+|---|---|---|
+| `approval_answered` | `choice` (`allow_once` / `allow_in_chat` / `allow_always` / `deny` / `abort` / `deny_with_text`), `category` (the approval category), `level` (1-5) | An approval prompt is answered in the TUI: `y` allow_once, `s` / `a` allow_in_chat, a saved rule allow_always, `n` / Esc deny, Ctrl+C (deny and stop the turn) abort, the desktop's word for Esc on its card, a typed reply deny_with_text, a changed path allow_once. A prompt that closes with no key (timeout, turn stopped elsewhere) sends nothing here; the desktop counts those as `approval_closed`, which the terminal does not send. Read from the gate before the resolve ([src/tui/report-approval-answered.ts](../tui/report-approval-answered.ts), `tui-command.ts`). The desktop's `input` and `ms_to_answer` are not sent: a key and a click reach the same handler, and the terminal does not time the prompt. |
+| `workspace_chosen` | `via` (`flag` / `restored` / `shell`) | A TUI launch whose working folder is not the home folder and differs from the previous terminal launch's: `--cwd` / `--working-dir`, the last session's folder reopened (ATO-5), or the shell's folder. Relaunching in the same folder sends nothing. The previous folder is remembered as a sha256 of its absolute path in `<stateDir>/tui-last-workspace`, never sent ([src/tui/report-workspace-chosen.ts](../tui/report-workspace-chosen.ts)). The TUI cannot change folder inside a session, so there is no other trigger. The desktop sends it with no property when a folder is picked; `via` is terminal-only. |
+| `task_created` | `kind` (`cron` / `interval` / `at`) | A task is scheduled from the Tasks tab or `/task new` (`TasksOrchestrator.createTask`). Not for tasks the agent schedules with `tasks.*`. |
+| `task_action` | `action` (`run` / `cancel`) | Run now, once the run was claimed; cancel, once the task is cancelled (`TasksOrchestrator`). |
+| `telegram_setup` | `step` (`enable` / `token_saved` / `token_cleared` / `owner_cleared`), `result` (`ok` / `error`) | A Telegram field saved in the Integrations hub that is one of these steps (`channelSetupStep`). |
+| `discord_setup` | same as `telegram_setup` | The same steps for Discord. Terminal-only name for now: the desktop has no Discord setup screen. |
+| `mcp_server_added` | `result` (`ok` / `error`) | An MCP server added on the MCP tab: `ok` once it is saved, `error` when the JSON or the save was refused (`McpOrchestrator`). |
+| `mcp_server_action` | `action` (`toggle` / `restart` / `remove`) | After that action on the MCP tab succeeded. |
+| `skill_installed` | `result` (`ok` / `error`), `risk_acknowledged` | A hub install; `risk_acknowledged` is `true` when the scan warned and the operator confirmed (`SkillsOrchestrator`). |
+| `skill_action` | `action` (`enable` / `disable` / `remove`) | After that action on the Skills tab succeeded. |
+
+`message_sent` also carries `tool_calls`: how many tool calls the turn made, counted back from the transcript to the previous turn's reply ([count-turn-tool-calls.ts](count-turn-tool-calls.ts); the desktop's `chat_turn_ui` uses the same name). `step_count` stays: it counts inferences, and one inference can run several calls. Sent for every surface's `message_sent`, a count only.
+
+## Why a turn was cancelled, on `message_sent`
+
+A cancelled turn (`outcome: cancelled`) also carries `cancel_phase` and, when the host said who stopped it, `cancel_by` (ATO-4565). The names and values follow the desktop's `chat_turn_ui` (ATO-1026), so one breakdown reads both surfaces.
+
+- `cancel_phase`: what the turn was doing ([turn-cancel-phase.ts](../runtime/composition/turn-cancel-phase.ts)): `waiting_first` (nothing came back yet, "stopped before the first token"), `provider_wait`, `tool`, `waiting_next`, `generating`.
+- `cancel_by`: `user` (Esc then `1`, Ctrl+C then `1`, `/abort`), `app` (the app quitting: Ctrl+C twice, `/quit`), `window_closed` (SIGHUP: the terminal window was closed), `signal` (SIGTERM or SIGINT from outside the app). The TUI aborts the turn with a `TurnCancelledError` that carries it ([turn-cancel-reason.ts](../agent/turn-cancel-reason.ts)); other hosts send none, so the property is absent there.
+
+Enum words only. On shutdown the runtime waits for stopped turns to settle (`SHUTDOWN_TURN_GRACE_MS`) before it flushes analytics, so the event of a turn stopped by a quit or a closed window is sent when the turn ends inside that wait.
+
+## Post-reply offers
+
+The one-line offers after a good answer (ATO-4569, ATO-4570; rules in [post-reply offers](../runtime/offers/README.md)) send one event per outcome, the same names and properties on the terminal and the desktop ([post-reply-offer-events.ts](post-reply-offer-events.ts)):
+
+- `post_reply_offer_shown`: `offer` (`repeat_task` / `connect_channel`).
+- `post_reply_offer_accepted`: `offer`; `cadence` (`daily` / `weekdays` / `weekly`) on `repeat_task`.
+- `post_reply_offer_dismissed`: `offer`; `reason` (`no_thanks`, never offered again, or `later`).
+
+Fixed words only: never the request, the schedule's time, a chat or task id. Dropped while analytics is off. Wiring: the terminal's `PostReplyOfferOrchestrator` → `runtime.reportPostReplyOffer` → `capturePostReplyOffer`; the desktop's own client with the same allowlist.

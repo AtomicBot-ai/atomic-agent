@@ -12,6 +12,7 @@ import {
   captureLocalEngineFailed,
   captureModelConfigured,
   captureOnboardingStep,
+  captureStarterSuggestionShown,
   captureUiAction,
   captureUpdateChecked,
   captureUpdateInstalled,
@@ -26,7 +27,13 @@ import {
   type UpdateCheckedContext,
   type UpdateInstalledContext,
 } from "../../analytics/index.js";
+import {
+  capturePostReplyOffer,
+  type PostReplyOfferEventKind,
+  type PostReplyOfferEventProps,
+} from "../../analytics/post-reply-offer-events.js";
 import { getAppVersion } from "../../version.js";
+import { captureTerminalProductEvent, type TerminalProductEvent } from "../../analytics/index.js";
 import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
 
 export function createRuntimeObservability(
@@ -174,6 +181,9 @@ export function createRuntimeObservability(
     const reportUpdateChecked = (context: UpdateCheckedContext): void => {
       captureUpdateChecked(analytics, context);
     };
+    const reportStarterSuggestionShown = (): void => {
+      captureStarterSuggestionShown(analytics);
+    };
     const reportUpdateInstalled = (context: UpdateInstalledContext): void => {
       captureUpdateInstalled(analytics, context);
     };
@@ -192,6 +202,17 @@ export function createRuntimeObservability(
     ): void => {
       analytics?.capture(INTERVIEW_INVITE_EVENTS[kind], { ...props });
     };
+    // ATO-4571: the terminal's side of the desktop's product events.
+    const reportProductEvent = (event: TerminalProductEvent): void => {
+      captureTerminalProductEvent(analytics, event);
+    };
+    // ATO-4569 / ATO-4570: the post-reply offers, fixed words only.
+    const reportPostReplyOffer = (
+      kind: PostReplyOfferEventKind,
+      props: PostReplyOfferEventProps,
+    ): void => {
+      capturePostReplyOffer(analytics, kind, props);
+    };
     return {
       setAnalyticsEnabled,
       reportOnboardingStep,
@@ -199,9 +220,12 @@ export function createRuntimeObservability(
       reportLocalEngineFailed,
       reportUiAction,
       reportUpdateChecked,
+      reportStarterSuggestionShown,
       reportUpdateInstalled,
       interviewInviteIdentity,
       reportInterviewInvite,
+      reportProductEvent,
+      reportPostReplyOffer,
     };
   };
 

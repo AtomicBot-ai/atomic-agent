@@ -919,6 +919,13 @@ export interface AgentRuntime {
    */
   reportUiAction?(action: string, via: UiActionVia): void;
   /**
+   * Count the TUI's empty chat drawing its starter suggestions
+   * (`starter_suggestion_shown`, ATO-4566), no properties. A no-op while
+   * analytics is off. Optional so test doubles and older hosts need not
+   * implement it.
+   */
+  reportStarterSuggestionShown?(): void;
+  /**
    * Count one successful startup update check (`update_checked`,
    * ATO-1007): the latest release and whether this install is on it or
    * must leave its version. A no-op while analytics is off. Optional so
@@ -949,6 +956,25 @@ export interface AgentRuntime {
   reportInterviewInvite?(
     kind: "shown" | "clicked" | "dismissed",
     props: { via?: string; reason?: string },
+  ): void;
+  /**
+   * Send one terminal product event (ATO-4571): approvals answered, the
+   * working folder, tasks, Telegram / Discord / MCP / skill setup. Same
+   * event and property names as the desktop; fixed words and counts only,
+   * each checked against its list. A no-op while analytics is off.
+   * Optional so test doubles and older hosts need not implement it.
+   */
+  reportProductEvent?(
+    event: import("../analytics/index.js").TerminalProductEvent,
+  ): void;
+  /**
+   * Send `post_reply_offer_shown` / `_accepted` / `_dismissed`
+   * (ATO-4569, ATO-4570) with fixed words only (`offer`, `cadence`,
+   * `reason`). A no-op while analytics is off.
+   */
+  reportPostReplyOffer?(
+    kind: "shown" | "accepted" | "dismissed",
+    props: { offer: string; cadence?: string; reason?: string },
   ): void;
   /**
    * Register what restarts the managed local model with a smaller context

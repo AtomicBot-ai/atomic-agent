@@ -1,5 +1,8 @@
 import { handleUpdateKey } from "./update/update-key-bindings.js";
 import { handleProjectTrustKey } from "./project-trust/project-trust-key-bindings.js";
+import { handlePostReplyOfferKey } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import type { PostReplyOfferAnswer } from "./post-reply-offer/post-reply-offer-state.js";
+import type { RepeatCadence } from "../runtime/offers/index.js";
 import { handleAppendLocalKey } from "./append-local-question/append-local-question-key-bindings.js";
 import { CODING_MODES, type CodingMode } from "./coding-mode/coding-mode.js";
 import type { IssueReportLevel } from "./issue-report/report-levels.js";
@@ -43,6 +46,9 @@ import { handleUninstallKey } from "./uninstall/uninstall-key-bindings.js";
 import type { UninstallChoice } from "./uninstall/uninstall-state.js";
 import { handleIssueReportKey } from "./issue-report/issue-report-key-bindings.js";
 import { isShellSecretRequest } from "./secret-input/secret-input-keys.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
+import { handleModelUpgradeKey } from "./local-models/model-upgrade-key-bindings.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * Number of **terminal rows** a single PageUp / PageDown keypress
@@ -55,6 +61,8 @@ const CHAT_PAGE_DELTA = 8;
 const CHAT_WHEEL_ARROW_DELTA = 2;
 
 export interface AppKeyCallbacks {
+  /** Optional: the bigger-model line was answered (ATO-4567). */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
   /**
    * Resolve a pending approval. `grant` records a session-scoped point
    * exception alongside the approval: `"category"` (`s`) silences the
@@ -95,6 +103,8 @@ export interface AppKeyCallbacks {
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt: the deny that follows also stops the turn (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   onAbort(): void;
   /** Persist the Enter-while-busy mode after a Ctrl+T flip. */
   onWhileBusyModePersistRequested?(mode: WhileBusySubmitMode): void;
@@ -125,6 +135,8 @@ export interface AppKeyCallbacks {
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
   /** Optional — the startup last-resort fallback question was answered: `y` keeps, `n` turns off (ATO-1461). */
   onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** Optional: the post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(answer: PostReplyOfferAnswer, cadence?: RepeatCadence, hour?: number): void;
   /**
    * Optional — called when the user presses any key after a self-update
    * settled (`updateStatus === "done"`) to re-exec the freshly-installed
@@ -358,6 +370,21 @@ export function codingModeMenuOwnsKey(state: TuiState, key: Key): boolean {
   return key.upArrow || key.downArrow || key.return || key.escape;
 }
 
+/**
+ * No overlay owns the keys the abort confirm uses (ATO-4565): the slash
+ * palette, the theme / session / rewind pickers and any panel modal. The
+ * same set Esc stands down for before it arms the abort.
+ */
+function abortConfirmFree(state: TuiState): boolean {
+  return (
+    !state.slashPaletteOpen &&
+    !state.themePickerOpen &&
+    !state.sessionPickerOpen &&
+    !state.rewindPicker &&
+    !isPanelModalOpen(state)
+  );
+}
+
 export function handleAppKey(
   input: string,
   key: Key,
@@ -460,9 +487,21 @@ export function handleAppKey(
   if (!state.projectTrustPrompt && state.appendLocalPrompt && handleAppendLocalKey(input, key, ctx)) {
     return true;
   }
+  // The bigger-model line (ATO-4567) claims only its ctrl chords and Esc
+  // on an empty composer, and only when nothing above is asking.
+  if (state.modelUpgradePrompt && handleModelUpgradeKey(input, key, ctx)) {
+    return true;
+  }
   // The update offer claims only y / n / Esc; anything else (Ctrl+C in
   // particular) falls through to the normal handlers below.
   if (state.updatePrompt && handleUpdateKey(input, key, ctx)) {
+    return true;
+  }
+  // The post-reply offer (ATO-4569, ATO-4570) waits behind every startup
+  // question and claims only its chords, Esc and the arrows on an empty
+  // composer, and only on the chat view with no menu, palette, picker or
+  // confirm up (`postReplyOfferVisible`), so it never takes their keys.
+  if (state.postReplyOffer && handlePostReplyOfferKey(input, key, ctx)) {
     return true;
   }
   // The mode menu is a dropdown on the composer's toolbar, so it takes
@@ -576,13 +615,19 @@ export function handleAppKey(
     // a live selection.
     if (composerOwnsCtrlC(state, ctx.menuLeaderArmed)) return false;
     if (ctrlCArmed) {
-      callbacks.onAbort();
+      // Quit first, so the turn it stops reports `cancel_by: app`.
       callbacks.onQuit();
+      callbacks.onAbort();
       dispatch({ type: "quit_requested" });
       return true;
     }
     setCtrlCArmed(true);
-    if (state.status === "running" || state.status === "awaiting_approval") {
+    if (state.status === "running") {
+      // ATO-4565: a running reply is stopped only after `1`, as with Esc;
+      // a second Ctrl+C still quits (Claude Code, Codex CLI). Not armed
+      // under the overlays Esc stands down for: a `1` typed there is theirs.
+      if (abortConfirmFree(state)) dispatch({ type: "abort_armed" });
+    } else if (state.status === "awaiting_approval") {
       callbacks.onAbort();
       dispatch({ type: "abort_requested" });
     } else if (state.contextCompactions[state.session.sessionId ?? ""]) {
@@ -688,6 +733,7 @@ export function handleAppKey(
   if (
     state.status === "running" &&
     input === "1" &&
+    abortConfirmFree(state) &&
     !key.ctrl &&
     (state.abortArmed || (key.meta && !ctx.vimClaimsEsc))
   ) {
@@ -707,6 +753,13 @@ export function handleAppKey(
     !state.slashPaletteOpen &&
     !state.pendingApproval
   ) {
+    // ATO-4566: the empty chat's suggestion list. Ahead of the scroll,
+    // which has nothing to scroll on an empty chat anyway.
+    const starter = starterSuggestionKeyAction(state, input, key);
+    if (starter) {
+      dispatch(starter);
+      return true;
+    }
     if (shouldTreatArrowAsChatScroll(input, key, state)) {
       dispatch({
         type: "chat_scrolled",
@@ -1279,6 +1332,7 @@ function handleApprovalKey(
   // Ctrl+C keeps aborting even with a draft in the buffer: it is the
   // "stop everything" key, not a prompt answer.
   if (key.ctrl && input === "c") {
+    ctx.callbacks.onApprovalAborted?.(request.approvalId);
     decideApproval(request, false, ctx);
     ctx.callbacks.onAbort();
     ctx.dispatch({ type: "abort_requested" });

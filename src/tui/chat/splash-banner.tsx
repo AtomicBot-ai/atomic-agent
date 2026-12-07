@@ -1,5 +1,5 @@
 import { Box, Text } from "ink";
-import type { ReactElement } from "react";
+import { useEffect, useRef, type ReactElement } from "react";
 import { useTerminalSize } from "../hooks/use-terminal-size.js";
 import { computeChatViewportRows, computeChatWidth } from "../layout.js";
 import { MouseTarget, useMouseCommands } from "../mouse/mouse-context.js";
@@ -14,6 +14,14 @@ import {
   type SplashTip,
   type TipDescriptions,
 } from "./splash-fit.js";
+import type { TuiAction } from "../tui-action.js";
+import {
+  fitStarterSuggestions,
+  StarterSuggestionRows,
+  useStarterSuggestions,
+  type StarterSuggestionsLoader,
+  type StarterSuggestionsView,
+} from "../starter-suggestions/index.js";
 
 /**
  * Welcome screen shown in place of an empty chat-log. Renders the brand
@@ -45,12 +53,32 @@ export interface SplashBannerProps {
    * into rows the composer is standing on.
    */
   extraChromeRows?: number;
+  /**
+   * ATO-4566: the session's working folder, the store's suggestions for
+   * it and the highlighted row. The suggestions are built on mount when
+   * `dispatch` is given; a view for another folder is never drawn.
+   */
+  workingDir?: string;
+  dispatch?: (action: TuiAction) => void;
+  suggestions?: StarterSuggestionsView | null;
+  suggestionCursor?: number | null;
+  /** Called once per mount when suggestions are on screen (`starter_suggestion_shown`). */
+  onSuggestionsShown?: () => void;
+  /** Test seam for the folder read. */
+  loadSuggestions?: StarterSuggestionsLoader;
 }
 
 export function SplashBanner({
   size,
   extraChromeRows = 0,
+  workingDir = "",
+  dispatch,
+  suggestions = null,
+  suggestionCursor = null,
+  onSuggestionsShown,
+  loadSuggestions,
 }: SplashBannerProps = {}): ReactElement {
+  useStarterSuggestions(workingDir, dispatch, loadSuggestions);
   const terminal = useTerminalSize();
   const surface: SplashSize = size ?? {
     columns: computeChatWidth(terminal.columns, terminal.rows),
@@ -60,8 +88,22 @@ export function SplashBanner({
       extraChromeRows,
     ),
   };
-  const fit = computeSplashFit(surface);
+  const view =
+    suggestions !== null && suggestions.dir === workingDir ? suggestions : null;
+  // The concrete tasks are held back first; the mark and tips fit the rest.
+  const suggestionFit = fitStarterSuggestions(surface.rows, view?.items.length ?? 0);
+  const fit = computeSplashFit({
+    columns: surface.columns,
+    rows: surface.rows - suggestionFit.rows,
+  });
   const tips = SPLASH_TIPS.slice(0, fit.tipCount);
+  const shownItems = view?.items.slice(0, suggestionFit.shown) ?? [];
+  const reported = useRef(false);
+  useEffect(() => {
+    if (reported.current || shownItems.length === 0 || !onSuggestionsShown) return;
+    reported.current = true;
+    onSuggestionsShown();
+  }, [shownItems.length, onSuggestionsShown]);
   return (
     <Box flexDirection="column" flexGrow={1} alignItems="center" paddingX={2}>
       <Box flexGrow={1} />
@@ -73,8 +115,21 @@ export function SplashBanner({
           placement={fit.wordmarkPlacement}
         />
       )}
-      {tips.length > 0 ? (
+      {view !== null && shownItems.length > 0 ? (
         <Box marginTop={fit.logo === "none" ? 0 : 1} flexDirection="column">
+          <StarterSuggestionRows
+            folderName={view.folderName}
+            specific={view.specific}
+            items={shownItems}
+            cursor={suggestionCursor}
+          />
+        </Box>
+      ) : null}
+      {tips.length > 0 ? (
+        <Box
+          marginTop={fit.logo === "none" && shownItems.length === 0 ? 0 : 1}
+          flexDirection="column"
+        >
           {tips.map((tip) => (
             <Tip key={tip.label} tip={tip} fit={fit} />
           ))}
