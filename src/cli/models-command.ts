@@ -1,5 +1,6 @@
 import { modelsEngineCommand, modelsStopEmbedding } from "./models-engine.js";
 import { getConfig } from "../config/index.js";
+import { withEngineTooOldHintFor } from "../local-llm/index.js";
 import {
   readCliOption,
   runLocalModelsDevices,
@@ -174,6 +175,8 @@ export async function modelsCommand(args: string[]): Promise<number> {
     process.stdout.write(HELP);
     return 0;
   }
+  // ATO-4601: the engine log counts for a failed start only if written from here on.
+  const startedAt = Date.now();
   const cancel = new AbortController();
   const cancelCore = () => cancel.abort();
   const handlesCancellation = getConfig().localModels.managed.engine === "atomic-core" && ["start", "start-embedding", "update"].includes(sub);
@@ -265,7 +268,12 @@ export async function modelsCommand(args: string[]): Promise<number> {
         return 1;
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    // ATO-4601: a model newer than the engine is said in words (Core's answer may not say it).
+    const modelId = getConfig().localModels.managed.modelId;
+    const message = sub === "start" && modelId
+      ? withEngineTooOldHintFor(raw, getConfig().paths.localModelsDataDir, { modelId, startedAt })
+      : raw;
     process.stderr.write(`models ${sub} failed: ${message}\n`);
     return 1;
   } finally {

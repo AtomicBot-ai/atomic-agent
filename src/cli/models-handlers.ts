@@ -37,6 +37,8 @@ import {
   isOfferedOnEngine,
   engineRunsModel,
   engineTooOldMessage,
+  quantWarningForModelFile,
+  resolveChatModelWeightsPath,
   engineRequirementNote,
   isWindowsArm64,
   listLocalModels,
@@ -747,6 +749,14 @@ async function runLocalModelsStartNow(
   }
 
   const m = getLocalModelDef(mid);
+  // ATO-4601: weights this engine runs wrong (or a quant type it does not know) are said
+  // before the load; the start still goes ahead. The desktop reads this line.
+  const quantNote = quantWarningForModelFile(
+    m.name,
+    resolveChatModelWeightsPath(dataDir, m),
+    readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag,
+  );
+  if (quantNote) process.stderr.write(`warning: ${quantNote}\n`);
   const tpl = resolveChatTemplatePath(m) ?? undefined;
   const mmprojFile =
     cfg.vision.enabled &&

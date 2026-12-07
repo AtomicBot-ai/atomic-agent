@@ -61,6 +61,9 @@ describe("classifyEngineExitReason", () => {
     ["unknown architecture", "llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'qwen4'\n"
       + "llama_model_load_from_file_impl: failed to load model\n"],
     ["unknown ggml type", "gguf_init_from_file_impl: tensor 'blk.0.ffn_down.weight' has unknown ggml type 41\n"],
+    // ATO-4601: Qwen 4 on a build older than llama.cpp b12969.
+    ["unknown pre-tokenizer", "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n"
+      + "llama_model_load_from_file_impl: failed to load model\n"],
   ])("a good model the engine is too old for (%s) is model_unsupported", (_name, log) => {
     expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("model_unsupported");
   });
