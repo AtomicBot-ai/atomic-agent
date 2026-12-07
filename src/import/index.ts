@@ -263,3 +263,23 @@ export type {
 
 // Handoff: continue another coding agent's session (`atag handoff`).
 export * from "./handoff/index.js";
+
+// Google Jules export folder.
+export {
+  JULES_IMPORT_OPTIONS,
+  JULES_MEMORY_TAG,
+  JULES_SESSION_ID_PREFIX,
+  JulesImporter,
+  JulesOptionError,
+  JulesSource,
+  julesExportPresent,
+  mapJulesSession,
+  resolveJulesOptions,
+} from "./jules/index.js";
+export type {
+  JulesImporterDeps,
+  JulesOptionId,
+  JulesOptionMeta,
+  JulesRunOptions,
+  ResolveJulesOptionsInput,
+} from "./jules/index.js";

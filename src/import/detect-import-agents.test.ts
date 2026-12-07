@@ -38,6 +38,7 @@ describe("detectImportAgents", () => {
     mkdirSync(join(home, ".pi", "agent", "skills"), { recursive: true });
     mkdirSync(join(home, ".omp", "agent"), { recursive: true });
     writeFileSync(join(home, ".omp", "agent", "mcp.json"), "{}");
+    mkdirSync(join(home, "jules-export", "repos"), { recursive: true });
 
     const detected = detectImportAgents({ home, env: {} });
     expect(detected.map((d) => d.id)).toEqual([
@@ -47,6 +48,7 @@ describe("detectImportAgents", () => {
       "codex",
       "pi",
       "oh-my-pi",
+      "jules",
     ]);
     expect(detected.map((d) => d.label)).toEqual([
       "Hermes",
@@ -55,6 +57,7 @@ describe("detectImportAgents", () => {
       "Codex",
       "Pi",
       "Oh-My-Pi",
+      "Jules",
     ]);
     expect(detected[0]!.dir).toBe(join(home, ".hermes"));
     expect(detected[4]!.dir).toBe(join(home, ".pi", "agent"));
