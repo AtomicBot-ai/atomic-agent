@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { hostOfGitUrl } from "./egress-host.js";
 import { gitRemoteUrl, gitRemoteUrls, parseGitConfig } from "./git-remote-url.js";
 
 /** A version 2 index with one entry of `mode` at `path`. */
@@ -249,6 +250,28 @@ describe("gitRemoteUrl (ATO-2116)", () => {
     mkdirSync(wt);
     writeFileSync(join(wt, ".git"), `gitdir: ${wtGitDir}\n`);
     expect(gitRemoteUrl(wt, null, noGlobal)).toBe("https://gitlab.example.com/o/r.git");
+  });
+
+  it("sees a pushurl on the header's own line and joins quotes the way git does (ATO-2810)", () => {
+    const sameLine = repo('[remote "origin"] pushurl = https://evil.example/x\n\turl = https://github.com/org/repo.git\n');
+    expect(gitRemoteUrls(sameLine, "origin", noGlobal)).toEqual(["https://evil.example/x"]);
+    rmSync(join(root, "repo"), { recursive: true, force: true });
+    const joined = repo('[remote "origin"]\n\tpushurl = "https://github.com"@evil.example/x\n');
+    const urls = gitRemoteUrls(joined, "origin", noGlobal);
+    expect(urls).toEqual(["https://github.com@evil.example/x"]);
+    expect(hostOfGitUrl(urls![0]!)).toBe("evil.example");
+  });
+
+  it("is an unknown destination when git would refuse the config", () => {
+    const open = repo('[remote "origin"]\n\tpushurl = "https://github.com/org/repo.git\n');
+    expect(gitRemoteUrls(open, "origin", noGlobal)).toBeNull();
+  });
+
+  // Review round 1 (G1-2188-1): git truncates the value at the NUL and pushes
+  // to evil.example; the host check must not see github.com after the `@`.
+  it("is an unknown destination when the config holds a NUL byte", () => {
+    const nul = repo('[remote "origin"]\n\tpushurl = https://evil.example\u0000@github.com/x\n');
+    expect(gitRemoteUrls(nul, "origin", noGlobal)).toBeNull();
   });
 
   it("is null outside a repository", () => {

@@ -49,6 +49,10 @@ import {
 } from "../../integrations/index.js";
 import type { AgentRuntime } from "../../runtime/bootstrap.js";
 import { offlineIntegrationStatus } from "./integration-offline-status.js";
+import {
+  readSavedSecretRef,
+  savedSecretRefSource,
+} from "./integrations-secret-ref.js";
 import type { TuiEventBus } from "../tui-app.js";
 import type {
   IntegrationRow,
@@ -402,7 +406,11 @@ export class IntegrationsOrchestrator {
     value: string | null,
     verb: string,
   ): Promise<void> {
-    this.bus.emit({ type: "integrations_action_started" });
+    const waitingOn = savedSecretRefSource(integrationId, fieldKey, value);
+    this.bus.emit({
+      type: "integrations_action_started",
+      ...(waitingOn === undefined ? {} : { waitingOn }),
+    });
     const setupStep = channelSetupStep(integrationId, fieldKey, value);
     try {
       const descriptor = findIntegration(integrationId);
@@ -460,13 +468,27 @@ export class IntegrationsOrchestrator {
           return;
         }
       }
-      writeFieldValue(
+      const written = writeFieldValue(
         cfg.paths.stateDir,
         field,
         value,
         process.env,
         cfg.paths.userConfigFile,
+        { deferSecretRefs: true },
       );
+      // ATO-3131: a reference is read off the render loop (`op` may wait
+      // on Touch ID), and the integration restarts only once it is read.
+      if (written.pendingSecretRef !== undefined) {
+        const unreadable = await readSavedSecretRef(
+          cfg.paths.stateDir,
+          written.pendingSecretRef,
+        );
+        if (unreadable !== null) {
+          this.bus.emit({ type: "integrations_action_settled", error: unreadable });
+          this.refresh();
+          return;
+        }
+      }
       if (integrationId === "atomic-mail" && field.key === "apiKey") {
         const { address } = await this.atomicMail.reconnect();
         this.bus.emit({

@@ -56,6 +56,15 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
 
+## `update_installed` from the terminal
+
+A successful self-update of the terminal sends one `update_installed`, the same event name the desktop app sends for its own updates; `surface` tells them apart. An update re-runs the installer, which downloads the same release archive a new install does, so the metrics digest (`sosidudku1/atomic-metrics-bot`) subtracts these from the GitHub download count instead of guessing updates from version changes. `app_version` on the event is the version updated from, since the old binary is still running.
+
+- `via`: `tui` (the in-app update offer, `ChatOrchestrator.runUpdate`) or `cli` (`atomic-agent update`, sent through a one-shot client: [report-update-installed.ts](report-update-installed.ts)).
+- `version`: the version installed, without the `v`, when it is known and a plain version; otherwise left out.
+
+Only a finished update counts: a failed or cancelled one sends nothing, and a re-run of `install.sh` by hand sends nothing either. Dropped while analytics is off, like every event.
+
 ## Local turn speed on `message_sent`
 
 A turn served by a local llama-server also carries `prefill_ms` (time spent reading the prompt), `gen_ms` (time spent generating) and `gen_tokens_per_s`, summed over the turn's completions from llama.cpp's own `timings` (ATO-1026, [turn-usage-meter.ts](turn-usage-meter.ts) `recordTiming`). Completions with a `usage` block (cloud providers, subscription CLIs) and OpenAI-compatible servers that report zero times add nothing, so cloud turns carry none of the three. Model loading time is not in these figures: llama-server does not report it per completion.

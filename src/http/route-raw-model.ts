@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { getConfig, readUserConfigFileSync } from "../config/index.js";
 import { apiKeyForUrl } from "../local-llm/server/managed-api-key.js";
-import { AuthThrottle, isLoopbackAddress } from "./auth-throttle.js";
+import { AuthThrottle, isLocalRequest, throttleAddress } from "./auth-throttle.js";
 import { readModelShareKey } from "./model-share-key.js";
 import { readModelShareSettings } from "./model-share-settings.js";
 import { openaiError } from "./openai-errors.js";
@@ -183,7 +183,10 @@ export function createRawModelHandlers(deps: RawModelShareDeps = defaultRawModel
 function admit(req: IncomingMessage, res: ServerResponse, deps: RawModelShareDeps, throttle: AuthThrottle, onLocalOnly: () => void): boolean {
   // ATO-2483: in local mode a caller from another device gets 404 before
   // any key is looked at, with a body that says why (serve logs it once).
-  if (deps.isEnabled() && deps.localOnly?.() === true && !isLoopbackAddress(req.socket?.remoteAddress ?? "")) {
+  // ATO-2803: a request through the `atag pair --remote` tunnel arrives
+  // from 127.0.0.1 too; cloudflared marks it with `cf-connecting-ip`, and
+  // `isLocalRequest` counts it as not on this machine (ATO-2308).
+  if (deps.isEnabled() && deps.localOnly?.() === true && !isLocalRequest(req)) {
     onLocalOnly();
     sendError(res, 404, openaiError(LOCAL_ONLY_HINT, "invalid_request_error", null, "model_share_local_only"));
     return false;
@@ -203,7 +206,9 @@ function admit(req: IncomingMessage, res: ServerResponse, deps: RawModelShareDep
     );
     return false;
   }
-  const address = req.socket?.remoteAddress;
+  // ATO-2803: a tunnel caller is counted by its `cf-connecting-ip`, not
+  // by the loopback socket the throttle never counts (ATO-2308).
+  const address = throttleAddress(req);
   const wait = throttle.retryAfter(address);
   if (wait > 0) {
     sendAuthThrottled(res, wait);

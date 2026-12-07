@@ -28,6 +28,8 @@ export interface FileIndexerDeps {
   now?: () => Date;
   /** Chunks embedded per batch before the loop yields. */
   embedBatch?: number;
+  /** Says when a folder's drive is not mounted (ATO-2477, `folder-mount-guard.ts`). */
+  mounts?: { unmounted(folder: string): Promise<boolean> };
 }
 
 export class FileIndexer {
@@ -38,6 +40,8 @@ export class FileIndexer {
   private current: string | undefined;
   private lastError: FileIndexStatus["lastError"];
   private updatedAt: Date;
+  /** Folders the last pass could not read; their index is kept as it was. */
+  private readonly unavailable = new Set<string>();
 
   constructor(private readonly deps: FileIndexerDeps) {
     this.updatedAt = this.now();
@@ -76,6 +80,11 @@ export class FileIndexer {
     await this.idle();
   }
 
+  /** Folders the last pass found unmounted, unreadable or emptied (ATO-2477). */
+  unavailableFolders(): ReadonlySet<string> {
+    return this.unavailable;
+  }
+
   status(): FileIndexStatus {
     return statusFrom(this.deps.store.counts(), {
       ocrPages: this.deps.store.ocrPages(),
@@ -99,6 +108,16 @@ export class FileIndexer {
   private async walkAll(): Promise<void> {
     const { store } = this.deps;
     for (const folder of store.folderPaths()) {
+      if (this.stopped) return;
+      // Its drive is not mounted: what sits under the mountpoint is the
+      // disk underneath, and a stray file there would make the folder
+      // walk as non-empty and drop the rest of its index (ATO-2477).
+      if (this.deps.mounts !== undefined && (await this.deps.mounts.unmounted(folder))) {
+        this.unavailable.add(folder);
+        this.lastError = { path: folder, message: "folder's drive is not mounted; kept its index", at: this.now().toISOString() };
+        this.touch();
+        continue;
+      }
       if (this.stopped) return;
       const known = store.filesIn(folder);
       const report: WalkReport = { unreadable: [], truncated: false };
@@ -124,16 +143,21 @@ export class FileIndexer {
       // unmounted mountpoint reads as an empty folder (Syncthing refuses
       // to sync an emptied folder root for the same reason).
       if (report.unreadable.includes(folder)) {
+        this.unavailable.add(folder);
         this.lastError = { path: folder, message: "folder is not readable right now; kept its index", at: this.now().toISOString() };
       } else if (seen.length === 0 && known.size > 0) {
+        this.unavailable.add(folder);
         this.lastError = { path: folder, message: "folder looks empty now (unmounted drive?); kept its index", at: this.now().toISOString() };
-      } else if (!report.truncated) {
-        const blocked = report.unreadable.map((dir) => dir + sep);
-        store.deleteFiles(
-          [...known.values()]
-            .filter((row) => !present.has(row.path) && !blocked.some((prefix) => row.path.startsWith(prefix)))
-            .map((row) => row.id),
-        );
+      } else {
+        this.unavailable.delete(folder);
+        if (!report.truncated) {
+          const blocked = report.unreadable.map((dir) => dir + sep);
+          store.deleteFiles(
+            [...known.values()]
+              .filter((row) => !present.has(row.path) && !blocked.some((prefix) => row.path.startsWith(prefix)))
+              .map((row) => row.id),
+          );
+        }
       }
       this.touch();
     }

@@ -24,6 +24,7 @@ import { resolveModelMode } from "../../llm/model-mode.js";
 import { resolveLlmConfig } from "../../llm/provider/registry/provider-types.js";
 import type { TurnProgress } from "../../session/turn-progress.js";
 import { INTERRUPTED_TURN_ENDING } from "../../session/session-store.js";
+import { DISK_FULL_CHAT_LINE } from "../../session/disk-full-turn-error.js";
 import { currentBrowserScope, onBrowserWorkerEnd, runInBrowserScope, type BrowserRunScope } from "../../tools/browser/browser-run-scope.js";
 import { EMPTY_CONTEXT_USAGE } from "../../session/context-usage.js";
 import { estimateTokens } from "../../prompt/token-budget.js";
@@ -138,6 +139,24 @@ describe("runtime turn ownership recipes", () => {
     expect(fixture.events).toEqual(["recorder", "pin", "begin", "loop", "finish", "shell-turn", "clear:session", "unpin:session"]);
     expect(fixture.turnRequests.size).toBe(0);
     expect(fixture.rows.get("session")).toBe(output.session);
+  });
+
+  // ATO-2821: the save at the turn's end hit a full disk.
+  it("ends a turn whose save hit a full disk on one plain sentence, and leaves other write errors as they are", async () => {
+    const fail = (code: string, message: string) => {
+      fixture.sessionStore.finishTurn = () => { throw Object.assign(new Error(message), { code }); };
+    };
+    for (const [code, message] of [["SQLITE_FULL", "database or disk is full"], ["ENOSPC", "ENOSPC: no space left on device, write"]] as const) {
+      fail(code, message);
+      const thrown = await fixture.service.executeTurn(session(code), "request").catch((err: unknown) => err);
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(DISK_FULL_CHAT_LINE);
+      expect((thrown as Error).message).not.toContain(message);
+      expect(fixture.events).toContain("release:failed");
+    }
+    fail("EACCES", "EACCES: permission denied, open 'sessions.sqlite'");
+    const other = await fixture.service.executeTurn(session("eacces"), "request").catch((err: unknown) => err);
+    expect((other as Error).message).toBe("EACCES: permission denied, open 'sessions.sqlite'");
   });
 
   it("loop budgets retain ceiling/leg distinction, option order and the supplied signal", async () => {
@@ -322,6 +341,46 @@ describe("runtime turn ownership recipes", () => {
     expect(fixture.loop.runTurn.mock.calls[1]?.[1]).not.toHaveProperty("providerId");
   });
 
+  it("pins an unpinned turn to the provider it started on until it ends, thrown or not, and never a pinned turn (ATO-3920)", async () => {
+    const order: string[] = [];
+    const begin = vi.fn((id: string, primary: { providerId: string; chatModel: string | null }) => {
+      order.push(`pin:${id}:${primary.providerId}`);
+      return () => { order.push(`unpin:${id}`); };
+    });
+    fixture.deps.inference.turnPrimaryPins = { begin };
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      order.push("loop");
+      return result(value, options);
+    });
+    const active = resolveLlmConfig(fixture.config).activeTextProvider;
+
+    await fixture.service.executeTurn(session(), "request");
+    expect(order).toEqual([`pin:session:${active}`, "loop", "unpin:session"]);
+
+    fixture.loop.runTurn.mockRejectedValueOnce(new Error("boom"));
+    await expect(fixture.service.executeTurn(session("thrown"), "request")).rejects.toThrow("boom");
+    expect(order.slice(-2)).toEqual([`pin:thrown:${active}`, "unpin:thrown"]);
+
+    await fixture.service.executeTurn(session("pinned"), "request", { providerId: active });
+    expect(begin).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a provider stamp `/model` wrote mid-turn instead of writing the turn's start stamp over it (ATO-3920)", async () => {
+    const picked = { providerId: "picked-mid-turn", chatModel: "model-b" };
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      // What `stampChatSession` does while the turn runs.
+      fixture.rows.set(value.id, { ...value, metadata: { ...value.metadata, llm: picked } });
+      return result(value, options);
+    });
+    await fixture.service.executeTurn(session(), "request");
+    expect(fixture.rows.get("session")?.metadata.llm).toEqual(picked);
+
+    // No stamp in between: the turn's own start stamp lands as before.
+    const active = resolveLlmConfig(fixture.config).activeTextProvider;
+    await fixture.service.executeTurn(session("quiet"), "request");
+    expect((fixture.rows.get("quiet")?.metadata.llm as { providerId: string }).providerId).toBe(active);
+  });
+
   it("hands the router the session's size and the local window (ATO-2537)", async () => {
     const route = vi.mocked(routeTurnProvider);
     route.mockClear();
@@ -381,7 +440,11 @@ describe("runtime turn ownership recipes", () => {
     fixture.deps.inference.localFirst = { escalation, todaySpendUsd: () => 0 };
     const service = createRuntimeTurnService(fixture.config, fixture.deps);
     await service.executeTurn(session("lf"), "request");
-    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).toMatchObject({ taskMaxCostUsd: 0.5 });
+    // The stop message names the cap that fired, not agent.task.maxCostUsd (ATO-2802).
+    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).toMatchObject({
+      taskMaxCostUsd: 0.5,
+      taskMaxCostSetting: "llm.fallback.localFirstMaxTurnUsd",
+    });
     expect(escalation.begin).toHaveBeenCalledWith("lf", "local");
     // Dropped before routing and again when the turn is over.
     expect(escalation.end).toHaveBeenCalledTimes(2);
@@ -391,6 +454,7 @@ describe("runtime turn ownership recipes", () => {
     escalation.begin.mockClear();
     await service.executeTurn(session("plain"), "request");
     expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).not.toHaveProperty("taskMaxCostUsd");
+    expect(fixture.loop.runTurn.mock.calls.at(-1)?.[1]).not.toHaveProperty("taskMaxCostSetting");
     expect(escalation.begin).not.toHaveBeenCalled();
   });
 

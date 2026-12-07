@@ -1,6 +1,6 @@
 import type { SecurityFinding } from "../../../approval/approval-ledger.js";
 import type { GuardVerdict } from "../shell-command-guard/index.js";
-import { sensitiveWriteReason, sensitiveWriteTargets } from "../fs/sensitive-write-targets.js";
+import { mentionsHomeEntryName, sensitiveWriteReason, sensitiveWriteTargets } from "../fs/sensitive-write-targets.js";
 import type { ShellDialect } from "../shell-command-guard/shell-line-lexer.js";
 import { basenameCommand } from "../shell-command-guard/normalise.js";
 import { sensitiveExecWrites, sensitiveLineWrites } from "./shell-line-sensitive-writes.js";
@@ -41,6 +41,9 @@ const FINDING_RULES: ReadonlySet<string> = new Set([
 export const UNREADABLE_SENSITIVE_RULE = "dangerous.sensitive_line_unreadable";
 const UNREADABLE_REASON =
   "names a startup, SSH or credential file in your home folder in a form that cannot be read before it runs; asks in every mode";
+/** The same for a line that names only a repository's git hooks or settings (review round 1 F4). */
+const UNREADABLE_GIT_REASON =
+  "names the repository's git settings or hooks in a form that cannot be read before it runs; asks in every mode";
 
 const POSIX_SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh"]);
 
@@ -83,7 +86,11 @@ export function shellSecurityCheck(
     return {
       forcesGate: true,
       askEveryLevel: true,
-      finding: { rule: UNREADABLE_SENSITIVE_RULE, reason: UNREADABLE_REASON, confidence: 1 },
+      finding: {
+        rule: UNREADABLE_SENSITIVE_RULE,
+        reason: mentionsHomeEntryName(commandLine ?? "") ? UNREADABLE_REASON : UNREADABLE_GIT_REASON,
+        confidence: 1,
+      },
     };
   }
   if (sensitive.length > 0) {

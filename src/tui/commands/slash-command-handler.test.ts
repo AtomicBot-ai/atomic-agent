@@ -702,7 +702,7 @@ describe("context compaction commands", () => {
     expect(dispatchSlashCommand("/compact show me the paths").compactionInstructions).toBe("show me the paths");
     const tooLong = dispatchSlashCommand(`/compact ${"x".repeat(MAX_COMPACTION_INSTRUCTIONS_CHARS + 1)}`);
     expect(tooLong.compactionVerb).toBeUndefined();
-    expect(tooLong.systemMessage).toContain("Usage: /compact [show | what to keep]");
+    expect(tooLong.systemMessage).toContain("usage: /compact [show | what to keep]");
     expect(tooLong.systemMessage).toContain(`at most ${MAX_COMPACTION_INSTRUCTIONS_CHARS} characters`);
   });
 });

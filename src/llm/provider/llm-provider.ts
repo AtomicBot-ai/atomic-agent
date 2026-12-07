@@ -114,6 +114,8 @@ export interface AudioRequest {
   maxTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
+  /** The chat this call serves; see `VisionRequest.sessionId` (ATO-3948). */
+  sessionId?: string;
 }
 
 export interface VisionImage {
@@ -128,6 +130,11 @@ export interface VisionRequest {
   maxTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
+  /**
+   * The chat this call serves, so Privacy Shield masks the prompt with
+   * that chat's vault (ATO-3948). Absent, the shared vault is used.
+   */
+  sessionId?: string;
 }
 
 export interface VisionResult {

@@ -7,7 +7,7 @@ import type { FailureCauseId } from "../reliability/failure-catalog.js";
  * picked one, in plain words, and which link the turn moved to. "Switched
  * to", not "answered with": the chain announces the move before the
  * fallback has answered, and that link can fail too. "OpenRouter is
- * rate-limited, switched to Gemini (gemini-2.5-flash)."
+ * rate-limited, switched to Gemini (gemini-3.5-flash-lite)."
  *
  * `failure` is the failure-catalog cause of the error that moved the
  * turn (`classifyFailureCause`); `toModel` the fallback entry's model,

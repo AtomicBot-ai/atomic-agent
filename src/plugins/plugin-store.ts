@@ -27,6 +27,12 @@ export interface InstalledPluginRecord {
   updatedAt: string;
   /** Set when the user agreed that this plugin may run code (hooks, stdio MCP, scripts). */
   runsCodeAccepted?: boolean;
+  /**
+   * Set with a code consent given since `on-skill-invoke` monitors are
+   * read (ATO-3921), so it covered them. A consent without it predates
+   * them, and those monitors stay off until the code is allowed again.
+   */
+  skillMonitorsReviewed?: boolean;
   /** Names of the plugin's parts the user switched off (`skill:x`, `mcp:y`, `hook:z`, `command:w`). */
   disabledParts?: string[];
 }

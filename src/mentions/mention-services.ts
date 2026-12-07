@@ -15,7 +15,7 @@ import {
 } from "../tools/os/fs/lsp/index.js";
 import { DEFAULT_CONTEXT_DEPS, expandMentions, hasContextMentions, type ContextMentionDeps } from "./context-mentions.js";
 import { expandFileMentions, DEFAULT_MENTION_LIMITS, type IsProtectedPath } from "./expand-file-mentions.js";
-import { changedFilesArgs, type RunGit } from "./mention-git.js";
+import { changedFilesArgs, filterOffArgs, type RunGit } from "./mention-git.js";
 
 /** Most untracked files counted as changed for `@problems`. */
 const MAX_UNTRACKED = 200;
@@ -95,7 +95,10 @@ export function protectedPathCheck(
 /** Tracked changes and untracked files under `dir`, relative to it. */
 export async function changedFilesUnder(git: RunGit, dir: string): Promise<string[]> {
   const split = (text: string): string[] => text.split("\0").filter((p) => p.length > 0);
-  const tracked = await git(dir, changedFilesArgs()).then((o) => split(o.text), () => []);
+  // A failed filter read skips the tracked list rather than running the repo's filter (ATO-3677).
+  const tracked = await filterOffArgs(git, dir)
+    .then((off) => git(dir, changedFilesArgs(off)))
+    .then((o) => split(o.text), () => []);
   const untracked = await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"])
     .then((o) => split(o.text).slice(0, MAX_UNTRACKED), () => []);
   return [...new Set([...tracked, ...untracked])];

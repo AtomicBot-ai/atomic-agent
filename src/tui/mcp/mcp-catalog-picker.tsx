@@ -93,7 +93,7 @@ export function McpCatalogPicker({
       {selected ? <SelectedEntry id={selected.id} /> : null}
       <Box marginTop={1} width="100%">
         <Text color={theme.colors.muted}>
-          j/k move · Enter pick · p paste your own config · Esc cancel
+          j/k move · enter pick · p paste your own config · esc cancel
         </Text>
       </Box>
     </Box>

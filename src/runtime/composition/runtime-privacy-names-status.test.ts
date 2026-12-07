@@ -59,8 +59,8 @@ describe("privacyNamesStatus (ATO-2527)", () => {
     });
   });
 
-  it("does not promise masking when the chat runs on a ChatGPT sign-in or a vendor CLI", () => {
-    for (const kind of ["subscription-oauth", "subscription-cli"]) {
+  it("does not promise masking when the chat runs on a vendor CLI", () => {
+    for (const kind of ["subscription-cli"]) {
       const llm = {
         ...withLocal,
         activeTextProvider: "sub",
@@ -75,8 +75,35 @@ describe("privacyNamesStatus (ATO-2527)", () => {
     }
   });
 
-  it("does not count a llama-server on another computer", () => {
-    expect(privacyNamesStatus(withNames(true, undefined, "http://192.168.1.20:9931")).state).toBe("no-local-model");
+  it("treats a ChatGPT sign-in as covered: its Responses body is masked (ATO-3034)", () => {
+    const llm = {
+      ...withLocal,
+      activeTextProvider: "sub",
+      providers: [
+        ...(withLocal as unknown as { providers: unknown[] }).providers,
+        { id: "sub", kind: "subscription-oauth", subscriptionOauth: { service: "chatgpt" } },
+      ],
+    } as unknown as AtomicAgentConfig["llm"];
+    expect(privacyNamesStatus(withNames(true, llm)).state).toBe("ready");
+  });
+
+  it("treats a Copilot sign-in as covered: it is an OpenAI-compatible client (ATO-3029)", () => {
+    const llm = {
+      ...withLocal,
+      activeTextProvider: "copilot",
+      providers: [
+        ...(withLocal as unknown as { providers: unknown[] }).providers,
+        { id: "copilot", kind: "subscription-oauth", subscriptionOauth: { service: "copilot" } },
+      ],
+    } as unknown as AtomicAgentConfig["llm"];
+    expect(privacyNamesStatus(withNames(true, llm)).state).toBe("ready");
+  });
+
+  it("does not count a llama-server on another computer, and does not cover it when it is the chat model", () => {
+    expect(privacyNamesStatus(withNames(true, withLocal, "http://192.168.1.20:9931")).state).toBe("ready");
+    expect(privacyNamesStatus(withNames(true, undefined, "http://192.168.1.20:9931")).state).toBe(
+      "provider-not-shielded",
+    );
     expect(privacyNamesStatus(withNames(true, undefined)).state).toBe("ready");
   });
 });

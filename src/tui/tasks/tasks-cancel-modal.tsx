@@ -29,7 +29,7 @@ export function TasksCancelModal(props: TasksCancelModalProps): ReactElement {
         <Text color={theme.colors.muted}>id:</Text> {confirm.taskId}
       </Text>
       <Text color={theme.colors.muted}>
-        this stops all future firings. y = confirm · n / Esc = keep
+        this stops all future firings. y = confirm · n / esc = keep
       </Text>
     </Box>
   );

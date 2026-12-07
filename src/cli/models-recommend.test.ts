@@ -124,4 +124,21 @@ describe("models recommend --json lists the models that fit with experts in RAM 
     expect(json.expertsInRam).toEqual([]);
     expect(json.machine).toMatchObject({ dedicatedGpu: false });
   });
+
+  it("lists an MoE model past a Mac's GPU share that RAM holds, the GPU still not dedicated", () => {
+    const mac = {
+      ramGb: 68,
+      gpuBudgetGb: 51.5,
+      freeDiskGb: 500,
+      cpuOnly: false,
+      bandwidth: { gpuGbPerSec: 400, ramGbPerSec: 400, unified: true },
+    };
+    const json = recommendJson(snapFor(mac));
+    expect(json.machine).toMatchObject({ dedicatedGpu: false });
+    const next = (json.expertsInRam as { id: string; fitLabel: string; speed: string | null }[]).find(
+      (e) => e.id === "qwen-3-next-80b-a3b",
+    );
+    expect(next).toMatchObject({ fitLabel: "Fits, experts in RAM" });
+    expect(next!.speed).toMatch(/tok\/s, estimate$/);
+  });
 });

@@ -29,6 +29,7 @@ import { audioRouteAvailable, resolveTurnVisionProvider, resolveVisionProvider, 
 import { providerIdIsLlamaServer } from "../../llm/provider/registry/active-text-provider.js";
 import { createLocalLinkPreparer } from "../../llm/local-backend-gate.js";
 import type { ProviderFallbackChain } from "../../llm/fallback/index.js";
+import type { TurnPrimaryPins } from "../turn-primary-pins.js";
 import {
   createFallbackCompleter,
   createFallbackStreamer,
@@ -365,6 +366,8 @@ export function connectRuntimeFallback(
     resolveCatalogContextWindow?: RuntimeModelContext["resolveCatalogContextWindow"];
     /** Builds a pinned provider's per-turn model copy (ATO-1148). */
     providerRegistry?: Pick<ProviderRegistry, "modelVariant">;
+    /** The model each running turn started on (ATO-3920). Absent: the live one. */
+    turnPrimaryPins?: Pick<TurnPrimaryPins, "divergedModelFor">;
   },
 ) {
   const {
@@ -594,13 +597,17 @@ export function connectRuntimeFallback(
 
   const fallbackSeamDeps: FallbackSeamDeps = {
     fallbackChain,
-    resolveSlice: (providerId, pinnedModel) => {
+    resolveSlice: (providerId, pinnedModel, sessionId) => {
       const { provider, transport, isLlamaServer } = resolveActiveLlmSlice(providerId);
       const slice = { provider, transport, contextWindow: (isLlamaServer ? profileManager?.getProfile().contextWindow : undefined)
         ?? deps.resolveCatalogContextWindow?.(providerId) ?? null };
       // ATO-1560: an unpinned request on Fusion's orchestrator leg asks
       // for the orchestrator's chosen model, not the entry's default.
-      const model = pinnedModel ?? (isLlamaServer ? undefined : orchestratorLinkModel(providerId));
+      // ATO-3920: a model switch on the same provider mid-turn applies
+      // to the next turn; this one goes on asking for the model it began
+      // on, on a copy built from the current entry.
+      const model = pinnedModel ?? (isLlamaServer ? undefined : orchestratorLinkModel(providerId)
+        ?? deps.turnPrimaryPins?.divergedModelFor(sessionId, providerId));
       if (model === undefined || isLlamaServer || !deps.providerRegistry) return slice;
       // ATO-1148: a turn on a project's own cloud model asks the pinned
       // provider's copy built for that model; the config and the active

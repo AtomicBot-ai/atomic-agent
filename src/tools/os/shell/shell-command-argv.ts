@@ -6,6 +6,8 @@ import {
   scanNestedShellOptions,
   splitCommandSegments,
 } from "../shell-command-guard/command-segments.js";
+import { heredocCodeEscapesScan } from "./heredoc-code-escapes.js";
+import { heredocFeeds } from "./heredoc-scripts.js";
 import { nestedScriptBuiltAtRunTime } from "./nested-script-built.js";
 
 /**
@@ -254,5 +256,44 @@ export function shellRunsUnreadableScript(
   const line = [cmd, ...execArgs].join(" ");
   if (lineRunsBuiltScript(line)) return true;
   if (!/[|<]/.test(line)) return false;
-  return segments.some(readsScriptFromStdin);
+  // `python3 - <<'EOF'`: the script is on the line, like `python3 -c` (ATO-3982).
+  const fed = new Map<string, number>();
+  for (const { key } of shellHeredocScripts(cmd, execArgs, true)) fed.set(key, (fed.get(key) ?? 0) + 1);
+  return segments.some((words) => {
+    if (!readsScriptFromStdin(words)) return false;
+    const left = fed.get(words.join("\0")) ?? 0;
+    if (left > 0) fed.set(words.join("\0"), left - 1);
+    return left === 0;
+  });
+}
+
+/** Interpreters whose heredoc is code, scanned like `-c`; a shell's heredoc stays unreadable. */
+const HEREDOC_CODE_RE = /^(?:python\d*(?:\.\d+)?|node|ruby|perl|php)$/;
+
+/** `key`: the interpreter's words past wrappers, NUL-joined, as in `shellRuleSegments`. */
+export interface HeredocScript { program: string; code: string; key: string }
+
+/**
+ * Scripts readable heredocs feed an interpreter (`python3 - <<'EOF'`, also in
+ * `bash -c "…"`): scanned for egress like `python3 -c`, not unreadable
+ * (ATO-3982). A body a shell expands is left out (`heredoc-scripts.ts`).
+ */
+export function shellHeredocScripts(cmd: string, execArgs: readonly string[], useShell: boolean): HeredocScript[] {
+  const found: HeredocScript[] = [];
+  const visit = (line: string, outerExpanded: boolean, depth: number): void => {
+    for (const feed of heredocFeeds(line, outerExpanded)) {
+      const inner = withoutWrappers(feed.command);
+      const program = programName(inner[0] ?? "");
+      if (!feed.readable || !HEREDOC_CODE_RE.test(program) || !readsScriptFromStdin(inner)) continue;
+      if (heredocCodeEscapesScan(feed.body)) continue;
+      found.push({ program, code: feed.body, key: inner.join("\0") });
+    }
+    if (depth >= MAX_NESTED_SHELL_DEPTH) return;
+    for (const words of splitCommandSegments(line)) {
+      for (const script of nestedShellScripts(words)) visit(script, true, depth + 1);
+    }
+  };
+  if (useShell) visit([cmd, ...execArgs].join(" "), false, 0);
+  else for (const script of nestedShellScripts([cmd, ...execArgs])) visit(script, false, 1);
+  return found;
 }

@@ -31,6 +31,7 @@ import type { UserCommandOptions } from "../../plugins/user-commands.js";
 import { commandRunsShell, defaultClaudeCommandsDir, listCommandCatalog, prepareCommand, prepareCommandNow } from "../../plugins/command-catalog.js";
 import { createRegistryShellRunner } from "../../plugins/command-shell-runner.js";
 import { userCommandWarnings, type UserCommandWarning } from "./user-command-warnings.js";
+import { noteCommandTurnModel } from "./command-model-note.js";
 import { NEW_CHAT_COMMAND_SESSION_ID } from "../commands/command-shell-session.js";
 import { createProjectCommandTrust } from "../../skills/project-trust.js";
 import { expandFileMentions } from "../../mentions/expand-file-mentions.js";
@@ -138,22 +139,22 @@ export class SkillsOrchestrator {
    * inline `@path` files like a typed message; plugin templates stay plain
    * text. An own command with shell lines (ATO-2441) comes back as a
    * promise: each line runs through `os.shell.run` with the normal
-   * approval, asked in `sessionId` (the chat on screen).
+   * approval, asked in `sessionId` (the chat on screen). An own
+   * command's `model:` picks the model of the turn it starts (ATO-2285).
    */
   preparePluginCommand(name: string, args: string, sessionId?: string): string | Promise<string> {
     const options = this.userCommandOptions();
     const expandMentions = (text: string) => expandFileMentions(text, options.workingDir);
-    if (!commandRunsShell(options, name)) {
-      const text = prepareCommandNow(options, name, args, expandMentions).text;
+    const sent = ({ text, model }: { text: string; model?: string }): string => {
       rememberRenderedCommand(text, args);
+      noteCommandTurnModel({ name, text, model, activeProviderId: () => this.runtime.providerRegistry.activeTextProviderId },
+        (line, variant) => this.bus.emit(variant ? { type: "system_message", text: line, variant } : { type: "runtime_info", line }));
       return text;
-    }
+    };
+    if (!commandRunsShell(options, name)) return sent(prepareCommandNow(options, name, args, expandMentions));
     const runShell = createRegistryShellRunner({ registry: this.runtime.toolRegistry,
       sessionId: sessionId ?? this.currentSession()?.id ?? NEW_CHAT_COMMAND_SESSION_ID, workingDir: options.workingDir });
-    return prepareCommand(options, name, args, { runShell, expandMentions }).then(({ text }) => {
-      rememberRenderedCommand(text, args);
-      return text;
-    });
+    return prepareCommand(options, name, args, { runShell, expandMentions }).then(sent);
   }
 
   /** Project commands load one by one, each once its exact text was trusted (ATO-2531), read live. */

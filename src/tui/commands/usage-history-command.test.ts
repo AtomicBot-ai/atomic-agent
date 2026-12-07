@@ -49,8 +49,8 @@ describe("/usage", () => {
   });
 
   it("an unknown option shows the help, --help shows it alone", () => {
-    expect(run("--year")[0]).toMatch(/^unknown option --year\n\nUsage: \/usage /);
-    expect(run("--help")[0]).toMatch(/^Usage: \/usage /);
+    expect(run("--year")[0]).toMatch(/^unknown option --year\n\nusage: \/usage /);
+    expect(run("--help")[0]).toMatch(/^usage: \/usage /);
   });
 
   it("says so in plain words when the history cannot be read", () => {

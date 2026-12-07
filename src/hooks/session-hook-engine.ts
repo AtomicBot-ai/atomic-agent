@@ -1,10 +1,12 @@
 import { basename, relative } from "node:path";
 import { FileChangedWatchers, type DirWatcherFactory, type FileChangeEvent, type WatchClock } from "./file-changed-watcher.js";
 import { loadAllHooks } from "./hook-config.js";
+import { IDLE_PROMPT_TYPE, IdlePromptNotifier, idlePromptInput, type IdleClock } from "./idle-prompt-notifier.js";
 import type { HookLogger } from "./hook-engine.js";
 import { matcherMatches } from "./hook-matcher.js";
 import { runHookCommand, type HookRunResult, type RunHookOptions } from "./hook-runner.js";
 import type { HookCommand, LoadedHooks, SessionHookEvent } from "./hook-types.js";
+import type { CompactFacts, SessionEndCause, SubagentStopFacts, TurnStartFacts, TurnStartOutcome, TurnStopFacts } from "./session-hook-facts.js";
 import { combineSessionVerdicts, interpretSessionHookRun, type SessionHookVerdict } from "./session-hook-output.js";
 
 export interface SessionHookEngineOptions {
@@ -15,13 +17,10 @@ export interface SessionHookEngineOptions {
   run?: (hook: HookCommand, input: unknown, options: RunHookOptions) => Promise<HookRunResult>;
   watchFactory?: DirWatcherFactory;
   watchClock?: WatchClock;
+  idleClock?: IdleClock;
 }
 
-/**
- * Why a session ended, ours; `reason` on stdin is Claude Code's word for
- * it (`clear`, `prompt_input_exit`, `other`), `atomic_reason` is this.
- */
-export type SessionEndCause = "deleted" | "finished" | "shutdown";
+export type { CompactFacts, SessionEndCause, SubagentStopFacts, TurnStartFacts, TurnStartOutcome, TurnStopFacts } from "./session-hook-facts.js";
 
 const CLAUDE_END_REASON: Record<SessionEndCause, string> = {
   deleted: "clear",
@@ -29,59 +28,14 @@ const CLAUDE_END_REASON: Record<SessionEndCause, string> = {
   shutdown: "prompt_input_exit",
 };
 
-/** A subagent or Fusion worker turn that just ended, for SubagentStop. */
-export interface SubagentStopFacts extends TurnStopFacts {
-  /** The worker's own session id (Claude's `agent_id`); `sessionId` is the parent's. */
-  agentId: string;
-  agentType: "subagent" | "fusion-worker";
-}
-
-/** Where a turn is about to start. */
-export interface TurnStartFacts {
-  sessionId: string;
-  cwd: string;
-  prompt: string;
-  /** The session has no earlier turn: SessionStart says `startup`, else `resume`. */
-  isNewSession: boolean;
-  signal?: AbortSignal;
-}
-
-export type TurnStartOutcome =
-  | { kind: "blocked"; reason: string }
-  | {
-      kind: "proceed";
-      /** What SessionStart printed for this session; returned on every turn, not only the first. */
-      sessionContext?: string;
-      /** What UserPromptSubmit printed for this turn only. */
-      context?: string;
-    };
-
-/** How a turn just ended, for the Stop hooks. */
-export interface TurnStopFacts {
-  sessionId: string;
-  cwd: string;
-  /** The reply the agent just gave, when there is one. */
-  lastReply?: string;
-  /** True when this turn is already a Stop-hook continuation (Claude's `stop_hook_active`). */
-  stopHookActive: boolean;
-  signal?: AbortSignal;
-}
-
-export interface CompactFacts {
-  sessionId: string;
-  cwd: string;
-  trigger: "manual" | "auto";
-  instructions?: string;
-  signal?: AbortSignal;
-}
-
 const NEVER = new AbortController().signal;
 
 /**
  * Runs the session-level hooks: SessionStart and UserPromptSubmit before a
  * turn, Stop after it, SubagentStop after a worker's turn, PreCompact
  * before a compaction, SessionEnd when a session ends, FileChanged when a
- * file in a session's folder changes. Same files, runner and timeouts as
+ * file in a session's folder changes, and the idle_prompt Notification a
+ * minute after a reply nobody answered. Same files, runner and timeouts as
  * the tool hooks; a failing hook is logged and never blocks. Only
  * UserPromptSubmit (refuse the prompt) and Stop / SubagentStop (keep
  * working) can change what happens; none touches approval.
@@ -89,15 +43,14 @@ const NEVER = new AbortController().signal;
 export class SessionHookEngine {
   private readonly logged = new Set<string>();
   /**
-   * Sessions this process already fired SessionStart for, with what it
-   * printed and their folder. Kept for the session's life in this process,
-   * as Claude Code keeps SessionStart context for the whole session; a new
-   * process fires SessionStart again (`resume`) and fills it anew.
-   * SessionEnd fires once for each entry and removes it.
+   * Sessions this process fired SessionStart for, with what it printed and
+   * their folder, kept for the session's life here (a new process fires
+   * `resume`). SessionEnd fires once for each entry and removes it.
    */
   private readonly started = new Map<string, { context?: string; cwd: string }>();
-  /** Folders watched for FileChanged, created on first use. */
+  /** FileChanged watchers and idle_prompt timers, created on first use. */
   private files: FileChangedWatchers | null = null;
+  private idle: IdlePromptNotifier | null = null;
 
   constructor(private readonly options: SessionHookEngineOptions) {}
 
@@ -112,11 +65,9 @@ export class SessionHookEngine {
   }
 
   /**
-   * The hook commands of `event`. SessionStart's matcher is tested against
-   * its source (`startup` / `resume`), PreCompact's against its trigger
-   * (`manual` / `auto`), and so on for the events that name a target;
-   * UserPromptSubmit and Stop ignore the matcher, as in Claude Code. With
-   * several targets a group matches when any of them does.
+   * The hook commands of `event`, matcher tested against `target` (any of
+   * several); without a target (UserPromptSubmit, Stop, TaskCompleted) the
+   * matcher is ignored, as in Claude Code.
    */
   matching(event: SessionHookEvent, target?: string | readonly string[]): HookCommand[] {
     const groups = this.hooks().config[event] ?? [];
@@ -154,6 +105,7 @@ export class SessionHookEngine {
    */
   async beforeTurn(facts: TurnStartFacts): Promise<TurnStartOutcome> {
     const where = { cwd: facts.cwd, ...(facts.signal ? { signal: facts.signal } : {}) };
+    this.idle?.cancel(facts.sessionId);
     if (!this.started.has(facts.sessionId)) {
       this.started.set(facts.sessionId, { cwd: facts.cwd });
       const source = facts.isNewSession ? "startup" : "resume";
@@ -215,6 +167,7 @@ export class SessionHookEngine {
    * Its folder stops being watched for FileChanged.
    */
   async endSession(sessionId: string, cause: SessionEndCause): Promise<void> {
+    this.idle?.cancel(sessionId);
     const entry = this.started.get(sessionId);
     if (!entry) return;
     this.started.delete(sessionId);
@@ -228,8 +181,23 @@ export class SessionHookEngine {
 
   /** SessionEnd for every session still open in this process (shutdown); closes the watchers. */
   async endAll(cause: SessionEndCause = "shutdown"): Promise<void> {
+    this.idle?.cancelAll();
     await Promise.all([...this.started.keys()].map((id) => this.endSession(id, cause)));
     await this.files?.closeAll();
+  }
+
+  /**
+   * A turn just ended with a reply: arm the `idle_prompt` Notification for
+   * 60 s without a new message (once per idle period). Nothing is armed
+   * when no Notification hook matches `idle_prompt`.
+   */
+  turnIdle(sessionId: string, cwd: string): void {
+    if (this.matching("Notification", IDLE_PROMPT_TYPE).length === 0) return;
+    this.idle ??= new IdlePromptNotifier((id, dir) => {
+      const input = idlePromptInput(sessionHookBase("Notification", { sessionId: id, cwd: dir }));
+      void this.runEvent("Notification", input, { cwd: dir, target: IDLE_PROMPT_TYPE }).catch(() => undefined);
+    }, this.options.idleClock);
+    this.idle.arm(sessionId, cwd);
   }
 
   /** FileChanged: informs only. The matcher is tested against the file name and its path in the folder. */

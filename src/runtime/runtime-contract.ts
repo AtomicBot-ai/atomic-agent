@@ -53,7 +53,7 @@ import type { MetricSink } from "../tracing/metrics-collector.js";
 import type { AgentMetrics } from "../tracing/agent-metrics.js";
 import type { TraceSink } from "../tracing/trace/index.js";
 import type { ApprovalRequest } from "../approval/approval-gate.js";
-import type { AnalyticsDisabledVia, AnalyticsSurface, UiActionVia, UpdateCheckedContext } from "../analytics/index.js";
+import type { AnalyticsDisabledVia, AnalyticsSurface, UiActionVia, UpdateCheckedContext, UpdateInstalledContext } from "../analytics/index.js";
 import type { BrokenPipePolicy, LoopbackResetPolicy } from "../error-reporting/index.js";
 
 
@@ -244,6 +244,12 @@ export interface PrivacyShieldControl {
    */
   stats(sessionId?: string): PrivacyShieldStats;
   /**
+   * Whether the active chat provider goes through the shield at all
+   * (ATO-3029): a vendor CLI or a ChatGPT sign-in does not, and the
+   * Privacy tab must say so instead of promising masking.
+   */
+  coverage?(): PrivacyShieldCoverage;
+  /**
    * Names, addresses and organisations found by a local model
    * (ATO-2527, `privacy.shield.localNames`). `setEnabled` persists the
    * key; the pass reads it per request.
@@ -262,6 +268,21 @@ export interface PrivacyNamesStatus {
   state: "off" | "ready" | "no-local-model" | "provider-not-shielded";
   /** The local provider the pass would use, or `null` for none. */
   model: { provider: string; model: string | null } | null;
+}
+
+/** See `runtime-privacy-coverage.ts`. */
+export interface PrivacyShieldCoverage {
+  /** True when no link of the effective chain, primary included, is uncovered. */
+  shielded: boolean;
+  /** The active chat provider's id, or `null` when none resolves. */
+  provider: string | null;
+  /** The active chat provider's kind, or `null` when none resolves. */
+  kind: string | null;
+  /**
+   * Ids of the chain's links Privacy Shield does not wrap, in chain order
+   * (ATO-3947): the active provider first when it is one, then fallbacks.
+   */
+  uncovered: string[];
 }
 
 export interface PrivacyShieldStats {
@@ -905,6 +926,13 @@ export interface AgentRuntime {
    */
   reportUpdateChecked?(context: UpdateCheckedContext): void;
   /**
+   * Count one successful in-app update of the terminal (`update_installed`):
+   * the release archive it downloaded is not a new install, and the metrics
+   * digest subtracts it from the GitHub download count. A no-op while
+   * analytics is off. Optional so test doubles need not implement it.
+   */
+  reportUpdateInstalled?(context: UpdateInstalledContext): void;
+  /**
    * The interview invite's view of analytics (ATO-1467): the anonymous
    * shared install id and the whole days since install, or `null` while
    * analytics is off (by config or the environment). Optional so test
@@ -949,9 +977,10 @@ export interface AgentRuntime {
    * Live approval level (1 = every gated action asks … 5 = approve
    * everything). Reads the gate, not the boot-time config snapshot, so
    * it reflects `--no-approval` boots and later `setApprovalLevel`
-   * calls.
+   * calls. With a `sessionId`, the level that chat runs at: its own
+   * (ATO-4205) when it chose one, else the standing level.
    */
-  getApprovalLevel(): ApprovalLevel;
+  getApprovalLevel(sessionId?: string): ApprovalLevel;
   /**
    * Move the approval ladder without a restart, in either direction.
    * Out-of-range input is clamped to [1, 5]. Level 2 stops asking for
@@ -963,9 +992,11 @@ export interface AgentRuntime {
    * outright at every level (they fire before the gate). Persisting
    * `agent.approvalLevel` to `config.json` is the caller's
    * responsibility. Idempotent; pending prompts
-   * are not resolved retroactively.
+   * are not resolved retroactively. With a `sessionId`, moves only that
+   * chat's own level (ATO-4205, the desktop's per-chat mode chip); the
+   * standing level and every other chat are untouched.
    */
-  setApprovalLevel(level: number): void;
+  setApprovalLevel(level: number, sessionId?: string): void;
   /**
    * Plan mode: read-only until further notice.
    *
@@ -976,10 +1007,12 @@ export interface AgentRuntime {
    * every read-only tool still runs. See `agent/plan-mode.ts`.
    *
    * Session state rather than config: a "look but do not touch" that
-   * survived a restart would be a mystery rather than a memory.
+   * survived a restart would be a mystery rather than a memory. With a
+   * `sessionId`, the flag that chat chose for itself (ATO-4205); a chat
+   * that chose none follows the standing flag.
    */
-  getPlanMode(): boolean;
-  setPlanMode(on: boolean): void;
+  getPlanMode(sessionId?: string): boolean;
+  setPlanMode(on: boolean, sessionId?: string): void;
   /**
    * ATO-1688: the host is about to stop (before `serve` drops its
    * connections, which aborts the turns on them). A turn that ends

@@ -25,12 +25,20 @@ export interface RunModeCommand {
    */
   readonly role?: { role: FusionRole; pin: FusionRolePin };
   readonly listRoles?: boolean;
+  /**
+   * `/runmode autoplace on [provider]` / `/runmode autoplace off`: Fusion's
+   * "local or cloud" switch (ATO-2817); the provider becomes the target.
+   */
+  readonly autoPlace?: { on: boolean; providerId?: string };
   /** Usage line for anything else. */
   readonly error?: string;
 }
 
 export const RUN_MODE_USAGE =
-  "usage: /runmode (opens the switch) · /runmode local|cloud|fusion · /runmode swap · /runmode workers N · /runmode roles · /runmode role <role> <provider> [model] | off · /runmode status";
+  "usage: /runmode (opens the switch) · /runmode local|cloud|fusion · /runmode swap · /runmode workers N · /runmode roles · /runmode role <role> <provider> [model] | off · /runmode autoplace on [provider] | off · /runmode status";
+
+const AUTOPLACE_USAGE =
+  "usage: /runmode autoplace on [provider], or /runmode autoplace off (send Fusion tasks too big for this machine to that cloud model)";
 
 const ROLE_USAGE = `usage: /runmode role <${FUSION_ROLES.join("|")}> <provider> [model], or /runmode role <role> off`;
 
@@ -48,6 +56,7 @@ export function parseRunModeCommand(rawArgs: string): RunModeCommand {
   if (args === "swap") return { openSwitch: false, swap: true };
   if (args === "roles") return { openSwitch: false, listRoles: true };
   if (args === "role" || args.startsWith("role ")) return parseRoleArgs(rawArgs.trim());
+  if (args === "autoplace" || args.startsWith("autoplace ")) return parseAutoPlaceArgs(rawArgs.trim());
   const workers = /^workers\s+(\d+)$/.exec(args);
   if (workers) {
     const n = Number(workers[1]);
@@ -90,4 +99,21 @@ function parseRoleArgs(raw: string): RunModeCommand {
       pin: { providerId, ...(model.length > 0 ? { model } : {}) },
     },
   };
+}
+
+/** `autoplace on [provider]` / `autoplace off`, the provider id's case kept. */
+function parseAutoPlaceArgs(raw: string): RunModeCommand {
+  const [, switchWord, providerId, ...extra] = raw.split(/\s+/);
+  const word = switchWord?.toLowerCase();
+  if (extra.length > 0) return { openSwitch: false, error: AUTOPLACE_USAGE };
+  if (word === "off" && providerId === undefined) {
+    return { openSwitch: false, autoPlace: { on: false } };
+  }
+  if (word === "on") {
+    return {
+      openSwitch: false,
+      autoPlace: { on: true, ...(providerId === undefined ? {} : { providerId }) },
+    };
+  }
+  return { openSwitch: false, error: AUTOPLACE_USAGE };
 }

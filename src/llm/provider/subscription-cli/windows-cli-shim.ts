@@ -200,15 +200,25 @@ export function resolveWindowsCliInvocation(
 
   const invocation: CliInvocation = {
     command: lookupEnv(env, "ComSpec") ?? "cmd.exe",
-    args: ["/d", "/s", "/c", `"${commandLine}"`],
+    // `/v:off`: with delayed expansion switched on in the registry, cmd
+    // would expand `!VAR!` inside an argument even though `!` is
+    // `^`-escaped (GHSA-ghv9-86vm-4v8m, fixed the same way in
+    // cross-spawn 7.1.0).
+    args: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],
     windowsVerbatimArguments: true,
   };
   assertFitsCommandLine(invocation, options.binary, doubleEscape);
   return invocation;
 }
 
+/**
+ * Windows strips trailing dots and spaces from a file name, so
+ * `claude.cmd.` and `claude.cmd ` run the batch file too. Checked on the
+ * stripped name, or such a target would skip the cmd escaping entirely
+ * (GHSA-ghv9-86vm-4v8m, the same bypass as Node's CVE-2024-36138).
+ */
 function isBatchFile(target: string): boolean {
-  const ext = win32.extname(target).toLowerCase();
+  const ext = win32.extname(target.replace(/[. ]+$/, "")).toLowerCase();
   return ext === ".cmd" || ext === ".bat";
 }
 

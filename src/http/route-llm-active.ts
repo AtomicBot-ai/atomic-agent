@@ -28,9 +28,12 @@ import {
  * client that already wrote the file (the desktop does) is switched onto
  * what the file now says.
  *
- * `409` while any session has a turn running: the provider is shared, and
- * a switch would land under those turns at their next step. The caller
- * waits, or falls back to its own restart.
+ * Never refused for a running turn (ATO-3920): every turn keeps the
+ * provider and model it started on (`TurnPrimaryPins`), so the switch
+ * applies to the next message, the way Claude Code applies a model pick.
+ * `runningTurnsKeep` says how many turns were running at the switch and
+ * finish on what they started with. It used to answer `409` here, and
+ * the desktop restarted `atag serve` on that, which killed the turn.
  */
 export function createSetActiveLlmHandler(): HttpHandler {
   return async (req, res, ctx) => {
@@ -45,20 +48,6 @@ export function createSetActiveLlmHandler(): HttpHandler {
     const parsed = parseBody(body);
     if (typeof parsed === "string") {
       sendError(res, 400, openaiError(parsed));
-      return;
-    }
-    const busy = ctx.runtime.turnController.busySessionIds().length;
-    if (busy > 0) {
-      sendError(
-        res,
-        409,
-        openaiError(
-          `${busy} turn${busy === 1 ? " is" : "s are"} in progress; switch the model when ${busy === 1 ? "it finishes" : "they finish"}`,
-          "invalid_request_error",
-          null,
-          "turn_in_progress",
-        ),
-      );
       return;
     }
     const startedAt = Date.now();
@@ -100,6 +89,9 @@ export function createSetActiveLlmHandler(): HttpHandler {
       ok: true,
       providerId: entry.id,
       model: after?.defaultChatModel ?? after?.model ?? null,
+      // Every turn in flight at the switch, pinned or not, goes on on
+      // what it started with.
+      runningTurnsKeep: ctx.runtime.turnController.busySessionIds().length,
       ms: Date.now() - startedAt,
     });
   };

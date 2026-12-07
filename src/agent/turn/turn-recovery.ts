@@ -9,6 +9,7 @@ import type { LlmFailureCategory, TruncationDetail } from "../../llm/index.js";
 import { readFailingLink } from "../../llm/fallback/failed-attempts.js";
 import { describeFailedLinks } from "../../llm/fallback/failed-links.js";
 import { readErrnoCode } from "../../llm/errno-code.js";
+import { LocalServerNotAnsweringError } from "../../llm/reliability/local-server-not-answering.js";
 import { readProviderErrorVerdict } from "../../llm/reliability/provider-error-verdict.js";
 import { classifyFailureCause } from "../../llm/reliability/classify-failure-cause.js";
 import { classifyProviderWaitCause } from "../../llm/reliability/provider-wait-cause.js";
@@ -25,7 +26,7 @@ import type { TurnLoopState } from "./turn-state.js";
 export type TurnRecoveryDependencies = Pick<
   AgentLoopDependencies,
   "contextWindow" | "onContextWindowObserved" | "onEvent" | "logger" | "metrics" | "localEngineState"
-  | "explainLocalEngineState" | "localOutOfMemory" | "isCloudLink"
+  | "explainLocalEngineState" | "localOutOfMemory" | "isCloudLink" | "describeLocalServer"
 >;
 
 export interface TurnRecoveryContext {
@@ -739,6 +740,14 @@ export function recoverTurnStep(
       });
       runError = new LocalEngineDownError(failingLink ?? "local-llama", err);
     }
+  }
+  // Ollama or LM Studio on this machine refused the connection: say
+  // which app, at which address, and how to start it (ATO-4038). Before
+  // the wait, so the waiting line says it too; the wait is unchanged.
+  if (category === "transport" && !cancelled && !localEngineDown && readErrnoCode(err) === "ECONNREFUSED") {
+    const failingLink = readFailingLink(err);
+    const server = deps.describeLocalServer?.(failingLink) ?? null;
+    if (server !== null) runError = new LocalServerNotAnsweringError(failingLink, server, err);
   }
   if (
     category === "transport" &&

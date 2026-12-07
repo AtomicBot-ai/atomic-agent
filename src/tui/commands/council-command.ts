@@ -11,7 +11,7 @@
  */
 
 export const COUNCIL_USAGE =
-  "Usage: /council <question>. Several models answer, review each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat. " +
+  "usage: /council <question>. Several models answer, review each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat. " +
   "Flags: --models a,b*2 (default: this chat's model three times), --judge <model>, --chairman <model> or --no-chairman, --no-rank, --max-usd <n>, --dry-run. `/council stop` stops it.";
 
 export interface CouncilRunRequest {

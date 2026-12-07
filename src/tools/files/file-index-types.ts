@@ -16,6 +16,12 @@ export interface IndexedFolder {
   indexedCount: number;
   /** ISO time it was added. */
   addedAt: string;
+  /**
+   * Set (true) when the last pass could not read the folder: its drive is
+   * not mounted, its root is unreadable, or it walked empty after holding
+   * files. Its index is kept as it was (ATO-2477). Absent otherwise.
+   */
+  unavailable?: true;
 }
 
 /**

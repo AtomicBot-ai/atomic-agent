@@ -9,10 +9,18 @@ import type { GgufMetadata } from "../catalog/gguf-metadata.js";
  * side costs far less than leaving whole layers there.
  *
  *   - `"auto"` (default): only when the model does not fit the GPU's
- *     free memory, on a GPU with memory of its own; N is the fewest
- *     layers whose experts free enough of it. A model that fits, a dense
- *     model, Apple silicon (one memory for both) and CPU-only launches
- *     get no flag, so their launch stays byte-identical.
+ *     free memory; N is the fewest layers whose experts free enough of
+ *     it. On Apple silicon (ATO-2455; other unified-memory GPUs get no flag)
+ *     the free figure is the share Metal keeps resident for the GPU
+ *     (`recommendedMaxWorkingSetSize`, about 2/3 to 3/4 of RAM), and
+ *     expert weights in CPU (host) buffers are not counted against it,
+ *     so the flag also applies there, but only when the whole model and
+ *     its cache still fit RAM minus the system's headroom
+ *     (`unifiedRoomBytes`). There the fit is weighed with the cache at
+ *     the auto window's floor (`floorKvBytes`), because the context
+ *     sizer fills the working set; a model whose weights and that cache
+ *     fit, a dense model and CPU-only launches get no flag, so their
+ *     launch stays byte-identical.
  *   - `"off"`: never.
  *   - a whole number 1..512: exactly that many layers, on any MoE model.
  *
@@ -100,7 +108,12 @@ export interface CpuMoeDecisionInput {
   shape: MoeShape | null;
   /** The resolved device; `"cpu"` offloads nothing. */
   device: string | undefined;
-  /** The device is Apple silicon or an integrated GPU (one memory for both). */
+  /**
+   * The device is Apple silicon or an integrated GPU (one memory for
+   * both). On such a device `"auto"` adds the flag only when
+   * `unifiedRoomBytes` is given, which the launch does for Apple silicon
+   * alone.
+   */
   sharesSystemMemory: boolean;
   /**
    * Free device memory left after weights, projector and compute reserve
@@ -110,6 +123,25 @@ export interface CpuMoeDecisionInput {
   deviceBudgetBytes: number | null;
   /** The KV cache this launch's context takes on the device. */
   kvBytes: number;
+  /**
+   * On a device that shares system memory: what RAM has left for the
+   * cache once the system's headroom, the whole model's weights and the
+   * compute reserve are taken out (`resolveUnifiedMemoryKvRoomMiB`, in
+   * bytes). Experts moved to the CPU still sit in that RAM, so this is
+   * the envelope the launch must fit. `null` or absent: unknown, and
+   * `"auto"` adds no flag on such a device.
+   */
+  unifiedRoomBytes?: number | null;
+  /**
+   * The cache at the auto window's floor (`MIN_AUTO_CONTEXT`, or the
+   * launch window when smaller). On unified memory the context sizer
+   * fills the working set to within one step, so weighing the launch
+   * window's cache would add the flag to a model that fits (review
+   * round 1 of ATO-2455); there the shortfall is measured at the floor
+   * instead, and a model whose weights and floor cache fit gets no flag.
+   * Absent: `kvBytes`. Not read on a GPU with memory of its own.
+   */
+  floorKvBytes?: number;
   /**
    * RPC peers lend their memory (`localModels.managed.rpcServers`,
    * ATO-2338): the local free figure says nothing about the fit, so
@@ -137,14 +169,20 @@ export function decideCpuMoeLayers(input: CpuMoeDecisionInput): CpuMoeDecision {
   if (input.rpcPeers === true) {
     return { layers: 0, reason: "cpu-moe: not used, RPC peers set" };
   }
-  if (input.sharesSystemMemory) {
+  const unifiedRoom = input.unifiedRoomBytes ?? null;
+  if (input.sharesSystemMemory && unifiedRoom === null) {
     return { layers: 0, reason: "cpu-moe: not used, the GPU shares system memory" };
   }
   if (input.deviceBudgetBytes === null) {
     return { layers: 0, reason: "cpu-moe: not used, free GPU memory unknown" };
   }
-  const shortBytes = input.kvBytes + CPU_MOE_MARGIN_BYTES - input.deviceBudgetBytes;
+  const unified = input.sharesSystemMemory && unifiedRoom !== null;
+  const kvBytes = unified ? Math.min(input.kvBytes, input.floorKvBytes ?? input.kvBytes) : input.kvBytes;
+  const shortBytes = kvBytes + CPU_MOE_MARGIN_BYTES - input.deviceBudgetBytes;
   if (shortBytes <= 0) return { layers: 0, reason: "cpu-moe: not needed, the model fits the GPU" };
+  if (unified && unifiedRoom !== null && kvBytes + CPU_MOE_MARGIN_BYTES > unifiedRoom) {
+    return { layers: 0, reason: "cpu-moe: not used, the model does not fit system memory either" };
+  }
   if (shape.expertBytesPerLayer <= 0) {
     return { layers: 0, reason: "cpu-moe: not used, expert size unknown" };
   }
@@ -155,7 +193,7 @@ export function decideCpuMoeLayers(input: CpuMoeDecisionInput): CpuMoeDecision {
     layers,
     reason:
       `cpu-moe: experts of the first ${layers}/${shape.blockCount} layers on the CPU ` +
-      `(GPU short by ~${gib(shortBytes)} GiB, ~${gib(shape.expertBytesPerLayer)} GiB of experts per layer, estimated)`,
+      `(${input.sharesSystemMemory ? "GPU working set" : "GPU"} short by ~${gib(shortBytes)} GiB, ~${gib(shape.expertBytesPerLayer)} GiB of experts per layer, estimated)`,
   };
 }
 

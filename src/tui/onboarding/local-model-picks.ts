@@ -1,4 +1,5 @@
 import {
+  engineRunsModel,
   getLocalModelDef,
   hostRamGb as machineRamGb,
   isKnownLocalModelId,
@@ -59,12 +60,22 @@ export interface LocalModelPicksOptions {
 export const FIRST_RUN_MAX_DOWNLOAD_GB = 8;
 
 /**
+ * ATO-4069: the catalog a first run offers. The first run comes before any
+ * engine is installed, so an entry that needs a newer engine than the one
+ * a fresh install gets is left out (`engine-model-gate.ts`); the Models
+ * pane offers it once the installed engine can load it.
+ */
+export const FIRST_RUN_CATALOG: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG.filter(
+  (def) => engineRunsModel(def, null),
+);
+
+/**
  * The catalog as first-run rows: size, what it needs, and one
  * recommendation.
  */
 export function buildLocalModelPicks(
   ramGb: number,
-  catalog: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG,
+  catalog: readonly LocalModelDef[] = FIRST_RUN_CATALOG,
   options: LocalModelPicksOptions = {},
 ): LocalModelPick[] {
   const recommendedId = recommendLocalModel(ramGb, catalog);
@@ -123,7 +134,7 @@ export function quickStartFor(
  */
 export function recommendLocalModel(
   ramGb: number,
-  catalog: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG,
+  catalog: readonly LocalModelDef[] = FIRST_RUN_CATALOG,
 ): LocalModelId | null {
   // Reduced-refusal ("uncensored") entries are never candidates — not
   // for the comfortable pick and not for any fallback. They stay in the

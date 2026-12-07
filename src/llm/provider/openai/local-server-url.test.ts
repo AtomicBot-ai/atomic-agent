@@ -9,6 +9,19 @@ describe("isLocalServerUrl", () => {
     }
   });
 
+  it("accepts Tailscale addresses and MagicDNS names (ATO-3439)", () => {
+    for (const url of ["http://100.101.102.103:8080", "http://100.64.0.1", "http://100.127.255.254:1234",
+      "http://linux-box.tail1234.ts.net:8080", "http://LINUX-BOX.TAIL1234.TS.NET.:8080/v1", "http://[fd7a:115c:a1e0::1]:8080"]) {
+      expect(isLocalServerUrl(url)).toBe(true);
+    }
+  });
+
+  it("keeps the public neighbours of the Tailscale range and look-alike names public", () => {
+    for (const url of ["http://100.63.255.255", "http://100.128.0.1", "https://ts.net", "https://notts.net/v1", "https://ts.net.example.com"]) {
+      expect(isLocalServerUrl(url)).toBe(false);
+    }
+  });
+
   it("rejects public endpoints and unparsable input", () => {
     for (const url of ["https://api.openai.com/v1", "https://openrouter.ai/api/v1", "http://172.32.0.1", "http://8.8.8.8", "not a url", "", undefined]) {
       expect(isLocalServerUrl(url)).toBe(false);

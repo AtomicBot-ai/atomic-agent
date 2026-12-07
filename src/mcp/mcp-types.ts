@@ -165,9 +165,12 @@ export interface McpSseTransport {
  * Server lifecycle states observable from outside the manager.
  * `needs_auth`: a remote server answered 401 and has no usable token;
  * the person signs in through the browser (`mcp-oauth-flow.ts`).
+ * `reconnecting`: the connection dropped and the manager is retrying on a
+ * bounded backoff (`mcp-reconnect.ts`, ATO-4082); its tools stay
+ * registered and `lastError` says which attempt runs when.
  */
 export type McpServerState =
-  "disabled" | "starting" | "up" | "down" | "needs_auth";
+  "disabled" | "starting" | "up" | "down" | "needs_auth" | "reconnecting";
 
 /** Status snapshot emitted on every observable transition. */
 export interface McpServerStatus {
@@ -177,7 +180,8 @@ export interface McpServerStatus {
   ts: number;
   /**
    * Short, scrubbed error message — populated when `state === "down"`,
-   * and "Sign in required" when `state === "needs_auth"`.
+   * "Sign in required" when `state === "needs_auth"`, and the lost
+   * connection plus the next attempt when `state === "reconnecting"`.
    */
   lastError?: string;
   /** Present and true only in `needs_auth`: sign in through the browser. */

@@ -37,7 +37,7 @@ export function MemoryDetail(props: MemoryDetailProps): ReactElement {
       </Box>
       <Box marginTop={1}>
         <Text color={theme.colors.muted}>
-          Esc back · r refresh
+          esc back · r refresh
           {detail.channel === "notes"
             ? " · g expand graph · Enter neighbor"
             : ""}

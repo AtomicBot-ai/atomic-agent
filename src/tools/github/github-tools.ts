@@ -25,6 +25,7 @@ import {
 import { getConfig } from "../../config/index.js";
 import { buildPrChecksTool } from "./pr-checks-tool.js";
 import { buildPrAutofixTool } from "./pr-autofix-tool.js";
+import { buildPrReviewReplyTool } from "./pr-review-reply-tool.js";
 
 /**
  * Estimated width of one rendered `pr.list` / `issue.list` line:
@@ -60,7 +61,7 @@ export interface GithubToolsOptions extends DangerousToolOptions {
  * Integrations hub holds a token.
  *
  * Reads (`whoami`, `pr.list`, `issue.list`) are free. Writes
- * (`pr.create`, `issue.create`, `issue.comment`) go through the
+ * (`pr.create`, `issue.create`, `issue.comment`, `pr.review.reply`) go through the
  * approval gate under `publish` — level 4, the same rung as the shell
  * command that pushes the branch, and a category of its own so an
  * `http` grant answered on an unrelated `os.http.request` prompt cannot
@@ -334,7 +335,10 @@ export function buildGithubTools(
     isWatcherAvailable: () => getConfig().tasks.enabled && getConfig().tasks.schedulerEnabled,
   });
 
-  return [whoami, prList, issueList, prCreate, issueCreate, issueComment, prChecks, prAutofix];
+  // ATO-2516: answer a review comment in its thread (the draft is the approval preview).
+  const prReviewReply = buildPrReviewReplyTool(client, options);
+
+  return [whoami, prList, issueList, prCreate, issueCreate, issueComment, prChecks, prAutofix, prReviewReply];
 }
 
 export function registerGithubTools(

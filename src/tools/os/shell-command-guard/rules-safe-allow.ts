@@ -1,4 +1,5 @@
 import type { GuardVerdict, NormalisedCommand, Rule } from "./guard-types.js";
+import { matchHardwareProbe } from "./hardware-probe-commands.js";
 
 const ZERO_ARG_SAFE: ReadonlySet<string> = new Set([
   "date",
@@ -36,13 +37,14 @@ const SHELL_METACHARS = /[`$<>|&;()*?{}\[\]\\]/;
 export const safeAllowRule: Rule = {
   id: "safe-allow",
   layer: "safe-allow",
-  match(input) {
+  match(input, raw) {
     return (
       matchZeroArg(input) ??
       matchVersionProbe(input) ??
       matchWhichProbe(input) ??
       matchWhereProbe(input) ??
       matchCommandProbe(input) ??
+      matchHardwareProbe(input, raw) ??
       matchEchoLiteral(input)
     );
   },

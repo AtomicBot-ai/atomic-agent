@@ -145,7 +145,7 @@ function ConfigureForm({ form }: { form: ImportFormState }): ReactElement {
       <Box marginTop={1}>
         <Text color={theme.colors.muted}>
           ↑↓ move · ←/→ switch source · space toggle · type to edit · Enter on
-          Run = preview · Ctrl+Enter preview
+          Run = preview · ctrl+enter preview
         </Text>
       </Box>
     </Box>
@@ -300,7 +300,7 @@ function ReportView({
           <ImportClick
             onClick={(ctx) => ctx.dispatch({ type: "import_reset" })}
           >
-            <Text color={theme.colors.muted}>Enter / Esc back to form</Text>
+            <Text color={theme.colors.muted}>enter / esc back to form</Text>
           </ImportClick>
         ) : (
           <Box>
@@ -314,7 +314,7 @@ function ReportView({
             <ImportClick
               onClick={(ctx) => ctx.dispatch({ type: "import_reset" })}
             >
-              <Text color={theme.colors.muted}> · e edit · Esc cancel</Text>
+              <Text color={theme.colors.muted}> · e edit · esc cancel</Text>
             </ImportClick>
           </Box>
         )}

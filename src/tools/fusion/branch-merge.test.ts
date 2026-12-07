@@ -17,7 +17,8 @@ import {
   runIsolatedWave,
   type IsolatedWaveInput,
 } from "./branch-merge.js";
-import { createBranchSet, BRANCH_MERGE_DIR } from "./branch-workspace.js";
+import { BRANCH_MERGE_DIR } from "./branch-file-stamps.js";
+import { createBranchSet } from "./branch-workspace.js";
 import type { DelegateTask } from "./delegate-args.js";
 import { buildFusionDelegateTool, type FusionDelegateDeps } from "./fusion-delegate.js";
 import { FusionRunStore, type FusionRunCheckpoint } from "./run-checkpoint.js";

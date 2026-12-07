@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
+import { resetOfflineNetworkForTests, setOfflineNetwork } from "../../../llm/offline-network.js";
 import type { runCommand as RunCommandType } from "../../../sandbox/command-runner.js";
 import type { HostLookup } from "./web-fetch-ssrf-guard.js";
 import { describeReadVia, readPastWall, type PageRenderer } from "./web-fetch-ladder.js";
@@ -64,6 +65,10 @@ function base(overrides: Partial<Parameters<typeof readPastWall>[0]> = {}) {
   };
 }
 
+afterEach(() => {
+  resetOfflineNetworkForTests();
+});
+
 describe("readPastWall (ATO-968)", () => {
   it("returns the rendered page from the agent's browser", async () => {
     const seen: string[] = [];
@@ -88,6 +93,30 @@ describe("readPastWall (ATO-968)", () => {
     expect(calls).toBe(0);
     expect(out.page).toBeNull();
     expect(out.attempts).toEqual([]);
+  });
+
+  it("does not start the browser step in offline mode and says so (ATO-3672)", async () => {
+    let calls = 0;
+    const renderPage: PageRenderer = async () => {
+      calls++;
+      return { finalUrl: "https://walled.example/post", title: "", html: PAGE };
+    };
+    const out = await readPastWall(base({ renderPage, env: { ATOMIC_AGENT_OFFLINE: "1" } }));
+    expect(calls).toBe(0);
+    expect(out.page).toBeNull();
+    expect(out.attempts).toEqual(["browser: not used (offline mode)"]);
+  });
+
+  it("honours offline mode switched on in settings mid-call (ATO-3672)", async () => {
+    let calls = 0;
+    const renderPage: PageRenderer = async () => {
+      calls++;
+      return { finalUrl: "https://walled.example/post", title: "", html: PAGE };
+    };
+    setOfflineNetwork(true);
+    const out = await readPastWall(base({ renderPage }));
+    expect(calls).toBe(0);
+    expect(out.attempts).toContain("browser: not used (offline mode)");
   });
 
   it("refuses a rendered page that landed on a private address", async () => {

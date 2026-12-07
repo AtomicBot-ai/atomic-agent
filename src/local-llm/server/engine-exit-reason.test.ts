@@ -30,6 +30,23 @@ describe("classifyEngineExitReason", () => {
     expect(classifyEngineExitReason(LAUNCH + log)).toBe("model_file_missing");
   });
 
+  it("a line that names the model file with no such file is model_file_missing", () => {
+    expect(classifyEngineExitReason(LAUNCH + "llama_model_load: error loading model: /data/models/gemma-4-31b.gguf: No such file or directory\n"))
+      .toBe("model_file_missing");
+  });
+
+  // ATO-1751: "No such file or directory" alone is not the model file.
+  it.each<[string, string]>([
+    ["Linux CUDA runtime", "./llama-server: error while loading shared libraries: libcudart.so.12: cannot open shared object file: No such file or directory\n"],
+    ["macOS dylib", "dyld[4120]: Library not loaded: @rpath/libggml-metal.dylib\n"],
+  ])("a missing engine library (%s) is gpu_driver, not model_file_missing", (_name, log) => {
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("gpu_driver");
+  });
+
+  it("another file that is not there is not the model file", () => {
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + "open /tmp/llama-slot-save/slot0.bin: No such file or directory\n")).toBe("crashed_unknown");
+  });
+
   it.each<[string, string]>([
     ["bad magic", "gguf_init_from_file_impl: invalid magic characters: 'PK\\x03\\x04', expected 'GGUF'\n"],
     ["truncated", "llama_model_load: error loading model: tensor 'blk.30.ffn_down.weight' data is not within the file bounds, model is corrupted or incomplete\n"],
@@ -46,6 +63,23 @@ describe("classifyEngineExitReason", () => {
     ["unknown ggml type", "gguf_init_from_file_impl: tensor 'blk.0.ffn_down.weight' has unknown ggml type 41\n"],
   ])("a good model the engine is too old for (%s) is model_unsupported", (_name, log) => {
     expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("model_unsupported");
+  });
+
+  // ATO-2786: llama.cpp follows the type line with the generic "failed to
+  // read tensor info", which on its own reads as damage. The type line wins.
+  it.each<[string, string]>([
+    ["invalid ggml type", "gguf_init_from_file_impl: tensor 'blk.0.attn_q.weight' has invalid ggml type 39 (NONE)\n"
+      + "gguf_init_from_file_impl: failed to read tensor info\n"
+      + "llama_model_load: error loading model: llama_model_loader: failed to load model from /Users/someone/models/new.gguf\n"],
+    ["unknown ggml type", "gguf_init_from_file_impl: tensor 'blk.0.ffn_down.weight' has unknown ggml type 41\n"
+      + "gguf_init_from_file_impl: failed to read tensor info\n"],
+  ])("a newer quant type followed by a tensor read error (%s) is model_unsupported", (_name, log) => {
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("model_unsupported");
+  });
+
+  it("a tensor read error with no type line is still model_file_corrupt", () => {
+    const log = "gguf_init_from_file_impl: failed to read tensor info\n";
+    expect(classifyEngineExitReason(LAUNCH + PREAMBLE + log)).toBe("model_file_corrupt");
   });
 
   it("a truncated file that also names an unknown architecture stays model_file_corrupt", () => {

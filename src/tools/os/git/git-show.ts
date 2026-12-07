@@ -1,8 +1,9 @@
 import { compressToolResult } from "../../../compressor/result-compressor.js";
 import type { ToolDefinition } from "../../tool-registry.js";
 import { refuseOptionLike } from "./git-arg-guard.js";
-import { GUEST_DIFF_FLAGS, GUEST_SECRET_EXCLUDES, guestCommitRevision } from "./git-guest-pathspec.js";
+import { GUEST_SECRET_EXCLUDES, guestCommitRevision } from "./git-guest-pathspec.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
+import { SAFE_DIFF_FLAGS } from "./git-safe-prefix.js";
 
 export interface GitShowFileChange {
   path: string;
@@ -30,7 +31,9 @@ export const osGitShowTool: ToolDefinition = {
     const guest = ctx.guest === true;
     const rev = guest ? guestCommitRevision(revision) : revision;
     const pathspec = guest ? ["--", ...GUEST_SECRET_EXCLUDES] : [];
-    const diffFlags = guest ? GUEST_DIFF_FLAGS : [];
+    // No external diff, textconv or submodule diff from the repo's config
+    // (ATO-3443), owner and guest alike.
+    const diffFlags = SAFE_DIFF_FLAGS;
 
     // Grab metadata via a structured `show --format` call with no patch,
     // and — when requested — a second call for the patch itself. This

@@ -97,6 +97,35 @@ describe("extractFileText: scanned PDFs (ATO-2205)", () => {
     expect(recognizePdfPages).not.toHaveBeenCalled();
   });
 
+  it("tells onUnavailable how many scanned pages stayed unread and why (ATO-2502)", async () => {
+    const onUnavailable = vi.fn();
+    const reason = "no vision model is configured; tesseract.js is not installed: install it with npm install tesseract.js";
+    const { engine } = fakeEngine({ unavailableReason: async () => reason });
+    const path = scanPdf(3);
+    await extractFileText(path, { ocr: { engine, onUnavailable } });
+    expect(onUnavailable).toHaveBeenCalledWith({ path, pages: 3, reason });
+  });
+
+  it("tells onUnavailable about a mixed PDF indexed without its scanned pages", async () => {
+    const onUnavailable = vi.fn();
+    const { engine } = fakeEngine({ unavailableReason: async () => "no vision model is configured" });
+    const path = join(dir, "mixed.pdf");
+    writeFileSync(path, buildTestPdf([
+      { text: "Lease agreement between the parties, signed on the first of May" },
+      { image: { width: 200, height: 260 } },
+    ]));
+    const result = await extractFileText(path, { ocr: { engine, onUnavailable } });
+    expect(result.status).toBe("ok");
+    expect(onUnavailable).toHaveBeenCalledWith({ path, pages: 1, reason: "no vision model is configured" });
+  });
+
+  it("does not call onUnavailable when OCR read the scan, or when no engine is set up", async () => {
+    const onUnavailable = vi.fn();
+    await extractFileText(scanPdf(1), { ocr: { engine: fakeEngine().engine, onUnavailable } });
+    await extractFileText(scanPdf(1), { ocr: { onUnavailable } });
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
   it("an engine that throws leaves a skip with the error, not a crash", async () => {
     const { engine } = fakeEngine({
       recognizePdfPages: async () => {
