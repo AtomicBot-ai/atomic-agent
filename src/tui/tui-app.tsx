@@ -1046,7 +1046,7 @@ export interface TuiAppCallbacks {
   onUiAction?(action: string, via: "slash" | "palette" | "menu"): void;
   /**
    * ATO-4566: the empty chat drew its starter suggestions. Counted as
-   * `suggestion_shown`, no properties: never the folder or the text.
+   * `starter_suggestion_shown`, no properties: never the folder or the text.
    */
   onStarterSuggestionsShown?(): void;
 }

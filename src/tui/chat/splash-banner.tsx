@@ -62,7 +62,7 @@ export interface SplashBannerProps {
   dispatch?: (action: TuiAction) => void;
   suggestions?: StarterSuggestionsView | null;
   suggestionCursor?: number | null;
-  /** Called once per mount when suggestions are on screen (`suggestion_shown`). */
+  /** Called once per mount when suggestions are on screen (`starter_suggestion_shown`). */
   onSuggestionsShown?: () => void;
   /** Test seam for the folder read. */
   loadSuggestions?: StarterSuggestionsLoader;

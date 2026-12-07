@@ -133,4 +133,4 @@ export {
   resetFeatureFlagCache,
 } from "./fetch-feature-flag.js";
 export type { FetchFeatureFlagOptions } from "./fetch-feature-flag.js";
-export { captureSuggestionShown, SUGGESTION_SHOWN_EVENT } from "./capture-suggestion-shown.js";
+export { captureStarterSuggestionShown, STARTER_SUGGESTION_SHOWN_EVENT } from "./capture-starter-suggestion-shown.js";

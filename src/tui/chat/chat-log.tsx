@@ -65,7 +65,7 @@ interface ChatLogProps {
    * may omit this — the visual clamp on its own is enough.
    */
   dispatch?: (action: TuiAction) => void;
-  /** ATO-4566: the empty chat's suggestions were drawn (`suggestion_shown`). */
+  /** ATO-4566: the empty chat's suggestions were drawn (`starter_suggestion_shown`). */
   onStarterSuggestionsShown?: () => void;
 }
 

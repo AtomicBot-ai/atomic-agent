@@ -172,7 +172,7 @@ export async function createAgentRuntime(
     reportLocalEngineFailed,
     reportUiAction,
     reportUpdateChecked,
-    reportSuggestionShown,
+    reportStarterSuggestionShown,
     interviewInviteIdentity,
     reportInterviewInvite,
   } = observability.createControls();
@@ -1261,7 +1261,7 @@ export async function createAgentRuntime(
     reportLocalEngineFailed,
     reportUiAction,
     reportUpdateChecked,
-    reportSuggestionShown,
+    reportStarterSuggestionShown,
     interviewInviteIdentity,
     reportInterviewInvite,
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {

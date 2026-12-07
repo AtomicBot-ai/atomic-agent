@@ -56,9 +56,9 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
 
-## `suggestion_shown` from the terminal
+## `starter_suggestion_shown` from the terminal
 
-When the TUI's empty chat draws its starter suggestions (ATO-4566: "Sort the 214 files in Downloads", "Explain this project", built from the names at the top of the working folder, [starter suggestions](../starter-suggestions/README.md)), it sends one `suggestion_shown`, once per appearance of the empty chat. Same event name as the desktop's, and the same properties: none. Never the folder, a file name or a suggestion's text. The desktop sends this name for its next-step suggestion (ATO-1096); split the two by `surface` (`tui` here). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `SplashBanner` → `TuiAppCallbacks.onStarterSuggestionsShown` → `runtime.reportSuggestionShown` → `captureSuggestionShown`.
+When the TUI's empty chat draws its starter suggestions (ATO-4566: "Sort the 214 files in Downloads", "Explain this project", built from the names at the top of the working folder, [starter suggestions](../starter-suggestions/README.md)), it sends one `starter_suggestion_shown`, once per appearance of the empty chat. No properties: never the folder, a file name or a suggestion's text. Its own name on purpose: the desktop's `suggestion_shown` counts the next-step suggestion (ATO-1096), a different thing. Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `SplashBanner` → `TuiAppCallbacks.onStarterSuggestionsShown` → `runtime.reportStarterSuggestionShown` → `captureStarterSuggestionShown`.
 
 ## Local turn speed on `message_sent`
 
