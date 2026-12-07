@@ -11,6 +11,10 @@ This feature owns the first-run surface and its transition effects. Read [TUI in
 
 [State](onboarding-state.ts), [actions](onboarding-actions.ts), [reducer](onboarding-reducer.ts), [step keys](onboarding-step-keys.ts), [Hugging Face keys](onboarding-hf-keys.ts) and [input hook](use-onboarding-inputs.ts) define transitions and input precedence. [Intro input](use-intro-input.ts) shares dismissal across keyboard, mouse, wheel and paste. Mouse list activation uses the same key handlers; the shared terminal-size/editor/mouse/theme primitives retain their owners.
 
+## Starter model on a fresh install
+
+[Starter autostart](starter-autostart.ts) decides, before the first render, whether this launch skips the flow and downloads the starter model by itself (ATO-4564, the desktop's `starter-model.ts` rule): only when `decideOnboarding` says `fresh_install`, no `--onboarding` or setup-skip flag, and no catalog chat model is on disk. [Its controller](starter-autostart-controller.ts) lives on `ChatOrchestrator.starter`: one chat line when the pull starts, a message typed meanwhile parked in the queue (drained when the server comes up), one line when it answers or fails, and Esc on an empty composer stops the starter and opens this flow. The pull is LocalModelsOrchestrator's own; progress is the status bar's download chip.
+
 ## Effects and resources
 
 [Lifecycle](use-onboarding-lifecycle.ts) stamps shown/finished states and guards settlement/reporting. On finished it first decides the second-backend offer, then the import offer, then writes completion/skip and dismisses the surface; reruns suppress the first-run analytics reports. [Persistence](persist-onboarding-state.ts) merges only tui.onboarding through config validation, write and cache reset. The caller supplies timestamps. [Rerun](rerun-onboarding.ts) and tui-command reuse this helper; there is no new global state or domain persistence API.

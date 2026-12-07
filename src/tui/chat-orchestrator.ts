@@ -138,6 +138,7 @@ import { moveQueuedMessage } from "./queue-order.js";
 import type { MonitorWake } from "../tools/os/index.js";
 import { isChannelGuestSession } from "../session/channel-guest-session.js";
 import { formatMonitorWakeLine } from "./monitor-wake-line.js";
+import { StarterAutostart } from "./onboarding/starter-autostart-controller.js";
 
 const DEBUG_BUNDLE_TRACE_LIMIT = 10;
 const DEBUG_BUNDLE_DIR_NAME = "atomic-agent-debug";
@@ -349,6 +350,8 @@ export class ChatOrchestrator {
    * bare "not downloaded" while the fix is already in flight.
    */
   private readonly chatPull = new ChatPullMirror();
+  /** ATO-4564: the starter model fetched on a fresh install; a message sent meanwhile waits for it. Read with ?. : tests build the orchestrator without the constructor. */
+  readonly starter: StarterAutostart;
   public exitCode = 0;
   public readonly tasks: TasksOrchestrator;
   public readonly skills: SkillsOrchestrator;
@@ -415,6 +418,7 @@ export class ChatOrchestrator {
       onManagedDaemonRestarted: () => {
         void this.llmHealth.refreshModelLabel();
         void runtime.refreshLocalModelProfile?.();
+        this.starter?.noteDaemonReady();
         void this.resumeModelQueue();
         // The embedding daemon starts with chat: a memory that booted
         // before it, or lost it, attaches now. A no-op when memory
@@ -558,6 +562,7 @@ export class ChatOrchestrator {
       }
     });
     this.chatPull.attach(bus);
+    this.starter = new StarterAutostart(bus, this.localModels);
   }
 
   /**
@@ -2065,6 +2070,7 @@ export class ChatOrchestrator {
     }
     if (this.holdComposerSubmission(text)) return;
     if (!this.session) return;
+    if (this.starter?.holdMessage(text, fromQueue, (t, front) => { if (front) this.queue.unshift(t); else this.queue.push(t); this.emitQueue(); }, this.queue.length)) return;
     // ATO-1125: a version the release lists as broken starts no new
     // chat. Only a session with no turns yet is gated; a queued message
     // belongs to a chat that already runs, and runOneTurn is never
