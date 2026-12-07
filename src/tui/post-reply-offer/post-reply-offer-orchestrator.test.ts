@@ -6,7 +6,7 @@ import { PostReplyOfferOrchestrator, type PostReplyOfferDeps } from "./post-repl
 
 const session = { ...createEmptySessionState({ id: "chat-1", workingDir: "/work" }) };
 
-function make(offer: ReturnType<PostReplyOfferService["next"]>, paired = false) {
+function make(offer: ReturnType<PostReplyOfferService["next"]>, paired = false, upgradePromptUp?: () => boolean) {
   const emit = vi.fn();
   const report = vi.fn();
   const startTelegramSetup = vi.fn();
@@ -21,7 +21,9 @@ function make(offer: ReturnType<PostReplyOfferService["next"]>, paired = false) 
     discordChannel: null,
     reportPostReplyOffer: report,
   } as unknown as PostReplyOfferDeps["runtime"];
-  const o = new PostReplyOfferOrchestrator({ runtime, emit, startTelegramSetup, service });
+  const o = new PostReplyOfferOrchestrator({
+    runtime, emit, startTelegramSetup, service, ...(upgradePromptUp ? { upgradePromptUp } : {}),
+  });
   return { o, emit, report, startTelegramSetup, create, service };
 }
 
@@ -45,6 +47,24 @@ describe("PostReplyOfferOrchestrator", () => {
       prompt: { kind: "repeat_task", question: "Repeat this every day at 09:00?", detail: "d", sessionId: "chat-1", cadence: "daily", hour: 9 },
     });
     expect(report).toHaveBeenCalledWith("shown", { offer: "repeat_task" });
+  });
+
+  it("offers nothing and spends nothing while the bigger-model line is up (ATO-4567)", () => {
+    let up = true;
+    const { o, emit, report, service } = make(repeatOffer, false, () => up);
+    o.afterTurn(session, false);
+    // No show recorded, so no cooldown starts; nothing drawn, nothing reported.
+    expect(service.next).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    // A later answer has nothing to act on.
+    o.answer("accept");
+    expect(emit).not.toHaveBeenCalled();
+
+    up = false;
+    o.afterTurn(session, false);
+    expect(service.next).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "post_reply_offer_shown" }));
   });
 
   it("accepting the repeat schedules the request at the picked cadence, reporting to Telegram when paired", () => {

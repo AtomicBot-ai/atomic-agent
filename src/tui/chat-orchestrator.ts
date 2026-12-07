@@ -497,6 +497,7 @@ export class ChatOrchestrator {
       runtime,
       emit: (action) => bus.emit(action),
       startTelegramSetup: () => this.telegram.advanceConnect(),
+      upgradePromptUp: () => this.localModels?.starterUpgrade?.promptUp === true,
     });
     this.privacy = new PrivacyOrchestrator(runtime, bus);
     // The hub drives Telegram through its existing orchestrator rather
