@@ -21,7 +21,7 @@
 
 import type { LocalModelDef } from "../../local-llm/index.js";
 import type { TuiAction } from "../tui-action.js";
-import type { ModelUpgradeAnswer } from "./model-upgrade-prompt.js";
+import type { ModelUpgradeAnswer, ModelUpgradePrompt } from "./model-upgrade-prompt.js";
 import {
   askLine,
   downloadingLine,
@@ -69,6 +69,14 @@ export class StarterUpgradeOffer {
 
   get phase(): StarterUpgradePhase | null {
     return this.phaseValue;
+  }
+
+  /**
+   * True while the keyed line is up (a question to answer). The post-reply
+   * offer waits for it: one offer line above the composer at a time.
+   */
+  get promptUp(): boolean {
+    return this.currentPrompt() !== null;
   }
 
   /** The starter became the active model: name the bigger one, if any. Never throws. */
@@ -209,13 +217,15 @@ export class StarterUpgradeOffer {
 
   /** The keyed line mirrors the phase: a question for ask (unless put off) and ready, nothing otherwise. */
   private showPrompt(): void {
+    this.deps.emit({ type: "model_upgrade_prompt_set", prompt: this.currentPrompt() });
+  }
+
+  private currentPrompt(): ModelUpgradePrompt | null {
     const model = this.model;
     const phase = this.phaseValue;
-    const prompt =
-      model && (phase === "ready" || (phase === "ask" && !this.askHidden))
-        ? { phase, name: upgradeName(model), sizeLabel: model.sizeLabel }
-        : null;
-    this.deps.emit({ type: "model_upgrade_prompt_set", prompt });
+    return model && (phase === "ready" || (phase === "ask" && !this.askHidden))
+      ? { phase, name: upgradeName(model), sizeLabel: model.sizeLabel }
+      : null;
   }
 
   private say(text: string): void {

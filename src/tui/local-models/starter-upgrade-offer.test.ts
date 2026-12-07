@@ -148,6 +148,22 @@ describe("StarterUpgradeOffer (ATO-4567)", () => {
     expect(prompts().at(-1)).toBeNull();
   });
 
+  it("promptUp follows the keyed line, so the post-reply offer can wait for it", async () => {
+    const { offer } = setup();
+    expect(offer.promptUp).toBe(false);
+    await offer.afterStarterLanded(starter);
+    expect(offer.promptUp).toBe(true);
+    await offer.answer("later");
+    expect(offer.promptUp).toBe(false);
+
+    const second = setup();
+    await second.offer.afterStarterLanded(starter);
+    await second.offer.answer("yes");
+    expect(second.offer.promptUp).toBe(true);
+    await second.offer.answer("later");
+    expect(second.offer.promptUp).toBe(false);
+  });
+
   it("keys map to the same answers as the commands", async () => {
     const never = setup();
     await never.offer.afterStarterLanded(starter);

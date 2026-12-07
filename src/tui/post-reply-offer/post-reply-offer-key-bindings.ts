@@ -1,6 +1,7 @@
 import type { Key } from "ink";
 import type { AppKeyContext } from "../app-key-bindings.js";
 import type { TuiState } from "../tui-state.js";
+import { modelUpgradePromptVisible } from "../local-models/model-upgrade-key-bindings.js";
 import type { PostReplyOfferAnswer } from "./post-reply-offer-state.js";
 
 type PostReplyOfferKeyContext = Pick<AppKeyContext, "state" | "dispatch" | "callbacks">;
@@ -51,11 +52,14 @@ export function postReplyOfferHotkey(state: TuiState, input: string, key: Key): 
  * on screen that owns keys: an approval, a startup question, the menu,
  * the slash palette, the context panel or menu, a picker or a confirm.
  * Every panel modal lives on the debug view, which `uiMode` already
- * rules out.
+ * rules out. One offer line at a time: approval card first, then the
+ * bigger-model line (ATO-4567), then this one, which comes back once that
+ * line is answered.
  */
 export function postReplyOfferVisible(state: TuiState): boolean {
   const offer = state.postReplyOffer;
   if (!offer || offer.sessionId !== state.session.sessionId) return false;
+  if (modelUpgradePromptVisible(state)) return false;
   if (state.uiMode !== "chat" || state.chatFocus !== "editor") return false;
   if (state.pendingApproval || state.projectTrustPrompt || state.appendLocalPrompt || state.updatePrompt) return false;
   if (state.menuOpen || state.slashPaletteOpen || state.contextPanelOpen || state.contextMenu) return false;

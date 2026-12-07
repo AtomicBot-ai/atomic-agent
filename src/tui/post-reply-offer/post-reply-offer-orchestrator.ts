@@ -23,6 +23,12 @@ export interface PostReplyOfferDeps {
   emit(action: unknown): void;
   /** The Integrations hub's one-step Telegram setup (`TuiTelegramOrchestrator.advanceConnect`). */
   startTelegramSetup(): Promise<void> | void;
+  /**
+   * True while the bigger-model line (ATO-4567) is up. That line wins: one
+   * offer line above the composer at a time, so no offer is drawn and
+   * none is spent (no show recorded, no cooldown) while it stands.
+   */
+  upgradePromptUp?(): boolean;
   /** Test seam: the shared rules. */
   service?: PostReplyOfferService;
 }
@@ -57,11 +63,13 @@ export class PostReplyOfferOrchestrator {
   /**
    * After a turn that ended on the model's own reply, in the chat on
    * screen. `busy` is true while messages wait in the queue: the next one
-   * starts at once, so nothing is offered.
+   * starts at once, so nothing is offered. Nor while the bigger-model
+   * line is up: that line owns the spot above the composer.
    */
   afterTurn(session: SessionState, busy: boolean): void {
     let offer: PostReplyOffer | null;
     try {
+      if (this.deps.upgradePromptUp?.()) return;
       offer = this.service.next({ chatId: session.id, session, busy });
     } catch {
       return; // An offer never breaks the chat.
