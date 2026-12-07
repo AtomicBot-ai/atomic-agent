@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CORE_VERSION, CORE_VERSIONS, activeCoreVersion, coreBinary, coreRoot, coreSessionPath, coreVersionDir, readCoreBackend, writeCoreJson } from "./core-state.js";
-import { isCoreInstalled } from "./core-install.js";
+import { checkCoreUpdate, isCoreInstalled } from "./core-install.js";
 import { isCoreBackendInstalled } from "./core-backend.js";
 import { retireOlderCores, type CoreControlClient } from "./core-client.js";
 
@@ -11,12 +11,29 @@ const dirs: string[] = [];
 function fixture() { const dir = mkdtempSync(join(tmpdir(), "core-versions-")); dirs.push(dir); return dir; }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-it("pins 0.24.10 as the install target and keeps 0.11.2, 0.13.6, 0.16.0 and 0.18.6 readable", () => {
-  expect(CORE_VERSION).toBe("0.24.10");
-  expect(CORE_VERSIONS).toEqual(["0.11.2", "0.13.6", "0.16.0", "0.18.6", "0.24.10"]);
+it("pins 0.24.16 as the install target and keeps 0.11.2, 0.13.6, 0.16.0, 0.18.6 and 0.24.10 readable", () => {
+  expect(CORE_VERSION).toBe("0.24.16");
+  expect(CORE_VERSIONS).toEqual(["0.11.2", "0.13.6", "0.16.0", "0.18.6", "0.24.10", "0.24.16"]);
 });
 
-it.each(["0.11.2", "0.13.6", "0.16.0", "0.18.6"])("keeps an existing %s install active and usable until it is updated", old => {
+// ATO-4595: Core 0.24.10 fetches its backend index from AtomicBot-ai/atomic-engine,
+// which is now another project with no index.json (HTTP 404). An install sitting on
+// 0.24.10 must be offered 0.24.16 by `models update`, not told it needs a newer Agent.
+it("offers an installed 0.24.10 the move to 0.24.16 without asking for a newer Agent", async () => {
+  const dir = fixture();
+  const old = "0.24.10";
+  mkdirSync(dirname(coreBinary(dir, old)), { recursive: true });
+  writeFileSync(coreBinary(dir, old), "fixture");
+  writeCoreJson(join(coreVersionDir(dir, old), "verified.json"), { version: old, sha256: "a".repeat(64) });
+  writeCoreJson(join(coreRoot(dir), "active.json"), { version: old });
+  const request = vi.fn<typeof fetch>(async () => Response.json({ tag_name: "v0.24.16" }));
+  expect(await checkCoreUpdate(dir, request)).toEqual({
+    currentVersion: "0.24.10", compatibleVersion: "0.24.16", latestVersion: "0.24.16",
+    updateAvailable: true, requiresAgentUpdate: false,
+  });
+});
+
+it.each(["0.11.2", "0.13.6", "0.16.0", "0.18.6", "0.24.10"])("keeps an existing %s install active and usable until it is updated", old => {
   const dir = fixture();
   mkdirSync(dirname(coreBinary(dir, old)), { recursive: true });
   writeFileSync(coreBinary(dir, old), "fixture");
@@ -53,6 +70,7 @@ it("asks an idle older Core to shut down once, without force", async () => {
   expect(connect).toHaveBeenCalledWith(dir, "0.13.6");
   expect(connect).toHaveBeenCalledWith(dir, "0.16.0");
   expect(connect).toHaveBeenCalledWith(dir, "0.18.6");
+  expect(connect).toHaveBeenCalledWith(dir, "0.24.10");
   expect(connect).not.toHaveBeenCalledWith(dir, CORE_VERSION);
   expect(call).toHaveBeenCalledWith("/shutdown", { client_id: "me" });
 });

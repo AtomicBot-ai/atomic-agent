@@ -62,3 +62,31 @@ describe("renderSnapshot", () => {
     expect(source).toContain('export const MODELS_DEV_SNAPSHOT_DATE = "2026-11-12";');
   });
 });
+
+describe("renderSnapshot keeps what models.dev stopped listing (ATO-4600)", () => {
+  const previous = {
+    moonshotai: {
+      "kimi-k3.1-pro": { context: 1, cost: { input: 9, output: 9 } },
+      "kimi-k2-old": { context: 32_768, output: 4096, cost: { input: 0.5, output: 1 } },
+      "kimi-image": { context: 8000 },
+    },
+  };
+  const source = renderSnapshot(api, "2026-12-07", previous);
+
+  it("keeps an id only the old snapshot has, with its old values", () => {
+    expect(source).toContain('    "kimi-k2-old": {"context":32768,"output":4096,"cost":{"input":0.5,"output":1}},');
+  });
+
+  it("lets models.dev win where both have the id", () => {
+    expect(source).toContain('"kimi-k3.1-pro": {"context":1048576,');
+    expect(source).not.toContain('"kimi-k3.1-pro": {"context":1,');
+  });
+
+  it("judges an id models.dev still lists on its new data alone", () => {
+    expect(source).not.toContain("kimi-image");
+  });
+
+  it("drops nothing extra without a previous snapshot", () => {
+    expect(renderSnapshot(api, "2026-12-07")).not.toContain("kimi-k2-old");
+  });
+});

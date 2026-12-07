@@ -1,3 +1,5 @@
+import { geminiServedModel } from "../gemini/gemini-redirected-models.js";
+
 /**
  * Per-model-family wire parameters for OpenAI-compatible chat bodies.
  *
@@ -283,7 +285,8 @@ export function reasoningEffortField(
     case "qwen-openai-compatible":
       return { reasoning_effort: effort };
     case "gemini": {
-      const bare = modelId ? bareModelId(modelId) : "";
+      // ATO-4600: Google serves gemini-2.5-flash as 3.5-flash-lite, so the 3.x rules apply.
+      const bare = modelId ? geminiServedModel(bareModelId(modelId)) : "";
       if (!GEMINI_THINKING_MODEL_RE.test(bare) || GEMINI_NON_CHAT_VARIANT_RE.test(bare)) return {};
       // A call that wants no thinking (the compaction summary) must not
       // turn it on: 2.5 Flash takes "none", 3.x Flash "minimal", and

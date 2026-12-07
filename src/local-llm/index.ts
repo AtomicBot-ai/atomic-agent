@@ -33,6 +33,7 @@ export {
   engineUpstreamBuild,
   isOfferedOnEngine,
 } from "./catalog/engine-model-gate.js";
+export { quantWarningForModelFile } from "./catalog/quant-engine-gate.js";
 export {
   recommendedModelFor,
   type RecommendedModelOptions,
@@ -397,6 +398,7 @@ export {
   readEngineExitReason,
   type EngineExitReason,
 } from "./server/engine-exit-reason.js";
+export { ENGINE_TOO_OLD_SENTENCE, withEngineTooOldHintFor } from "./server/engine-too-old-hint.js";
 export {
   classifyLocalFault,
   describeServerFault,
