@@ -107,7 +107,8 @@ Enum words only. On shutdown the runtime waits for stopped turns to settle (`SHU
 
 A failed turn (`outcome: failed`) also carries `error_category` (ATO-4753): the failure class from the runtime's taxonomy (`LlmFailureCategory`, [failure-category.ts](../llm/reliability/failure-category.ts)): `transport`, `grammar`, `model`, `tool` or `cancelled`. The property name and the list are the desktop's `chat_turn_ui.error_category`, so one breakdown reads both surfaces. The desktop's bundled agent sends `message_sent` through this same runtime, so desktop turns carry it too.
 
-- Source: the category on the turn's `loop_failed` event; for a turn that threw instead of resolving, `classifyFailure` of the thrown value ([turn-error-category.ts](../runtime/composition/turn-error-category.ts)).
+- Source: the category on the turn's `loop_failed` event; for a turn that threw instead of resolving, the category of the thrown value only when it is a typed `LlmFailure` ([turn-error-category.ts](../runtime/composition/turn-error-category.ts)). Any other throw (a `UserPromptSubmit` hook refusal, a full disk on save) sends no `error_category` rather than a guessed `tool`.
+- A turn that threw because it was stopped (its signal aborted, or an abort, e.g. stopped while still queued behind another turn) is sent as `outcome: cancelled`, with `cancel_phase` / `cancel_by` when known, not as `failed`.
 - Only the category word, checked against the list in [message-error-category.ts](message-error-category.ts); a value outside it sends nothing. Never the error's message, a status line or a URL.
 - Absent on every other outcome (`reply`, `finish`, `cancelled`, `max_steps`). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`, like every event.
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentLoopEvent } from "../../agent/agent-contract.js";
 import { TransportError, ToolExecutionError } from "../../llm/reliability/index.js";
-import { createTurnErrorCategoryWatch, errorCategoryFieldsFor } from "./turn-error-category.js";
+import { TurnCancelledError } from "../../agent/turn-cancel-reason.js";
+import { createTurnErrorCategoryWatch, errorCategoryFieldsFor, thrownTurnOutcome } from "./turn-error-category.js";
 
 const loopFailed = (category: string): AgentLoopEvent =>
   ({ type: "loop_failed", error: new Error("boom"), category }) as unknown as AgentLoopEvent;
@@ -42,5 +43,26 @@ describe("turn error category (ATO-4753)", () => {
 
   it("leaves the field off a failed turn with nothing to classify", () => {
     expect(errorCategoryFieldsFor("failed", createTurnErrorCategoryWatch())).toEqual({});
+  });
+
+  it("leaves the field off a throw that is not a typed LlmFailure, rather than calling it tool", () => {
+    const watch = createTurnErrorCategoryWatch();
+    expect(errorCategoryFieldsFor("failed", watch, { error: new Error("UserPromptSubmit hook refused the message") })).toEqual({});
+    expect(errorCategoryFieldsFor("failed", watch, { error: Object.assign(new Error("no space left"), { code: "ENOSPC" }) })).toEqual({});
+    expect(errorCategoryFieldsFor("failed", watch, { error: "boom" })).toEqual({});
+  });
+});
+
+describe("thrown turn outcome (ATO-4753)", () => {
+  it("is cancelled for a turn stopped while queued", () => {
+    expect(thrownTurnOutcome(new TurnCancelledError("user"), undefined)).toBe("cancelled");
+    const abort = new AbortController();
+    abort.abort();
+    expect(thrownTurnOutcome(new Error("anything"), abort.signal)).toBe("cancelled");
+  });
+
+  it("is failed for any other throw", () => {
+    expect(thrownTurnOutcome(new Error("hook refused"), new AbortController().signal)).toBe("failed");
+    expect(thrownTurnOutcome(new TransportError("fetch failed", null, ""), undefined)).toBe("failed");
   });
 });
