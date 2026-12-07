@@ -3117,7 +3117,7 @@ function emptyChat() {
      Build row named the desktop shell's version, not the agent's (U7). The
      suggestions stay: they are the cheapest way into a first turn. */
   return '<div class="emptychat">' + sharedSetupNoticeHTML() + (typeof updRequiredHTML === 'function' ? updRequiredHTML() : '') + (typeof starterNoticeHTML === 'function' ? starterNoticeHTML() : '') + emptyPlateHTML()
-    + '<div class="ghost">' + EMPTY_STARTERS.map(starterCardHTML).join('') + '</div>'
+    + '<div class="ghost">' + (typeof folderStarterCards === 'function' ? folderStarterCards(EMPTY_STARTERS, workingDir()) : EMPTY_STARTERS).map(starterCardHTML).join('') + '</div>'   // ATO-4566 (folder-starters.js)
     + (typeof ideaCardsHTML === 'function' ? ideaCardsHTML() : '') + '</div>';   // ATO-458 (suggestion-cards.js)
 }
 /* The start screen's four cards, as ChatGPT and Claude lay out their empty

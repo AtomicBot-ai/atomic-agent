@@ -108,10 +108,13 @@ async function startScreen(js: Js, check: Check): Promise<void> {
   );
   check("T46 Д15: a chat not yet named has no title in the toolbar", r.title === null && r.roomTitle === "", q({ title: r.title, roomTitle: r.roomTitle }));
   const cards = Array.isArray(r.cards) ? (r.cards as Array<Record<string, unknown>>) : [];
+  // ATO-4566: a folder with something to say gives three cards of its own plus Create an image.
+  const titles = cards.map((c) => c["t"]);
+  const general = titles.join("|") === "Summarise this folder|Create an image|Make a video|Write code";
+  const fromFolder = titles.length === 4 && titles[3] === "Create an image" && titles.slice(0, 3).every((t) => typeof t === "string" && t.length > 0);
   check(
-    "T46: the start screen offers four starter cards (Summarise this folder, Create an image, Make a video, Write code), each with a hint, inside the column",
-    !r.err && cards.map((c) => c["t"]).join("|") === "Summarise this folder|Create an image|Make a video|Write code"
-      && cards.every((c) => c["hint"] === true && c["inside"] === true),
+    "T46: the start screen offers four starter cards (the general four, or three from the working folder and Create an image), each with a hint, inside the column",
+    !r.err && (general || fromFolder) && cards.every((c) => c["hint"] === true && c["inside"] === true),
     q({ cards: r.cards }),
   );
 }
