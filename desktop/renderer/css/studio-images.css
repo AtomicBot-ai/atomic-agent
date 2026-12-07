@@ -39,17 +39,17 @@
 .st-ref{width:48px;height:48px;border-radius:10px;position:relative;overflow:hidden;background:var(--well);border:0;padding:0}
 .st-ref.add{border:1.5px dashed var(--bd);display:grid;place-items:center;color:var(--ink-3);cursor:pointer}
 .st-ref.add:hover{color:var(--accent);border-color:var(--brand)}
-.st-refx{position:absolute;top:3px;right:3px;width:16px;height:16px;border-radius:50%;border:0;padding:0;background:rgba(0,0,0,.55);color:#fff !important;display:grid;place-items:center;z-index:1;cursor:pointer}
+.st-refx{position:absolute;top:3px;right:3px;width:16px;height:16px;border-radius:50%;border:0;padding:0;background:color-mix(in srgb,var(--black) 55%,transparent);color:var(--on-strong) !important;display:grid;place-items:center;z-index:1;cursor:pointer}
 .st-refx svg{width:9px;height:9px}
 
 /* the picture in the viewer: as large as fits, its own shape */
-.st-shot{position:relative;height:calc(100% - 120px);max-width:calc(100% - 28px);aspect-ratio:1;border-radius:14px;overflow:hidden;box-shadow:0 30px 60px -30px rgba(0,0,0,.8);background:var(--panel-2)}
+.st-shot{position:relative;height:calc(100% - 120px);max-width:calc(100% - 28px);aspect-ratio:1;border-radius:14px;overflow:hidden;box-shadow:0 30px 60px -30px color-mix(in srgb,var(--black) 80%,transparent);background:var(--panel-2)}
 .st-shot .st-img{object-fit:contain;background:var(--well)}
 /* a picture opened from a chat that Studio did not make */
 .st-glass.st-name{display:inline-block;line-height:30px;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ATO-807: Inpaint, painting the mask on the source (studio/mask-painter.js). */
-.st-mask-dlg{position:fixed;inset:0;z-index:900;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,#000 55%,transparent)}
+.st-mask-dlg{position:fixed;inset:0;z-index:900;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,var(--black) 55%,transparent)}
 .st-mask-box{display:flex;flex-direction:column;gap:12px;width:min(1100px,100%);max-height:100%;padding:14px;border-radius:var(--r-panel);background:var(--lift);box-shadow:var(--sh-pop)}
 .st-mask-top{display:flex;align-items:center;gap:10px}
 .st-mask-stage{position:relative;display:grid;place-items:center;height:calc(100vh - 190px);min-height:240px;overflow:hidden;border-radius:var(--r-panel);background:var(--well)}
@@ -57,7 +57,7 @@
 .st-mask-pic img,.st-mask-pic canvas{display:block;width:100%;height:100%;user-select:none}
 .st-mask-pic canvas{position:absolute;inset:0;opacity:.55;cursor:none;touch-action:none}
 .st-mask-wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink-3);background:var(--well)}
-.st-mask-cursor{position:absolute;pointer-events:none;border:1.5px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.55);transform:translate(-50%,-50%);display:none}
+.st-mask-cursor{position:absolute;pointer-events:none;border:1.5px solid var(--on-strong);border-radius:50%;box-shadow:0 0 0 1px color-mix(in srgb,var(--black) 55%,transparent);transform:translate(-50%,-50%);display:none}
 .st-mask-cursor.on{display:block}
 .st-mask-cursor.erase{border-style:dashed}
 .st-mask-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -65,5 +65,5 @@
 .st-mask-bar .st-seg button{display:inline-flex;align-items:center;gap:6px}
 .st-mask-size{width:240px}
 .st-mask-msg{min-width:0}
-.st-mask-done{background:var(--brand);color:#fff;border-color:transparent}
+.st-mask-done{background:var(--brand);color:var(--on-strong);border-color:transparent}
 .st-mask-done:disabled{opacity:.5}
