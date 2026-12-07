@@ -77,6 +77,13 @@ describe("/api/offers/post-reply", () => {
     expect((await post("/api/offers/post-reply/answer", { offer: "connect_channel", answer: "accept", sessionId: id })).status).toBe(409);
   });
 
+  it("keeps a no thanks for an offer this agent has no record of (shown before a restart)", async () => {
+    const id = chatWithTask();
+    const res = await post("/api/offers/post-reply/answer", { offer: "repeat_task", answer: "no_thanks", sessionId: id });
+    expect(res.status).toBe(200);
+    expect(readPostReplyOfferState(harness.stateDir).repeat_task.declinedAt).not.toBeNull();
+  });
+
   it("offers nothing and counts nothing while that chat has a turn running", async () => {
     const id = chatWithTask();
     let release!: () => void;

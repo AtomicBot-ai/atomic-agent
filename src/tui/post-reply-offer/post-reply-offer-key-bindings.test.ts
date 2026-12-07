@@ -103,13 +103,27 @@ describe("post-reply offer keys", () => {
     expect(postReplyOfferHotkey(ctx.state, "", key({ leftArrow: true }))).toBeNull();
   });
 
-  it("steps the hour with up and down on an empty composer", () => {
+  it("leaves up and down to the editor and steps the hour with shift+left/right", () => {
     const ctx = context();
-    expect(handleAppKey("", key({ upArrow: true }), ctx)).toBe(true);
-    expect(ctx.dispatch).toHaveBeenCalledWith({ type: "post_reply_offer_hour_moved", delta: 1 });
-    expect(postReplyOfferHotkey(ctx.state, "", key({ downArrow: true }))).toBe("hour_down");
-    ctx.state.inputValue = "x";
+    // ↑/↓ on an empty composer belong to history recall and chat scroll:
+    // the offer neither handles them nor claims them from the composer.
+    const bare = context();
+    bare.state.postReplyOffer = null;
+    for (const arrow of [{ upArrow: true }, { downArrow: true }]) {
+      expect(handleAppKey("", key(arrow), ctx)).toBe(handleAppKey("", key(arrow), bare));
+    }
+    expect(ctx.dispatch.mock.calls).toEqual(bare.dispatch.mock.calls);
     expect(postReplyOfferHotkey(ctx.state, "", key({ upArrow: true }))).toBeNull();
+    expect(postReplyOfferHotkey(ctx.state, "", key({ downArrow: true }))).toBeNull();
+    expect(ctx.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "post_reply_offer_hour_moved" }));
+    expect(handleAppKey("", key({ rightArrow: true, shift: true }), ctx)).toBe(true);
+    expect(ctx.dispatch).toHaveBeenCalledWith({ type: "post_reply_offer_hour_moved", delta: 1 });
+    expect(handleAppKey("", key({ leftArrow: true, shift: true }), ctx)).toBe(true);
+    expect(ctx.dispatch).toHaveBeenCalledWith({ type: "post_reply_offer_hour_moved", delta: -1 });
+    // Plain ←/→ still pick the days.
+    expect(postReplyOfferHotkey(ctx.state, "", key({ rightArrow: true }))).toBe("cadence_next");
+    ctx.state.inputValue = "x";
+    expect(postReplyOfferHotkey(ctx.state, "", key({ rightArrow: true, shift: true }))).toBeNull();
   });
 
   it("leaves Esc to an open menu", () => {

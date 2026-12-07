@@ -82,7 +82,8 @@ export function createPostReplyOfferNextHandler(): HttpHandler {
  * `POST /api/offers/post-reply/answer` with `{ offer, answer, sessionId,
  * cadence?, hour? }`. `answer` is `accept`, `no_thanks` (never offered
  * again) or `later`. Only an answer to the offer this agent showed in that
- * chat is taken (409 otherwise), and only the first: a repeated answer
+ * chat is taken (409 otherwise; a `no_thanks` it has no record of is still
+ * kept), and only the first: a repeated answer
  * gets the first one's reply, so a double click never makes two tasks.
  * Accepting `repeat_task` creates the scheduled task from the request the
  * offer was shown for, at `hour`:00 local time (9 when absent), and
@@ -121,6 +122,13 @@ export function createPostReplyOfferAnswerHandler(): HttpHandler {
     }
     const service = serviceFor(ctx.runtime);
     const shown = service.pending(body.sessionId);
+    // "No thanks" only stops offers, so it is kept even when this agent
+    // has no record of showing one (it restarted since): losing it would
+    // offer again what the person turned down.
+    if (shown === null && answer === "no_thanks") {
+      sendJson(res, 200, { ok: service.decline(offer) });
+      return;
+    }
     if (shown === null || shown.offer.kind !== offer) {
       sendError(res, 409, openaiError("no such offer was shown in that chat", "invalid_request_error", "offer"));
       return;

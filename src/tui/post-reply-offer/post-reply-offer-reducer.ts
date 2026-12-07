@@ -9,7 +9,7 @@ export function moveOfferCadence(state: TuiState, delta: 1 | -1): TuiState {
   return { ...state, postReplyOffer: { ...offer, cadence: stepRepeatCadence(offer.cadence, delta) } };
 }
 
-/** ↑/↓ on the repeat offer: one hour later or earlier, wrapping round midnight. */
+/** shift+←/→ on the repeat offer: one hour later or earlier, wrapping round midnight. */
 export function moveOfferHour(state: TuiState, delta: 1 | -1): TuiState {
   const offer = state.postReplyOffer;
   if (!offer || offer.hour === undefined) return state;

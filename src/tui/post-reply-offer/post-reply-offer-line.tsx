@@ -18,7 +18,7 @@ export function postReplyOfferKeys(offer: PostReplyOfferPrompt): string {
   return [
     `ctrl+${POST_REPLY_OFFER_CHORDS.accept} ${yes}`,
     ...(offer.cadence !== undefined ? ["←/→ days"] : []),
-    ...(offer.hour !== undefined ? ["↑/↓ hour"] : []),
+    ...(offer.hour !== undefined ? ["shift+←/→ hour"] : []),
     `ctrl+${POST_REPLY_OFFER_CHORDS.noThanks} no thanks`,
     "esc not now",
   ].join(" · ");

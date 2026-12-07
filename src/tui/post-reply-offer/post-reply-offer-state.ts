@@ -9,7 +9,7 @@ export interface PostReplyOfferPrompt {
   sessionId: string;
   /** `repeat_task` only: the cadence picked now (←/→ change it). */
   cadence?: RepeatCadence;
-  /** `repeat_task` only: the hour picked now, 0 to 23 local time (↑/↓ change it). */
+  /** `repeat_task` only: the hour picked now, 0 to 23 local time (shift+←/→ change it). */
   hour?: number;
 }
 

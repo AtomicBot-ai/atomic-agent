@@ -18,7 +18,7 @@ export const POST_REPLY_OFFER_CHORDS = { accept: "y", noThanks: "d" } as const;
 
 /**
  * Resolve a keystroke against the offer (ATO-4569, ATO-4570). Only ctrl
- * chords answer. Esc ("not now"), ←/→ (another cadence) and ↑/↓
+ * chords answer. Esc ("not now"), ←/→ (another cadence) and shift+←/→
  * (another hour) act only with an empty composer: Esc also clears a
  * draft and the arrows move its caret. In vim mode Esc is never taken:
  * it leaves insert mode there. Consulted by the app key handler (to act)
@@ -34,9 +34,12 @@ export function postReplyOfferHotkey(state: TuiState, input: string, key: Key): 
     if (key.leftArrow) return "cadence_prev";
     if (key.rightArrow) return "cadence_next";
   }
-  if (empty && offer.hour !== undefined && !key.ctrl && !key.meta && !key.shift) {
-    if (key.upArrow) return "hour_up";
-    if (key.downArrow) return "hour_down";
+  // The hour is on shift+←/→: ↑/↓ on an empty composer recall history
+  // and scroll the chat, and shift+←/→ only extends a selection, which an
+  // empty composer does not have. Nothing else in handleAppKey uses them.
+  if (empty && offer.hour !== undefined && key.shift && !key.ctrl && !key.meta) {
+    if (key.leftArrow) return "hour_down";
+    if (key.rightArrow) return "hour_up";
   }
   if (!key.ctrl || key.meta) return null;
   const lower = input.toLowerCase();
