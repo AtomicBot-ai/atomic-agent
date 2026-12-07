@@ -4041,7 +4041,7 @@ export async function modelsUseDevice(id: string): Promise<CliResult> {
    the import-options.ts files under src/import — with one whitelist for all four an
    unticked `skills` on Claude Code was dropped from --exclude and the dry
    run previewed more than the operator ticked. */
-export type ImportSourceId = "hermes" | "openclaw" | "claude-code" | "codex" | "pi" | "oh-my-pi" | "claude-app" | "atomic-agent";
+export type ImportSourceId = "hermes" | "openclaw" | "claude-code" | "codex" | "pi" | "oh-my-pi" | "claude-app" | "atomic-agent" | "jules";
 /** Domain ids each source's resolver understands, from its import-options.ts. */
 export const IMPORT_DOMAINS: Record<ImportSourceId, readonly string[]> = {
   hermes: ["sessions", "cron", "secrets"],
@@ -4055,13 +4055,15 @@ export const IMPORT_DOMAINS: Record<ImportSourceId, readonly string[]> = {
   // Atomic Agent data folder (src/import/atomic-agent).
   "claude-app": ["sessions", "memory"],
   "atomic-agent": ["sessions", "memory", "skills", "mcp", "providers", "cron", "secrets"],
+  // ATO-4575: Google Jules' export folder (src/import/jules/import-options.ts).
+  jules: ["memory", "skills", "cron", "sessions", "secrets"],
 };
 /** Domains a source leaves out unless asked (`--include`): the Atomic Agent source's scheduled jobs. */
 const IMPORT_OPT_IN: Partial<Record<ImportSourceId, readonly string[]>> = {
   "atomic-agent": ["cron"],
 };
 /** Sources whose CLI leg accepts `--migrate-secrets` (import-command.ts:128, :332, :446). */
-const IMPORT_SECRET_SOURCES: readonly ImportSourceId[] = ["hermes", "claude-code", "codex", "atomic-agent"];
+const IMPORT_SECRET_SOURCES: readonly ImportSourceId[] = ["hermes", "claude-code", "codex", "atomic-agent", "jules"];
 
 export interface ImportRunInput {
   source: ImportSourceId;
@@ -4124,7 +4126,7 @@ export function importSourceProblem(source: ImportSourceId, dir: string, ownStat
  */
 export function importArgs(input: ImportRunInput): { ok: true; args: string[] } | { ok: false; error: string } {
   const domains = IMPORT_DOMAINS[input.source as ImportSourceId];
-  if (!domains) return { ok: false, error: "source must be hermes, openclaw, claude-code, codex, pi, oh-my-pi, claude-app or atomic-agent" };
+  if (!domains) return { ok: false, error: "source must be hermes, openclaw, claude-code, codex, pi, oh-my-pi, claude-app, atomic-agent or jules" };
   const dir = input.dir.trim();
   if (!dir) return { ok: false, error: "source dir is empty" };
   const args = ["import", input.source, "--source", dir];
@@ -5095,6 +5097,7 @@ const IMPORT_AGENT_LABELS: Record<ImportSourceId, string> = {
   "oh-my-pi": "Oh-My-Pi",
   "claude-app": "Claude",
   "atomic-agent": "Atomic Agent",
+  jules: "Jules",
 };
 
 export function importAgentDir(id: ImportSourceId, home = homedir(), env = process.env): string {
@@ -5117,6 +5120,9 @@ export function importAgentDir(id: ImportSourceId, home = homedir(), env = proce
       return "";
     case "atomic-agent":
       return join(home, AGENT_HOME_DIRNAME);
+    // The folder Google Jules' export script writes (not a state dir).
+    case "jules":
+      return env["JULES_EXPORT_DIR"] ?? join(home, "jules-export");
   }
 }
 
@@ -5147,6 +5153,9 @@ function hasImportableState(id: ImportSourceId, dir: string): boolean {
     case "claude-app":
     case "atomic-agent":
       return false;
+    // src/import/jules/jules-source.ts julesExportPresent.
+    case "jules":
+      return ["sessions.json", "sessions", "repos", "scheduled-tasks.json", "env-variables.json"].some((f) => existsSync(join(dir, f)));
   }
 }
 

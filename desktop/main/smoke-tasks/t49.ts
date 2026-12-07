@@ -433,6 +433,8 @@ async function privacy(js: Js, check: Check): Promise<void> {
 }
 
 /* Д51–Д54. */
+/** The Import tab's source row (renderer.js IMP_SOURCES): nine since Jules (ATO-4575). */
+const IMP_SOURCE_COUNT = 9;
 async function importPane(js: Js, check: Check): Promise<void> {
   type Pos = { top: number; left: number; right: number; inView: boolean; label: string; ringRoom: number } | null;
   const r = await safe<{ pos: Record<string, Pos>; scrolled: Pos; label: string; placeholder: string; marks: Record<string, boolean>; generic: boolean[];
@@ -477,7 +479,7 @@ async function importPane(js: Js, check: Check): Promise<void> {
   const first = spots[0];
   check(
     "T49 (Д51): Preview import keeps one place on screen whatever the source, and stays in view at the end of the longest form",
-    !r.err && spots.length === 8 && !!first && spots.every((p) => !!p && p.inView && p.top === first?.top && p.left === first?.left && p.right === first?.right)
+    !r.err && spots.length === IMP_SOURCE_COUNT && !!first && spots.every((p) => !!p && p.inView && p.top === first?.top && p.left === first?.left && p.right === first?.right)
       && !!r.scrolled && r.scrolled.inView && !r.oldRun,
     r.err ?? show({ pos: r.pos, scrolled: r.scrolled, oldRun: r.oldRun }),
   );
@@ -493,7 +495,7 @@ async function importPane(js: Js, check: Check): Promise<void> {
   );
   check(
     "T49 (Д54): every import source wears a mark — Pi its pi glyph, Oh-My-Pi its own MIT mark (13.10)",
-    !r.err && Object.values(r.marks).length === 8 && Object.values(r.marks).every(Boolean) && r.generic.length === 2 && r.generic.every(Boolean),
+    !r.err && Object.values(r.marks).length === IMP_SOURCE_COUNT && Object.values(r.marks).every(Boolean) && r.generic.length === 2 && r.generic.every(Boolean),
     r.err ?? show({ marks: r.marks, generic: r.generic }),
   );
 
