@@ -32,6 +32,7 @@ import type { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { AgentMetrics } from "../../tracing/agent-metrics.js";
 import { wakeReasonSource, type TurnController, type TurnEventHook, type TurnOrigin } from "../turn-controller.js";
 import { cancelFieldsFor, createTurnCancelPhaseWatch } from "./turn-cancel-phase.js";
+import { createTurnErrorCategoryWatch, errorCategoryFieldsFor } from "./turn-error-category.js";
 import type { SteeringInbox } from "../steering-inbox.js";
 import { TurnsInFlight } from "../turns-in-flight.js";
 import { checkpointState, turnProgressFor, type TurnCheckpointOptions } from "../turn-checkpoints.js";
@@ -1052,10 +1053,13 @@ export function createRuntimeTurnService(
     const startedAt = Date.now();
     // ATO-4565: what the turn was doing if it gets stopped (`cancel_phase`).
     const cancelWatch = createTurnCancelPhaseWatch();
+    // ATO-4753: why the turn failed, if it does (`error_category`).
+    const errorWatch = createTurnErrorCategoryWatch();
     const watchedSubmission = {
       ...submission,
       eventHook: (event: AgentLoopEvent) => {
         cancelWatch.observe(event);
+        errorWatch.observe(event);
         runOptions.eventHook?.(event);
       },
     };
@@ -1095,6 +1099,7 @@ export function createRuntimeTurnService(
         outcome: result.reason,
         toolCalls: countTurnToolCalls(result.session.turns),
         ...cancelFieldsFor(result.reason, runOptions.signal, cancelWatch),
+        ...errorCategoryFieldsFor(result.reason, errorWatch),
       });
       // The same totals reach the caller, e.g. the OpenAI-compatible
       // endpoint's `usage` (ATO-276).
@@ -1113,6 +1118,7 @@ export function createRuntimeTurnService(
         ...servedContext(),
         latencyMs: Date.now() - startedAt,
         outcome: "failed",
+        ...errorCategoryFieldsFor("failed", errorWatch, { error }),
       });
       throw error;
     }

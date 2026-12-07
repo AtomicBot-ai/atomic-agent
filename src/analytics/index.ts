@@ -154,3 +154,8 @@ export type {
 } from "./terminal-product-events.js";
 export { countTurnToolCalls } from "./count-turn-tool-calls.js";
 export { captureStarterSuggestionShown, STARTER_SUGGESTION_SHOWN_EVENT } from "./capture-starter-suggestion-shown.js";
+export {
+  MESSAGE_ERROR_CATEGORIES,
+  messageErrorCategoryProps,
+} from "./message-error-category.js";
+export type { MessageErrorCategory } from "./message-error-category.js";

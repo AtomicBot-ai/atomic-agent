@@ -1,6 +1,7 @@
 import type { AnalyticsClient } from "./analytics-client.js";
 import type { AnalyticsStateStore } from "./analytics-state-store.js";
 import type { AnalyticsSurface } from "./resolve-surface.js";
+import { messageErrorCategoryProps } from "./message-error-category.js";
 
 /** Canonical PostHog event names emitted by the runtime. */
 export const ANALYTICS_EVENTS = {
@@ -103,6 +104,12 @@ export interface AppInstalledContext {
  *                    first token") and who stopped it (`user`, `app`,
  *                    `window_closed`, `signal`). Same property names as
  *                    the desktop's `chat_turn_ui`. Enum words only.
+ *  - `errorCategory` (ATO-4753)
+ *                  — on a failed turn only: the failure class
+ *                    (`transport` / `grammar` / `model` / `tool` /
+ *                    `cancelled`), sent as `error_category`, the
+ *                    desktop's name on `chat_turn_ui`. A value outside
+ *                    that list is dropped; never the error's text.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -125,6 +132,7 @@ export interface MessageEventContext {
   toolCalls?: number;
   cancelPhase?: string;
   cancelBy?: string;
+  errorCategory?: string;
 }
 
 /**
@@ -315,6 +323,7 @@ export function captureMessageSent(
       ? { cancel_phase: context.cancelPhase }
       : {}),
     ...(context.cancelBy !== undefined ? { cancel_by: context.cancelBy } : {}),
+    ...messageErrorCategoryProps(context.outcome, context.errorCategory),
   });
 }
 

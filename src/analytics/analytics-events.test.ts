@@ -166,6 +166,38 @@ describe("captureMessageSent", () => {
     });
   });
 
+  it.each(["transport", "grammar", "model", "tool", "cancelled"])(
+    "attaches error_category %s to a failed message_sent (ATO-4753)",
+    (category) => {
+      const client = fakeClient();
+      const store = fakeStore({ firstMessage: true });
+      captureMessageSent(client, store, { ...ctx, outcome: "failed", errorCategory: category });
+      expect(client.capture).toHaveBeenCalledWith(ANALYTICS_EVENTS.messageSent, {
+        provider: "openrouter",
+        model: "gpt",
+        outcome: "failed",
+        error_category: category,
+      });
+    },
+  );
+
+  it("leaves error_category off a successful turn and drops an unknown value (ATO-4753)", () => {
+    const client = fakeClient();
+    const store = fakeStore({ firstMessage: true });
+    captureMessageSent(client, store, { ...ctx, outcome: "reply", errorCategory: "transport" });
+    captureMessageSent(client, store, { ...ctx, outcome: "failed", errorCategory: "socket hang up" });
+    expect(client.capture).toHaveBeenNthCalledWith(1, ANALYTICS_EVENTS.messageSent, {
+      provider: "openrouter",
+      model: "gpt",
+      outcome: "reply",
+    });
+    expect(client.capture).toHaveBeenNthCalledWith(2, ANALYTICS_EVENTS.messageSent, {
+      provider: "openrouter",
+      model: "gpt",
+      outcome: "failed",
+    });
+  });
+
   it("keeps shape metrics off first_message_sent (only provider + model)", () => {
     const client = fakeClient();
     const store = fakeStore(); // first message not yet sent

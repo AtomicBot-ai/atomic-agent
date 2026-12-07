@@ -101,6 +101,14 @@ A cancelled turn (`outcome: cancelled`) also carries `cancel_phase` and, when th
 
 Enum words only. On shutdown the runtime waits for stopped turns to settle (`SHUTDOWN_TURN_GRACE_MS`) before it flushes analytics, so the event of a turn stopped by a quit or a closed window is sent when the turn ends inside that wait.
 
+## Why a turn failed, on `message_sent`
+
+A failed turn (`outcome: failed`) also carries `error_category` (ATO-4753): the failure class from the runtime's taxonomy (`LlmFailureCategory`, [failure-category.ts](../llm/reliability/failure-category.ts)): `transport`, `grammar`, `model`, `tool` or `cancelled`. The property name and the list are the desktop's `chat_turn_ui.error_category`, so one breakdown reads both surfaces. The desktop's bundled agent sends `message_sent` through this same runtime, so desktop turns carry it too.
+
+- Source: the category on the turn's `loop_failed` event; for a turn that threw instead of resolving, `classifyFailure` of the thrown value ([turn-error-category.ts](../runtime/composition/turn-error-category.ts)).
+- Only the category word, checked against the list in [message-error-category.ts](message-error-category.ts); a value outside it sends nothing. Never the error's message, a status line or a URL.
+- Absent on every other outcome (`reply`, `finish`, `cancelled`, `max_steps`). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`, like every event.
+
 ## Post-reply offers
 
 The one-line offers after a good answer (ATO-4569, ATO-4570; rules in [post-reply offers](../runtime/offers/README.md)) send one event per outcome, the same names and properties on the terminal and the desktop ([post-reply-offer-events.ts](post-reply-offer-events.ts)):
