@@ -295,6 +295,13 @@ export interface TuiAppCallbacks {
    */
   onOnboardingRerunRequested?(): void;
   /**
+   * ATO-4564: Esc on an empty idle composer while the starter model is
+   * downloading (or failed to): stop it and open the first-run picker.
+   * Answers false when no starter download is in play, and Esc opens the
+   * menu as usual.
+   */
+  onStarterPickAnother?(): boolean;
+  /**
    * The word was typed and Enter pressed (and the desktop question
    * answered, when the desktop app shares the state folder).
    */
@@ -2150,6 +2157,8 @@ export function TuiApp({
       dispatch({ type: "input_changed", value: "" });
       return;
     }
+    // ATO-4564: "Esc to pick another" while the starter model downloads.
+    if (callbacks.onStarterPickAnother?.()) return;
     // Nothing left to cancel: Esc opens the menu. It is the LAST branch
     // on purpose — abort, close, back and clear-draft all outrank it, so
     // the key keeps every meaning it already had and gains one only when

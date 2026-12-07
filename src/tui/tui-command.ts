@@ -65,6 +65,7 @@ import { restoreTerminalNow } from "./terminal-restore.js";
 import { takeModelSpotlightHint } from "./local-models/model-spotlight-hint.js";
 import { needsOnboarding } from "./onboarding/needs-onboarding.js";
 import { createOnboardingState } from "./onboarding/onboarding-state.js";
+import { decideStarterAutostart, readStarterAutostartInputs } from "./onboarding/starter-autostart.js";
 import {
   ONBOARDING_RERUN_RESET,
   reopenOnboarding,
@@ -199,11 +200,17 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // before the stamp reset, which itself waits until just before the
   // first render, so a launch that dies while the runtime boots clears
   // nothing.
+  // ATO-4564: nothing to answer on (no model, no key, no own server) means
+  // the starter model downloads by itself and the chat opens at once, as on
+  // the desktop; Esc in the chat opens this picker instead.
+  const starterAutostart = decideStarterAutostart(
+    readStarterAutostartInputs({ onboardingRequested: parsed.onboarding, setupSkipped: skipOnboarding }),
+  );
   const onboarding = parsed.onboarding
     ? createOnboardingState(getConfig().localModels.url, {
         rerun: !needsOnboarding(),
       })
-    : !skipOnboarding && needsOnboarding()
+    : !skipOnboarding && !starterAutostart.fetch && needsOnboarding()
       ? createOnboardingState(getConfig().localModels.url)
       : null;
   // TUI owns its own llama-server health UX (footer indicator +
@@ -671,6 +678,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void loadUninstallPreview(bus, config.paths.stateDir),
         onOnboardingRerunRequested: () =>
           reopenOnboarding((action) => bus.emit(action)),
+        onStarterPickAnother: () =>
+          orchestrator.starter.pickAnother(() => reopenOnboarding((action) => bus.emit(action))),
         onUninstallConfirmed: (choice) => {
           uninstallRequested = true;
           uninstallKeepDesktopData = choice.keepDesktopData;
@@ -1114,6 +1123,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
   signalQuit.attach(ink);
 
   orchestrator.start();
+  if (starterAutostart.fetch) orchestrator.starter.begin(starterAutostart.modelId);
   // `--session` / `--send` (set by `atag handoff`): land on the saved
   // chat, then send the continuation message as if it had been typed.
   if (parsed.sessionId) orchestrator.switchSession(parsed.sessionId);
