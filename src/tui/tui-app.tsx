@@ -2207,7 +2207,7 @@ export function TuiApp({
       dispatch({ type: "input_changed", value: "" });
       return;
     }
-    // ATO-4564: "Esc to pick another" while the starter model downloads.
+    // ATO-4564: "esc to pick another" while the starter model downloads.
     if (callbacks.onStarterPickAnother?.()) return;
     // Nothing left to cancel: Esc opens the menu. It is the LAST branch
     // on purpose — abort, close, back and clear-draft all outrank it, so

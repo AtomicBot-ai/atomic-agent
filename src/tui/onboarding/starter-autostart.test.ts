@@ -50,6 +50,6 @@ describe("decideStarterAutostart (ATO-4564)", () => {
   });
 
   it("says the size and the way out in one line", () => {
-    expect(starterDownloadingLine("1.3 GB")).toBe("Downloading the starter model (1.3 GB). Esc to pick another.");
+    expect(starterDownloadingLine("1.3 GB")).toBe("Downloading the starter model (1.3 GB). esc to pick another.");
   });
 });
