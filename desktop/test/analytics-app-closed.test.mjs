@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const LA = require("../out/main/analytics/last-actions.js");
 const V = require("../out/main/analytics/validate.js");
 const LC = require("../out/main/analytics/lifecycle.js");
+const LWQ = require("../out/main/last-window-quit.js");
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, "..", "out", "main", "analytics");
 
@@ -94,7 +95,8 @@ function session(body, { analyticsOff = false } = {}) {
   const code = `
     const core = require(${JSON.stringify(join(OUT, "core.js"))});
     const lc = require(${JSON.stringify(join(OUT, "lifecycle.js"))});
-    core.initAnalytics({ stateDir: ${JSON.stringify(state)}, tuiStateDir: ${JSON.stringify(tui)}, freshState: true, testRun: true });
+    const STATE = ${JSON.stringify(state)};
+    core.initAnalytics({ stateDir: STATE, tuiStateDir: ${JSON.stringify(tui)}, freshState: true, testRun: true });
     (async () => { ${body} })().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
   `;
   const r = spawnSync(process.execPath, ["-e", code], { env, encoding: "utf8", timeout: 20_000 });
@@ -130,20 +132,90 @@ test("a quit sends one app_closed with how and the last 15 validated actions, ol
   ]);
 });
 
-test("macOS: the last window's close sends app_closed once; the later Quit does not send it again", () => {
+test("macOS: close, then Quit with no reopen, sends one app_closed (window_closed)", () => {
   const sent = session(`
     core.trackFromRenderer({ event: "slash_command_used", props: { command: "new" } });
     await lc.lastWindowClosedKeptRunning(50);
-    await lc.lastWindowClosedKeptRunning(50);   // the window opened and closed again
-    core.trackFromRenderer({ event: "slash_command_used", props: { command: "clear" } });
+    await lc.lastWindowClosedKeptRunning(50);   // a second close event, no reopen
+    core.trackFromRenderer({ event: "slash_command_used", props: { command: "clear" } });   // Quick Entry, Mini Chat, a popout
     await lc.appClosing("quit", 50);
   `);
   const c = closed(sent);
   assert.equal(c.length, 1);
   assert.equal(c[0].props.how, "window_closed");
   assert.deepEqual(c[0].props.last_actions, ["cmd:new"]);
-  // The window's own commands after the close still leave as their own events.
+  // The commands after the close still leave as their own events.
   assert.equal(sent.filter((e) => e.event === "slash_command_used").length, 2);
+});
+
+test("macOS: close, reopen, turns, Quit sends a second app_closed counted from the reopen", () => {
+  const sent = session(`
+    lc.turnEnded(); lc.turnEnded(); lc.turnEnded();
+    core.trackFromRenderer({ event: "slash_command_used", props: { command: "new" } });
+    await lc.lastWindowClosedKeptRunning(50);
+    const real = Date.now;
+    Date.now = () => real() + 30 * 60_000;   // 30 min in the Dock
+    lc.appOpened("reopen", false);
+    lc.turnEnded();
+    core.trackFromRenderer({ event: "slash_command_used", props: { command: "clear" } });
+    Date.now = () => real() + 36 * 60_000;   // 6 min after the reopen
+    await lc.appClosing("quit", 50);
+    await lc.appClosing("quit", 50);   // a second Quit
+  `);
+  const c = closed(sent);
+  assert.equal(c.length, 2);
+  assert.equal(c[0].props.how, "window_closed");
+  assert.equal(c[0].props.turns_in_session, 3);
+  assert.equal(c[1].props.how, "quit");
+  assert.equal(c[1].props.turns_in_session, 1);
+  assert.ok(c[1].props.session_minutes >= 5.9 && c[1].props.session_minutes <= 7, String(c[1].props.session_minutes));
+  // The ring carries across the reopen.
+  assert.deepEqual(c[1].props.last_actions, ["cmd:new", "cmd:clear"]);
+  assert.equal(sent.filter((e) => e.event === "app_opened").length, 1);
+});
+
+test("the macOS close keeps the crash marker set; only the quit clears it", () => {
+  session(`
+    lc.beginSession();
+    const open = () => core.flagsStore().get().sessionOpen;
+    if (open() !== true) throw new Error("marker not set at launch");
+    await lc.lastWindowClosedKeptRunning(50);
+    if (open() !== true) throw new Error("the window close cleared the marker");
+    lc.appOpened("reopen", false);
+    await lc.lastWindowClosedKeptRunning(50);
+    if (open() !== true) throw new Error("the second close cleared the marker");
+    await lc.appClosing("quit", 50);
+    if (open() !== false) throw new Error("the quit left the marker set");
+  `);
+});
+
+test("a close while analytics is off does not spend app_closed: switched on later, the Quit sends it", () => {
+  const sent = session(`
+    await lc.lastWindowClosedKeptRunning(50);
+    const fs = require("node:fs");
+    await core.analyticsConfigWrite("analytics.enabled", "true", "settings", async () => {
+      fs.writeFileSync(require("node:path").join(STATE, "config.json"), JSON.stringify({ analytics: { enabled: true } }));
+      return { ok: true };
+    });
+    if (!core.analyticsEnabled()) throw new Error("did not switch on");
+    await lc.appClosing("quit", 50);
+  `, { analyticsOff: true });
+  const c = closed(sent);
+  assert.equal(c.length, 1);
+  assert.equal(c[0].props.how, "quit");
+});
+
+test("LastWindowQuit: armed by the last window's quit, forgotten when the quit dialog is cancelled", () => {
+  const q = new LWQ.LastWindowQuit();
+  assert.equal(q.active, false);
+  let quits = 0;
+  q.quit(() => { quits += 1; });
+  assert.equal(quits, 1);
+  assert.equal(q.active, true);
+  assert.equal(LC.quitHow({ installing: false, osEnding: false, lastWindow: q.active }), "window_closed");
+  q.cancelled();
+  assert.equal(q.active, false);
+  assert.equal(LC.quitHow({ installing: false, osEnding: false, lastWindow: q.active }), "quit");
 });
 
 test("past the ui_action cap the events stop, but the ring still records them", () => {
@@ -168,9 +240,19 @@ test("analytics off: nothing is sent, app_closed included, and nothing is record
   assert.deepEqual(sent, []);
 });
 
-test("main.ts passes how from the quit and sends the macOS close only off an update's install", () => {
+test("main.ts: how from the quit, the last window's quits armed, the cancel forgets, the macOS close gated", () => {
   const main = readFileSync(join(HERE, "../main/main.ts"), "utf8");
-  assert.match(main, /A\.appClosing\(A\.quitHow\(\{ installing, osEnding, lastWindow: lastWindowQuit \}\)\)/);
+  assert.match(main, /A\.appClosing\(A\.quitHow\(\{ installing, osEnding, lastWindow: lastWindowQuit\.active \}\)\)/);
+  // Declared before the closures that use it.
+  assert.ok(main.indexOf("const lastWindowQuit = new LastWindowQuit()") < main.indexOf("const closeWhileWorking = new CloseWhileWorking({"));
+  const cww = main.slice(main.indexOf("const closeWhileWorking = new CloseWhileWorking({"));
+  assert.match(cww.slice(0, cww.indexOf("\n});\n")), /quit: \(\) => lastWindowQuit\.quit\(\(\) => app\.quit\(\)\)/);
   const closeHandler = main.slice(main.indexOf('app.on("window-all-closed"'));
-  assert.match(closeHandler.slice(0, 2000), /process\.platform === "darwin" && appUpdater\(\)\?\.state\(\)\.phase !== "installing"\) void A\.lastWindowClosedKeptRunning\(\)/);
+  const handler = closeHandler.slice(0, closeHandler.indexOf("\n});\n"));
+  assert.match(handler, /if \(!shown\) lastWindowQuit\.quit\(\(\) => app\.quit\(\)\)/);
+  assert.match(handler, /process\.platform === "darwin" && !osEnding && appUpdater\(\)\?\.state\(\)\.phase !== "installing"\) void A\.lastWindowClosedKeptRunning\(\)/);
+  assert.match(main, /if \(pick !== 0\) \{ event\.preventDefault\(\); lastWindowQuit\.cancelled\(\); return; \}/);
+  // The reopen is the window coming back: it says app_opened reopen, which arms the next app_closed.
+  const reopen = main.slice(main.indexOf("function openWindowAgain(): void {"));
+  assert.match(reopen.slice(0, reopen.indexOf("\n}\n")), /A\.appOpened\("reopen", false\)/);
 });

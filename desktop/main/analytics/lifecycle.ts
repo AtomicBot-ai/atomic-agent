@@ -8,15 +8,17 @@
  * power loss). The agent client's orphan reap is the same fact seen from
  * the agent's side and also counts when it lands before `app_opened`.
  *
- * ATO-4757: `app_closed` is sent once per app session, with `how` and the
- * last actions. On macOS closing the last window does not quit the app, so
- * that close sends it (`window_closed`) and a later Quit does not send it
- * again; the clean-quit marker is still cleared only by the quit itself.
+ * ATO-4757: every `app_opened` gets one `app_closed`, with `how` and the last
+ * actions. On macOS closing the last window does not quit the app, so that
+ * close sends it (`window_closed`); a window opened again (`app_opened`
+ * reopen) arms the next one, whose minutes and turns count from the reopen.
+ * A Quit with no reopen in between sends nothing more. The clean-quit marker
+ * is cleared only by the quit itself.
  */
 
 import type { AppClosedHow, RestartTrigger } from "./catalog-values.js";
 import { prevSessionEnd } from "./classify.js";
-import { flagsStore, flushAnalytics, lastActionsSnapshot, refreshRunMode, shutdownAnalytics, track } from "./core.js";
+import { analyticsEnabled, flagsStore, flushAnalytics, lastActionsSnapshot, refreshRunMode, shutdownAnalytics, track } from "./core.js";
 
 /** Process start, as near as Node can tell. */
 const PROCESS_START = Date.now() - Math.round(process.uptime() * 1000);
@@ -38,6 +40,8 @@ const L = {
   restartTrigger: null as RestartTrigger | null,
   connectedOnce: false,
   closedSent: false,
+  /** ATO-4757: where the stretch the next app_closed describes began: the process start, or the last reopen after a sent app_closed. */
+  stretchStart: PROCESS_START,
   markerCleared: false,
 };
 
@@ -81,6 +85,11 @@ export function appOpened(kind: "cold" | "reopen", freshState: boolean, inApplic
   if (kind === "cold") {
     if (L.openedSent) return;
     L.openedSent = true;
+  } else if (L.closedSent && !L.markerCleared) {
+    // ATO-4757: macOS, back after the last window's close: a new stretch, with its own app_closed.
+    L.closedSent = false;
+    L.stretchStart = Date.now();
+    L.turns = 0;
   }
   refreshRunMode();
   track("app_opened", {
@@ -180,12 +189,12 @@ export function quitHow(f: { installing: boolean; osEnding: boolean; lastWindow:
   return "quit";
 }
 
-/** `app_closed`, at most once per app session. */
+/** `app_closed`, at most once per stretch; spent only when it was handed over (analytics on). */
 function sendClosed(how: AppClosedHow): void {
-  if (L.closedSent) return;
+  if (L.closedSent || !analyticsEnabled()) return;
   L.closedSent = true;
   track("app_closed", {
-    session_minutes: (Date.now() - PROCESS_START) / 60_000,
+    session_minutes: (Date.now() - L.stretchStart) / 60_000,
     turns_in_session: L.turns,
     how,
     last_actions: lastActionsSnapshot(),
@@ -210,7 +219,7 @@ export async function appClosing(how: AppClosedHow = "quit", timeoutMs = 2_000):
  * ATO-4757, macOS: the last window closed and the app keeps running.
  * `app_closed` with `window_closed` once, then a bounded flush; the timer keeps
  * running and the clean-quit marker stays set (the app has not quit). A window
- * opened again later sends nothing more: the session's app_closed is spent.
+ * opened again later (appOpened "reopen") arms the next app_closed.
  */
 export async function lastWindowClosedKeptRunning(timeoutMs = 2_000): Promise<void> {
   try {

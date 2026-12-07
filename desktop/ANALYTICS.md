@@ -113,19 +113,37 @@ Notes on specific properties:
   containing digits, four or more digits, or a bare number other than the
   Fusion worker count in `runmode:workers:1`..`8`). Capped at 200 per app
   session.
-- `app_closed` (ATO-4757): sent once per app session. `how` is what ended
-  it: `quit` (the menu's Quit, Cmd+Q, the Dock's or the tray's Quit),
-  `window_closed` (the last window closed: on macOS the app keeps running
-  and this close is the session's `app_closed`; on Windows and Linux the app
-  quits with it, also after it waited in the tray for chats to finish),
-  `update` (the quit to install an update), `os_shutdown` (the OS logging off
-  or shutting down). The terminal's `app_closed` uses the same names, plus
-  its own `ctrl_c` / `signal`. On macOS a window opened again after that
-  close sends no second `app_closed`: the later Quit only clears the
-  clean-quit marker and flushes, so `session_minutes`, `turns_in_session` and
-  `last_actions` describe the session up to the window's close. A quit
-  through `app.exit` (the app relaunching itself, e.g. after an update failed;
-  smoke runs) skips `before-quit` and sends none, as before.
+- `app_closed` (ATO-4757): every `app_opened` gets one matching
+  `app_closed`. `how` is what ended it: `quit` (the menu's Quit, Cmd+Q, the
+  Dock's or the tray's Quit), `window_closed` (the last window closed: on
+  macOS the app keeps running and this close sends `app_closed`; on Windows
+  and Linux the app quits with it, also after it waited in the tray for chats
+  to finish), `update` (the quit to install an update), `os_shutdown` (the OS
+  logging off or shutting down; a macOS window closed during it sends
+  nothing itself, the quit that follows says `os_shutdown`). The terminal's
+  `app_closed` uses the same names, plus its own `ctrl_c` / `signal`.
+  - macOS, window opened again after that close (the Dock or the menu bar
+    icon, `app_opened` with `launch_kind: reopen`): the next window close or
+    Quit sends a second `app_closed`, whose `session_minutes` and
+    `turns_in_session` count from the reopen, not from the process start.
+    `last_actions` carries across. A Quit with no reopen after the close
+    sends no second `app_closed`; it only clears the clean-quit marker and
+    flushes. Work done after the close in Quick Entry, Mini Chat or a chat in
+    its own window, with the main window never coming back, is not a new
+    stretch: those actions still enter `last_actions` and leave as their own
+    events, but no further `app_closed` goes out for them.
+  - Windows and Linux with Keep Running on: closing the last window sends
+    nothing and the app stays in the tray. A later Quit from the tray reports
+    `how: quit`, and its `session_minutes` includes the time spent in the
+    tray (a window opened again from the tray in between does not start a
+    new stretch).
+  - The clean-quit marker (`app_opened.prev_session_end`) is cleared only by
+    the quit, never by a macOS window close: a crash while the app runs with
+    no window still reads as a crash at the next launch.
+  - A window close while analytics is off sends nothing and does not use up
+    the `app_closed`: switched on later, the quit sends it.
+  - A quit through `app.exit` (the app relaunching itself, e.g. after an
+    update failed; smoke runs) skips `before-quit` and sends none, as before.
 - `app_closed.last_actions` (ATO-4757): the last 15 things done in this app
   session, oldest first, kept in memory in the main process only
   (`main/analytics/last-actions.ts`, never written to disk). It is fed in
