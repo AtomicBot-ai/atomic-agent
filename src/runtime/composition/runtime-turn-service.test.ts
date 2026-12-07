@@ -514,6 +514,22 @@ describe("runtime turn ownership recipes", () => {
     expect(sent?.[1]).toMatchObject({ step_count: 1, tool_calls: 2 });
   });
 
+  it("a turn whose enqueue rejects under an aborted signal sends message_sent as cancelled, with no error_category (ATO-4753)", async () => {
+    const capture = vi.fn();
+    fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
+    const reason = new TurnCancelledError("user");
+    const abort = new AbortController();
+    abort.abort(reason);
+    vi.spyOn(fixture.turnController, "enqueue").mockRejectedValue(reason);
+
+    await expect(fixture.service.runTurn(session(), "request", { origin: "tui", signal: abort.signal })).rejects.toBe(reason);
+
+    const sent = capture.mock.calls.find(([name]) => name === "message_sent");
+    expect(sent?.[1]).toMatchObject({ outcome: "cancelled", cancel_by: "user" });
+    expect(sent?.[1]).toHaveProperty("cancel_phase");
+    expect(sent?.[1]).not.toHaveProperty("error_category");
+  });
+
   it("a per-turn model is refused before enqueue on a local provider or without a provider (ATO-1148)", async () => {
     const enqueue = vi.spyOn(fixture.turnController, "enqueue");
     await expect(fixture.service.runTurn(session(), "request", { providerId: "local-llama", model: "other.gguf" }))
