@@ -420,10 +420,10 @@ function cloudChatEnterEffect(
     const details = formatAimlapiChatModelDetails(modelId);
     return active ? `Current · ${details}` : details;
   }
-  // ATO-4600: a model Google answers with another one says so, and which to pick.
+  // ATO-4600: a model Google answers with another one names it first (the row is cut at the width).
   const redirect = provider.kind === "gemini" ? geminiRedirectHint(modelId) : null;
   const effect = active ? `Current: ${provider.id}/${modelId}` : `Enter: use ${provider.id}/${modelId}`;
-  return redirect ? `${effect} · ${redirect}` : effect;
+  return redirect ? `${redirect} · ${effect}` : effect;
 }
 
 function cloudEmbeddingEnterEffect(

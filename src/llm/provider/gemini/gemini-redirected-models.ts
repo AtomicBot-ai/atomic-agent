@@ -55,11 +55,15 @@ export function geminiServedModel(modelId: string, now: Date = new Date()): stri
   return geminiRedirectFor(modelId, now)?.to ?? modelId;
 }
 
-/** The short hint shown next to a redirected model, or null. */
+/**
+ * The hint shown on a redirected model's row, or null. The panel row is
+ * one line cut at the terminal width, so the model to pick comes first
+ * and the reason after it.
+ */
 export function geminiRedirectHint(modelId: string, now: Date = new Date()): string | null {
   const redirect = geminiRedirectFor(modelId, now);
   if (redirect === null) return null;
-  return `Google answers ${redirect.from} with ${redirect.to} since ${redirect.since}; pick ${redirect.to} to name it`;
+  return `answered by ${redirect.to}, pick it (Google redirect since ${redirect.since})`;
 }
 
 /** The one-line notice logged when a provider entry names a redirected model. */

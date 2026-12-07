@@ -40,7 +40,7 @@ describe("Gemini redirected models (ATO-4600)", () => {
 
   it("words the hint and the notice with both models and what to pick", () => {
     expect(geminiRedirectHint("gemini-2.5-flash", dec7)).toBe(
-      "Google answers gemini-2.5-flash with gemini-3.5-flash-lite since 2026-12-01; pick gemini-3.5-flash-lite to name it",
+      "answered by gemini-3.5-flash-lite, pick it (Google redirect since 2026-12-01)",
     );
     expect(geminiRedirectNotice("gemini", "gemini-2.5-flash", dec7)).toBe(
       'Google answers gemini-2.5-flash with gemini-3.5-flash-lite since 2026-12-01; provider "gemini" still names gemini-2.5-flash. Pick gemini-3.5-flash-lite to name the model that answers.',
