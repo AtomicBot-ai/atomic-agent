@@ -1551,7 +1551,7 @@ const IMP_TOGGLE_FIELDS = ['skills','memory','mcp','sessions','providers','cron'
    default-folder placeholder, and which toggles each source draws, in row order.
    The descriptions are the importers' own (obImportRegistry); the secrets row
    shows the variable names instead, as the TUI's hint does. */
-const IMP_SOURCES = ['hermes','openclaw','claude-code','codex','pi','oh-my-pi','claude-app','atomic-agent'];
+const IMP_SOURCES = ['hermes','openclaw','claude-code','codex','pi','oh-my-pi','jules','claude-app','atomic-agent'];
 const IMP_SOURCE_META = {
   hermes:{label:'Hermes', logo:'hermes', dir:'~/.hermes', toggles:['sessions','cron','secrets'], secretsHint:'OPENROUTER_API_KEY / AIMLAPI_API_KEY'},
   openclaw:{label:'OpenClaw', logo:'openclaw', dir:'~/.openclaw', toggles:['sessions','cron']},
@@ -1559,6 +1559,9 @@ const IMP_SOURCE_META = {
   codex:{label:'Codex', logo:'codex', dir:'~/.codex', toggles:['skills','memory','sessions','secrets'], secretsHint:'OPENAI_API_KEY'},
   pi:{label:'Pi', logo:'pi', dir:'~/.pi/agent', toggles:['skills','sessions']},
   'oh-my-pi':{label:'Oh-My-Pi', logo:'ohmypi', dir:'~/.omp/agent', toggles:['skills','mcp','sessions']},
+  /* ATO-4575: Google Jules' official export folder (shuts down 31.12.2026). */
+  jules:{label:'Jules', logo:'', dir:'~/jules-export', toggles:['memory','skills','cron','sessions','secrets'], secretsHint:'repo environment variables',
+    hint:'Run the export prompt from the Jules changelog first. It writes a jules-export folder in your home folder: choose it here.'},
   /* W2: the Claude app (claude.ai and the Claude desktop app) through its data
      export, and another Atomic Agent data folder ("import from another profile"). */
   'claude-app':{label:'Claude', logo:'claude', dir:'', pick:'file', toggles:['sessions','memory'],
@@ -1582,6 +1585,9 @@ const IMP_SOURCE_WORDS = {
   'claude-code':{memory:'Your notes and instructions for Claude Code (CLAUDE.md)', secrets:'Your Anthropic API key, stored only on ' + THIS_MACHINE},
   codex:{memory:'Your instructions for Codex (AGENTS.md)', secrets:'Your OpenAI API key, stored only on ' + THIS_MACHINE},
   'claude-app':{sessions:'Your conversations, in a folder per Claude project when the export says which', memory:'Each project’s instructions and files, as notes the agent remembers'},
+  jules:{memory:'What Jules remembered about each repo', skills:'Each repo’s setup script, as a skill',
+    sessions:'Each session’s prompt and summary, in a project per repo', cron:'Scheduled tasks. They arrive paused: start each one when ready',
+    secrets:'Your repo environment variables, stored only on ' + THIS_MACHINE},
   'atomic-agent':{sessions:'Your chats, in the projects and folders they were in', memory:'Notes and facts the agent remembers',
     cron:'Scheduled tasks. Off unless you turn it on', secrets:'API keys saved in that folder, stored only on ' + THIS_MACHINE},
 };
@@ -17874,6 +17880,14 @@ function obImportRegistry(id) {
     {id:'skills', label:'Skills', description:'Skill directories (skills/*/SKILL.md) -> global skills dir'},
     {id:'mcp', label:'MCP servers', description:'mcpServers (mcp.json) -> config.mcp.servers'},
     {id:'sessions', label:'Sessions', description:'Transcripts (sessions/*/*.jsonl) -> sessions.sqlite'},
+  ];
+  // ATO-4575: src/import/jules/import-options.ts.
+  if (id === 'jules') return [
+    {id:'memory', label:'Memory', description:'Saved memories -> memory notes'},
+    {id:'skills', label:'Setup scripts', description:'Per-repo environment setup scripts -> one skill per repo'},
+    {id:'cron', label:'Scheduled tasks', description:'Scheduled tasks -> durable tasks (cron / interval / at)'},
+    {id:'sessions', label:'Sessions', description:'Session history -> read-only chats'},
+    {id:'secrets', label:'Environment variables', description:'Repo environment variables -> <stateDir>/.env (names listed first)'},
   ];
   // The bridge's own domains. `keys` is the secret row and starts off,
   // exactly as `secrets` does everywhere else.
