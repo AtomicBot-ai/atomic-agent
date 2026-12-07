@@ -84,6 +84,9 @@
   --scrim:rgba(10,12,20,.32);
   --shade-14:rgba(0,0,0,.14); --shade-25:rgba(0,0,0,.25); --shade-30:rgba(0,0,0,.3);
   --shade-40:rgba(0,0,0,.4); --shade-50:rgba(0,0,0,.5);
+  --brand-lit:#2A82FF;
+  --local-deep:#1F4D36; --local:#2F7F5C;
+  --critical-glass:rgba(196,52,47,.85);
 
   /* Live palette — Paper by default */
   --paper:var(--p-paper); --panel:var(--p-panel); --panel-2:var(--p-panel-2);
