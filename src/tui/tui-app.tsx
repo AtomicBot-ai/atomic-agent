@@ -1237,7 +1237,10 @@ export function TuiApp({
   useEffect(() => {
     if (navSurface === lastNavSurface.current) return;
     lastNavSurface.current = navSurface;
-    if (navTracker.current?.acted()) return;
+    if (navTracker.current?.acted()) {
+      navTracker.current.consumeActed();
+      return;
+    }
     reportNavAct(navSurface, navTracker.current?.via() ?? "other");
   }, [navSurface, reportNavAct]);
   // Inside a herdr pane the label is ours to claim: report lifecycle
