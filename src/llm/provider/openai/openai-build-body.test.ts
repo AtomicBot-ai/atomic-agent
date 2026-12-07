@@ -716,9 +716,17 @@ describe("reasoning effort on Gemini and AI/ML API (ATO-1359)", () => {
   const thinkingBodyFor = (providerKind: string, model: string) =>
     buildOpenAiChatBody({ prompt: "hi", reasoningEffort: "low" }, model, false, undefined, undefined, undefined, undefined, { providerKind });
 
-  it("switches thinking off on 2.5 Flash and Flash-Lite when the call wants none", () => {
-    for (const model of ["gemini-2.5-flash", "gemini-2.5-flash-lite", "models/gemini-2.5-flash", "gemini-2.5-flash-lite-preview-06-17"]) {
+  it("switches thinking off on 2.5 Flash-Lite when the call wants none", () => {
+    for (const model of ["gemini-2.5-flash-lite", "gemini-2.5-flash-lite-preview-06-17"]) {
       expect(bodyFor("gemini", model).reasoning_effort).toBe("none");
+    }
+  });
+
+  it("sends the 3.x floor for 2.5 Flash and 2.5 Pro, which Google now serves as 3.x Flash (ATO-4600)", () => {
+    // Since 2026-12-01 gemini-2.5-flash answers as gemini-3.5-flash-lite and
+    // gemini-2.5-pro as gemini-3.8-flash; Gemini 3 refuses "none".
+    for (const model of ["gemini-2.5-flash", "models/gemini-2.5-flash", "gemini-2.5-pro"]) {
+      expect(bodyFor("gemini", model).reasoning_effort).toBe("minimal");
     }
   });
 
@@ -735,7 +743,7 @@ describe("reasoning effort on Gemini and AI/ML API (ATO-1359)", () => {
   });
 
   it("bounds a Gemini thinking model's reasoning with reasoning_effort", () => {
-    for (const model of ["gemini-2.5-pro", "gemini-3-pro-preview"]) {
+    for (const model of ["gemini-3-pro-preview", "gemini-3.1-pro-preview"]) {
       const body = bodyFor("gemini", model);
       expect(body.reasoning_effort).toBe("low");
       expect(body).not.toHaveProperty("reasoning");

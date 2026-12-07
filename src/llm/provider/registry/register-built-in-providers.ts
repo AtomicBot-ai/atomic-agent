@@ -4,6 +4,7 @@ import {
   GeminiProvider,
   GEMINI_DEFAULT_CHAT_MODEL,
 } from "../gemini/gemini-provider.js";
+import { geminiRedirectNotice } from "../gemini/gemini-redirected-models.js";
 import { createLlamaServerProvider } from "./llama-server-provider-factory.js";
 import { OpenAiProvider } from "../openai/openai-provider.js";
 import { createKeyPool, orderedUniqueKeys } from "../../fallback/key-pool.js";
@@ -278,6 +279,9 @@ export function registerBuiltInProviderKinds(): void {
   registerProviderKind("gemini", (ctx) => {
     const entry = ctx.entry;
     const model = entry.defaultChatModel ?? GEMINI_DEFAULT_CHAT_MODEL;
+    // ATO-4600: a saved model Google now answers with another one is said once per build.
+    const redirected = geminiRedirectNotice(entry.id, model);
+    if (redirected) ctx.logger.warn("llm.gemini_redirect", { message: redirected });
     return new GeminiProvider({
       id: entry.id,
       providerKind: "gemini",

@@ -3,6 +3,7 @@
  *
  *   npm run models:snapshot              # fetch https://models.dev/api.json
  *   npm run models:snapshot -- api.json  # or read a saved copy
+ *   npm run models:snapshot -- --fresh   # drop models models.dev no longer lists
  *
  * Keeps only the services our presets reach (`MODELS_DEV_PROVIDER_IDS`)
  * and, per model, only what pricing and sizing read: the context and
@@ -11,12 +12,18 @@
  * zero out is dropped too: models.dev uses it for "not listed", and an
  * unknown price must stay unknown rather than read as free.
  *
+ * A refresh is a cache update, not a replacement (ATO-4600): a model the
+ * current snapshot lists and models.dev no longer does keeps its old row,
+ * so its price, context window and "served" check do not vanish with it.
+ * models.dev wins wherever both have the model. `--fresh` drops them.
+ *
  * models.dev data is MIT licensed; see THIRD-PARTY-NOTICES.md.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { MODELS_DEV_PROVIDER_IDS } from "../src/llm/provider/models-dev/models-dev-ids.js";
+import { MODELS_DEV_SNAPSHOT } from "../src/llm/provider/models-dev/models-dev-snapshot.js";
 
 const SOURCE_URL = "https://models.dev/api.json";
 const OUT_PATH = fileURLToPath(
@@ -69,14 +76,22 @@ export function toRow(model: Record<string, unknown>): Row | undefined {
   return row;
 }
 
-export function renderSnapshot(api: Record<string, unknown>, date: string): string {
+type Previous = Readonly<Record<string, Readonly<Record<string, Row>>>>;
+
+export function renderSnapshot(
+  api: Record<string, unknown>,
+  date: string,
+  previous: Previous = {},
+): string {
   const lines: string[] = [];
   for (const providerId of MODELS_DEV_PROVIDER_IDS) {
-    const models = asRecord(asRecord(api[providerId])?.models);
-    if (models === undefined) continue;
-    const rows = Object.keys(models)
-      .sort()
-      .map((id) => [id, toRow(asRecord(models[id]) ?? {})] as const)
+    const models = asRecord(asRecord(api[providerId])?.models) ?? {};
+    const kept = previous[providerId] ?? {};
+    // An id models.dev still lists is judged on its new data alone; only an
+    // id it no longer lists at all carries over.
+    const ids = [...new Set([...Object.keys(models), ...Object.keys(kept)])].sort();
+    const rows = ids
+      .map((id) => [id, id in models ? toRow(asRecord(models[id]) ?? {}) : kept[id]] as const)
       .filter((pair): pair is readonly [string, Row] => pair[1] !== undefined);
     if (rows.length === 0) continue;
     lines.push(`  ${JSON.stringify(providerId)}: {`);
@@ -112,9 +127,11 @@ export function renderSnapshot(api: Record<string, unknown>, date: string): stri
 }
 
 async function main(): Promise<void> {
-  const api = await loadApi(process.argv[2]);
+  const args = process.argv.slice(2);
+  const fresh = args.includes("--fresh");
+  const api = await loadApi(args.find((arg) => arg !== "--fresh"));
   const date = new Date().toISOString().slice(0, 10);
-  await writeFile(OUT_PATH, renderSnapshot(api, date));
+  await writeFile(OUT_PATH, renderSnapshot(api, date, fresh ? {} : (MODELS_DEV_SNAPSHOT as Previous)));
   process.stdout.write(`wrote ${OUT_PATH}\n`);
 }
 
