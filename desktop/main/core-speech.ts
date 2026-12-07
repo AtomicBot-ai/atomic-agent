@@ -31,7 +31,7 @@
  *
  * Core below 0.20.6 has no audio module at all; `status()` answers
  * `core-too-old` there and the settings keep the system voices. The app
- * pins Core 0.24.10 (core-bundle.ts, ATO-1646), which has it.
+ * pins Core 0.24.16 (core-bundle.ts, ATO-4595), which has it.
  *
  * No Electron here, so test/core-speech.test.mjs loads it from `out/main`.
  */
