@@ -15,7 +15,8 @@ import { currentRunLog } from "./server-fault.js";
  *   - `model_file_corrupt`  the model file is damaged: a bad magic, a
  *                           truncated file, tensors past its end.
  *   - `model_unsupported`   a good file the bundled engine is too old for:
- *                           an unknown architecture or tensor type (ATO-2535).
+ *                           an unknown architecture, tokenizer or tensor
+ *                           type (ATO-2535, ATO-4601).
  *   - `gpu_driver`          the GPU backend or its driver failed to start,
  *                           or a library the engine loads is missing.
  *   - `port_in_use`         the server could not take its port.
@@ -68,7 +69,11 @@ const PATTERNS: ReadonlyArray<readonly [EngineExitReason, RegExp]> = [
     "model_file_corrupt",
     /invalid (?:gguf|magic)|not a gguf|failed to read (?:magic|header|key|tensor)|tensor [^\n]*(?:out of|not within) [^\n]*bounds|wrong number of tensors|corrupt/i,
   ],
-  ["model_unsupported", /unknown (?:model )?architecture/i],
+  /* ATO-4601: a model newer than the engine can also fail at its tokenizer:
+     Qwen 4 on a build older than llama.cpp b12969 stops at "unknown
+     pre-tokenizer type: 'qwen4'" (llama-vocab.cpp). Same place as the
+     architecture line, for the same reason. */
+  ["model_unsupported", /unknown (?:model )?architecture|unknown pre-tokenizer type/i],
   /* "No such file or directory" alone is not the model file: a missing
      library the engine loads ("libcudart.so.12: cannot open shared object
      file: No such file or directory") says it too. model_file_missing needs

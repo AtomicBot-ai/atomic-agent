@@ -58,6 +58,9 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  withEngineTooOldHintFor,
+  quantWarningForModelFile,
+  resolveChatModelWeightsPath,
   isOfferedOnEngine,
   engineRequirementNote,
   buildCustomModelDef,
@@ -2359,6 +2362,17 @@ export class LocalModelsOrchestrator {
           line: `local-llm: ${def.name} needs ~${needGb.toFixed(1)} GB but GPU budget ~${gpuBudgetGb!.toFixed(1)} GB — may fail to load / OOM`,
         });
       }
+      // ATO-4601: a quant type this engine runs wrong (or not at all), said
+      // in the chat before the load; the start still goes ahead.
+      const quantNote = quantWarningForModelFile(
+        def.name,
+        resolveChatModelWeightsPath(dataDir, def),
+        readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag,
+      );
+      if (quantNote) {
+        this.bus.emit({ type: "runtime_info", line: `local-llm: ${quantNote}` });
+        this.bus.emit({ type: "system_message", variant: "warn", text: quantNote });
+      }
       // What `parallel: "auto"` means depends on which way fusion is
       // pointing (see `resolveLocalLegRole`): serving a fan-out wants
       // every slot the context fits, orchestrating wants exactly one.
@@ -2497,11 +2511,13 @@ export class LocalModelsOrchestrator {
       ) {
         return await this.fallBackToCpuBackendAndRetry(dataDir, msg, opts?.signal, opts?.contextSize);
       }
-      this.bus.emit({ type: "local_models_daemon_error_set", message: msg });
+      // ATO-4601: a model newer than the engine is said in words (Core's answer may not say it).
+      const shown = withEngineTooOldHintFor(msg, dataDir);
+      this.bus.emit({ type: "local_models_daemon_error_set", message: shown });
       if (!this.reportCoreFailure(e)) {
         this.bus.emit({
           type: "runtime_info",
-          line: `local-llm: start failed — ${msg}`,
+          line: `local-llm: start failed — ${shown}`,
         });
       }
       return false;

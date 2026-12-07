@@ -1,5 +1,6 @@
 import { modelsEngineCommand, modelsStopEmbedding } from "./models-engine.js";
 import { getConfig } from "../config/index.js";
+import { withEngineTooOldHintFor } from "../local-llm/index.js";
 import {
   readCliOption,
   runLocalModelsDevices,
@@ -265,7 +266,9 @@ export async function modelsCommand(args: string[]): Promise<number> {
         return 1;
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    // ATO-4601: a model newer than the engine is said in words (Core's answer may not say it).
+    const message = sub === "start" ? withEngineTooOldHintFor(raw, getConfig().paths.localModelsDataDir) : raw;
     process.stderr.write(`models ${sub} failed: ${message}\n`);
     return 1;
   } finally {

@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { describeServerFault } from "./server-fault.js";
+import { withEngineTooOldHint } from "./engine-too-old-hint.js";
 
 /**
  * The three checks that make a managed launch mean what it says.
@@ -136,11 +137,13 @@ export async function waitForOwnDaemon(
         throw new PortTakenError(opts.port, (await fetchServedModelIds(opts.port)) ?? []);
       }
       const how = describeExit(exited);
-      throw opts.makeHealthError(
+      // ATO-4601: a model newer than the engine says so first, in words.
+      throw opts.makeHealthError(withEngineTooOldHint(
         `${opts.label} exited (${how}) before it became healthy` +
           (fault ? ` — ${fault.summary}` : "") +
           `. Log tail:\n${tail(log)}`,
-      );
+        log,
+      ));
     }
     throw opts.makeHealthError(
       `${opts.label} did not become healthy within ${opts.timeoutMs}ms` +
