@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { join, resolve } from "node:path";
 import { frontMatterProblem } from "./command-front-matter.js";
+import { isValidCommandSegment, normalizeCommandName } from "./command-name.js";
 import { commandUsesArgs, parseCommandFile, substituteCommandArgs } from "./plugin-commands.js";
 import { extractShellSlots, type ShellSlot } from "./command-shell.js";
 import { projectCommandKey } from "./project-command-trust.js";
@@ -89,7 +90,6 @@ export const PROFILE_COMMAND_DIR = "commands";
 const MAX_COMMAND_BYTES = 128 * 1024;
 const MAX_DEPTH = 3;
 const MAX_FILES_PER_DIR = 200;
-const SEGMENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 /** The folders searched, in precedence order. */
 export function userCommandDirs(options: UserCommandOptions): Array<{ dir: string; source: UserCommandSource }> {
@@ -124,8 +124,8 @@ export function listUserCommands(options: UserCommandOptions): {
   const seen = new Set<string>();
   for (const { dir, source } of userCommandDirs(options)) {
     for (const { file, segments } of commandFiles(dir)) {
-      const name = segments.join(":").toLowerCase();
-      if (!segments.every(s => SEGMENT_RE.test(s.toLowerCase()))) {
+      const name = normalizeCommandName(segments.join(":"));
+      if (!segments.every(isValidCommandSegment)) {
         problems.push({
           file,
           reason: `"${name}" is not a valid command name (use letters, digits, dots, dashes or underscores)`,
@@ -174,7 +174,7 @@ export function listUserCommands(options: UserCommandOptions): {
  * `ARGUMENTS:` fallback still looks at the whole body, lines included.
  */
 export function renderUserCommand(options: UserCommandOptions, name: string, args: string): RenderedUserCommand | null {
-  const key = name.toLowerCase();
+  const key = normalizeCommandName(name);
   const command = listUserCommands(options).commands.find(c => c.name === key);
   if (!command) return null;
   const { parsed, content } = readCommandFile(command.file);
@@ -234,7 +234,7 @@ export function listProjectCommandTrustKeys(workingDir: string, stateDir: string
   const keys: string[] = [];
   for (const dir of projectCommandDirs(workingDir, resolve(stateDir, PROFILE_COMMAND_DIR))) {
     for (const { file, segments } of commandFiles(dir)) {
-      if (!segments.every(s => SEGMENT_RE.test(s.toLowerCase()))) continue;
+      if (!segments.every(isValidCommandSegment)) continue;
       try {
         keys.push(projectCommandKey(workingDir, file, readCommandFile(file).content));
       } catch {
