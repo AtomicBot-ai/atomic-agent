@@ -22,6 +22,7 @@ function stateFor(chatModel: string, models: readonly string[]): TuiState {
     chatModel,
     chatModelOptions: [chatModel],
     embeddingModel: null,
+    subscriptionCli: null,
   };
   const base = createInitialTuiState(fakeSession());
   return {
