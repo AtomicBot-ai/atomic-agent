@@ -294,6 +294,9 @@ const PRESETS = [
   {id:'dashscope', label:'DashScope (Qwen)', kind:'openai-compatible', baseUrl:'https://dashscope-intl.aliyuncs.com/compatible-mode', env:'DASHSCOPE_API_KEY'},
   {id:'nous', label:'Nous Research', kind:'openai-compatible', baseUrl:'https://inference-api.nousresearch.com', env:'NOUS_API_KEY'},
   {id:'novita', label:'Novita AI', kind:'openai-compatible', baseUrl:'https://api.novita.ai/openai', env:'NOVITA_API_KEY'},
+  // provider-presets.ts openuncensored (ATO-4576): Bearer `ou-` key; X-Title/HTTP-Referer name the app for the service's usage stats.
+  {id:'openuncensored', label:'OpenUncensored', kind:'openai-compatible', baseUrl:'https://api.openuncensored.com', env:'OPENUNCENSORED_API_KEY',
+   headers:{'X-Title':'Atomic Agent', 'HTTP-Referer':'https://atomicagent.io'}},
   // Atomic Chat's Local API Server: 127.0.0.1 (the address it binds), /v1 appended like every compat base; no key unless one is set in its settings.
   {id:'atomic-chat', label:'Atomic Chat (local)', kind:'openai-compatible', baseUrl:'http://127.0.0.1:1337', env:'ATOMIC_CHAT_API_KEY', local:true},
   {id:'ollama', label:'Ollama (local)', kind:'openai-compatible', baseUrl:'http://localhost:11434', env:'OLLAMA_API_KEY', local:true},
@@ -522,6 +525,7 @@ const OB_WIZ_BLURB = {
   perplexity: 'Sonar models',
   nous: 'Hermes models',
   novita: 'Open models in the cloud',
+  openuncensored: 'Uncensored open models',
   'llamacpp-server': 'A llama-server you started yourself',
   'atomic-chat': 'Models you already have in Atomic Chat',
   ollama: 'Models you run with Ollama',
@@ -1602,7 +1606,8 @@ const OB_KEY_PAGES = {openrouter:'https://openrouter.ai/keys', aimlapi:'https://
   // ATO-819: the rest of the cloud presets; Moonshot and DashScope point at the international consoles their base URLs use.
   cerebras:'https://cloud.cerebras.ai', fireworks:'https://fireworks.ai/account/api-keys', moonshot:'https://platform.moonshot.ai/console/api-keys',
   perplexity:'https://www.perplexity.ai/settings/api', dashscope:'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
-  nous:'https://portal.nousresearch.com', novita:'https://novita.ai/settings/key-management'};
+  nous:'https://portal.nousresearch.com', novita:'https://novita.ai/settings/key-management',
+  openuncensored:'https://openuncensored.com/credits'};
 const PROVIDER_KEY_ENV_FALLBACK = {openrouter:'OPENROUTER_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', groq:'GROQ_API_KEY', aimlapi:'AIMLAPI_API_KEY', openai:'OPENAI_API_KEY'}; // agent-cli.ts PROVIDER_KEY_ENV, the env names the LLM tab asks about
 // ATO-859 / ATO-822 item 1: shown only when the running agent has no pairing route (it answered 404). The terminal's
 // pairing is under Integrations, and the app must be quit first: it holds telegram.lock (shared ~/.atomic-agent, ATO-426).
@@ -22619,6 +22624,7 @@ const WIZ_KIND_WORDS = {
   dashscope:['DashScope', 'Qwen models from Alibaba Cloud'],
   nous:['Nous Research', 'Hermes models'],
   novita:['Novita AI', 'Open models in the cloud'],
+  openuncensored:['OpenUncensored', 'Uncensored open models'],
   'atomic-chat':['Atomic Chat', 'The app on this computer, no key'],
   ollama:['Ollama', 'The app on this computer, no key'],
   lmstudio:['LM Studio', 'The app on this computer, no key'],

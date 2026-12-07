@@ -182,6 +182,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   deepseek: "DeepSeek", mistral: "Mistral", together: "Together AI", xai: "xAI", aimlapi: "AI/ML API",
   cerebras: "Cerebras", fireworks: "Fireworks", moonshot: "Moonshot", perplexity: "Perplexity",
   dashscope: "Alibaba Cloud", nous: "Nous", novita: "Novita",
+  openuncensored: "OpenUncensored",
 };
 
 /**

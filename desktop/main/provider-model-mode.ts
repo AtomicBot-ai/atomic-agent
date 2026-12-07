@@ -22,6 +22,7 @@ const CLOUD_ORIGINS = new Set([
   "https://inference-api.nousresearch.com",
   "https://api.novita.ai",
   "https://ollama.com",
+  "https://api.openuncensored.com",
   "https://api.perplexity.ai",
   "https://dashscope-intl.aliyuncs.com",
   "https://api.sambanova.ai",
