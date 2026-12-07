@@ -30,7 +30,7 @@ export const QWEN4_LIGHT_QUANT_META: readonly CuratedModelMeta[] = [
     moe: true,
     purpose: "coding",
     name: "Qwen 4 35B-A3B UD-Q2_K_XL GGUF",
-    description: "Qwen 4, 2-bit, text only, 16 GB GPU with 32 GB RAM",
+    description: "Qwen 4, 2-bit, text only, 16 GB GPU with 40 GB RAM",
     minRamGb: 32,
     recommendedRamGb: 40,
     sizeGb: 27.68,
