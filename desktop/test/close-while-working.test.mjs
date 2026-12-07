@@ -179,7 +179,7 @@ test('no tray icon on this system: begin says so and the caller quits as before'
 test('main wires the close, the background count, the turn end, the reopen and the quit question', () => {
   const src = readFileSync(new URL('../main/main.ts', import.meta.url), 'utf8');
   assert.match(src, /const action = lastWindowAction\(/);
-  assert.match(src, /closeWhileWorking\.begin\(\)\.then\(\(shown\) => \{ if \(!shown\) app\.quit\(\); \}\)/);
+  assert.match(src, /closeWhileWorking\.begin\(\)\.then\(\(shown\) => \{ if \(!shown\) lastWindowQuit\.quit\(\(\) => app\.quit\(\)\); \}\)/);
   assert.match(src, /background: async \(\) => \{[\s\S]{0,800}backgroundQuitWork\([\s\S]{0,200}return work\.tasks \+ work\.background;/);
   assert.match(src, /if \(sample\.tasks === null && sample\.busyTurns === null && !sample\.origins\) return null;/, 'no answer is unknown, not 0');
   assert.match(src, /waitingForYou: \(\) => chatTurnsNow\?\.waitingOnAnswer\(\)/);
