@@ -94,7 +94,7 @@ const PATTERNS: readonly FaultPattern[] = [
  * of its own. Everything after the last one belongs to the daemon that
  * is running now.
  */
-const LAUNCH_MARKER = "[atomic-agent] launch: model ";
+export const LAUNCH_MARKER = "[atomic-agent] launch: model ";
 
 /**
  * Narrow a log to the current daemon's own run.

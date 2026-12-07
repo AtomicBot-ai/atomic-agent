@@ -40,8 +40,8 @@ type Emitted = { type: string; line?: string; message?: string; text?: string; v
 
 /**
  * ATO-4601, the TUI start: a model newer than the engine is named in words
- * when its start fails, and a quant type the engine runs wrong is warned
- * about in the chat before the load.
+ * when its start fails, and weights the engine runs wrong (Hadamard-rotated,
+ * before b11556) are warned about in the chat before the load.
  */
 describe("LocalModelsOrchestrator: models newer than the engine", () => {
   let stateDir: string;
@@ -63,13 +63,21 @@ describe("LocalModelsOrchestrator: models newer than the engine", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  it("puts the update sentence in front of a failed start whose log names an unknown pre-tokenizer", async () => {
-    prepare(Buffer.from("stub"));
+  function writeLog(text: string): void {
     const log = resolveLogFilePath(getConfig().paths.localModelsDataDir);
     mkdirSync(dirname(log), { recursive: true });
-    writeFileSync(log, "[atomic-agent] launch: model qwen-3.5-4b\n"
-      + "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n");
-    vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockRejectedValue(new CoreRequestError(500, "Could not load model qwen-3.5-4b."));
+    writeFileSync(log, text);
+  }
+  const QWEN4_RUN = "[atomic-agent] launch: model qwen-3.5-4b (qwen35, 32 layers, trained context 262144)\n"
+    + "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n";
+
+  it("puts the update sentence in front of a failed start whose own log names an unknown pre-tokenizer", async () => {
+    prepare(Buffer.from("stub"));
+    // The start writes its run to the log, then Core answers without llama.cpp's line.
+    vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockImplementation(async () => {
+      writeLog(QWEN4_RUN);
+      throw new CoreRequestError(500, "Could not load model qwen-3.5-4b.");
+    });
     const { orchestrator, actions } = makeOrchestrator();
 
     await expect(orchestrator.startDaemon({ backendAlreadyChecked: true })).resolves.toBe(false);
@@ -79,8 +87,26 @@ describe("LocalModelsOrchestrator: models newer than the engine", () => {
     expect(actions.some((a) => a.line?.startsWith(`local-llm: start failed — ${ENGINE_TOO_OLD_SENTENCE}`))).toBe(true);
   });
 
-  it("warns in the chat before loading a Q2_0 file on an engine older than b11556, and still starts", async () => {
-    prepare(encodeSyntheticGguf({ "general.architecture": "qwen35", "general.file_type": 41 }));
+  // Review round 1: the log's last run is the earlier model's.
+  it("leaves another model's pre-launch failure alone after a Qwen 4 failure", async () => {
+    prepare(Buffer.from("stub"));
+    vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockImplementation(async () => {
+      writeLog(QWEN4_RUN);
+      throw new CoreRequestError(500, "Could not load model qwen-3.5-4b.");
+    });
+    const { orchestrator, actions } = makeOrchestrator();
+    await orchestrator.startDaemon({ backendAlreadyChecked: true });
+
+    prepare(Buffer.from("stub"), "gemma-4-e4b");
+    vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockReset().mockRejectedValue(new Error("model gemma-4-e4b not downloaded"));
+    await expect(orchestrator.startDaemon({ backendAlreadyChecked: true })).resolves.toBe(false);
+
+    const err = actions.filter((a) => a.type === "local_models_daemon_error_set").at(-1);
+    expect(err?.message).toBe("model gemma-4-e4b not downloaded");
+  });
+
+  it("warns in the chat before loading Hadamard-rotated weights on an engine older than b11556, and still starts", async () => {
+    prepare(encodeSyntheticGguf({ "general.architecture": "qwen35", "prism.hadamard.version": 1, "general.file_type": 41 }));
     vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockResolvedValue({ chat: { pid: 4242 }, embedding: { skipped: true } } as never);
     const { orchestrator, actions } = makeOrchestrator();
 
@@ -93,8 +119,8 @@ describe("LocalModelsOrchestrator: models newer than the engine", () => {
     expect(localLlm.startChatAndEmbeddingDaemons).toHaveBeenCalledTimes(1);
   });
 
-  it("says nothing for a quant type the engine runs", async () => {
-    prepare(encodeSyntheticGguf({ "general.architecture": "qwen35", "general.file_type": 15 }));
+  it("says nothing for plain Q2_0, a quant type the engine runs", async () => {
+    prepare(encodeSyntheticGguf({ "general.architecture": "qwen35", "general.file_type": 41 }));
     vi.mocked(localLlm.startChatAndEmbeddingDaemons).mockResolvedValue({ chat: { pid: 4242 }, embedding: { skipped: true } } as never);
     const { orchestrator, actions } = makeOrchestrator();
 
@@ -113,14 +139,14 @@ describe("LocalModelsOrchestrator: models newer than the engine", () => {
   }
 
   /** Managed mode on the Atomic Core engine with a chat model file on disk. */
-  function prepare(weights: Buffer): void {
+  function prepare(weights: Buffer, modelId: "qwen-3.5-4b" | "gemma-4-e4b" = "qwen-3.5-4b"): void {
     const dataDir = getConfig().paths.localModelsDataDir;
-    const def = localLlm.getLocalModelDef("qwen-3.5-4b");
+    const def = localLlm.getLocalModelDef(modelId);
     mkdirSync(join(dataDir, "models", def.id), { recursive: true });
     writeFileSync(resolveModelFilePath(dataDir, def.id, def.filename), weights);
     persistUserLocalModelsConfig({
       mode: "managed",
-      managed: { engine: "atomic-core", modelId: "qwen-3.5-4b" },
+      managed: { engine: "atomic-core", modelId },
     });
     resetConfigCache();
   }

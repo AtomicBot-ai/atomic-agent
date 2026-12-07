@@ -749,7 +749,7 @@ async function runLocalModelsStartNow(
   }
 
   const m = getLocalModelDef(mid);
-  // ATO-4601: a quant type this engine runs wrong (or not at all) is said
+  // ATO-4601: weights this engine runs wrong (or a quant type it does not know) are said
   // before the load; the start still goes ahead. The desktop reads this line.
   const quantNote = quantWarningForModelFile(
     m.name,
