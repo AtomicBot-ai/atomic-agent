@@ -69,7 +69,8 @@ describe("ChatOrchestrator while the starter model downloads (ATO-4564)", () => 
       readGateFacts: noModelFacts,
     });
     vi.spyOn(orchestrator.localModels, "pullModel").mockResolvedValue(undefined);
-    return { orchestrator, actions, runTurn };
+    vi.spyOn(orchestrator.localModels, "pullBackend").mockResolvedValue(undefined);
+    return { bus, orchestrator, actions, runTurn };
   }
 
   it("queues the first message instead of handing it back to the editor", async () => {
@@ -82,6 +83,19 @@ describe("ChatOrchestrator while the starter model downloads (ATO-4564)", () => 
     expect(queued.at(-1)?.queued).toEqual(["hello", "and this"]);
     expect(actions.some((a) => a.type === "input_changed" && a.value === "hello")).toBe(false);
     expect(actions.some((a) => a.type === "turn_gate_blocked")).toBe(false);
+    expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps typing order once the weights landed and the server is starting", async () => {
+    const { bus, orchestrator, actions, runTurn } = setup();
+    orchestrator.starter.begin(STARTER_LOCAL_MODEL_ID);
+    orchestrator.sendMessage("A");
+    orchestrator.sendMessage("B");
+    bus.emit({ type: "local_models_pull_finished", kind: "chat" });
+    orchestrator.sendMessage("C");
+    await new Promise((r) => setImmediate(r));
+    const queued = actions.filter((a): a is Extract<TuiAction, { type: "queue_changed" }> => a.type === "queue_changed");
+    expect(queued.at(-1)?.queued).toEqual(["A", "B", "C"]);
     expect(runTurn).not.toHaveBeenCalled();
   });
 

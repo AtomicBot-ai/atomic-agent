@@ -2000,7 +2000,7 @@ export class ChatOrchestrator {
     }
     if (this.holdComposerSubmission(text)) return;
     if (!this.session) return;
-    if (this.starter?.holdMessage(text, fromQueue, (t, front) => { if (front) this.queue.unshift(t); else this.queue.push(t); this.emitQueue(); })) return;
+    if (this.starter?.holdMessage(text, fromQueue, (t, front) => { if (front) this.queue.unshift(t); else this.queue.push(t); this.emitQueue(); }, this.queue.length)) return;
     // ATO-1125: a version the release lists as broken starts no new
     // chat. Only a session with no turns yet is gated; a queued message
     // belongs to a chat that already runs, and runOneTurn is never

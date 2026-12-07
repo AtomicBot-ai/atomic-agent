@@ -14,7 +14,8 @@
  * as for any pull.
  */
 
-import { getLocalModelDef, type LocalModelId } from "../../local-llm/index.js";
+import { getConfig } from "../../config/index.js";
+import { getLocalModelDef, isBackendDownloaded, type LocalModelId } from "../../local-llm/index.js";
 import { isCloudTextProviderReady } from "../local-backend-readiness.js";
 import type { TuiAction } from "../tui-action.js";
 import {
@@ -38,29 +39,47 @@ export interface StarterModelPuller {
     mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
     opts?: { askNotify?: boolean },
   ): Promise<void>;
+  /** The engine alone (coalesced with any other caller's). */
+  pullBackend(): Promise<void>;
   cancelPull(kind: "chat"): Promise<void>;
+}
+
+export interface StarterAutostartOptions {
+  /** A cloud route chosen meanwhile answers now: nothing waits for the starter (desktop `starterHoldsSend`). */
+  cloudReady?: () => boolean;
+  /** The engine is on disk already, so the weights can start at once. */
+  backendReady?: () => boolean;
 }
 
 export class StarterAutostart {
   private phaseValue: StarterPhase | null = null;
   private toldWaiting = false;
   private startedId: LocalModelId | null = null;
-  /**
-   * Esc picked another before the starter's weights were reported running
-   * (the engine comes first on a fresh install, and a pull is only
-   * cancellable once its worker reports progress): stop it at its first
-   * progress report. Dropped when another chat model starts instead.
-   */
-  private stopPending = false;
+  /** The starter's weights pull started (its worker may not report progress yet). */
+  private weightsStarted = false;
   /** The starter's weights reported progress, so a cancel reaches the worker. */
   private weightsRunning = false;
+  /**
+   * Esc landed between the weights' start and their first progress report
+   * (a cancel before then finds no worker): stop them at that report,
+   * unless the person picks a model meanwhile, the starter included.
+   */
+  private stopAtProgress = false;
+  private readonly cloudReady: () => boolean;
+  private readonly backendReady: () => boolean;
 
   constructor(
     private readonly bus: StarterAutostartBus,
     private readonly models: StarterModelPuller,
-    /** A cloud route chosen meanwhile answers now: nothing waits for the starter (desktop `starterHoldsSend`). */
-    private readonly cloudReady: () => boolean = isCloudTextProviderReady,
+    options: StarterAutostartOptions = {},
   ) {
+    this.cloudReady = options.cloudReady ?? isCloudTextProviderReady;
+    this.backendReady =
+      options.backendReady ??
+      (() => {
+        const cfg = getConfig();
+        return isBackendDownloaded(cfg.paths.localModelsDataDir, cfg.localModels.managed.engine);
+      });
     bus.subscribe((action) => this.observe(action));
   }
 
@@ -68,7 +87,12 @@ export class StarterAutostart {
     return this.phaseValue;
   }
 
-  /** Start the download and say so. Called once, by the launch that decided to (tui-command). */
+  /**
+   * Start the download and say so. Called once, by the launch that decided
+   * to (tui-command). The engine comes first on a fresh install; Esc while
+   * it downloads means the starter's weights never start (the engine is
+   * kept: every local model needs it).
+   */
   begin(modelId: LocalModelId): void {
     if (this.phaseValue !== null) return;
     this.phaseValue = "downloading";
@@ -77,19 +101,37 @@ export class StarterAutostart {
       type: "system_message",
       text: starterDownloadingLine(getLocalModelDef(modelId).sizeLabel),
     });
-    void this.models.pullModel(modelId, "with-mmproj", { askNotify: false });
+    void this.fetch(modelId);
+  }
+
+  private async fetch(modelId: LocalModelId): Promise<void> {
+    if (!this.backendReady()) {
+      await this.models.pullBackend();
+      // Esc (another pick) or an engine failure happened meanwhile.
+      if (this.phaseValue !== "downloading" || !this.backendReady()) return;
+    }
+    await this.models.pullModel(modelId, "with-mmproj", { askNotify: false });
   }
 
   /**
    * A message sent before the model is ready: park it and answer true. A
    * queued message drained early goes back to the head, a new one to the
-   * tail, so typing order survives. False once the weights are on disk:
-   * from there the landing holds the model switch, and a turn waits for it
-   * the way it waits for any model switch (`waitForSwitch`), which also
-   * reports a server that failed to start instead of parking forever.
+   * tail. While the weights download every message parks. Once they are on
+   * disk (the server is starting) a new message parks only behind ones
+   * already parked, so typing order survives (A, B parked, C after them);
+   * with none parked it runs and waits for the model switch the usual way
+   * (`waitForSwitch`), which also reports a server that failed to start.
    */
-  holdMessage(text: string, fromQueue: boolean, park: (text: string, atFront: boolean) => void): boolean {
-    if (this.phaseValue !== "downloading" || this.cloudReady()) return false;
+  holdMessage(
+    text: string,
+    fromQueue: boolean,
+    park: (text: string, atFront: boolean) => void,
+    queued = 0,
+  ): boolean {
+    if (this.cloudReady()) return false;
+    const holding =
+      this.phaseValue === "downloading" || (this.phaseValue === "installing" && !fromQueue && queued > 0);
+    if (!holding) return false;
     park(text, fromQueue);
     if (!fromQueue && !this.toldWaiting) {
       this.toldWaiting = true;
@@ -105,6 +147,11 @@ export class StarterAutostart {
     this.bus.emit({ type: "system_message", text: STARTER_READY_LINE });
   }
 
+  /** The person picked a model to download (the picker, `/model pull`, the Models tab): nothing of theirs is stopped. */
+  noteUserPick(): void {
+    this.stopAtProgress = false;
+  }
+
   /**
    * Esc on an empty composer while the starter is still coming (or failed):
    * stop it and open the picker. Answers whether Esc was used; otherwise Esc
@@ -113,34 +160,31 @@ export class StarterAutostart {
   pickAnother(openPicker: () => void): boolean {
     if (this.phaseValue !== "downloading" && this.phaseValue !== "failed") return false;
     const wasDownloading = this.phaseValue === "downloading";
-    // Cleared first: the cancelled pull reports a failure this must not echo.
+    // Cleared first: the cancelled pull reports a failure this must not echo,
+    // and `fetch` reads it to skip the weights after the engine.
     this.phaseValue = null;
-    // The engine download, when it is still running, is left to finish:
-    // every local model needs it. The starter's weights are stopped now,
-    // or as soon as they start if the engine was still on its way.
     if (wasDownloading && this.weightsRunning) void this.models.cancelPull("chat");
-    else if (wasDownloading) this.stopPending = true;
+    else if (wasDownloading && this.weightsStarted) this.stopAtProgress = true;
     openPicker();
     return true;
   }
 
   private observe(action: TuiAction): void {
     if (action.type === "local_models_pull_started" && action.pull.kind === "chat") {
-      // Another model's pull (the picker Esc opened): the starter is not coming.
-      if (action.pull.modelId !== this.startedId) this.stopPending = false;
+      if (action.pull.modelId === this.startedId && this.phaseValue === "downloading") this.weightsStarted = true;
+      // Another model's pull: the starter is not coming.
+      else this.stopAtProgress = false;
       return;
     }
     if (action.type === "local_models_pull_progress" && action.kind === "chat") {
-      if (this.stopPending) {
-        this.stopPending = false;
+      if (this.stopAtProgress) {
+        this.stopAtProgress = false;
         void this.models.cancelPull("chat");
-      } else if (this.phaseValue === "downloading") {
+      } else if (this.phaseValue === "downloading" && this.weightsStarted) {
         this.weightsRunning = true;
       }
       return;
     }
-    // The engine failed: the starter's pull ends there, nothing to stop later.
-    if (action.type === "local_models_pull_failed" && action.kind === "backend") this.stopPending = false;
     if (this.phaseValue === "downloading") {
       if (action.type === "local_models_pull_finished" && action.kind === "chat") {
         this.phaseValue = "installing";
