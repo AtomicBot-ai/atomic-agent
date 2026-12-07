@@ -204,7 +204,7 @@ test("the wiring: the script after the extras, the hook in Save, and the turn's 
   assert.match(r, /projectTurnModel\(session, forProject\)[,)]/);
   assert.match(r, /const pending = !sessionId && typeof projectPendingFolder === 'function' \? projectPendingFolder\(projectId\) : '';/);
   assert.match(r, /ProjectModels\.folderOf\(sessionId \|\| null, pending \|\| workingDir\(\)\)/);
-  // ATO-3981: the switcher's folder is read in projectPickFolder, shared by the model and provider picks.
+  // ATO-3981: the switcher's folder is read in projectSwitcherFolder, shared by the model and provider picks.
   assert.match(r, /(?:const folder = |return )ProjectModels\.folderOf\(S\.agentSession \|\| null, pending \|\| workingDir\(\)\);/, "a switcher pick in that empty chat is saved for the same folder");
 });
 

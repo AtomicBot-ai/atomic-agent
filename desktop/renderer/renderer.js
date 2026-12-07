@@ -19709,7 +19709,7 @@ function projectTurnModel(sessionId, projectId) {
 async function pickProjectModel(providerId, model, opts) {
   if (typeof ProjectModels === 'undefined' || !BR || !BR.setProjectModel || !ProjectModels.state.loaded || ProjectModels.state.remote) return false;
   if (liveBackend() !== 'cloud' || !projectCloudEntry(llmProvider(providerId))) return false;
-  const folder = projectPickFolder();
+  const folder = projectSwitcherFolder();
   if (!folder) return false;
   if (!(opts && opts.stay)) closeSelector();
   // ATO-3981: listedFor names whose model list the pick came from; main refuses it under another provider.
@@ -19721,7 +19721,7 @@ async function pickProjectModel(providerId, model, opts) {
   return true;
 }
 /* ATO-2411: picked in the empty chat of a project, the model is the project folder's, the one the turn reads. */
-function projectPickFolder() {
+function projectSwitcherFolder() {
   const pending = !S.agentSession && typeof projectPendingFolder === 'function' ? projectPendingFolder() : '';
   return ProjectModels.folderOf(S.agentSession || null, pending || workingDir());
 }
@@ -19744,7 +19744,7 @@ async function pickProjectProvider(providerId) {
     if (now && now.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); }
     return true;
   }
-  const folder = projectPickFolder();
+  const folder = projectSwitcherFolder();
   if (folder) await ProjectModels.set(BR, folder, null);
   return false;
 }

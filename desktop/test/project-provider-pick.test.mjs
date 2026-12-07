@@ -73,7 +73,7 @@ async function switcher({ pin = { providerId: 'openrouter', model: 'deepseek/dee
     + 'function selLoadModels(id) { loads.push(id); }\n'
     + 'function bswOpenKey(id, bad) { keys.push([id, !!bad]); }\n'
     + "function toast(t, d) { toasts.push(t + ': ' + d); }\n"
-    + ['selActiveProviderId', 'projectTurnModel', 'pickProjectModel', 'projectPickFolder', 'pickProjectProvider', 'selCloudListProvider', 'selModelRowListedFor', 'selCloudRows'].map(fn).join('')
+    + ['selActiveProviderId', 'projectTurnModel', 'pickProjectModel', 'projectSwitcherFolder', 'pickProjectProvider', 'selCloudListProvider', 'selModelRowListedFor', 'selCloudRows'].map(fn).join('')
     + 'Object.assign(globalThis, {selActiveProviderId, projectTurnModel, pickProjectModel, pickProjectProvider, selCloudListProvider, selModelRowListedFor, selCloudRows});', c);
   return { c, calls, folders: () => folders };
 }
@@ -189,4 +189,9 @@ test('a row from another provider\'s group says that provider, whatever list is 
   assert.equal(c.selModelRowListedFor(row), 'aimlapi');
   assert.equal(await c.pickProjectModel(row.provider, row.id, { listedFor: c.selModelRowListedFor(row) }), true);
   assert.deepEqual(folders()['/work/site'], { providerId: 'aimlapi', model: 'gpt-x' });
+});
+
+test('renderer.js never redeclares the folder picker of chat-projects.js (a later classic script wins)', () => {
+  const renderer = readFileSync(new URL('../renderer/renderer.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(renderer, /function projectPickFolder\b/, 'New project and Change folder… would stop opening the folder dialog');
 });
