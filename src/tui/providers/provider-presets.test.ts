@@ -79,6 +79,8 @@ describe("PROVIDER_PRESETS", () => {
     for (const preset of PROVIDER_PRESETS) {
       if (preset.id === "anthropic") continue;
       expect(preset.apiKeyHeader, preset.id).toBeUndefined();
+      // OpenUncensored carries attribution headers only; auth stays Bearer.
+      if (preset.id === "openuncensored") continue;
       expect(preset.headers, preset.id).toBeUndefined();
     }
   });
@@ -166,6 +168,21 @@ describe("PROVIDER_PRESETS", () => {
     // Local presets never classify a URL as a cloud service.
     expect(cloudPresetForUrl("http://localhost:13305")).toBeUndefined();
     expect(cloudPresetForUrl("http://localhost:5273")).toBeUndefined();
+  });
+
+  it("offers OpenUncensored on its documented root with its own key", () => {
+    // Bearer `ou-…` key, keyless model list, chat under `/v1`.
+    const preset = findProviderPreset("openuncensored");
+    expect(preset?.label).toBe("OpenUncensored");
+    expect(preset?.baseUrl).toBe("https://api.openuncensored.com");
+    expect(preset?.envVar).toBe("OPENUNCENSORED_API_KEY");
+    expect(preset?.listsModelsWithoutKey).toBe(true);
+    expect(preset?.local).toBeUndefined();
+    expect(preset?.apiKeyHeader).toBeUndefined();
+    expect(presetForEntryId("openuncensored-2")?.id).toBe("openuncensored");
+    expect(cloudPresetForUrl("https://api.openuncensored.com/v1")?.id).toBe(
+      "openuncensored",
+    );
   });
 
   it("marks LM Studio as local", () => {
@@ -507,5 +524,101 @@ describe("Google Vertex AI preset (ATO-468)", () => {
     expect(new Headers(init.headers as ConstructorParameters<typeof Headers>[0]).get("authorization")).toBe(
       "Bearer ya29.registry-test",
     );
+  });
+});
+
+describe("OpenUncensored preset — attribution headers", () => {
+  const KEY = "ou-test-not-a-real-key";
+  const ATTRIBUTION = {
+    "X-Title": "Atomic Agent",
+    "HTTP-Referer": "https://atomicagent.io",
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function entryAfterRestart() {
+    const built = buildProviderEntryFromWizard({
+      kind: "openai-compatible",
+      presetId: "openuncensored",
+      chatModelId: "",
+      embeddingChoiceId: "local",
+      customChatModel: "deepseek-v4.1-flash-1017-uncensored",
+      baseUrl: findProviderPreset("openuncensored")!.baseUrl,
+    });
+    return parseLlmProviderEntry(
+      JSON.parse(JSON.stringify(built.entry)) as unknown,
+      "llm.providers[0]",
+    );
+  }
+
+  it("survives the wizard save and the config.json round trip", () => {
+    const entry = entryAfterRestart();
+    expect(entry.headers).toEqual(ATTRIBUTION);
+    expect(entry.apiKeyHeader).toBeUndefined();
+    expect(entry.apiKeyEnvVar).toBe("OPENUNCENSORED_API_KEY");
+    expect(entry.apiKey).toBeUndefined();
+  });
+
+  it("sends Bearer plus the attribution headers on model discovery", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      json: async () => ({ data: [{ id: "deepseek-v4.1-flash-1017-uncensored" }] }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchOpenAiCompatModels(
+      "https://openuncensored-discovery.invalid",
+      KEY,
+      findProviderPreset("openuncensored")!,
+    );
+
+    const headers = new Headers(
+      fetchMock.mock.calls[0]?.[1]?.headers as ConstructorParameters<typeof Headers>[0],
+    );
+    expect(headers.get("authorization")).toBe(`Bearer ${KEY}`);
+    expect(headers.get("x-title")).toBe("Atomic Agent");
+    expect(headers.get("http-referer")).toBe("https://atomicagent.io");
+  });
+
+  it("sends Bearer plus the attribution headers on every chat turn", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: "deepseek-v4.1-flash-1017-uncensored",
+            choices: [
+              {
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    registerBuiltInProviderKinds();
+    const factory = getProviderFactory("openai-compatible");
+    const provider = await factory!({
+      entry: { ...entryAfterRestart(), apiKey: KEY },
+      config: {} as never,
+      logger: {} as never,
+    });
+
+    await provider.complete({ prompt: "hi" });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(String(url)).toBe("https://api.openuncensored.com/v1/chat/completions");
+    const sent = new Headers(init.headers as ConstructorParameters<typeof Headers>[0]);
+    expect(sent.get("authorization")).toBe(`Bearer ${KEY}`);
+    expect(sent.get("x-title")).toBe("Atomic Agent");
+    expect(sent.get("http-referer")).toBe("https://atomicagent.io");
   });
 });
