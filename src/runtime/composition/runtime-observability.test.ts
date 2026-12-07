@@ -142,6 +142,33 @@ describe("runtime observability construction phases", () => {
     expect(report).toHaveBeenCalledTimes(205);
   });
 
+  it("feeds app_closed's last actions from ui_action, onboarding_step and model_download_finished (ATO-4755)", async () => {
+    const events: string[] = [];
+    const c = clients(events, "c");
+    vi.spyOn(analytics, "buildRuntimeTelemetry").mockReturnValue(c);
+    const capture = vi.spyOn(c.analytics, "capture");
+    const config = getConfig();
+    config.analytics.enabled = true;
+    const component = createRuntimeObservability(config, {});
+    const controls = component.createControls();
+    controls.reportUiAction("/report", "slash");
+    controls.reportUiAction("/discord secret-arg", "slash");
+    controls.reportOnboardingStep("local_pick");
+    controls.reportProductEvent({
+      name: "model_download_finished", modelId: "qwen-3.5-4b", source: "curated", hasProjector: false,
+      trigger: "settings", projectorOnly: false, result: "failed", ms: 1, percentReached: 3, projectorSkipped: false,
+    });
+    component.appSession.noteMessageSent("reply");
+    component.appSession.noteClosing("ctrl_c");
+    component.appSession.captureClosed();
+    const closed = capture.mock.calls.find(([name]) => name === "app_closed");
+    expect(closed?.[1]).toMatchObject({
+      turns_in_session: 1,
+      how: "ctrl_c",
+      last_actions: ["/report", "onboarding:local_pick", "download:failed", "msg:reply"],
+    });
+  });
+
   it("puts the article from the install-page marker on app_installed, and nothing without one", async () => {
     const events: string[] = [];
     vi.spyOn(analytics, "buildRuntimeTelemetry").mockImplementation(() => clients(events, "c"));

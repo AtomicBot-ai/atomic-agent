@@ -121,6 +121,19 @@ A failed turn (`outcome: failed`) also carries `error_category` (ATO-4753): the 
 - Only the category word, checked against the list in [message-error-category.ts](message-error-category.ts); a value outside it sends nothing. Never the error's message, a status line or a URL.
 - Absent on every other outcome (`reply`, `finish`, `cancelled`, `max_steps`). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`, like every event.
 
+## `app_closed` from the terminal
+
+When the TUI ends it sends one `app_closed` (ATO-4755), the desktop's event name, so a dashboard reads both surfaces with one breakdown. Properties:
+
+- `session_minutes`: how long the run lasted, one decimal (desktop name).
+- `turns_in_session`: how many person's turns (`message_sent`) the run sent (desktop name).
+- `how`: `quit` (`/quit`, the menu's Quit, or another exit the app asked for: a restart after an update, an uninstall), `ctrl_c` (Ctrl+C twice), `window_closed` (SIGHUP: the terminal window was closed), `signal` (SIGTERM or SIGINT from outside the app). The first one said wins.
+- `last_actions`: the run's last 15 actions, oldest first, from an in-memory ring ([recent-actions.ts](recent-actions.ts)): every `ui_action` word (`/report`, `tab:models`, `menu:...`, `backend:...`), `onboarding:<step>` for each `onboarding_step`, `msg:<outcome>` for each `message_sent`, `download:<result>` for each `model_download_finished`. Only words already checked against their lists go in; never text, an id or a path. Nothing is written to disk.
+
+`how` and `last_actions` are new for both surfaces: the desktop sends the same names and words.
+
+Sent once per process, from shutdown, after stopped turns had their grace period (`SHUTDOWN_TURN_GRACE_MS`) and right before the analytics flush, so it rides the same bounded flush and counts the turn the quit stopped ([runtime-app-session.ts](../runtime/composition/runtime-app-session.ts), `beforeAnalyticsFlush` in `runtime-lifecycle.ts`). Only a host that says how it ends sends it: the TUI calls `runtime.reportAppClosing` from its quit callback and its signal handler; `serve`, the sidecar and one-shot `run` send none. Dropped while analytics is off, offline, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`.
+
 ## Post-reply offers
 
 The one-line offers after a good answer (ATO-4569, ATO-4570; rules in [post-reply offers](../runtime/offers/README.md)) send one event per outcome, the same names and properties on the terminal and the desktop ([post-reply-offer-events.ts](post-reply-offer-events.ts)):

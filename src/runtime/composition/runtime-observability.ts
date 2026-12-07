@@ -35,6 +35,8 @@ import {
 } from "../../analytics/post-reply-offer-events.js";
 import { getAppVersion } from "../../version.js";
 import { captureTerminalProductEvent, type TerminalProductEvent } from "../../analytics/index.js";
+import { downloadResultWord, onboardingStepWord, uiActionWord } from "../../analytics/index.js";
+import { createRuntimeAppSession } from "./runtime-app-session.js";
 import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
 
 export function createRuntimeObservability(
@@ -125,6 +127,9 @@ export function createRuntimeObservability(
     captureAppOpened(analytics);
   }
 
+  // ATO-4755: this run's turns and last actions, for `app_closed`.
+  const appSession = createRuntimeAppSession(() => analytics);
+
   const createControls = () => {
 
     /**
@@ -166,6 +171,7 @@ export function createRuntimeObservability(
     // without re-registering anything.
     const reportOnboardingStep = (step: string, outcome?: string): void => {
       captureOnboardingStep(analytics, step, outcome);
+      appSession.noteAction(onboardingStepWord(step));
     };
     const reportModelConfigured = (
       provider: string,
@@ -180,6 +186,7 @@ export function createRuntimeObservability(
     // it per app session; navigation can fire one per key.
     const uiActionCap = createUiActionCap();
     const reportUiAction = (action: string, via: UiActionVia): void => {
+      appSession.noteAction(uiActionWord(action));
       if (!uiActionCap.allows()) return;
       if (captureUiAction(analytics, action, via)) uiActionCap.count();
     };
@@ -210,6 +217,7 @@ export function createRuntimeObservability(
     // ATO-4571: the terminal's side of the desktop's product events.
     const reportProductEvent = (event: TerminalProductEvent): void => {
       captureTerminalProductEvent(analytics, event);
+      if (event.name === "model_download_finished") appSession.noteAction(downloadResultWord(event.result));
     };
     // ATO-4569 / ATO-4570: the post-reply offers, fixed words only.
     const reportPostReplyOffer = (
@@ -240,6 +248,7 @@ export function createRuntimeObservability(
     analyticsStateStore,
     getAnalytics: () => analytics,
     getErrorReporter: () => errorReporter,
+    appSession,
     createControls,
   };
 }

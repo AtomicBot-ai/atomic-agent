@@ -617,7 +617,7 @@ export function handleAppKey(
     if (composerOwnsCtrlC(state, ctx.menuLeaderArmed)) return false;
     if (ctrlCArmed) {
       // Quit first, so the turn it stops reports `cancel_by: app`.
-      callbacks.onQuit();
+      callbacks.onQuit("ctrl_c");
       callbacks.onAbort();
       dispatch({ type: "quit_requested" });
       return true;

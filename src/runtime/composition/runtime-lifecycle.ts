@@ -57,6 +57,11 @@ export interface RuntimeLifecycleResources {
   readonly consolidatorJob: Pick<ConsolidatorJob, "stop"> | null;
   readonly taskStore: Pick<TaskStore, "close">;
   readonly analytics: Pick<AnalyticsClient, "shutdown"> | null;
+  /**
+   * ATO-4755: queue the run's last events (`app_closed`) right before the
+   * analytics flush, after stopped turns have settled. Must not throw.
+   */
+  readonly beforeAnalyticsFlush?: () => void;
   readonly errorReporter: Pick<SentryClient, "shutdown"> | null;
   /**
    * OpenTelemetry span export (ATO-496): ends the turns still open and
@@ -311,6 +316,11 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
       resources.taskStore.close();
     } catch {
       // already closed
+    }
+    try {
+      resources.beforeAnalyticsFlush?.();
+    } catch {
+      // analytics never blocks the exit
     }
     // Flush any queued analytics events before the process exits.
     // Fire-safe: `shutdown()` swallows its own errors.

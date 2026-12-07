@@ -330,7 +330,12 @@ export interface TuiAppCallbacks {
    */
   onUninstallConfirmed?(choice: UninstallChoice): void;
   onAbort(): void;
-  onQuit(): void;
+  /**
+   * The app is quitting. `how` (ATO-4755, `app_closed`): `ctrl_c` for
+   * Ctrl+C twice; `quit` (the default) for `/quit`, the menu's Quit and
+   * any other exit the app asked for.
+   */
+  onQuit(how?: "quit" | "ctrl_c"): void;
   onMessageSubmitted(message: string): void;
   /**
    * An idle submit whose `@` mentions are still being read (ATO-2472):

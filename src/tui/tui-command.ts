@@ -375,6 +375,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
   let quitSignal: string | undefined;
   const signalQuit = makeSignalQuit({
     stopWork: () => {
+      // ATO-4755: SIGHUP is the window closing, any other signal came from outside.
+      runtime.reportAppClosing?.(quitSignal === "SIGHUP" ? "window_closed" : "signal");
       council.cancel();
       orchestrator.quit(cancelByForSignal(quitSignal));
     },
@@ -587,7 +589,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
       ...(herdrReporter ? { herdrReporter } : {}),
       callbacks: {
         onAbort: () => orchestrator.abortCurrentTurn(),
-        onQuit: () => {
+        onQuit: (how) => {
+          // ATO-4755: how the app ends, for `app_closed`; the first word wins.
+          runtime.reportAppClosing?.(how ?? "quit");
           council.cancel();
           orchestrator.quit();
         },

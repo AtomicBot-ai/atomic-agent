@@ -171,3 +171,19 @@ export type {
   ModelDownloadStartedEvent,
   ModelDownloadTrigger,
 } from "./model-download-event-properties.js";
+export {
+  createRecentActions,
+  downloadResultWord,
+  messageOutcomeWord,
+  onboardingStepWord,
+  RECENT_ACTIONS_LIMIT,
+  uiActionWord,
+} from "./recent-actions.js";
+export type { RecentActions } from "./recent-actions.js";
+export {
+  APP_CLOSED_EVENT,
+  APP_CLOSED_HOW,
+  appClosedProperties,
+  captureAppClosed,
+} from "./capture-app-closed.js";
+export type { AppClosedContext, AppClosedHow } from "./capture-app-closed.js";

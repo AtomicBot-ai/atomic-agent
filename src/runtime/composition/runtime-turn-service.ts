@@ -39,6 +39,7 @@ import { checkpointState, turnProgressFor, type TurnCheckpointOptions } from "..
 import type { TurnProgress } from "../../session/turn-progress.js";
 import type { createRuntimeTraces } from "./runtime-traces.js";
 import type { createRuntimeObservability } from "./runtime-observability.js";
+import type { RuntimeAppSession } from "./runtime-app-session.js";
 import type { RuntimeProviders } from "./runtime-inference.js";
 import { captureModelModePolicy, resolveModelMode, type ModelModePolicy } from "../../llm/model-mode.js";
 import type { GoalSpec, GoalState } from "../../agent/goal/index.js";
@@ -142,7 +143,10 @@ export interface RuntimeTurnDependencies {
   };
   traces: Pick<RuntimeTraces, "ensureRecorder" | "pinSession" | "readContextUsage" | "clearContextUsage" | "releaseSession">;
   telemetry: {
-    observability: Pick<ReturnType<typeof createRuntimeObservability>, "getAnalytics">;
+    observability: Pick<ReturnType<typeof createRuntimeObservability>, "getAnalytics"> & {
+      /** ATO-4755: counts the turn and its outcome for `app_closed`. */
+      appSession?: Pick<RuntimeAppSession, "noteMessageSent">;
+    };
     analyticsStateStore: AnalyticsStateStore;
     turnUsageMeter: TurnUsageMeter;
     /** Session spend and account limits (ATO-569); absent in narrow test rigs. */
@@ -1101,6 +1105,7 @@ export function createRuntimeTurnService(
         ...cancelFieldsFor(result.reason, runOptions.signal, cancelWatch),
         ...errorCategoryFieldsFor(result.reason, errorWatch),
       });
+      observability.appSession?.noteMessageSent(result.reason);
       // The same totals reach the caller, e.g. the OpenAI-compatible
       // endpoint's `usage` (ATO-276).
       return context.promptTokens !== undefined && context.completionTokens !== undefined
@@ -1120,6 +1125,7 @@ export function createRuntimeTurnService(
         outcome: "failed",
         ...errorCategoryFieldsFor("failed", errorWatch, { error }),
       });
+      observability.appSession?.noteMessageSent("failed");
       throw error;
     }
   };
