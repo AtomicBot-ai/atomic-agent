@@ -43,6 +43,12 @@ describe("captureTerminalProductEvent (ATO-4571)", () => {
     ]);
   });
 
+  it("accepts abort, the desktop's choice for stopping instead of answering", () => {
+    expect(
+      terminalProductEventProperties({ name: "approval_answered", choice: "abort", category: "shell" }),
+    ).toEqual({ choice: "abort", category: "shell" });
+  });
+
   it("is a no-op with analytics off", () => {
     expect(() =>
       captureTerminalProductEvent(null, { name: "task_action", action: "run" }),

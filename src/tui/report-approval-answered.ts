@@ -39,3 +39,25 @@ export function reportApprovalAnswered(
     level: runtime.getApprovalLevel(),
   });
 }
+
+/**
+ * Tracks the prompts Ctrl+C is closing. Ctrl+C on an approval prompt
+ * denies it and stops the turn; the desktop counts the same "stop
+ * instead of answering" as `abort` (renderer/analytics.js, Esc on its
+ * card), so the deny that follows is reported as `abort`, not `deny`.
+ * `n` / Esc in the TUI only deny and stay `deny`.
+ */
+export function createApprovalAnswerReporter(
+  runtime: Pick<AgentRuntime, "approvals" | "reportProductEvent" | "getApprovalLevel">,
+) {
+  const aborting = new Set<string>();
+  return {
+    aborting(approvalId: string): void {
+      aborting.add(approvalId);
+    },
+    decided(approvalId: string, approved: boolean, grant?: ApprovalGrantScope): void {
+      const choice = aborting.delete(approvalId) ? "abort" : approvalChoiceFor(approved, grant);
+      reportApprovalAnswered(runtime, approvalId, choice);
+    },
+  };
+}

@@ -258,6 +258,8 @@ export interface TuiAppCallbacks {
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt, just before its deny (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   /**
    * Approve the pending call at an operator-typed target instead of the
    * proposed one (`[e]` on the prompt). The raw string travels to the

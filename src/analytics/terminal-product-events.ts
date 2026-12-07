@@ -20,6 +20,7 @@ export type ApprovalChoice =
   | "allow_in_chat"
   | "allow_always"
   | "deny"
+  | "abort"
   | "deny_with_text";
 
 /**
@@ -49,7 +50,7 @@ export type TerminalProductEvent =
   | { name: "skill_action"; action: "enable" | "disable" | "remove" };
 
 const CHOICES: readonly ApprovalChoice[] = [
-  "allow_once", "allow_in_chat", "allow_always", "deny", "deny_with_text",
+  "allow_once", "allow_in_chat", "allow_always", "deny", "abort", "deny_with_text",
 ];
 const WORKSPACE_VIA: readonly WorkspaceChosenVia[] = ["flag", "restored", "shell"];
 const TASK_KINDS = ["cron", "interval", "at"] as const;

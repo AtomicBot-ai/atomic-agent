@@ -103,8 +103,8 @@ import { createMentionSender } from "./file-mentions/mention-sender.js";
 import type { InitialTuiLayoutOptions, TuiSessionInfo } from "./tui-state.js";
 import { FUSION_RUNS_EMPTY } from "./run-mode/fusion-intro.js";
 import { runBackgroundJobsCommand } from "./commands/ps-command.js";
-import { approvalChoiceFor, reportApprovalAnswered } from "./report-approval-answered.js";
-import { workspaceChosenVia } from "./report-workspace-chosen.js";
+import { createApprovalAnswerReporter, reportApprovalAnswered } from "./report-approval-answered.js";
+import { workspaceChosenToReport } from "./report-workspace-chosen.js";
 import {
   loadUninstallPreview,
   performUninstall,
@@ -563,6 +563,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
     },
     source: (id) => runtime.sessionStore.listChatLines(id),
   });
+  const approvalAnswers = createApprovalAnswerReporter(runtime);
   const ink = render(
     React.createElement(TuiApp, {
       session: sessionInfo,
@@ -575,8 +576,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
           council.cancel();
           orchestrator.quit();
         },
+        onApprovalAborted: (approvalId) => approvalAnswers.aborting(approvalId),
         onApprovalDecision: (approvalId, approved, grant) => {
-          reportApprovalAnswered(runtime, approvalId, approvalChoiceFor(approved, grant));
+          approvalAnswers.decided(approvalId, approved, grant);
           runtime.approvals.resolve({
             approvalId,
             approved,
@@ -1138,7 +1140,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
       text: formatRestoredWorkingDirNotice(workingDir, homedir()),
     });
   }
-  const chosenVia = workspaceChosenVia(args, startupDir, homedir());
+  const chosenVia = workspaceChosenToReport(args, startupDir, homedir(), config.paths.stateDir);
   if (chosenVia) runtime.reportProductEvent?.({ name: "workspace_chosen", via: chosenVia });
 
   // Project skills and AGENTS.md/CLAUDE.md files of the opened folder load

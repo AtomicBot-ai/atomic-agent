@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { approvalChoiceFor, reportApprovalAnswered } from "./report-approval-answered.js";
+import { approvalChoiceFor, createApprovalAnswerReporter, reportApprovalAnswered } from "./report-approval-answered.js";
 
 describe("approval_answered from the TUI (ATO-4571)", () => {
   it("maps the TUI's answers to the desktop's choices", () => {
@@ -28,5 +28,37 @@ describe("approval_answered from the TUI (ATO-4571)", () => {
     expect(reportProductEvent.mock.calls).toEqual([
       [{ name: "approval_answered", choice: "allow_in_chat", category: "shell", level: 2 }],
     ]);
+  });
+});
+
+describe("createApprovalAnswerReporter (ATO-4571)", () => {
+  function runtime() {
+    const reportProductEvent = vi.fn();
+    return {
+      reportProductEvent,
+      runtime: {
+        approvals: { pendingRequest: (id: string) => ({ approvalId: id, category: "shell" }) },
+        getApprovalLevel: () => 1,
+        reportProductEvent,
+      } as never,
+    };
+  }
+
+  it("reports a Ctrl+C deny as abort, the desktop's word for stopping instead of answering", () => {
+    const { runtime: rt, reportProductEvent } = runtime();
+    const answers = createApprovalAnswerReporter(rt);
+    answers.aborting("a1");
+    answers.decided("a1", false);
+    answers.decided("a2", false);
+    expect(reportProductEvent.mock.calls.map(([e]) => e.choice)).toEqual(["abort", "deny"]);
+  });
+
+  it("forgets the abort once used", () => {
+    const { runtime: rt, reportProductEvent } = runtime();
+    const answers = createApprovalAnswerReporter(rt);
+    answers.aborting("a1");
+    answers.decided("a1", false);
+    answers.decided("a1", false);
+    expect(reportProductEvent.mock.calls.map(([e]) => e.choice)).toEqual(["abort", "deny"]);
   });
 });
