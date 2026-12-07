@@ -21,7 +21,7 @@
 .wb-move{max-width:120px;font:inherit;font-size:var(--fs-cap);color:var(--ink);background:var(--panel);border:1px solid var(--bd);border-radius:var(--r-well);padding:2px 4px}
 .wb-edit{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .wb-edit textarea,.wb-edit input{font:inherit;font-size:var(--fs-cap);color:var(--ink);background:var(--panel);border:1px solid var(--bd);border-radius:var(--r-well);padding:6px 8px;resize:vertical}
-.wb-err{font-size:var(--fs-cap);color:var(--red, #c0392b)}
+.wb-err{font-size:var(--fs-cap);color:var(--critical)}
 /* ATO-2498: comment chip, waiting badge, Run now question, profile picker, waits, thread. */
 .wb-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .wb-chip{font:inherit;font-size:var(--fs-micro);color:var(--ink-2);background:var(--well);border:1px solid var(--bd);border-radius:999px;padding:1px 8px;cursor:pointer}
