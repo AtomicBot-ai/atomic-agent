@@ -12,6 +12,7 @@ import {
   QWEN_SAMPLING,
 } from "./catalog-sampling.js";
 import type { LocalModelSampling } from "./model-sampling-sets.js";
+import { QWEN4_LIGHT_QUANT_MODELS } from "./qwen4-light-quants.js";
 
 export type CuratedLocalModelId =
   | "qwen-3.5-2b"
@@ -24,6 +25,9 @@ export type CuratedLocalModelId =
   | "qwen-3.8-27b"
   | "qwen-3.8-27b-uncensored"
   | "qwen-4-35b-a3b"
+  | "qwen-4-35b-a3b-iq2-xxs"
+  | "qwen-4-35b-a3b-q2-k-xl"
+  | "qwen-4-35b-a3b-q3-k-xl"
   | "gemma-4-e4b"
   | "gemma-4-12b"
   | "gemma-4-26b-a4b"
@@ -483,6 +487,8 @@ export const LOCAL_MODELS_CATALOG: readonly LocalModelDef[] = [
     supportsVision: false,
     minEngineBuild: 12969,
   },
+  // ATO-4589: the smaller quants of the same model, `qwen4-light-quants.ts`.
+  ...QWEN4_LIGHT_QUANT_MODELS,
   {
     id: "nemotron-3.5-30b-a3b",
     name: "NVIDIA Nemotron 3.5 Lightning 30B-A3B GGUF",

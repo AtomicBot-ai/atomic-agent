@@ -6,6 +6,10 @@ import {
   countKvLayers,
   type KvLayoutSource,
 } from "../server/context-size.js";
+import {
+  RECURRENT_LAYER_KEY_SUFFIXES,
+  resolveFullAttentionInterval,
+} from "./hybrid-layer-defaults.js";
 
 /**
  * A GGUF header reader for the handful of facts a launch needs to know
@@ -365,7 +369,9 @@ function interpret(
       RECURRENT_KEY_MARKERS.some((marker) => key.includes(marker)),
   );
   const recurrentPattern =
-    boolArray(k("recurrent_layer_arr")) ?? boolArray(k("layer_is_recurrent"));
+    RECURRENT_LAYER_KEY_SUFFIXES.map((suffix) => boolArray(k(suffix))).find(
+      (pattern) => pattern !== null,
+    ) ?? null;
 
   return {
     version: head.version,
@@ -382,7 +388,10 @@ function interpret(
     valueLengthSwa: num(k("attention.value_length_swa")),
     slidingWindow,
     slidingWindowPattern,
-    fullAttentionInterval: num(k("full_attention_interval")),
+    fullAttentionInterval: resolveFullAttentionInterval(
+      architecture,
+      num(k("full_attention_interval")),
+    ),
     recurrentLayerPattern: recurrentPattern,
     hasRecurrentState,
     keys,
@@ -480,6 +489,7 @@ export const HYBRID_ARCHITECTURES: ReadonlySet<string> = new Set([
   "qwen35",
   "qwen35moe",
   "qwen3next",
+  "qwen4exp",
 ]);
 
 export function isHybridArchitecture(meta: GgufMetadata): boolean {
