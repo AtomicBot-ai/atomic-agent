@@ -132,6 +132,9 @@ try {
   await app.waitFor("typeof window.__ob === 'function' && typeof window.__theme === 'function'", 'the renderer hooks', { timeout: 60000 });
   // A first run opens the flow by itself; give it the time visual.drive.mjs does.
   for (let i = 0; i < 90 && !(await app.eval('window.__ob().open').catch(() => false)); i++) await sleep(250);
+  // The composer draws placeholder route chips ("No provider · claude-opus-5 · mode —") until the
+  // agent's config has arrived; a first shot taken before that is not what the screen settles on.
+  await app.waitFor("typeof LIVE_CONFIG !== 'undefined' && !!LIVE_CONFIG", 'the agent config', { timeout: 60000 });
   await pinPage(app);
 
   const f = await app.eval(FONTS_EXPR);
