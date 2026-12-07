@@ -659,7 +659,7 @@
 .chat-vid{display:block;max-width:min(100%,560px);border-radius:var(--r-well);overflow:hidden;background:var(--well);
   line-height:0;box-shadow:inset 0 0 0 1px var(--line-hair)}
 .chat-vid:empty{width:320px;height:180px}
-.chat-vid-player{display:block;width:100%;max-height:360px;background:#000}
+.chat-vid-player{display:block;width:100%;max-height:360px;background:var(--black)}
 /* ATO-1166: Save As… / Show in Finder under the clip */
 .chat-vid-box{display:flex;flex-direction:column;gap:6px;max-width:min(100%,560px);min-width:0}
 .chat-vid-acts{display:flex;flex-wrap:wrap;gap:6px}
@@ -686,13 +686,13 @@
 /* The full-screen viewer: on the body, above every overlay. The bar sits at
    the bottom, clear of the traffic lights and the toolbar's drag region. */
 .imgview{position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;
-  background:rgba(8,10,16,.9);-webkit-app-region:no-drag}
+  background:color-mix(in srgb,var(--black) 90%,transparent);-webkit-app-region:no-drag}
 .imgview-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
   padding:48px 24px 12px;cursor:zoom-out}
 .imgview-img{max-width:100%;max-height:100%;object-fit:contain;cursor:default;border-radius:8px}
-.imgview-bar{display:flex;align-items:center;gap:8px;padding:12px 16px 16px;color:#fff;flex-wrap:wrap}
+.imgview-bar{display:flex;align-items:center;gap:8px;padding:12px 16px 16px;color:var(--on-strong);flex-wrap:wrap}
 .imgview-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-cap);opacity:.85}
-.imgview-bar .iconbtn{color:#fff}
+.imgview-bar .iconbtn{color:var(--on-strong)}
 /* A picture that could not be shown: a chip, quieter, its tooltip says why. */
 .replyfiles .filechip.unshown{opacity:.7}
 

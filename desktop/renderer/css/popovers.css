@@ -289,9 +289,9 @@ body.electron .popover{-webkit-app-region:no-drag}
    middle of the window over a dimmed Settings: up to 560 px wide, the window
    less 16 px a side on a narrow one, its list scrolling inside it. Names are
    never cut short; each row's one line may wrap. */
-.selscrim--settings{background:rgba(0,0,0,.28);align-items:center;justify-content:center;padding:24px 16px;box-sizing:border-box}
+.selscrim--settings{background:var(--shade-30);align-items:center;justify-content:center;padding:24px 16px;box-sizing:border-box}
 .selpop--settings{position:relative;inset:auto;flex:none;width:min(560px, 100%);max-width:100%;max-height:min(640px, 100%);
-  display:flex;flex-direction:column;padding:10px;box-shadow:0 18px 48px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16)}
+  display:flex;flex-direction:column;padding:10px;box-shadow:0 18px 48px var(--shade-30),0 2px 8px var(--shade-14)}
 .selpop--settings .selhead{min-height:36px;padding:4px 8px 8px;font-size:var(--fs-ui)}
 .selpop--settings .selbody{flex:1 1 auto;min-height:0;overflow:auto}
 .selpop--settings .sellist{max-height:none}
