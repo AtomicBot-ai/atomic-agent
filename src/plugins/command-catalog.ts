@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { listPluginCommands, renderPluginCommand } from "./plugin-commands.js";
 import { fillShellSlots, type CommandShellRunner } from "./command-shell.js";
+import { normalizeCommandName } from "./command-name.js";
 import {
   listUserCommands,
   NOT_TRUSTED_REASON,
@@ -94,7 +95,7 @@ export interface PrepareCommandDeps {
  * Everything else renders at once, the way it did before shell lines ran.
  */
 export function commandRunsShell(options: UserCommandOptions, name: string): boolean {
-  const key = name.toLowerCase();
+  const key = normalizeCommandName(name);
   return listUserCommands(options).commands.find(c => c.name === key)?.runsShell === true;
 }
 

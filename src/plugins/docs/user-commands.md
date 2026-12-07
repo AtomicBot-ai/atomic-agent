@@ -3,7 +3,7 @@
 Status: current
 Owner: src/plugins/user-commands.ts
 
-Drop a Markdown file into a commands folder and it becomes a slash command, with no plugin to package. `commit.md` gives `/commit`; `team/review.md` gives `/team:review`. Names are lower-cased; a file name with spaces or other characters outside `a-z 0-9 . _ -` is reported and skipped.
+Drop a Markdown file into a commands folder and it becomes a slash command, with no plugin to package. `commit.md` gives `/commit`; `team/review.md` gives `/team:review`. Names are lower-cased and may use letters and digits of any script, as in Claude Code (`дописать.md` gives `/дописать`), plus `. _ -` after the first character; a file name with spaces, slashes, colons, emoji or other punctuation is reported and skipped. A name is compared in its composed (NFC) form, so a file whose letters were saved decomposed still matches what you type.
 
 ## Folders
 
