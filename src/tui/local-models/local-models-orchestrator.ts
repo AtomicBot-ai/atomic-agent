@@ -1757,7 +1757,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   /**
@@ -1786,7 +1786,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   async pullBackend(): Promise<void> {
@@ -1956,19 +1956,28 @@ export class LocalModelsOrchestrator {
    * still start it — the user's intent in selecting a model is "make
    * this one live".
    */
-  async setActive(id: LocalModelId): Promise<void> {
+  /**
+   * `trigger` (ATO-4754) is where the pick came from, for the download a
+   * model not on disk yet starts: `selector` (the composer switch),
+   * `settings` (LLM / Models panes), `other` (slash command). Default `other`.
+   */
+  async setActive(id: LocalModelId, opts?: { trigger?: ModelDownloadTrigger }): Promise<void> {
     if (this.closing) return;
     if (this.selectedRequest?.id === id && this.selectedRequest.revision === this.operations.revision) return this.selectedRequest.done;
     this.selectionRevision++;
     this.chatReadyError = "The selected model is not ready. Choose a ready model and retry the message.";
     this.bus.emit({ type: "composer_notice", text: `Loading ${getLocalModelDef(id).name}… You can choose another model while it starts.` });
-    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted), undefined);
+    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted, opts?.trigger), undefined);
     const request = { id, revision: this.operations.revision, done };
     this.selectedRequest = request;
     try { await done; } finally { if (this.selectedRequest === request) this.selectedRequest = null; }
   }
 
-  private async applySelectedModel(id: LocalModelId, current: () => boolean): Promise<void> {
+  private async applySelectedModel(
+    id: LocalModelId,
+    current: () => boolean,
+    trigger: ModelDownloadTrigger = "other",
+  ): Promise<void> {
     const cfg = getConfig();
     const dataDir = cfg.paths.localModelsDataDir;
     persistUserLocalModelsConfig({ mode: "managed", managed: { modelId: id } });
@@ -1993,7 +2002,7 @@ export class LocalModelsOrchestrator {
       });
       // The detached download must not hold the launch queue. Completion
       // activates it only if no newer model was selected in the meantime.
-      void this.pullModel(id).catch(() => {});
+      void this.pullModel(id, undefined, { trigger }).catch(() => {});
       return;
     }
     const running = await getDaemonStatus(

@@ -975,9 +975,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onComposerEngineRequested: (engine, leg) => { void orchestrator.chooseComposerEngine(engine, leg); },
         onComposerFusionModelRequested: (leg, model) => { void orchestrator.chooseComposerFusionModel(leg, model); },
         onLocalModelsEngineRequested: (engine) => { void orchestrator.localModels.chooseEngine(engine); },
-        onLocalModelsSetActiveRequested: (id) => {
+        onLocalModelsSetActiveRequested: (id, trigger) => {
           orchestrator.starter.noteUserPick();
-          void orchestrator.localModels.setActive(id);
+          void orchestrator.localModels.setActive(id, { trigger: trigger ?? "settings" });
         },
         onLocalModelsUseManagedRequested: () =>
           void orchestrator.localModels.useManagedMode(),

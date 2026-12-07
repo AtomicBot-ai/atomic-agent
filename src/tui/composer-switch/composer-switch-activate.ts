@@ -224,7 +224,7 @@ function activateWorkerModel(
     callbacks.onLocalModelsDaemonStartRequested?.();
     return;
   }
-  callbacks.onLocalModelsSetActiveRequested?.(modelId);
+  callbacks.onLocalModelsSetActiveRequested?.(modelId, "selector");
 }
 
 /** A stored fusion that a plain cloud/local pick must clear in the same write. */
@@ -310,7 +310,7 @@ function activateLocal(
   // config still pointing at the operator's own base URL — the control
   // would read `custom` again on the next frame.
   if (state.localModelsPanel.configMode === "external") {
-    callbacks.onLocalModelsSetActiveRequested?.(ready.model.id);
+    callbacks.onLocalModelsSetActiveRequested?.(ready.model.id, "selector");
   }
   if (leavingFusion(state)) setActiveLocal();
   triggerLlmPrimary(ready, state, dispatch, callbacks);
