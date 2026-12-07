@@ -7,13 +7,19 @@
    (/review for /tools:review) is offered only when nothing else has it.
    Shared by the renderer and Node checks; no filesystem or permission policy. */
 const OWN_COMMAND_SOURCE = {project: 'project', profile: 'profile', claude: '~/.claude', plugin: 'plugin'};
-const OWN_COMMAND_NAME_RE = /^[a-z0-9._-]+(?::[a-z0-9._-]+)*$/;
+/* Names in any script, as Claude Code allows and the agent lists them
+   (src/plugins/command-name.ts): `/дописать`, `/статья`. Letters or digits
+   first in each `:` part, then letters, combining marks, digits, `.`, `_`,
+   `-`. The agent sends them composed (NFC) and lower-cased; a row that is
+   not in that form is not one it sent. */
+const OWN_COMMAND_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*(?::[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*)*$/u;
+const ownCommandKey = (name) => String(name || '').normalize('NFC').toLowerCase();
 
 /* Rows in the shape of the menu's SLASH table: [name, description, hint, aliases]. */
 function ownCommandSlashRows(rows, builtins, skillNames) {
   const reserved = new Set((builtins || []).flatMap(row => [row[0], ...(row[3] || [])]).concat(skillNames || []));
   const seen = new Set();
-  const valid = (rows || []).filter(r => r && typeof r.name === 'string' && r.name.length <= 128 && OWN_COMMAND_NAME_RE.test(r.name)
+  const valid = (rows || []).filter(r => r && typeof r.name === 'string' && r.name.length <= 128 && OWN_COMMAND_NAME_RE.test(r.name) && r.name === ownCommandKey(r.name)
     && !reserved.has(r.name) && !seen.has(r.name) && seen.add(r.name));
   const taken = new Set([...reserved, ...valid.map(r => r.name)]);
   const shorts = new Map();
@@ -29,7 +35,7 @@ function ownCommandSlashRows(rows, builtins, skillNames) {
 
 /* The command a typed `/word …` runs, by name or short name; null when it is not one of these. */
 function ownCommandResolve(slashRows, word) {
-  const key = String(word || '').toLowerCase();
+  const key = ownCommandKey(word);
   if (!key) return null;
   const row = (slashRows || []).find(r => r[0] === key || (r[3] || []).includes(key));
   return row ? row[0] : null;

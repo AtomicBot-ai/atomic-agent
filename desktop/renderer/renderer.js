@@ -5642,7 +5642,8 @@ function slashShown() {
 function slashMatches() {
   // The command word only: with arguments typed (`/runmode status`) the list
   // keeps showing that command and its hint instead of "no matching command".
-  const q = S.draft.replace(/^\//, '').toLowerCase().split(/\s+/)[0];
+  // NFC: own command names in any script (`/дописать`) are listed composed.
+  const q = S.draft.replace(/^\//, '').normalize('NFC').toLowerCase().split(/\s+/)[0];
   const commands = SLASH.concat(SK.workingDir ? workspaceSkillCommands(SK.rows, SLASH) : [], ownSlashRows());
   if (!q) return commands;
   const starts = (row) => row[0].startsWith(q) || (row[3] || []).some((al) => al.startsWith(q));
