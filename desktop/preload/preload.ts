@@ -95,7 +95,7 @@ contextBridge.exposeInMainWorld("atomic", {
   commandRender: (body: { name: string; args?: string; sessionId?: string | null }) => ipcRenderer.invoke("agent:commandRender", body),
   /** ATO-4569 / ATO-4570: POST /api/offers/post-reply and /answer; {supported:false} against an agent without the route. */
   postReplyOffer: (sessionId: string) => ipcRenderer.invoke("agent:postReplyOffer", sessionId),
-  postReplyOfferAnswer: (body: { offer: string; answer: string; sessionId?: string; cadence?: string }) => ipcRenderer.invoke("agent:postReplyOfferAnswer", body),
+  postReplyOfferAnswer: (body: { offer: string; answer: string; sessionId?: string; cadence?: string; hour?: number }) => ipcRenderer.invoke("agent:postReplyOfferAnswer", body),
   /** ATO-1461: GET/POST /api/fallback/local-question — {supported:false} against an agent without the route. */
   appendLocalQuestion: () => ipcRenderer.invoke("agent:appendLocalQuestion"),
   appendLocalQuestionAnswer: (answer: "keep" | "off") => ipcRenderer.invoke("agent:appendLocalQuestionAnswer", answer),

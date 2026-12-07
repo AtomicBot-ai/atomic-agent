@@ -13,4 +13,5 @@
   text-underline-offset:2px;text-decoration-color:var(--bd-2)}
 .pro-no:hover{color:var(--ink)}
 .pro-x{width:24px;height:24px;color:var(--ink-2)}
-.pro-line button[disabled]{opacity:.5;cursor:default}
+.pro-line .pro-hour{width:auto;height:26px;padding:0 6px;font:inherit;font-variant-numeric:tabular-nums}
+.pro-line button[disabled],.pro-line select[disabled]{opacity:.5;cursor:default}

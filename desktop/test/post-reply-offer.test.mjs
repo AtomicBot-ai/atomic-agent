@@ -7,10 +7,10 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const {createPostReplyOffer, proLineHTML} = require('../renderer/post-reply-offer.js');
+const {createPostReplyOffer, proLineHTML, proHourText} = require('../renderer/post-reply-offer.js');
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const repeat = {kind: 'repeat_task', question: 'Repeat this every Monday morning?', detail: 'It runs at 9:00.', cadence: 'weekly', request: 'weekly report'};
+const repeat = {kind: 'repeat_task', question: 'Repeat this every Monday at 09:00?', detail: 'It runs as a scheduled task in local time.', cadence: 'weekly', hour: 9, request: 'weekly report'};
 const telegram = {kind: 'connect_channel', question: 'Get results like this in Telegram?', detail: 'Pair a bot once.'};
 
 function harness(nexts, answers = []) {
@@ -63,9 +63,29 @@ test('scheduling posts the cadence and the chat, and reports the acceptance', as
   await pro.turnDone(done);
   const res = await pro.answer('accept', 'daily');
   assert.equal(res.ok, true);
-  assert.deepEqual(posted, [{offer: 'repeat_task', answer: 'accept', sessionId: 's1', cadence: 'daily'}]);
+  assert.deepEqual(posted, [{offer: 'repeat_task', answer: 'accept', sessionId: 's1', cadence: 'daily', hour: 9}]);
   assert.deepEqual(tracked.at(-1), ['post_reply_offer_accepted', {offer: 'repeat_task', cadence: 'daily'}]);
   assert.equal(pro.visibleFor(7, 's1', false), false);
+});
+
+test('sends the hour picked in the select, and ignores a bad one', async () => {
+  const {pro, posted} = harness([{ok: true, offer: repeat}], [{ok: true, task: {id: 't2'}}]);
+  await pro.turnDone(done);
+  pro.setHour(7);
+  pro.setHour(24);
+  pro.setHour(Number('x'));
+  await pro.answer('accept', 'weekdays');
+  assert.deepEqual(posted, [{offer: 'repeat_task', answer: 'accept', sessionId: 's1', cadence: 'weekdays', hour: 7}]);
+  assert.equal(proHourText(7), '07:00');
+});
+
+test('asks once more when the agent still holds the chat, and counts nothing meanwhile', async () => {
+  const {pro, asked} = harness([{ok: true, offer: null, busy: true}, {ok: true, offer: repeat}]);
+  assert.equal(await pro.turnDone({...done, retryMs: 0}), repeat);
+  assert.equal(asked.length, 2);
+  const again = harness([{ok: true, offer: null, busy: true}, {ok: true, offer: null, busy: true}, {ok: true, offer: repeat}]);
+  assert.equal(await again.pro.turnDone({...done, retryMs: 0}), null, 'only one retry');
+  assert.equal(again.asked.length, 2);
 });
 
 test('a failed schedule keeps the offer up', async () => {
@@ -102,6 +122,13 @@ test('the line puts the suggested cadence first and escapes the agent\'s words',
   assert.match(html, /data-act="pro:no"/);
   assert.match(html, /data-act="pro:later"/);
   assert.match(proLineHTML({...telegram, question: '<b>x</b>'}, true, esc), /&lt;b&gt;x&lt;\/b&gt;.*disabled/);
+  // One select of 24 hours next to the days, the picked one selected.
+  const at = proLineHTML(repeat, false, esc, 18);
+  assert.equal((at.match(/<option /g) || []).length, 24);
+  assert.match(at, /<option value="18" selected>18:00<\/option>/);
+  assert.ok(at.indexOf('data-pro-hour') < at.indexOf('pro:accept:weekly'));
+  assert.match(proLineHTML(repeat, false, esc), /<option value="9" selected>09:00/);
+  assert.doesNotMatch(proLineHTML(telegram, false, esc), /pro-hour/);
   assert.equal(proLineHTML(null, false, esc), '');
 });
 

@@ -1642,9 +1642,12 @@ function wireIpc(client: AgentClient): void {
     const answer = b.answer === "accept" || b.answer === "no_thanks" || b.answer === "later" ? b.answer : null;
     const cadence = b.cadence === "daily" || b.cadence === "weekdays" || b.cadence === "weekly" ? b.cadence : undefined;
     const sessionId = typeof b.sessionId === "string" && b.sessionId.length <= 256 ? b.sessionId : undefined;
+    const hour = typeof b.hour === "number" && Number.isInteger(b.hour) && b.hour >= 0 && b.hour <= 23 ? b.hour : undefined;
     if (!offer || !answer) return { ok: false, error: "invalid answer" };
     try {
-      return await client.postReplyOfferAnswer({ offer, answer, ...(cadence ? { cadence } : {}), ...(sessionId ? { sessionId } : {}) });
+      return await client.postReplyOfferAnswer({
+        offer, answer, ...(cadence ? { cadence } : {}), ...(sessionId ? { sessionId } : {}), ...(hour !== undefined ? { hour } : {}),
+      });
     } catch (err) { return { ok: false, error: String(err) }; }
   });
   // ATO-1250: the project-trust question (renderer/project-trust.js). Every field is checked here; the agent checks them again.

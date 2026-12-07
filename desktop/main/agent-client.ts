@@ -227,6 +227,8 @@ export interface PostReplyOffer {
   question: string;
   detail: string;
   cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour suggested first, 0 to 23 local time. */
+  hour?: number;
   request?: string;
 }
 
@@ -236,6 +238,8 @@ export interface PostReplyOfferAnswerBody {
   answer: "accept" | "no_thanks" | "later";
   sessionId?: string;
   cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour the repeat runs at, 0 to 23 local time; the agent uses 9 when absent. */
+  hour?: number;
 }
 
 /** ATO-1461: the agent's `GET /api/fallback/local-question` answer (src/runtime/append-local-question.ts). */
@@ -2142,10 +2146,12 @@ export class AgentClient extends EventEmitter {
    * results in Telegram), or null. The agent counts a returned offer as
    * shown. An agent without the route is unsupported. Never throws.
    */
-  async postReplyOffer(sessionId: string): Promise<{ supported: false } | { ok: true; offer: PostReplyOffer | null } | { ok: false; error: string }> {
+  async postReplyOffer(sessionId: string): Promise<{ supported: false } | { ok: true; offer: PostReplyOffer | null; busy?: true } | { ok: false; error: string }> {
     return this.postReplyOfferPost("/api/offers/post-reply", { sessionId }, 10_000, (body) => ({
       ok: true as const,
       offer: (body as { offer?: PostReplyOffer | null }).offer ?? null,
+      // A turn still holds the chat: nothing was shown or counted.
+      ...((body as { busy?: unknown }).busy === true ? { busy: true as const } : {}),
     }));
   }
 
