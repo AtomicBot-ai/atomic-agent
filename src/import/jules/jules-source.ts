@@ -146,7 +146,8 @@ export class JulesSource {
 /** `memories.json` (text in `Fact` / `fact` / `content`, `archived` dropped), else `memories.md` bullets. */
 function readMemories(root: string): string[] {
   const json = safeJson(join(root, "memories.json"));
-  if (Array.isArray(json)) {
+  // Falls through to memories.md when the JSON names its text by an unguessed key.
+  if (Array.isArray(json) && json.length > 0) {
     const out: string[] = [];
     for (const item of json) {
       const rec = asRecord(item);
@@ -154,7 +155,7 @@ function readMemories(root: string): string[] {
       const fact = str(rec.Fact) ?? str(rec.fact) ?? str(rec.content);
       if (fact?.trim()) out.push(fact.trim());
     }
-    return out;
+    if (out.length > 0 || json.every((m) => asRecord(m)?.archived === true)) return out;
   }
   const md = readNonEmpty(join(root, "memories.md"));
   if (!md) return [];

@@ -125,6 +125,51 @@ describe("JulesImporter", () => {
     for (const value of FAKE_SECRETS) expect(JSON.stringify(report)).not.toContain(value);
   });
 
+  it("leaves multi-line and lower-case variables for the person to copy", async () => {
+    writeFileSync(
+      join(sourceDir, "env-variables.json"),
+      JSON.stringify({ variables: [
+        { name: "PEM_KEY", value: "line1\nNODE_OPTIONS=--require x" },
+        { name: "lower", value: "v" },
+      ] }),
+    );
+    const report = await importer().run({
+      options: resolveJulesOptions({ migrateSecrets: true }),
+      execute: true,
+      overwrite: false,
+    });
+    const secrets = report.items.filter((i) => i.kind === "secrets");
+    expect(secrets.map((i) => [i.source, i.status])).toEqual([
+      ["PEM_KEY", "skipped"],
+      ["lower", "skipped"],
+    ]);
+    expect(report.summary.error).toBe(0);
+    expect(existsSync(join(stateDir, ".env"))).toBe(false);
+  });
+
+  it("imports an unreadable cron as an unscheduled paused task", async () => {
+    writeFileSync(
+      join(sourceDir, "scheduled-tasks.json"),
+      JSON.stringify([{ prompt: "nightly report", cron: "every day at noon ok" }]),
+    );
+    const report = await importer().run({
+      options: resolveJulesOptions({ exclude: ["memory", "skills", "sessions"] }),
+      execute: true,
+      overwrite: false,
+    });
+    const [task] = taskStore.list({ limit: 10 });
+    expect(task?.schedule ?? null).toBeNull();
+    expect(task?.status).toBe("paused");
+    expect(report.items.find((i) => i.kind === "cron")?.reason).toMatch(/not recognised/);
+  });
+
+  it("never duplicates scheduled tasks, even with --overwrite", async () => {
+    const options = resolveJulesOptions({ exclude: ["memory", "skills", "sessions"] });
+    await importer().run({ options, execute: true, overwrite: false });
+    await importer().run({ options, execute: true, overwrite: true });
+    expect(taskStore.list({ limit: 100 })).toHaveLength(3);
+  });
+
   it("is idempotent: a second run changes nothing", async () => {
     const options = resolveJulesOptions({ migrateSecrets: true });
     await importer().run({ options, execute: true, overwrite: false });

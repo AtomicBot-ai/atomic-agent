@@ -33,7 +33,7 @@ If the export is somewhere else, pass the folder: `atomic-agent import jules ~/D
 atomic-agent import jules
 ```
 
-It shows the preview again and asks before writing. Add `--yes` to skip the question. In the TUI, run `/import` and pick **Jules**. In the desktop app, open **Import** and pick **Jules**.
+It shows the preview again and asks before writing. Add `--yes` to skip the question. In the TUI, run `/import` and pick **Jules**. In the desktop app (from the release that adds it), open **Import** and pick **Jules**.
 
 ## What comes over
 
@@ -58,6 +58,7 @@ atomic-agent import jules --migrate-secrets
 - A name set to different values in different repos is not copied: copy the one you need by hand.
 - Names that steer the agent itself (`PATH`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`, `ATOMIC_AGENT_*`, proxy settings) are never copied.
 - A name already in `.env` with another value is a conflict until you add `--overwrite`.
+- Lower-case names and values that span several lines (a PEM key, a JSON blob) are listed but not copied: add them by hand.
 
 ## What does not come over
 
@@ -67,4 +68,4 @@ atomic-agent import jules --migrate-secrets
 
 ## Running it again
 
-Re-running is safe. Memories, skills, tasks, chats and variables that are already here are skipped. Something that changed in the export since is reported as a conflict until you pass `--overwrite`.
+Re-running is safe. Memories, skills, tasks, chats and variables that are already here are skipped. A skill, chat or variable that changed in the export since is reported as a conflict until you pass `--overwrite`. Scheduled tasks are never created twice, even with `--overwrite`.

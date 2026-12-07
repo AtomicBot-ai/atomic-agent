@@ -49,8 +49,13 @@ export function parseScheduledTasks(raw: unknown): JulesScheduledTask[] {
 
 export function parseEnvVariables(raw: unknown, repo: string | null = null): JulesEnvVar[] {
   const rec = asRecord(raw);
-  // A flat `{ NAME: "value" }` map.
-  if (rec && Object.keys(rec).length > 0 && Object.values(rec).every((v) => typeof v === "string")) {
+  // A flat `{ NAME: "value" }` map: upper-case keys only, so an envelope
+  // such as `{ "nextPageToken": "" }` is not read as variables.
+  if (
+    rec &&
+    Object.keys(rec).length > 0 &&
+    Object.entries(rec).every(([k, v]) => /^[A-Z_][A-Z0-9_]*$/.test(k) && typeof v === "string")
+  ) {
     return Object.entries(rec).map(([name, value]) => ({ name, value: value as string, repo }));
   }
   const out: JulesEnvVar[] = [];
@@ -63,9 +68,12 @@ export function parseEnvVariables(raw: unknown, repo: string | null = null): Jul
       out.push(...parseEnvVariables(v, own));
       continue;
     }
-    const name = lastSegment(pick(v, ["name", "key", "variableName", "envName"]));
+    const resource = pick(v, ["name", "key", "variableName", "envName"]);
+    const name = lastSegment(resource);
+    // `sources/<repo>/environmentVariables/<NAME>` carries its repo.
+    const fromName = /^sources\/(.+)\/environmentVariables\/[^/]+$/.exec(resource ?? "")?.[1];
     const value = pick(v, ["value", "secretValue", "plainValue", "stringValue"]);
-    if (name && value !== undefined) out.push({ name, value, repo: own });
+    if (name && value !== undefined) out.push({ name, value, repo: own ?? fromName ?? null });
   }
   return out;
 }
@@ -92,7 +100,7 @@ function readSchedule(t: Record<string, unknown>, original: unknown): JulesSched
   const time = readTime(t);
   const at = time ?? { h: 9, m: 0 };
   const note = time ? undefined : "time of day not in the export; set to 09:00";
-  const dow = readDay(t.dayOfWeek ?? t.daysOfWeek ?? t.weekday) ?? 1;
+  const dow = readDays(t.dayOfWeek ?? t.daysOfWeek ?? t.weekday) ?? "1";
   const dom = num(t.dayOfMonth) ?? 1;
   const expression =
     freq === "DAILY" ? `${at.m} ${at.h} * * *`
@@ -120,12 +128,15 @@ function clampTime(h: number, m: number): { h: number; m: number } | null {
   return h >= 0 && h < 24 && m >= 0 && m < 60 ? { h: Math.floor(h), m: Math.floor(m) } : null;
 }
 
-function readDay(value: unknown): number | undefined {
-  const first = Array.isArray(value) ? value[0] : value;
-  if (typeof first === "number" && first >= 0 && first <= 7) return first % 7;
-  if (typeof first !== "string") return undefined;
-  const idx = DAYS.findIndex((d) => first.toUpperCase().startsWith(d.slice(0, 3)));
-  return idx >= 0 ? idx : undefined;
+/** Every listed weekday as a cron day field (`5`, `1,3,5`), or undefined. */
+function readDays(value: unknown): string | undefined {
+  const days = (Array.isArray(value) ? value : [value]).flatMap((v) => {
+    if (typeof v === "number" && v >= 0 && v <= 7) return [v % 7];
+    if (typeof v !== "string") return [];
+    const idx = DAYS.findIndex((d) => v.toUpperCase().replace(/^DAY_OF_WEEK_/, "").startsWith(d.slice(0, 3)));
+    return idx >= 0 ? [idx] : [];
+  });
+  return days.length > 0 ? [...new Set(days)].sort((a, b) => a - b).join(",") : undefined;
 }
 
 function looksLikeCron(value: string): boolean {

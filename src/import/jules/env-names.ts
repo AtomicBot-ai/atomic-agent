@@ -6,7 +6,8 @@
  * out and the report says so (by name, never by value).
  */
 export function envNameRefusal(name: string): string | null {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return "not a valid variable name";
+  // The .env writer's own rule (dotenv-writer.ts): upper case only.
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) return "not an upper-case variable name; copy it by hand";
   const upper = name.toUpperCase();
   if (RESERVED.has(upper)) return "reserved name; set it by hand if you need it";
   if (RESERVED_PREFIXES.some((p) => upper.startsWith(p))) {

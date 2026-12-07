@@ -48,6 +48,13 @@ describe("parseScheduledTasks", () => {
     expect(hourly!.schedule).toEqual({ kind: "interval", minutes: 60 });
   });
 
+  it("keeps every weekday of a multi-day weekly task", () => {
+    const [task] = parseScheduledTasks([
+      { prompt: "x", frequency: "WEEKLY", daysOfWeek: ["FRIDAY", "MONDAY", "WEDNESDAY"], timeOfDay: "08:00" },
+    ]);
+    expect(task!.schedule).toEqual({ kind: "cron", expression: "0 8 * * 1,3,5" });
+  });
+
   it("defaults a missing time to 09:00 and says so", () => {
     const [task] = parseScheduledTasks([{ prompt: "x", frequency: "WEEKDAYS" }]);
     expect(task!.schedule).toEqual({
@@ -83,7 +90,7 @@ describe("parseEnvVariables", () => {
         ],
       }),
     ).toEqual([
-      { name: "TOKEN", value: "v1", repo: null },
+      { name: "TOKEN", value: "v1", repo: "github/a" },
       { name: "PLAIN", value: "v2", repo: "github/b" },
     ]);
     expect(parseEnvVariables({ A: "1", B: "2" })).toHaveLength(2);
@@ -91,6 +98,7 @@ describe("parseEnvVariables", () => {
       parseEnvVariables([{ sourceId: "sources/r", variables: [{ name: "X", value: "1" }] }]),
     ).toEqual([{ name: "X", value: "1", repo: "r" }]);
     expect(parseEnvVariables({})).toEqual([]);
+    expect(parseEnvVariables({ nextPageToken: "" })).toEqual([]);
   });
 });
 
@@ -101,6 +109,7 @@ describe("envNameRefusal", () => {
     expect(envNameRefusal("DYLD_INSERT_LIBRARIES")).not.toBeNull();
     expect(envNameRefusal("ATOMIC_AGENT_STATE_DIR")).not.toBeNull();
     expect(envNameRefusal("BAD-NAME")).not.toBeNull();
+    expect(envNameRefusal("lowercase_name")).not.toBeNull();
   });
 });
 

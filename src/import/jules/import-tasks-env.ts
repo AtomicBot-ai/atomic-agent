@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import { setDotenvKey } from "../../config/dotenv-writer.js";
 import {
+  resolveScheduledFor,
   TASK_USER_MESSAGE_MAX_LENGTH,
   type TaskCreateInput,
   type TaskStore,
@@ -46,6 +47,7 @@ export function importScheduledTasks(input: TaskImportInput): Item[] {
     const repoLine = task.repo ? `\n\n(Jules scheduled task for repo ${task.repo}.)` : "";
     const userMessage = `${task.prompt}${repoLine}`.slice(0, TASK_USER_MESSAGE_MAX_LENGTH);
     const s = task.schedule;
+    let unreadable = s.kind === "unknown";
     const created: TaskCreateInput = {
       sessionId: null,
       userMessage,
@@ -60,20 +62,29 @@ export function importScheduledTasks(input: TaskImportInput): Item[] {
             ? { kind: "interval", everyMs: Math.round(s.minutes * 60_000) }
             : null,
     };
+    if (created.schedule) {
+      try {
+        resolveScheduledFor(created.schedule, input.now);
+      } catch {
+        unreadable = true;
+        created.schedule = null;
+      }
+    }
     const duplicate = existing.some(
       (t) =>
         t.userMessage === userMessage &&
         (t.schedule?.kind ?? null) === (created.schedule?.kind ?? null),
     );
-    if (duplicate && !input.overwrite) {
+    // Even with --overwrite (which a skill conflict may call for): a
+    // second copy of a scheduled task would run twice.
+    if (duplicate) {
       items.push({ ...base, status: "skipped", reason: "task already exists" });
       continue;
     }
     const notes = [
       "paused: start it after checking",
-      ...(s.kind === "cron" && s.note ? [s.note] : []),
-      ...(s.kind === "unknown" ? ["schedule not recognised, set it by hand"] : []),
-      ...(duplicate ? ["duplicate re-created (overwrite)"] : []),
+      ...(s.kind === "cron" && s.note && !unreadable ? [s.note] : []),
+      ...(unreadable ? ["schedule not recognised, set it by hand"] : []),
     ];
     let destination: string | undefined;
     if (input.execute) destination = input.taskStore.create(created, input.now).id;
@@ -111,7 +122,7 @@ export function importEnvVariables(input: {
       continue;
     }
     if (!input.copy) {
-      items.push({ ...base, status: "skipped", reason: "not copied; re-run with --migrate-secrets" });
+      items.push({ ...base, status: "skipped", reason: "not copied; turn on environment variables (--migrate-secrets)" });
       continue;
     }
     const values = new Set(defs.map((d) => d.value));
@@ -121,6 +132,12 @@ export function importEnvVariables(input: {
       continue;
     }
     const value = defs[0]!.value;
+    // .env is line-based: a multi-line value (a PEM key, JSON) would spill
+    // into extra lines, and one of them could read as a variable of its own.
+    if (/[\r\n]/.test(value)) {
+      items.push({ ...base, status: "skipped", reason: "multi-line value; copy it by hand" });
+      continue;
+    }
     const current = readDotenvValue(envPath, name);
     if (current === value) {
       items.push({ ...base, status: "skipped", reason: "already set" });
@@ -130,7 +147,15 @@ export function importEnvVariables(input: {
       items.push({ ...base, status: "conflict", reason: "already set to another value; use --overwrite" });
       continue;
     }
-    if (input.execute) setDotenvKey(input.stateDir, name, value);
+    if (input.execute) {
+      try {
+        setDotenvKey(input.stateDir, name, value);
+      } catch (err) {
+        // The writer's message names the key, never the value.
+        items.push({ ...base, status: "error", reason: err instanceof Error ? err.message : String(err) });
+        continue;
+      }
+    }
     items.push({ ...base, ...(current !== undefined ? { reason: "overwritten" } : {}) });
   }
   return items;
