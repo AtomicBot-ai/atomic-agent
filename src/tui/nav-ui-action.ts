@@ -72,6 +72,13 @@ export const NAV_INPUT_WINDOW_MS = 1_000;
  * feeds it every key and click; any `ui_action` sent for that input
  * (a slash command, a menu node, a backend pick) marks it counted, so the
  * tab change the same input causes is not sent a second time.
+ *
+ * One key reaches several `useInput` listeners in one synchronous pass,
+ * in whatever order they were registered: the editor's Enter can submit
+ * `/tasks` (marking it counted) before TuiApp's own listener notes the
+ * same key. So a new input only clears a mark set in an earlier pass;
+ * a pass ends at the next microtask. The tab change the command causes
+ * consumes the mark, so it suppresses exactly one change.
  */
 export interface NavUiActionTracker {
   /** A key (`shortcut`) or a mouse press (`click`) arrived. */
@@ -80,22 +87,45 @@ export interface NavUiActionTracker {
   noteActed(): void;
   /** True when the current input already sent a `ui_action`. */
   acted(): boolean;
+  /** The current input's tab change was skipped as already counted. */
+  consumeActed(): void;
   /** `via` for a navigation now: the last input's, or `other` once it is stale. */
   via(): UiActionVia;
 }
 
-export function createNavUiActionTracker(now: () => number = Date.now): NavUiActionTracker {
+export function createNavUiActionTracker(
+  now: () => number = Date.now,
+  defer: (task: () => void) => void = queueMicrotask,
+): NavUiActionTracker {
   let last: { via: "shortcut" | "click"; at: number } | null = null;
   let actedForInput = false;
+  // Which synchronous pass we are in; bumped once per pass, after it.
+  let pass = 0;
+  let passEnding = false;
+  let actedPass = -1;
+  const currentPass = (): number => {
+    if (!passEnding) {
+      passEnding = true;
+      defer(() => {
+        pass += 1;
+        passEnding = false;
+      });
+    }
+    return pass;
+  };
   return {
     noteInput(via) {
       last = { via, at: now() };
-      actedForInput = false;
+      if (actedPass !== currentPass()) actedForInput = false;
     },
     noteActed() {
       actedForInput = true;
+      actedPass = currentPass();
     },
     acted: () => actedForInput,
+    consumeActed() {
+      actedForInput = false;
+    },
     via: () => (last !== null && now() - last.at <= NAV_INPUT_WINDOW_MS ? last.via : "other"),
   };
 }

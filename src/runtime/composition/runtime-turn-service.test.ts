@@ -532,7 +532,9 @@ describe("runtime turn ownership recipes", () => {
   });
 
   it("a TUI turn whose message_sent capture throws leaves no running turn behind for app_closed (ATO-4755)", async () => {
-    const capture = vi.fn((name: string) => { if (name === "message_sent") throw new Error("analytics down"); });
+    const capture = vi.fn((name: string, _properties?: Record<string, unknown>) => {
+      if (name === "message_sent") throw new Error("analytics down");
+    });
     const appSession = createRuntimeAppSession(() => ({ capture }) as never);
     fixture.deps.telemetry.observability.appSession = appSession;
     fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
@@ -543,7 +545,7 @@ describe("runtime turn ownership recipes", () => {
 
     const closed = capture.mock.calls.find(([name]) => name === "app_closed");
     expect(closed?.[1]).toMatchObject({ turns_in_session: 0 });
-    expect((closed?.[1] as { last_actions: string[] }).last_actions).not.toContain("turn:cancelled");
+    expect(closed?.[1]?.last_actions).not.toContain("turn:cancelled");
   });
 
   it("a turn whose enqueue rejects under an aborted signal sends message_sent as cancelled, with no error_category (ATO-4753)", async () => {
