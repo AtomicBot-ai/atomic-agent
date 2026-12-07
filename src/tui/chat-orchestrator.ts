@@ -463,6 +463,8 @@ export class ChatOrchestrator {
       onLocalEngineFailed: (failure) => {
         runtime.reportLocalEngineFailed?.({ engine: "atomic-core", stage: failure.stage, reasonCode: failure.reasonCode });
       },
+      // ATO-4754: the desktop's model download events, sent from the TUI.
+      onModelDownloadEvent: (event) => runtime.reportProductEvent?.(event),
       // "Set up Telegram to get pinged": the hub is synced first so the
       // row exists to land on, then the tab is opened on that row.
       openIntegration: (id, message) => {
@@ -774,7 +776,8 @@ export class ChatOrchestrator {
         if (getConfig().localModels.managed.modelId === modelId) {
           if (!await this.localModels.startDaemon()) return;
         }
-        else await this.localModels.setActive(modelId as import("../local-llm/index.js").LocalModelId);
+        // The composer's fusion worker pick: a selector, for the download it may start.
+        else await this.localModels.setActive(modelId as import("../local-llm/index.js").LocalModelId, { trigger: "selector" });
         if (!stillWanted() || getConfig().localModels.managed.modelId !== modelId) return;
       }
       await this.runMode.setMode("fusion", { stillWanted, fusion: {

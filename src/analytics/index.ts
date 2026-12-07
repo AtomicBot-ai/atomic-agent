@@ -154,3 +154,44 @@ export type {
 } from "./terminal-product-events.js";
 export { countTurnToolCalls } from "./count-turn-tool-calls.js";
 export { captureStarterSuggestionShown, STARTER_SUGGESTION_SHOWN_EVENT } from "./capture-starter-suggestion-shown.js";
+export {
+  MESSAGE_ERROR_CATEGORIES,
+  messageErrorCategoryProps,
+} from "./message-error-category.js";
+export type { MessageErrorCategory } from "./message-error-category.js";
+export {
+  MODEL_DOWNLOAD_RESULTS,
+  MODEL_DOWNLOAD_TRIGGERS,
+  modelDownloadEventProperties,
+} from "./model-download-event-properties.js";
+export type {
+  ModelDownloadEvent,
+  ModelDownloadFinishedEvent,
+  ModelDownloadResult,
+  ModelDownloadStartedEvent,
+  ModelDownloadTrigger,
+} from "./model-download-event-properties.js";
+export {
+  createRecentActions,
+  downloadResultWord,
+  messageOutcomeWord,
+  onboardingStepWord,
+  RECENT_ACTIONS_LIMIT,
+  uiActionWord,
+} from "./recent-actions.js";
+export type { RecentActions } from "./recent-actions.js";
+export {
+  APP_CLOSED_EVENT,
+  APP_CLOSED_HOW,
+  appClosedProperties,
+  captureAppClosed,
+} from "./capture-app-closed.js";
+export type { AppClosedContext, AppClosedHow } from "./capture-app-closed.js";
+export {
+  createUiActionCap,
+  isNavigationAction,
+  isUiActionWord,
+  UI_ACTION_CAP_PER_RUN,
+  UI_ACTION_VIA,
+} from "./ui-action-words.js";
+export type { UiActionCap } from "./ui-action-words.js";

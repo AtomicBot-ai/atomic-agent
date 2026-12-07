@@ -119,6 +119,7 @@ describe("picking a model", () => {
     app.pick("backend", "local");
     expect(app.callbacks.onLocalModelsSetActiveRequested).toHaveBeenCalledWith(
       "qwen-3.5-4b",
+      "selector",
     );
   });
 });
