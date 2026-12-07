@@ -3208,6 +3208,7 @@ function item(m) {
        those belong to the message, this belongs to the turn that just
        finished. */
     + (PLAN.on && m.id === PLAN.itemId ? planHandoffHTML() : '')
+    + (typeof proOfferHTML === 'function' ? proOfferHTML(m) : '')   // ATO-4569/4570 (post-reply-offer.js)
     + '</div></div>';
   /* The one action that helps, on the row that reports the problem.
      A person told their provider is not answering has exactly one useful
@@ -7740,6 +7741,7 @@ function act(a) {
   // ATO-1250: the folder-trust dialog and Settings › Skills' switch.
   if (k === 'ptrust') { projectTrustAct(v || ''); return; }
   if (k === 'alq') { appendLocalQuestionAct(v || ''); return; }
+  if (k === 'pro') { proAct(v || ''); return; }   // ATO-4569/4570 (post-reply-offer.js)
   if (k === 'arules') { approvalRulesAct(v || ''); return; }
   if (k === 'khosts' || k === 'guard') { SECSET.act(k, v || ''); return; }   // ATO-2528 / ATO-2529
   if (k === 'offline') { offlineModeAct(v || ''); return; }
@@ -12267,6 +12269,7 @@ function onChatEvent(ev) {
     if (ownQueue || idle) STEER.ahead = 0;
     STEER.mine.length = 0;
     steerNowTurnEnded();   // ATO-1183: the next turn may be asked again
+    if (item && typeof proTurnDone === 'function') proTurnDone(ev.kind, item, S.queued.length > 0);   // ATO-4569/4570 (post-reply-offer.js)
     if ((ownQueue || idle) && S.queued.length) {
       /* Backlog 24: not from under a loading line (or a failed open's
          error). That transcript is replaced when the answer lands, and until

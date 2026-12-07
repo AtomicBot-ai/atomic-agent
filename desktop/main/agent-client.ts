@@ -221,6 +221,27 @@ export function requestErrorText(err: unknown): string {
   return detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message;
 }
 
+/** ATO-4569 / ATO-4570: one post-reply offer from `POST /api/offers/post-reply` (src/runtime/offers/). */
+export interface PostReplyOffer {
+  kind: "repeat_task" | "connect_channel";
+  question: string;
+  detail: string;
+  cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour suggested first, 0 to 23 local time. */
+  hour?: number;
+  request?: string;
+}
+
+/** ATO-4569 / ATO-4570: the body of `POST /api/offers/post-reply/answer`. */
+export interface PostReplyOfferAnswerBody {
+  offer: "repeat_task" | "connect_channel";
+  answer: "accept" | "no_thanks" | "later";
+  sessionId?: string;
+  cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour the repeat runs at, 0 to 23 local time; the agent uses 9 when absent. */
+  hour?: number;
+}
+
 /** ATO-1461: the agent's `GET /api/fallback/local-question` answer (src/runtime/append-local-question.ts). */
 export interface AppendLocalQuestionStatus {
   question: string | null;
@@ -2139,6 +2160,49 @@ export class AgentClient extends EventEmitter {
       if (res.status === 404 && /No route for/.test(text)) return { supported: false };
       if (res.ok) return { ok: true, status: JSON.parse(text) as AppendLocalQuestionStatus };
       return { ok: false, error: errorMessage(text, res.status) };
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-4569 / ATO-4570: `POST /api/offers/post-reply` after a reply ended
+   * in `sessionId`: the one offer to show (repeat on a schedule, or get
+   * results in Telegram), or null. The agent counts a returned offer as
+   * shown. An agent without the route is unsupported. Never throws.
+   */
+  async postReplyOffer(sessionId: string): Promise<{ supported: false } | { ok: true; offer: PostReplyOffer | null; busy?: true } | { ok: false; error: string }> {
+    return this.postReplyOfferPost("/api/offers/post-reply", { sessionId }, 10_000, (body) => ({
+      ok: true as const,
+      offer: (body as { offer?: PostReplyOffer | null }).offer ?? null,
+      // A turn still holds the chat: nothing was shown or counted.
+      ...((body as { busy?: unknown }).busy === true ? { busy: true as const } : {}),
+    }));
+  }
+
+  /** ATO-4569 / ATO-4570: `POST /api/offers/post-reply/answer`; accepting the repeat creates the scheduled task. */
+  async postReplyOfferAnswer(body: PostReplyOfferAnswerBody): Promise<{ supported: false } | { ok: true; task?: { id: string; scheduledFor: number | null } } | { ok: false; error: string; stale?: true }> {
+    return this.postReplyOfferPost("/api/offers/post-reply/answer", body, 30_000, (json) => ({
+      ok: true as const,
+      ...((json as { task?: { id: string; scheduledFor: number | null } }).task ? { task: (json as { task: { id: string; scheduledFor: number | null } }).task } : {}),
+    }));
+  }
+
+  private async postReplyOfferPost<T>(path: string, body: unknown, timeoutMs: number, done: (json: unknown) => T): Promise<{ supported: false } | T | { ok: false; error: string; stale?: true }> {
+    try {
+      const res = await fetch(`${this.base()}${path}`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      // 409: the agent does not know this offer (it restarted since showing
+      // it, or it was answered already). The line is stale, not an error.
+      if (res.status === 409) return { ok: false, error: errorMessage(text, res.status), stale: true };
+      if (!res.ok) return { ok: false, error: errorMessage(text, res.status) };
+      return done(JSON.parse(text));
     } catch (err) {
       return { ok: false, error: requestErrorText(err) };
     }
