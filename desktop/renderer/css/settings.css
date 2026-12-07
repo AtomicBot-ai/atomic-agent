@@ -455,7 +455,7 @@ button.set-search:hover{border-color:var(--bd)}
 .set-diag .set-h{margin:10px 0 -4px;font:600 var(--fs-ui)/1.3 var(--font-ui);color:var(--ink)}
 .set-docmark{display:inline-block;min-width:54px;font-size:var(--fs-micro);font-weight:600}
 .set-docmark--ok{color:var(--success)}
-.set-docmark--warn{color:var(--warn, #b7791f)}
+.set-docmark--warn{color:var(--warn)}
 .set-docmark--err{color:var(--critical)}
 .set-diag .set-err{color:var(--critical)}
 /* ATO-41: Diagnostics' All settings (all-settings.js). */

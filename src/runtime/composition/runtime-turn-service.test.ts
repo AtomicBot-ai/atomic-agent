@@ -30,6 +30,7 @@ import { EMPTY_CONTEXT_USAGE } from "../../session/context-usage.js";
 import { estimateTokens } from "../../prompt/token-budget.js";
 import { routeTurnProvider } from "./runtime-turn-router.js";
 import { resolveStepGrammar } from "../../agent/step/step-inference.js";
+import { TurnCancelledError } from "../../agent/turn-cancel-reason.js";
 
 // The real router, watched: the size facts it is handed (ATO-2537).
 vi.mock("./runtime-turn-router.js", async (importOriginal) => {
@@ -493,6 +494,26 @@ describe("runtime turn ownership recipes", () => {
     expect(resolveLlmConfig(fixture.config).providers.find((p) => p.id === "cloud")?.defaultChatModel).toBe("default-model");
   });
 
+  it("message_sent carries the tool calls of the turn as tool_calls (ATO-4571)", async () => {
+    const capture = vi.fn();
+    fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState) => ({
+      session: { ...value, turns: [
+        ...value.turns,
+        { kind: "user", text: "request", at: 1 },
+        { kind: "assistant_tool_call", tool: "os.fs.read", args: {}, at: 2 },
+        { kind: "assistant_tool_call", tool: "os.fs.list", args: {}, at: 3 },
+        { kind: "assistant_reply", text: "answer", at: 4 },
+      ] },
+      reason: "reply", stepCount: 1,
+    }));
+
+    await fixture.service.runTurn(session(), "request");
+
+    const sent = capture.mock.calls.find(([name]) => name === "message_sent");
+    expect(sent?.[1]).toMatchObject({ step_count: 1, tool_calls: 2 });
+  });
+
   it("a per-turn model is refused before enqueue on a local provider or without a provider (ATO-1148)", async () => {
     const enqueue = vi.spyOn(fixture.turnController, "enqueue");
     await expect(fixture.service.runTurn(session(), "request", { providerId: "local-llama", model: "other.gguf" }))
@@ -735,6 +756,44 @@ describe("runtime turn ownership recipes", () => {
     await fixture.service.runTurn(session("human"), "request");
     expect(getAnalytics).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith(null, fixture.deps.telemetry.analyticsStateStore, expect.objectContaining({ outcome: "reply", stepCount: 1 }));
+  });
+
+  it("a stopped turn reports what it was doing and who stopped it (ATO-4565)", async () => {
+    const capture = vi.spyOn(analytics, "captureMessageSent");
+    const stop = new AbortController();
+    const seen: string[] = [];
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      fixture.turnController.emit(value.id, { type: "llm_event", event: { type: "first_token", stepIndex: 0 } });
+      stop.abort(new TurnCancelledError("user"));
+      return { ...result(value, options), reason: "cancelled" };
+    });
+    await fixture.service.runTurn(session("stopped"), "request", {
+      origin: "tui",
+      signal: stop.signal,
+      eventHook: (event) => seen.push(event.type),
+    });
+    expect(capture).toHaveBeenCalledWith(null, fixture.deps.telemetry.analyticsStateStore, expect.objectContaining({
+      outcome: "cancelled", cancelPhase: "generating", cancelBy: "user",
+    }));
+    // The caller's own hook still sees every event.
+    expect(seen).toEqual(["llm_event"]);
+
+    capture.mockClear();
+    const quit = new AbortController();
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState, options: RunTurnOptions) => {
+      quit.abort(new TurnCancelledError("window_closed"));
+      return { ...result(value, options), reason: "cancelled" };
+    });
+    await fixture.service.runTurn(session("closed"), "request", { origin: "tui", signal: quit.signal });
+    expect(capture).toHaveBeenCalledWith(null, fixture.deps.telemetry.analyticsStateStore, expect.objectContaining({
+      outcome: "cancelled", cancelPhase: "waiting_first", cancelBy: "window_closed",
+    }));
+
+    capture.mockClear();
+    await fixture.service.runTurn(session("answered"), "request");
+    const answered = capture.mock.calls[0]![2];
+    expect(answered).not.toHaveProperty("cancelPhase");
+    expect(answered).not.toHaveProperty("cancelBy");
   });
 
   it("telemetry excludes subagent worker turns like fusion ones (ATO-1669)", async () => {

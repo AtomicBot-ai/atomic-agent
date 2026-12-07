@@ -1,5 +1,7 @@
+import type { StarterSuggestionsView } from "./starter-suggestions/starter-suggestions-actions.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import {
   clampApprovalLevel,
   type ApprovalLevel,
@@ -96,6 +98,7 @@ import {
   type FallbackPanelState,
 } from "./llm-panel/fallback/fallback-panel-state.js";
 import type { UninstallFlowState } from "./uninstall/uninstall-state.js";
+import type { ModelUpgradePrompt } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * High-level lifecycle of the TUI. Mirrors the underlying `SessionState`
@@ -547,6 +550,14 @@ export interface TuiState {
    */
   nextStepSuggestion: string | null;
   /**
+   * ATO-4566: three first tasks for the empty chat, built from the names
+   * at the top of the working folder (src/starter-suggestions/). Optional
+   * so state fixtures that predate it stay valid; absent reads as none.
+   */
+  starterSuggestions?: StarterSuggestionsView | null;
+  /** Highlighted suggestion row, `null` while the composer has the arrows. */
+  starterSuggestionCursor?: number | null;
+  /**
    * Live provider outage, or `null` when the link is answering.
    *
    * Sticky on purpose: it survives the failed turn that ended the wait
@@ -799,6 +810,17 @@ export interface TuiState {
    * fallback" switch (ATO-1461). Drives the AppendLocalQuestionModal.
    */
   appendLocalPrompt: AppendLocalPrompt | null;
+  /**
+   * ATO-4567: the bigger-model question after the starter (download it?
+   * then switch to it?). Drives the ModelUpgradeLine above the composer.
+   */
+  modelUpgradePrompt: ModelUpgradePrompt | null;
+  /**
+   * The one-line offer after a good answer (ATO-4569, ATO-4570): repeat
+   * the task on a schedule, or get results in Telegram. Drives the
+   * PostReplyOfferLine above the composer, in its own chat only.
+   */
+  postReplyOffer: PostReplyOfferPrompt | null;
   /**
    * Persistent "a newer release exists" fact behind the status-bar
    * banner. Set alongside {@link updatePrompt} and — unlike the prompt —
@@ -1184,6 +1206,8 @@ export function createInitialTuiState(
     updatePrompt: null,
     projectTrustPrompt: null,
     appendLocalPrompt: null,
+    modelUpgradePrompt: null,
+    postReplyOffer: null,
     updateBanner: null,
     updateStatus: "idle",
     ringBufferSize,

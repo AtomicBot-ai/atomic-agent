@@ -1,6 +1,7 @@
 import type { PlanSnapshot } from "../agent/plan/plan-snapshot.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import type { CodingMode } from "./coding-mode/coding-mode.js";
 import type { ReasoningLevel } from "../llm/reasoning-levels.js";
 import type { AgentLoopEvent } from "../agent/agent-contract.js";
@@ -28,6 +29,7 @@ import type { LlmPanelAction } from "./llm-panel/llm-panel-actions.js";
 import type { OnboardingAction } from "./onboarding/onboarding-actions.js";
 import type { UninstallAction } from "./uninstall/uninstall-actions.js";
 import type { FallbackPanelAction } from "./llm-panel/fallback/fallback-panel-actions.js";
+import type { StarterSuggestionsAction } from "./starter-suggestions/starter-suggestions-actions.js";
 import type { WhileBusySubmitMode } from "../config/index.js";
 import type {
   ChatMessage,
@@ -40,6 +42,7 @@ import type { ContextUsageState } from "../session/context-usage.js";
 import type { SessionUsageState } from "../session/usage-meter.js";
 import type { RewindPoint } from "../session/session-rewind.js";
 import type { ModelRingState } from "./model-ring/model-ring.js";
+import type { ModelUpgradePrompt } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * Every action the reducer knows how to fold into `TuiState`. All side
@@ -442,6 +445,16 @@ export type TuiAction =
   | { type: "append_local_asked"; prompt: AppendLocalPrompt }
   /** That question was answered or put off. */
   | { type: "append_local_closed" }
+  /** ATO-4567: the bigger-model line after the starter; `null` hides it. */
+  | { type: "model_upgrade_prompt_set"; prompt: ModelUpgradePrompt | null }
+  /** ATO-4569 / ATO-4570: a good answer earned the one-line offer. */
+  | { type: "post_reply_offer_shown"; prompt: PostReplyOfferPrompt }
+  /** The offer was answered, put off, or a new message started. */
+  | { type: "post_reply_offer_closed" }
+  /** ←/→ on the repeat offer: another cadence. */
+  | { type: "post_reply_offer_cadence_moved"; delta: 1 | -1 }
+  /** shift+←/→ on the repeat offer: one hour earlier or later. */
+  | { type: "post_reply_offer_hour_moved"; delta: 1 | -1 }
   /** User accepted: the install script is now running. */
   | { type: "update_started" }
   /** The install script settled. */
@@ -459,6 +472,7 @@ export type TuiAction =
   | SwarmAction
   | PluginsAction
   | IssueReportAction
+  | StarterSuggestionsAction
   | ProvidersAction
   | OnboardingAction
   | UninstallAction

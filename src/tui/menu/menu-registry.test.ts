@@ -219,7 +219,7 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "import",
     description:
-      "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi or Oh-My-Pi)",
+      "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi, Oh-My-Pi or Jules)",
   },
   {
     name: "privacy",

@@ -35,6 +35,7 @@ import {
   shouldNotify,
 } from "./terminal-notify.js";
 import { pushTurnEnd, readReadyPush, schedulePushForApproval } from "./phone-push.js";
+import { useApprovalNotification } from "./hooks/use-approval-notification.js";
 import { CodingModeChip } from "./coding-mode/coding-mode-chip.js";
 import { CodingModePopup } from "./coding-mode/coding-mode-popup.js";
 import { IssueReportPopup } from "./issue-report/issue-report-popup.js";
@@ -143,6 +144,9 @@ import { UpdateModal } from "./update/update-modal.js";
 import { ProjectTrustModal } from "./project-trust/project-trust-modal.js";
 import { AppendLocalQuestionModal } from "./append-local-question/append-local-question-modal.js";
 import { appendLocalHotkey } from "./append-local-question/append-local-question-key-bindings.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
+import { postReplyOfferHotkey, postReplyOfferVisible } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import { PostReplyOfferLine } from "./post-reply-offer/post-reply-offer-line.js";
 import { UpdateIndicator } from "./update/update-indicator.js";
 import { UpdateRestartPrompt } from "./update/update-restart-prompt.js";
 import { META_SLOT_SHRINK } from "./components/prompt-meta-bar.js";
@@ -214,6 +218,10 @@ import {
 } from "./mouse/mouse-registry.js";
 import type { MouseSource } from "./mouse/mouse-source.js";
 import { arrowKey } from "./mouse/synthetic-key.js";
+import type { StarterUpgradeVerb } from "./local-models/starter-upgrade-verbs.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
+import { modelUpgradeHotkey, modelUpgradePromptVisible } from "./local-models/model-upgrade-key-bindings.js";
+import { ModelUpgradeLine } from "./local-models/model-upgrade-line.js";
 
 export { makeTuiEventBus } from "./make-event-bus.js";
 
@@ -259,6 +267,8 @@ export interface TuiAppCallbacks {
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt, just before its deny (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   /**
    * Approve the pending call at an operator-typed target instead of the
    * proposed one (`[e]` on the prompt). The raw string travels to the
@@ -295,6 +305,17 @@ export interface TuiAppCallbacks {
    * first-run stamps and open the flow. Only called on an idle session.
    */
   onOnboardingRerunRequested?(): void;
+  /**
+   * ATO-4564: Esc on an empty idle composer while the starter model is
+   * downloading (or failed to): stop it and open the first-run picker.
+   * Answers false when no starter download is in play, and Esc opens the
+   * menu as usual.
+   */
+  onStarterPickAnother?(): boolean;
+  /** ATO-4567: `/model upgrade [verb]`, the bigger model offered after the starter. */
+  onLocalModelsUpgradeRequested?(verb: StarterUpgradeVerb): void;
+  /** ATO-4567: the bigger-model line above the composer was answered with its keys. */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
   /**
    * The word was typed and Enter pressed (and the desktop question
    * answered, when the desktop app shares the state folder).
@@ -1034,6 +1055,12 @@ export interface TuiAppCallbacks {
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
   /** Startup last-resort fallback question answered (ATO-1461). */
   onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** The post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(
+    answer: import("./post-reply-offer/post-reply-offer-state.js").PostReplyOfferAnswer,
+    cadence?: import("../runtime/offers/index.js").RepeatCadence,
+    hour?: number,
+  ): void;
   /** Self-update settled: user pressed a key to re-exec the new binary. */
   onUpdateRestart?(): void;
   /**
@@ -1059,6 +1086,11 @@ export interface TuiAppCallbacks {
    * `action` is the command name only (`/report`), never its arguments.
    */
   onUiAction?(action: string, via: "slash" | "palette" | "menu"): void;
+  /**
+   * ATO-4566: the empty chat drew its starter suggestions. Counted as
+   * `starter_suggestion_shown`, no properties: never the folder or the text.
+   */
+  onStarterSuggestionsShown?(): void;
 }
 
 export interface TuiAppProps {
@@ -1313,6 +1345,15 @@ export function TuiApp({
     if (!readReadyPush()) return;
     return schedulePushForApproval(waitingApprovalTool, notify.minDurationMs);
   }, [waitingApprovalId, waitingApprovalTool, notify.minDurationMs]);
+
+  // ATO-4568: the same wait raises the terminal and OS note, on the
+  // turn-end switch (`tui.notify.enabled`) and its TTY gate; answering
+  // the prompt first cancels it. See `approval-notify.ts`.
+  useApprovalNotification({
+    approval: state.pendingApproval,
+    notify,
+    workingDir: session.workingDir,
+  });
 
   useEffect(() => {
     if (state.uiMode === "debug" && state.activeTab === "tasks") {
@@ -2166,6 +2207,8 @@ export function TuiApp({
       dispatch({ type: "input_changed", value: "" });
       return;
     }
+    // ATO-4564: "esc to pick another" while the starter model downloads.
+    if (callbacks.onStarterPickAnother?.()) return;
     // Nothing left to cancel: Esc opens the menu. It is the LAST branch
     // on purpose — abort, close, back and clear-draft all outrank it, so
     // the key keeps every meaning it already had and gains one only when
@@ -2192,6 +2235,9 @@ export function TuiApp({
         state.vimMode && vimClaimsEsc(vimEscClaim.current),
       ) !== null ||
       appendLocalHotkey(state, input, key) !== null ||
+      starterSuggestionKeyAction(state, input, key) !== null ||
+      modelUpgradeHotkey(state, input, key) !== null ||
+      postReplyOfferHotkey(state, input, key) !== null ||
       codingModeMenuOwnsKey(state, key),
     [state],
   );
@@ -2771,6 +2817,7 @@ export function TuiApp({
                       dispatch={dispatch}
                       onPlanExecute={executePlan}
                       onPlanDismiss={dismissPlan}
+                      onStarterSuggestionsShown={callbacks.onStarterSuggestionsShown}
                     />
                   ) : (
                     <DebugPane
@@ -3006,12 +3053,22 @@ export function TuiApp({
                     <AppendLocalQuestionModal prompt={state.appendLocalPrompt} />
                   </Box>
                 ) : null}
+                {state.modelUpgradePrompt && modelUpgradePromptVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <ModelUpgradeLine prompt={state.modelUpgradePrompt} />
+                  </Box>
+                ) : null}
                 {state.updatePrompt ? (
                   <Box flexShrink={0}>
                     <UpdateModal
                       current={state.updatePrompt.current}
                       latest={state.updatePrompt.latest}
                     />
+                  </Box>
+                ) : null}
+                {state.postReplyOffer && postReplyOfferVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <PostReplyOfferLine offer={state.postReplyOffer} />
                   </Box>
                 ) : null}
                 {state.updateStatus === "running" ? (

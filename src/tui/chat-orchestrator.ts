@@ -94,6 +94,7 @@ import { TasksOrchestrator } from "./tasks/tasks-orchestrator.js";
 import { SkillsOrchestrator } from "./skills/skills-orchestrator.js";
 import { ProjectTrustOrchestrator } from "./project-trust/project-trust-orchestrator.js";
 import { AppendLocalQuestionOrchestrator } from "./append-local-question/append-local-question-orchestrator.js";
+import { PostReplyOfferOrchestrator } from "./post-reply-offer/post-reply-offer-orchestrator.js";
 import { MemoryOrchestrator } from "./memory/memory-orchestrator.js";
 import { McpOrchestrator } from "./mcp/mcp-orchestrator.js";
 import { ImportOrchestrator } from "./import/import-orchestrator.js";
@@ -131,6 +132,7 @@ import { isInterruptedTurnResumeMessage } from "../session/interrupted-chat-turn
 import { createHeapGuard } from "../runtime/heap-guard.js";
 import type { SessionPickerEntry, TuiState } from "./tui-state.js";
 import { claimTurnProgress } from "../agent/step/turn-progress-opt-in.js";
+import { TurnCancelledError, type TurnCancelBy } from "../agent/turn-cancel-reason.js";
 import type { ReasoningLevel } from "../llm/reasoning-levels.js";
 import type { ReasoningEffort } from "../llm/provider/completion-types.js";
 import { reasoningOverrideFor } from "./commands/think-command.js";
@@ -138,6 +140,7 @@ import { moveQueuedMessage } from "./queue-order.js";
 import type { MonitorWake } from "../tools/os/index.js";
 import { isChannelGuestSession } from "../session/channel-guest-session.js";
 import { formatMonitorWakeLine } from "./monitor-wake-line.js";
+import { StarterAutostart } from "./onboarding/starter-autostart-controller.js";
 
 const DEBUG_BUNDLE_TRACE_LIMIT = 10;
 const DEBUG_BUNDLE_DIR_NAME = "atomic-agent-debug";
@@ -349,11 +352,14 @@ export class ChatOrchestrator {
    * bare "not downloaded" while the fix is already in flight.
    */
   private readonly chatPull = new ChatPullMirror();
+  /** ATO-4564: the starter model fetched on a fresh install; a message sent meanwhile waits for it. Read with ?. : tests build the orchestrator without the constructor. */
+  readonly starter: StarterAutostart;
   public exitCode = 0;
   public readonly tasks: TasksOrchestrator;
   public readonly skills: SkillsOrchestrator;
   public readonly projectTrust: ProjectTrustOrchestrator;
   public readonly appendLocalQuestion: AppendLocalQuestionOrchestrator;
+  public readonly postReplyOffers: PostReplyOfferOrchestrator;
   public readonly memory: MemoryOrchestrator;
   public readonly mcp: McpOrchestrator;
   public readonly import: ImportOrchestrator;
@@ -415,6 +421,7 @@ export class ChatOrchestrator {
       onManagedDaemonRestarted: () => {
         void this.llmHealth.refreshModelLabel();
         void runtime.refreshLocalModelProfile?.();
+        this.starter?.noteDaemonReady();
         void this.resumeModelQueue();
         // The embedding daemon starts with chat: a memory that booted
         // before it, or lost it, attaches now. A no-op when memory
@@ -486,6 +493,12 @@ export class ChatOrchestrator {
       localModels: this.localModels,
     });
     this.telegram = new TuiTelegramOrchestrator(runtime, bus);
+    this.postReplyOffers = new PostReplyOfferOrchestrator({
+      runtime,
+      emit: (action) => bus.emit(action),
+      startTelegramSetup: () => this.telegram.advanceConnect(),
+      upgradePromptUp: () => this.localModels?.starterUpgrade?.promptUp === true,
+    });
     this.privacy = new PrivacyOrchestrator(runtime, bus);
     // The hub drives Telegram through its existing orchestrator rather
     // than reimplementing pairing / restart / enable.
@@ -558,6 +571,7 @@ export class ChatOrchestrator {
       }
     });
     this.chatPull.attach(bus);
+    this.starter = new StarterAutostart(bus, this.localModels);
   }
 
   /**
@@ -2065,6 +2079,7 @@ export class ChatOrchestrator {
     }
     if (this.holdComposerSubmission(text)) return;
     if (!this.session) return;
+    if (this.starter?.holdMessage(text, fromQueue, (t, front) => { if (front) this.queue.unshift(t); else this.queue.push(t); this.emitQueue(); }, this.queue.length)) return;
     // ATO-1125: a version the release lists as broken starts no new
     // chat. Only a session with no turns yet is gated; a queued message
     // belongs to a chat that already runs, and runOneTurn is never
@@ -2135,6 +2150,8 @@ export class ChatOrchestrator {
     // reply that beat the abort to the finish is still a reply.
     let stopped = false;
     let dispatched = false;
+    // ATO-4569 / ATO-4570: the model's own reply, not a ceiling's summary.
+    let modelReplied = false;
     // ATO-1001: ask a local model how far it has read the prompt, so the
     // indicator can say "reading prompt · 40%" instead of a bare
     // "thinking" during a long prefill. Released when the turn ends.
@@ -2234,6 +2251,7 @@ export class ChatOrchestrator {
           formatDroppedSteersNotice(turnSessionId, result.undelivered),
         );
       }
+      modelReplied = result.reason === "reply" && result.stopCause === undefined;
       if (isFailedSessionStatus(result.session.status)) this.exitCode = 1;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2316,6 +2334,8 @@ export class ChatOrchestrator {
           : {}),
       });
     }
+    // `?.`: tests build the orchestrator from its prototype, without this field.
+    if (modelReplied) this.postReplyOffers?.afterTurn(this.session, this.queue.length > 0);
     const next = this.queue.shift();
     // Unconditional: the idle boundary re-syncs the strip even when
     // nothing drained, so an optimistic UI insert can never outlive the
@@ -2546,7 +2566,7 @@ export class ChatOrchestrator {
         ].join("\n"),
       );
     }
-    this.currentController?.abort();
+    this.currentController?.abort(new TurnCancelledError("user"));
   }
 
   /** `/goal …` (ATO-451); the decisions live in `goal/goal-commands.ts`. */
@@ -2575,13 +2595,14 @@ export class ChatOrchestrator {
     this.bus.emit({ type: "goal_changed", goal });
   }
 
-  quit(): void {
+  /** `by` (ATO-4565): `message_sent`'s `cancel_by` for a turn this stops. */
+  quit(by: TurnCancelBy = "app"): void {
     if (this.quitting) return;
     this.quitting = true;
     this.cancelPromptEnhance();
     this.cancelSideQuestion();
     this.clearQueue();
-    this.currentController?.abort();
+    this.currentController?.abort(new TurnCancelledError(by));
     this.detachedTurns.abortAll();
   }
 

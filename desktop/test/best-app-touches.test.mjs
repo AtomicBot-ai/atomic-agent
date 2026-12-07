@@ -68,7 +68,8 @@ function starters(studioPages) {
 }
 
 test("the empty chat draws four starter cards, each with an icon, a title and a hint", () => {
-  assert.match(fn("emptyChat"), /'<div class="ghost">' \+ EMPTY_STARTERS\.map\(starterCardHTML\)\.join\(''\)/);
+  // ATO-4566: folder-starters.js may swap in three cards from the working folder; without it, these four.
+  assert.match(fn("emptyChat"), /'<div class="ghost">' \+ \(typeof folderStarterCards === 'function' \? folderStarterCards\(EMPTY_STARTERS, workingDir\(\)\) : EMPTY_STARTERS\)\.map\(starterCardHTML\)\.join\(''\)/);
   const cards = starters(null);
   assert.equal(cards.length, 4);
   for (const h of cards) {

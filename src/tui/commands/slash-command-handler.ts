@@ -28,6 +28,7 @@ import { parseResearchCommand } from "./research-command.js";
 import { formatKeysHelp } from "./keys-help.js";
 import { parseCouncilCommand, type CouncilCommand } from "./council-command.js";
 import { parsePsCommand, parseStopCommand, type BackgroundJobsCommand } from "./ps-command.js";
+import { isStarterUpgradeVerb, type StarterUpgradeVerb } from "../local-models/starter-upgrade-verbs.js";
 
 export interface SlashDispatchCallbacks {
   onAbort(): void;
@@ -152,6 +153,8 @@ export interface SlashDispatchResult {
   readonly skillHubInstallId?: string;
   readonly localModelsPullModelId?: string;
   readonly localModelsUseModelId?: string;
+  /** `/model upgrade [download|not-now|switch|later]` (ATO-4567); `""` repeats where the offer stands. */
+  readonly localModelsUpgradeVerb?: StarterUpgradeVerb;
   readonly localModelsEngine?: "atomic-core" | "llama-server";
   readonly triggerLocalModelsStatus?: boolean;
   /**
@@ -1084,6 +1087,12 @@ function dispatchModelsSub(
       localModelsUseModelId: bits[1],
     };
   }
+  if (bits[0] === "upgrade") {
+    const verb = bits.slice(1).join(" ");
+    return isStarterUpgradeVerb(verb)
+      ? { ...pureActions([]), localModelsUpgradeVerb: verb }
+      : pureActions([], { systemMessage: "usage: /model upgrade [download | not-now | switch | later]" });
+  }
   if (bits[0] === "engine") {
     if (bits[1] !== "atomic-core" && bits[1] !== "llama-server") {
       return pureActions([], { systemMessage: "usage: /model engine <engine> (stop models first)" });
@@ -1099,7 +1108,7 @@ function dispatchModelsSub(
   } catch {
     return pureActions([], {
       systemMessage:
-        "usage: /model | /model pull <id> | /model use <id> | /model favorite | /model status | /model <base-url>",
+        "usage: /model | /model pull <id> | /model use <id> | /model upgrade | /model favorite | /model status | /model <base-url>",
     });
   }
 }

@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -267,6 +268,26 @@ describe("LocalModelsOrchestrator — pulls through the download worker", () => 
       existsSync(resolveModelFilePath(dataDir, def.id, def.filename)),
     ).toBe(true);
     expect(getConfig().localModels.managed.modelId).toBe("qwen-3.5-4b");
+    expect(readDownloadJob(dataDir, "chat-qwen-3.5-4b")).toBeNull();
+  });
+
+  it("land: false fetches the files and stops there: no switch, no daemon, record removed (ATO-4567)", async () => {
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(bodyOf(["gg", "uf"]), {
+          status: 200,
+          headers: { "content-length": "4" },
+        }),
+    ) as typeof fetch;
+
+    await orchestrator.pullModel("qwen-3.5-4b", "gguf-only", { askNotify: false, land: false });
+
+    const dataDir = getConfig().paths.localModelsDataDir;
+    const def = getLocalModelDef("qwen-3.5-4b");
+    expect(existsSync(resolveModelFilePath(dataDir, def.id, def.filename))).toBe(true);
+    expect(actions.some((a) => a.type === "local_models_pull_finished")).toBe(true);
+    expect(startDaemon).not.toHaveBeenCalled();
+    expect(getConfig().localModels.managed.modelId).toBeNull();
     expect(readDownloadJob(dataDir, "chat-qwen-3.5-4b")).toBeNull();
   });
 
@@ -613,6 +634,78 @@ describe("LocalModelsOrchestrator — pulls through the download worker", () => 
       await waitFor(
         () => readDownloadJob(dataDir, "chat-qwen-3.5-4b") === null,
       );
+    });
+
+    it("leaves the upgrade the person asked to be asked about to the offer: no switch (ATO-4567)", async () => {
+      const dataDir = getConfig().paths.localModelsDataDir;
+      const def = getLocalModelDef("qwen-3.5-4b");
+      const dest = resolveModelFilePath(dataDir, def.id, def.filename);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      writeFileSync(dest, "gguf");
+      writeFileSync(join(getConfig().paths.stateDir, "starter-upgrade.json"), JSON.stringify({ downloadingId: def.id }));
+      writeDownloadJob(dataDir, {
+        ...initialDownloadJob({ dataDir, kind: "chat", modelId: def.id, mode: "gguf-only", pid: 1 }),
+        status: "done",
+        percent: 100,
+        finishedAt: "2026-09-07T12:00:00.000Z",
+      });
+
+      orchestrator.adoptBackgroundDownloads();
+
+      expect(startDaemon).not.toHaveBeenCalled();
+      expect(getConfig().localModels.managed.modelId).toBeNull();
+      expect(readDownloadJob(dataDir, "chat-qwen-3.5-4b")).toBeNull();
+      expect(
+        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as unknown as { text: string }).text)),
+      ).toBe(true);
+    });
+
+    it("also clears the offer's marker once that finished job is handed over (ATO-4567)", () => {
+      const dataDir = getConfig().paths.localModelsDataDir;
+      const def = getLocalModelDef("qwen-3.5-4b");
+      const dest = resolveModelFilePath(dataDir, def.id, def.filename);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      writeFileSync(dest, "gguf");
+      const memory = join(getConfig().paths.stateDir, "starter-upgrade.json");
+      writeFileSync(memory, JSON.stringify({ downloadingId: def.id }));
+      writeDownloadJob(dataDir, {
+        ...initialDownloadJob({ dataDir, kind: "chat", modelId: def.id, mode: "gguf-only", pid: 1 }),
+        status: "done",
+        percent: 100,
+        finishedAt: "2026-09-07T12:00:00.000Z",
+      });
+
+      orchestrator.adoptBackgroundDownloads();
+
+      expect(JSON.parse(readFileSync(memory, "utf8")).downloadingId).toBeNull();
+    });
+
+    it("resumes a failed upgrade download without switching, then asks (ATO-4567, review finding 4)", async () => {
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response(bodyOf(["gg", "uf"]), {
+            status: 200,
+            headers: { "content-length": "4" },
+          }),
+      ) as typeof fetch;
+      const dataDir = getConfig().paths.localModelsDataDir;
+      const def = getLocalModelDef("qwen-3.5-4b");
+      writeFileSync(join(getConfig().paths.stateDir, "starter-upgrade.json"), JSON.stringify({ downloadingId: def.id }));
+      writeDownloadJob(dataDir, {
+        ...initialDownloadJob({ dataDir, kind: "chat", modelId: def.id, mode: "gguf-only", pid: 2_000_000_000 }),
+        status: "failed",
+        resumable: true,
+        finishedAt: "2026-09-07T12:00:00.000Z",
+      });
+
+      orchestrator.adoptBackgroundDownloads();
+      await waitFor(() =>
+        actions.some((a) => a.type === "system_message" && /\/model upgrade switch/.test((a as unknown as { text: string }).text)),
+      );
+
+      expect(existsSync(resolveModelFilePath(dataDir, def.id, def.filename))).toBe(true);
+      expect(startDaemon).not.toHaveBeenCalled();
+      expect(getConfig().localModels.managed.modelId).toBeNull();
     });
 
     it("lands a text-only job that finished while the app was closed, without re-fetching the projector", async () => {

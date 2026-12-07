@@ -58,14 +58,20 @@ describe("handleImportTabKey — source type row", () => {
     ]);
   });
 
-  it("reaches the Pi family after codex and wraps back to hermes", () => {
+  it("reaches the Pi family after codex, then Jules, and wraps back to hermes", () => {
     const { actions, handle } = drive(
       stateWith({ focus: "sourceType", source: "codex" }),
     );
     handle("", sideKey("right"));
     expect(actions).toEqual([{ type: "import_source_set", source: "pi" }]);
 
-    const wrapped = drive(stateWith({ focus: "sourceType", source: "oh-my-pi" }));
+    const toJules = drive(stateWith({ focus: "sourceType", source: "oh-my-pi" }));
+    toJules.handle("", sideKey("right"));
+    expect(toJules.actions).toEqual([
+      { type: "import_source_set", source: "jules" },
+    ]);
+
+    const wrapped = drive(stateWith({ focus: "sourceType", source: "jules" }));
     wrapped.handle("", sideKey("right"));
     expect(wrapped.actions).toEqual([
       { type: "import_source_set", source: "hermes" },

@@ -142,3 +142,15 @@ export {
   resetFeatureFlagCache,
 } from "./fetch-feature-flag.js";
 export type { FetchFeatureFlagOptions } from "./fetch-feature-flag.js";
+export {
+  captureTerminalProductEvent,
+  terminalProductEventProperties,
+} from "./terminal-product-events.js";
+export type {
+  ApprovalChoice,
+  ChannelSetupStep,
+  TerminalProductEvent,
+  WorkspaceChosenVia,
+} from "./terminal-product-events.js";
+export { countTurnToolCalls } from "./count-turn-tool-calls.js";
+export { captureStarterSuggestionShown, STARTER_SUGGESTION_SHOWN_EVENT } from "./capture-starter-suggestion-shown.js";

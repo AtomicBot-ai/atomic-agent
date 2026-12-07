@@ -108,6 +108,16 @@ export const EVENTS: Record<string, EventSpec> = {
   interview_invite_shown: { owner: "main", props: { via: en(["card"]) } },
   interview_invite_clicked: { owner: "main", props: { via: en(["menu", "card", "slash"]) } },
   interview_invite_dismissed: { owner: "main", props: { reason: en(["later", "never"]) } },
+  /* ATO-4569 / ATO-4570: the post-reply offers (renderer/post-reply-offer.js); same names and words as the terminal's. */
+  post_reply_offer_shown: { owner: "ui", props: { offer: en(["repeat_task", "connect_channel"]) } },
+  post_reply_offer_accepted: {
+    owner: "ui",
+    props: { offer: en(["repeat_task", "connect_channel"]), cadence: en(["daily", "weekdays", "weekly"], { nullable: true }) },
+  },
+  post_reply_offer_dismissed: {
+    owner: "ui",
+    props: { offer: en(["repeat_task", "connect_channel"]), reason: en(["no_thanks", "later"]) },
+  },
 
   /* ---- onboarding and setup ---- */
   onboarding_step: {

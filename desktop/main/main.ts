@@ -65,6 +65,7 @@ import { wireLanDiscoveryIpc } from "./lan-discovery-ipc.js";
 import { wireTaskControlsIpc } from "./task-controls-ipc.js";
 import { wireWorkboardIpc } from "./workboard-ipc.js";
 import { wireIdeasIpc } from "./ideas-ipc.js";
+import { wireStarterSuggestionsIpc } from "./starter-suggestions-ipc.js";
 import { wireUsageIpc } from "./usage-ipc.js";
 import { wireLogbookIpc } from "./logbook-ipc.js";
 import { createLogbookTray } from "./logbook-tray.js";
@@ -1669,6 +1670,25 @@ function wireIpc(client: AgentClient): void {
   ipcMain.handle("agent:appendLocalQuestionAnswer", async (_event, answer: unknown) => {
     if (answer !== "keep" && answer !== "off") return { ok: false, error: "answer must be keep or off" };
     try { return await client.answerAppendLocalQuestion(answer); } catch (err) { return { ok: false, error: String(err) }; }
+  });
+  // ATO-4569 / ATO-4570: the post-reply offers (renderer/post-reply-offer.js). Checked here; the agent checks them again.
+  ipcMain.handle("agent:postReplyOffer", async (_event, sessionId: unknown) => {
+    if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) return { ok: false, error: "invalid session id" };
+    try { return await client.postReplyOffer(sessionId); } catch (err) { return { ok: false, error: String(err) }; }
+  });
+  ipcMain.handle("agent:postReplyOfferAnswer", async (_event, body: unknown) => {
+    const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    const offer = b.offer === "repeat_task" || b.offer === "connect_channel" ? b.offer : null;
+    const answer = b.answer === "accept" || b.answer === "no_thanks" || b.answer === "later" ? b.answer : null;
+    const cadence = b.cadence === "daily" || b.cadence === "weekdays" || b.cadence === "weekly" ? b.cadence : undefined;
+    const sessionId = typeof b.sessionId === "string" && b.sessionId.length <= 256 ? b.sessionId : undefined;
+    const hour = typeof b.hour === "number" && Number.isInteger(b.hour) && b.hour >= 0 && b.hour <= 23 ? b.hour : undefined;
+    if (!offer || !answer) return { ok: false, error: "invalid answer" };
+    try {
+      return await client.postReplyOfferAnswer({
+        offer, answer, ...(cadence ? { cadence } : {}), ...(sessionId ? { sessionId } : {}), ...(hour !== undefined ? { hour } : {}),
+      });
+    } catch (err) { return { ok: false, error: String(err) }; }
   });
   // ATO-1250: the project-trust question (renderer/project-trust.js). Every field is checked here; the agent checks them again.
   ipcMain.handle("agent:projectTrust", async (_event, sessionId: unknown) => {
@@ -3618,6 +3638,8 @@ function wireIpc(client: AgentClient): void {
   wireWorkboardIpc({ client });
   // ATO-458: suggested tasks on the empty chat screen (ideas-ipc.ts, renderer/suggestion-cards.js).
   wireIdeasIpc({ client });
+  // ATO-4566: the starter cards made specific to the working folder (renderer/folder-starters.js).
+  wireStarterSuggestionsIpc({ client });
   wireUsageIpc({ client });   // ATO-2442: Settings › Usage (usage-ipc.ts, renderer/usage-tab.js)
   // ATO-2482: Settings › Models › Sampling (`atag models sampling`).
   wireModelSamplingIpc();

@@ -1,0 +1,8 @@
+{
+  "id": "2222",
+  "title": "Add rate limit",
+  "sourceId": "sources/github/acme/api",
+  "taskStatus": "IN_PROGRESS",
+  "createdAt": "2026-10-05T09:30:00Z",
+  "description": "Add a rate limit to /login"
+}

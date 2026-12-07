@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld("atomic", {
   /** ATO-2441: GET /api/commands and POST /api/commands/render; {supported:false} from the list against an agent without the route. */
   commandList: (sessionId?: string | null) => ipcRenderer.invoke("agent:commandList", sessionId),
   commandRender: (body: { name: string; args?: string; sessionId?: string | null }) => ipcRenderer.invoke("agent:commandRender", body),
+  /** ATO-4569 / ATO-4570: POST /api/offers/post-reply and /answer; {supported:false} against an agent without the route. */
+  postReplyOffer: (sessionId: string) => ipcRenderer.invoke("agent:postReplyOffer", sessionId),
+  postReplyOfferAnswer: (body: { offer: string; answer: string; sessionId?: string; cadence?: string; hour?: number }) => ipcRenderer.invoke("agent:postReplyOfferAnswer", body),
   /** ATO-1461: GET/POST /api/fallback/local-question — {supported:false} against an agent without the route. */
   appendLocalQuestion: () => ipcRenderer.invoke("agent:appendLocalQuestion"),
   appendLocalQuestionAnswer: (answer: "keep" | "off") => ipcRenderer.invoke("agent:appendLocalQuestionAnswer", answer),
@@ -561,6 +564,8 @@ contextBridge.exposeInMainWorld("atomic", {
   ideasRefresh: () => ipcRenderer.invoke("agent:ideasRefresh"),
   ideaAccept: (id: string) => ipcRenderer.invoke("agent:ideaAccept", id),
   ideaDismiss: (id: string) => ipcRenderer.invoke("agent:ideaDismiss", id),
+  /** ATO-4566: starter cards from the working folder's names (main/starter-suggestions-ipc.ts). */
+  starterSuggestions: (dir: string) => ipcRenderer.invoke("agent:starterSuggestions", dir),
   health: () => ipcRenderer.invoke("agent:health"),
   /** ATO-134: whether the agent runs a turn this window does not stream (a scheduled task, Telegram), for a switch to wait on. */
   agentBusyAnywhere: () => ipcRenderer.invoke("agent:busyAnywhere"),

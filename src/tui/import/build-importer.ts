@@ -5,6 +5,8 @@ import {
   CodexSource,
   HermesImporter,
   HermesSource,
+  JulesImporter,
+  JulesSource,
   OhMyPiImporter,
   OhMyPiSource,
   OpenclawImporter,
@@ -18,6 +20,7 @@ import {
   type ImportAgentId,
   type ImportOptionId,
   type ImportReport,
+  type JulesOptionId,
   type OhMyPiOptionId,
   type OpenclawOptionId,
   type PiOptionId,
@@ -186,6 +189,26 @@ function buildSourceRunner(
         close: () => {},
       };
     }
+    case "jules": {
+      const importer = new JulesImporter({
+        source: new JulesSource(dir),
+        sessionStore: runtime.sessionStore,
+        memoryStore: runtime.notesStore,
+        taskStore: runtime.taskStore,
+        stateDir: config.paths.stateDir,
+        globalSkillsDir: config.paths.globalSkillsDir,
+        maxAttempts: config.tasks.maxAttempts,
+        workingDirFallback,
+      });
+      return {
+        run: (input) =>
+          importer.run({
+            ...input,
+            options: input.options.filter(isJulesOption),
+          }),
+        close: () => {},
+      };
+    }
   }
 }
 
@@ -218,6 +241,16 @@ function isCodexOption(id: string): id is CodexOptionId {
 
 function isPiOption(id: string): id is PiOptionId {
   return id === "skills" || id === "sessions";
+}
+
+function isJulesOption(id: string): id is JulesOptionId {
+  return (
+    id === "memory" ||
+    id === "skills" ||
+    id === "cron" ||
+    id === "sessions" ||
+    id === "secrets"
+  );
 }
 
 function isOhMyPiOption(id: string): id is OhMyPiOptionId {
