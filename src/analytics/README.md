@@ -59,3 +59,22 @@ A failed check (offline, rate limit) sends nothing. The check, and so the event,
 ## Local turn speed on `message_sent`
 
 A turn served by a local llama-server also carries `prefill_ms` (time spent reading the prompt), `gen_ms` (time spent generating) and `gen_tokens_per_s`, summed over the turn's completions from llama.cpp's own `timings` (ATO-1026, [turn-usage-meter.ts](turn-usage-meter.ts) `recordTiming`). Completions with a `usage` block (cloud providers, subscription CLIs) and OpenAI-compatible servers that report zero times add nothing, so cloud turns carry none of the three. Model loading time is not in these figures: llama-server does not report it per completion.
+
+## Desktop events the terminal also sends
+
+The TUI sends the desktop's product events where it has the same action (ATO-4571), with the same event name and property names, so a dashboard unions both surfaces and splits them by `surface` (`tui` here). Fixed words and counts only: never a path, a server or skill name, a token, a task's prompt, a tool argument or any text. Every value is checked against its list in [terminal-product-events.ts](terminal-product-events.ts); an unknown approval category is sent as `other`, any other value outside its list drops the event. One runtime method carries all of them: `runtime.reportProductEvent` → `captureTerminalProductEvent`. Dropped while analytics is off, offline, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`.
+
+| Event | Properties | Sent when (wiring) |
+|---|---|---|
+| `approval_answered` | `choice` (`allow_once` / `allow_in_chat` / `allow_always` / `deny` / `deny_with_text`), `category` (the approval category), `level` (1-5) | An approval prompt is answered in the TUI: `y` allow_once, `s` / `a` allow_in_chat, a saved rule allow_always, `n` / Esc deny, a typed reply deny_with_text, a changed path allow_once. Read from the gate before the resolve ([src/tui/report-approval-answered.ts](../tui/report-approval-answered.ts), `tui-command.ts`). The desktop's `input` and `ms_to_answer` are not sent: a key and a click reach the same handler, and the terminal does not time the prompt. |
+| `workspace_chosen` | `via` (`flag` / `restored` / `shell`) | Once per TUI launch whose working folder is not the home folder: `--cwd` / `--working-dir`, the last session's folder reopened (ATO-5), or the shell's folder ([src/tui/report-workspace-chosen.ts](../tui/report-workspace-chosen.ts)). The desktop sends it with no property when a folder is picked; `via` is terminal-only. |
+| `task_created` | `kind` (`cron` / `interval` / `at`) | A task is scheduled from the Tasks tab or `/task new` (`TasksOrchestrator.createTask`). Not for tasks the agent schedules with `tasks.*`. |
+| `task_action` | `action` (`run` / `cancel`) | Run now, once the run was claimed; cancel, once the task is cancelled (`TasksOrchestrator`). |
+| `telegram_setup` | `step` (`enable` / `token_saved` / `token_cleared` / `owner_cleared`), `result` (`ok` / `error`) | A Telegram field saved in the Integrations hub that is one of these steps (`channelSetupStep`). |
+| `discord_setup` | same as `telegram_setup` | The same steps for Discord. Terminal-only name for now: the desktop has no Discord setup screen. |
+| `mcp_server_added` | `result` (`ok` / `error`) | An MCP server added on the MCP tab: `ok` once it is saved, `error` when the JSON or the save was refused (`McpOrchestrator`). |
+| `mcp_server_action` | `action` (`toggle` / `restart` / `remove`) | After that action on the MCP tab succeeded. |
+| `skill_installed` | `result` (`ok` / `error`), `risk_acknowledged` | A hub install; `risk_acknowledged` is `true` when the scan warned and the operator confirmed (`SkillsOrchestrator`). |
+| `skill_action` | `action` (`enable` / `disable` / `remove`) | After that action on the Skills tab succeeded. |
+
+`message_sent` also carries `tool_calls`: how many tool calls the turn made, counted back from the transcript to the previous turn's reply ([count-turn-tool-calls.ts](count-turn-tool-calls.ts); the desktop's `chat_turn_ui` uses the same name). `step_count` stays: it counts inferences, and one inference can run several calls. Sent for every surface's `message_sent`, a count only.

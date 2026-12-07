@@ -38,6 +38,8 @@ export interface McpOrchestratorRuntime {
     | "setServerEnabled"
   >;
   refreshMcp: AgentRuntime["refreshMcp"];
+  /** ATO-4571: `mcp_server_added` / `mcp_server_action`, the desktop's names. */
+  reportProductEvent?: AgentRuntime["reportProductEvent"];
 }
 
 export interface McpOrchestratorOptions {
@@ -239,6 +241,7 @@ export class McpOrchestrator {
             ? err.message
             : String(err);
       this.bus.emit({ type: "mcp_add_validation_failed", error: msg });
+      this.runtime.reportProductEvent?.({ name: "mcp_server_added", result: "error" });
       return;
     }
     // Persist first — the write is synchronous and the only operation
@@ -256,6 +259,7 @@ export class McpOrchestrator {
             ? err.message
             : String(err);
       this.bus.emit({ type: "mcp_add_failed", error: msg });
+      this.runtime.reportProductEvent?.({ name: "mcp_server_added", result: "error" });
       this.bus.emit({
         type: "runtime_info",
         line: `mcp: add failed — ${msg}`,
@@ -263,6 +267,7 @@ export class McpOrchestrator {
       return;
     }
     this.bus.emit({ type: "mcp_add_succeeded", name: persisted.server.name });
+    this.runtime.reportProductEvent?.({ name: "mcp_server_added", result: "ok" });
     try {
       const { added, tools } = await this.runtime.mcpManager.addServerLive(
         persisted.server,
@@ -327,6 +332,7 @@ export class McpOrchestrator {
       return;
     }
     this.bus.emit({ type: "mcp_remove_succeeded", name: result.removed });
+    this.runtime.reportProductEvent?.({ name: "mcp_server_action", action: "remove" });
     if (this.openDetailKey === result.removed) {
       this.openDetailKey = null;
       this.bus.emit({ type: "mcp_detail_closed" });
@@ -362,6 +368,7 @@ export class McpOrchestrator {
     void this.runServerOp(name, async (cfg) => {
       const mgr = this.runtime.mcpManager;
       if (!(await mgr.restartServer(name))) await mgr.addServerLive(cfg);
+      this.runtime.reportProductEvent?.({ name: "mcp_server_action", action: "restart" });
       return `restarted ${JSON.stringify(name)}`;
     });
   }
@@ -378,6 +385,7 @@ export class McpOrchestrator {
       if (!(await mgr.setServerEnabled(name, server.enabled))) {
         await mgr.addServerLive(server);
       }
+      this.runtime.reportProductEvent?.({ name: "mcp_server_action", action: "toggle" });
       return `${server.enabled ? "enabled" : "disabled"} ${JSON.stringify(name)}`;
     });
   }

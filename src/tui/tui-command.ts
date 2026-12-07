@@ -103,6 +103,8 @@ import { createMentionSender } from "./file-mentions/mention-sender.js";
 import type { InitialTuiLayoutOptions, TuiSessionInfo } from "./tui-state.js";
 import { FUSION_RUNS_EMPTY } from "./run-mode/fusion-intro.js";
 import { runBackgroundJobsCommand } from "./commands/ps-command.js";
+import { approvalChoiceFor, reportApprovalAnswered } from "./report-approval-answered.js";
+import { workspaceChosenVia } from "./report-workspace-chosen.js";
 import {
   loadUninstallPreview,
   performUninstall,
@@ -574,6 +576,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           orchestrator.quit();
         },
         onApprovalDecision: (approvalId, approved, grant) => {
+          reportApprovalAnswered(runtime, approvalId, approvalChoiceFor(approved, grant));
           runtime.approvals.resolve({
             approvalId,
             approved,
@@ -584,6 +587,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           });
         },
         onApprovalRetarget: (approvalId, path) => {
+          reportApprovalAnswered(runtime, approvalId, "allow_once");
           runtime.approvals.resolve({
             approvalId,
             approved: true,
@@ -605,6 +609,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           // fast with the operator's words, then steer. Steering before
           // the resolve would push the note at a turn still parked on
           // `await approvals.request(...)`.
+          reportApprovalAnswered(runtime, approvalId, "deny_with_text");
           runtime.approvals.resolve({
             approvalId,
             approved: false,
@@ -1133,6 +1138,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
       text: formatRestoredWorkingDirNotice(workingDir, homedir()),
     });
   }
+  const chosenVia = workspaceChosenVia(args, startupDir, homedir());
+  if (chosenVia) runtime.reportProductEvent?.({ name: "workspace_chosen", via: chosenVia });
 
   // Project skills and AGENTS.md/CLAUDE.md files of the opened folder load
   // only after the operator trusted them (ATO-298); ask once if any are new.

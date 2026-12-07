@@ -21,6 +21,7 @@ import type { ToolRole } from "../../tools/tool-roles.js";
 import { currentBrowserScope, endBrowserWorker, isAttendedTurn, runInBrowserScope } from "../../tools/browser/browser-run-scope.js";
 import type { ShellJobRegistry } from "../../tools/os/shell/shell-jobs.js";
 import { captureMessageSent, type AnalyticsStateStore, type LocalEngine, type TurnUsageMeter } from "../../analytics/index.js";
+import { countTurnToolCalls } from "../../analytics/index.js";
 import type { SessionUsageLedger } from "../../session/usage-meter.js";
 import { providerIdIsLlamaServer } from "../../llm/provider/registry/active-text-provider.js";
 import { perTurnModelRefusal } from "../per-turn-model.js";
@@ -1053,6 +1054,7 @@ export function createRuntimeTurnService(
         latencyMs: Date.now() - startedAt,
         stepCount: result.stepCount,
         outcome: result.reason,
+        toolCalls: countTurnToolCalls(result.session.turns),
       });
       // The same totals reach the caller, e.g. the OpenAI-compatible
       // endpoint's `usage` (ATO-276).
