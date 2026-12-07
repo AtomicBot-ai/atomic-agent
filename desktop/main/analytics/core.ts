@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { app } from "electron";
 
 import { validateEvent, type Props } from "./validate.js";
+import { LastActions } from "./last-actions.js";
 import { daysSince, DesktopFlagsStore, readSupportId, resolveInstallId, seedDesktopFlags, sharedIdPath } from "./identity.js";
 import {
   analyticsEnabledFor, analyticsOffByEnv, desktopVersion, explicitAnalyticsEnabled, inheritedOptOut, installChannelFor, isTestRun,
@@ -56,6 +57,14 @@ const S: State = {
 };
 
 const enabledListeners: Array<(on: boolean) => void> = [];
+
+/* ATO-4757: the last actions for app_closed, fed only below, after validation. */
+const lastActions = new LastActions();
+
+/** The last actions recorded this app session (oldest first); empty while analytics is off. */
+export function lastActionsSnapshot(): string[] {
+  return S.enabled ? lastActions.snapshot() : [];
+}
 
 const TEAM_RUN = teamRunIn();
 const transport = new PostHogTransport({
@@ -179,7 +188,7 @@ export function onAnalyticsEnabledChange(cb: (on: boolean) => void): void {
 function setEnabled(on: boolean): void {
   if (S.enabled === on) return;
   S.enabled = on;
-  if (!on) transport.clear();
+  if (!on) { transport.clear(); lastActions.clear(); }
   else refreshRunMode();   // not read while it was off
   for (const cb of enabledListeners) {
     try {
@@ -240,6 +249,7 @@ export function track(event: string, props: Props = {}): void {
     if (!S.enabled) return;
     const v = validateEvent(event, props, "main");
     if (!v) return;
+    lastActions.note(v.event, v.props);
     transport.enqueue(v.event, { ...v.props, ...globalProps() });
   } catch {
     /* never */
@@ -256,8 +266,12 @@ export function trackFromRenderer(payload: unknown): void {
     if (v.event === "ui_action") {
       // An action the renderer could not name is noise, not usage: dropped, and not counted.
       if (typeof v.props.action !== "string" || v.props.action === "other") return;
+      // ATO-4757: past the cap the event is not sent, but it still counts as the latest thing done.
+      lastActions.note(v.event, v.props);
       if (S.uiActions >= UI_ACTION_CAP) return;
       S.uiActions += 1;
+    } else {
+      lastActions.note(v.event, v.props);
     }
     transport.enqueue(v.event, { ...v.props, ...globalProps() });
   } catch {

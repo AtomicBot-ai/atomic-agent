@@ -8,7 +8,9 @@
  *  - strings: ≤64 chars, `^[a-zA-Z0-9_.:-]*$`, then the prop's own `clean`
  *    (ui_action ids, quant, locale), else the prop's fallback or dropped;
  *  - numbers: finite, clamped to the prop's range, ints truncated;
- *  - tool lists: built-in names only, any MCP tool → `mcp`, dedup, max 20.
+ *  - tool lists: built-in names only, any MCP tool → `mcp`, dedup, max 20;
+ *  - string lists (ATO-4757): entries that fail the prop's length or charset
+ *    are dropped, then only the last `max` are kept.
  *
  * Pure: no Electron, no fs — the unit tests drive it straight.
  */
@@ -58,6 +60,12 @@ function cleanNumber(v: unknown, spec: { min?: number; max?: number }, integer: 
   return n;
 }
 
+function cleanStrList(v: unknown, spec: { max: number; maxLen: number; re: RegExp }): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= spec.maxLen && spec.re.test(x));
+  return out.length > spec.max ? out.slice(out.length - spec.max) : out;
+}
+
 /** One property; `undefined` means "drop it". */
 export function cleanProp(spec: PropSpec, v: unknown): unknown {
   if (v === null) return "nullable" in spec && spec.nullable ? null : undefined;
@@ -81,6 +89,8 @@ export function cleanProp(spec: PropSpec, v: unknown): unknown {
     }
     case "tools":
       return cleanTools(v);
+    case "strList":
+      return cleanStrList(v, spec);
     case "boolMap":
     case "intMap": {
       if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;

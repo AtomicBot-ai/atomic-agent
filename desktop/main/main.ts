@@ -11966,7 +11966,7 @@ const closeWhileWorking = new CloseWhileWorking({
     n.show();
   },
   windowOpen: () => !!win && !win.isDestroyed(),
-  quit: () => app.quit(),
+  quit: () => { lastWindowQuit = true; app.quit(); },   // ATO-4757: the closed window's wait ending
   every: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return () => clearInterval(t); },
 });
 
@@ -12012,8 +12012,14 @@ app.on("window-all-closed", () => {
   });
   // A smoke run or the first-run probe ends on its own terms: no wait.
   if (action === "quit-when-done" && (SMOKE || FIRST_RUN_PROBE)) app.quit();
-  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
+  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) { lastWindowQuit = true; app.quit(); } });
+  // ATO-4757: macOS keeps the app running with no window; this close is where most sessions end.
+  // Not while an update installs: its own close of the window comes before its quit, which says `update`.
+  else if (process.platform === "darwin" && appUpdater()?.state().phase !== "installing") void A.lastWindowClosedKeptRunning();
 });
+
+/* ATO-4757: the quit under way was started by the last window's close (app_closed.how). */
+let lastWindowQuit = false;
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
    server's — while it runs. A second Quit in that time (Cmd+Q again, the
@@ -12094,7 +12100,7 @@ app.on("before-quit", (event) => {
         detail: ask.detail,
       };
       const pick = win && windowUp ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts);
-      if (pick !== 0) { event.preventDefault(); return; }
+      if (pick !== 0) { event.preventDefault(); lastWindowQuit = false; return; }
       queuedQuitAsked = true;
     }
   }
@@ -12107,7 +12113,7 @@ app.on("before-quit", (event) => {
   fileTranscriber.kill();
   stopForQuit();
   // Analytics: app_closed and a last flush, bounded (2 s); idempotent across repeated Quits.
-  const analyticsClosed = A.appClosing();
+  const analyticsClosed = A.appClosing(A.quitHow({ installing, osEnding, lastWindow: lastWindowQuit }));
   // Item 30: a Quit while the quit's shutdown runs waits for it (quitShutdown).
   if (quitShutdown) {
     if (!quitShutdown.done) event.preventDefault();
