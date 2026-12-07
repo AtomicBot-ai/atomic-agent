@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { ReactElement } from "react";
-import { repeatCadenceLabel } from "../../runtime/offers/index.js";
+import { DEFAULT_REPEAT_HOUR, describeRepeatSchedule } from "../../runtime/offers/index.js";
 import { theme } from "../theme/theme.js";
 import { POST_REPLY_OFFER_CHORDS } from "./post-reply-offer-key-bindings.js";
 import type { PostReplyOfferPrompt } from "./post-reply-offer-state.js";
@@ -8,7 +8,7 @@ import type { PostReplyOfferPrompt } from "./post-reply-offer-state.js";
 /** The question, with the cadence picked right now for a repeat. */
 export function postReplyOfferQuestion(offer: PostReplyOfferPrompt): string {
   return offer.kind === "repeat_task" && offer.cadence !== undefined
-    ? `Repeat this ${repeatCadenceLabel(offer.cadence)} at 9:00?`
+    ? `Repeat this ${describeRepeatSchedule(offer.cadence, offer.hour ?? DEFAULT_REPEAT_HOUR)}?`
     : offer.question;
 }
 
@@ -17,7 +17,8 @@ export function postReplyOfferKeys(offer: PostReplyOfferPrompt): string {
   const yes = offer.kind === "repeat_task" ? "schedule it" : "set up Telegram";
   return [
     `ctrl+${POST_REPLY_OFFER_CHORDS.accept} ${yes}`,
-    ...(offer.cadence !== undefined ? ["←/→ when"] : []),
+    ...(offer.cadence !== undefined ? ["←/→ days"] : []),
+    ...(offer.hour !== undefined ? ["↑/↓ hour"] : []),
     `ctrl+${POST_REPLY_OFFER_CHORDS.noThanks} no thanks`,
     "esc not now",
   ].join(" · ");

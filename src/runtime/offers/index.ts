@@ -27,10 +27,15 @@ export {
 } from "./post-reply-offer-store.js";
 export { readPostReplyTurnFacts } from "./post-reply-turn-facts.js";
 export {
+  DEFAULT_REPEAT_HOUR,
   REPEAT_CADENCES,
+  describeRepeatSchedule,
+  formatRepeatHour,
   isRepeatCadence,
+  isRepeatHour,
   repeatCadenceCron,
   repeatCadenceLabel,
+  stepRepeatHour,
   stepRepeatCadence,
   suggestRepeatCadence,
 } from "./repeat-cadence.js";
@@ -41,8 +46,10 @@ export {
   describeRepeatOffer,
 } from "./post-reply-offer-service.js";
 export type {
+  PendingPostReplyOffer,
   PostReplyOffer,
   PostReplyOfferNextInput,
+  PostReplyOfferOutcome,
   PostReplyOfferService,
   PostReplyOfferServiceDeps,
 } from "./post-reply-offer-service.js";

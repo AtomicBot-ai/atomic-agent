@@ -48,4 +48,14 @@ describe("post-reply turn facts", () => {
     const turns = [userTurn("x"), assistantReplyTurn("partial")];
     expect(readPostReplyTurnFacts({ turns, status: "pending" }, true).stoppedByCeiling).toBe(true);
   });
+
+  it("repeats a slash command's whole rendered text, not only the typed arguments", () => {
+    const rendered = "Review the changes in src/foo for bugs and list them by file.";
+    const turns: ConversationTurn[] = [
+      { kind: "user", text: rendered, namedPathsText: "src/foo", at: 1 },
+      ok("os.git.diff"),
+      assistantReplyTurn("3 issues"),
+    ];
+    expect(readPostReplyTurnFacts({ turns, status: "pending" }).request).toBe(rendered);
+  });
 });

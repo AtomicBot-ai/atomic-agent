@@ -37,6 +37,14 @@ describe("createRepeatTask (ATO-4569)", () => {
     }));
   });
 
+  it("runs at the hour the person picked, with no time zone so it is local time like tasks.cron", () => {
+    const { d } = deps(() => ({ id: "t3" }) as TaskRecord);
+    createRepeatTask(d, { request: "x", cadence: "weekly", hour: 18, notifyTelegram: false, origin: "http" });
+    const schedule = d.taskRunner.create.mock.calls[0]?.[0].schedule;
+    expect(schedule).toEqual({ kind: "cron", expression: "0 18 * * 1" });
+    expect(schedule).not.toHaveProperty("tz");
+  });
+
   it("does not ask for a report when Telegram is not paired", () => {
     const { d } = deps(() => ({ id: "t2" }) as TaskRecord);
     createRepeatTask(d, { request: "x", cadence: "daily", notifyTelegram: false, origin: "http" });

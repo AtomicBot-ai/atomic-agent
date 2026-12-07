@@ -6,7 +6,7 @@ import type { PostReplyOfferAnswer } from "./post-reply-offer-state.js";
 type PostReplyOfferKeyContext = Pick<AppKeyContext, "state" | "dispatch" | "callbacks">;
 
 /** What a keystroke means to the offer line, if anything. */
-export type PostReplyOfferHotkey = PostReplyOfferAnswer | "cadence_prev" | "cadence_next";
+export type PostReplyOfferHotkey = PostReplyOfferAnswer | "cadence_prev" | "cadence_next" | "hour_up" | "hour_down";
 
 /**
  * Same chords as the approval card and the fallback question
@@ -18,20 +18,25 @@ export const POST_REPLY_OFFER_CHORDS = { accept: "y", noThanks: "d" } as const;
 
 /**
  * Resolve a keystroke against the offer (ATO-4569, ATO-4570). Only ctrl
- * chords answer. Esc ("not now") and ←/→ (another cadence) act only
- * with an empty composer: Esc also clears a draft and the arrows move
- * its caret. Consulted by the app key handler (to act) and the
- * composer's `claimKey` guard (to stand down), so the two never both
- * handle a key. A pending approval, a question or an open menu wins.
+ * chords answer. Esc ("not now"), ←/→ (another cadence) and ↑/↓
+ * (another hour) act only with an empty composer: Esc also clears a
+ * draft and the arrows move its caret. In vim mode Esc is never taken:
+ * it leaves insert mode there. Consulted by the app key handler (to act)
+ * and the composer's `claimKey` guard (to stand down), so the two never
+ * both handle a key. A pending approval, a question or an open menu wins.
  */
 export function postReplyOfferHotkey(state: TuiState, input: string, key: Key): PostReplyOfferHotkey | null {
   const offer = state.postReplyOffer;
   if (!offer || !postReplyOfferVisible(state)) return null;
   const empty = state.inputValue.length === 0;
-  if (key.escape) return empty ? "later" : null;
+  if (key.escape) return empty && !state.vimMode ? "later" : null;
   if (empty && offer.cadence !== undefined && !key.ctrl && !key.meta && !key.shift) {
     if (key.leftArrow) return "cadence_prev";
     if (key.rightArrow) return "cadence_next";
+  }
+  if (empty && offer.hour !== undefined && !key.ctrl && !key.meta && !key.shift) {
+    if (key.upArrow) return "hour_up";
+    if (key.downArrow) return "hour_down";
   }
   if (!key.ctrl || key.meta) return null;
   const lower = input.toLowerCase();
@@ -41,13 +46,21 @@ export function postReplyOfferHotkey(state: TuiState, input: string, key: Key): 
 }
 
 /**
- * The line shows (and answers keys) only in its own chat, with no turn
- * running and no approval or startup question on screen: those win.
+ * The line shows (and answers keys) only in its own chat, on the chat
+ * view with the composer focused, with no turn running and nothing else
+ * on screen that owns keys: an approval, a startup question, the menu,
+ * the slash palette, the context panel or menu, a picker or a confirm.
+ * Every panel modal lives on the debug view, which `uiMode` already
+ * rules out.
  */
 export function postReplyOfferVisible(state: TuiState): boolean {
   const offer = state.postReplyOffer;
   if (!offer || offer.sessionId !== state.session.sessionId) return false;
+  if (state.uiMode !== "chat" || state.chatFocus !== "editor") return false;
   if (state.pendingApproval || state.projectTrustPrompt || state.appendLocalPrompt || state.updatePrompt) return false;
+  if (state.menuOpen || state.slashPaletteOpen || state.contextPanelOpen || state.contextMenu) return false;
+  if (state.composerSwitch || state.sessionPickerOpen || state.rewindPicker || state.themePickerOpen) return false;
+  if (state.uninstall || state.sessionDelete || state.issueReport || state.codingModeMenu) return false;
   return state.status === "idle";
 }
 
@@ -59,7 +72,12 @@ export function handlePostReplyOfferKey(input: string, key: Key, ctx: PostReplyO
     ctx.dispatch({ type: "post_reply_offer_cadence_moved", delta: hotkey === "cadence_next" ? 1 : -1 });
     return true;
   }
-  ctx.callbacks.onPostReplyOfferAnswered?.(hotkey, ctx.state.postReplyOffer?.cadence);
+  if (hotkey === "hour_up" || hotkey === "hour_down") {
+    ctx.dispatch({ type: "post_reply_offer_hour_moved", delta: hotkey === "hour_up" ? 1 : -1 });
+    return true;
+  }
+  const offer = ctx.state.postReplyOffer;
+  ctx.callbacks.onPostReplyOfferAnswered?.(hotkey, offer?.cadence, offer?.hour);
   ctx.dispatch({ type: "post_reply_offer_closed" });
   return true;
 }

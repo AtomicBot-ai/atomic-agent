@@ -129,7 +129,7 @@ export interface AppKeyCallbacks {
   /** Optional — the startup last-resort fallback question was answered: `y` keeps, `n` turns off (ATO-1461). */
   onAppendLocalAnswered?(answer: "keep" | "off"): void;
   /** Optional: the post-reply offer line was answered (ATO-4569, ATO-4570). */
-  onPostReplyOfferAnswered?(answer: PostReplyOfferAnswer, cadence?: RepeatCadence): void;
+  onPostReplyOfferAnswered?(answer: PostReplyOfferAnswer, cadence?: RepeatCadence, hour?: number): void;
   /**
    * Optional — called when the user presses any key after a self-update
    * settled (`updateStatus === "done"`) to re-exec the freshly-installed
@@ -471,7 +471,9 @@ export function handleAppKey(
     return true;
   }
   // The post-reply offer (ATO-4569, ATO-4570) waits behind every startup
-  // question and claims only its chords, Esc and ←/→ on an empty composer.
+  // question and claims only its chords, Esc and the arrows on an empty
+  // composer, and only on the chat view with no menu, palette, picker or
+  // confirm up (`postReplyOfferVisible`), so it never takes their keys.
   if (state.postReplyOffer && handlePostReplyOfferKey(input, key, ctx)) {
     return true;
   }

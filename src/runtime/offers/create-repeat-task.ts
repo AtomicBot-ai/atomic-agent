@@ -15,6 +15,8 @@ export interface CreateRepeatTaskDeps {
 export interface CreateRepeatTaskInput {
   request: string;
   cadence: RepeatCadence;
+  /** The hour of day it runs, 0 to 23 (local time); 9 when absent. */
+  hour?: number | undefined;
   /** The folder the request ran in; the repeats run there too. */
   workingDir?: string | undefined;
   /** Report each run to the paired Telegram owner. */
@@ -44,7 +46,7 @@ export function createRepeatTask(deps: CreateRepeatTaskDeps, input: CreateRepeat
       maxAttempts: 1,
       maxSteps: null,
       ...(input.notifyTelegram ? { notify: "telegram" as const } : {}),
-      schedule: { kind: "cron", expression: repeatCadenceCron(input.cadence) },
+      schedule: { kind: "cron", expression: repeatCadenceCron(input.cadence, input.hour) },
     });
   } catch (err) {
     deps.deleteSession(fresh.id);

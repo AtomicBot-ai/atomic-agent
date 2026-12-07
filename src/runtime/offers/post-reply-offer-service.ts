@@ -7,7 +7,12 @@ import {
 } from "./post-reply-offer-policy.js";
 import { readPostReplyOfferState, updatePostReplyOfferState } from "./post-reply-offer-store.js";
 import { readPostReplyTurnFacts } from "./post-reply-turn-facts.js";
-import { repeatCadenceLabel, suggestRepeatCadence, type RepeatCadence } from "./repeat-cadence.js";
+import {
+  DEFAULT_REPEAT_HOUR,
+  describeRepeatSchedule,
+  suggestRepeatCadence,
+  type RepeatCadence,
+} from "./repeat-cadence.js";
 
 /** One offer, ready to show: the question, one line under it, and what accepting needs. */
 export interface PostReplyOffer {
@@ -16,8 +21,28 @@ export interface PostReplyOffer {
   detail: string;
   /** `repeat_task` only: the cadence suggested first. */
   cadence?: RepeatCadence;
+  /** `repeat_task` only: the hour suggested first (09:00). */
+  hour?: number;
   /** `repeat_task` only: the request a scheduled task would repeat. */
   request?: string;
+}
+
+/** What an answer to a shown offer produced, kept so a repeat gets the same reply. */
+export interface PostReplyOfferOutcome {
+  answer: string;
+  /** Set when accepting created something (the repeat task). */
+  result?: unknown;
+}
+
+/**
+ * An offer this process showed in a chat and the answer it got, if any.
+ * The HTTP answer route accepts only an answer to one of these, so a
+ * client cannot create a task for an offer that was never shown, and a
+ * second accept returns the first one's task instead of a second task.
+ */
+export interface PendingPostReplyOffer {
+  offer: PostReplyOffer;
+  outcome: PostReplyOfferOutcome | null;
 }
 
 export interface PostReplyOfferServiceDeps {
@@ -51,6 +76,10 @@ export interface PostReplyOfferService {
   next(input: PostReplyOfferNextInput): PostReplyOffer | null;
   /** "No thanks": never offered again (shared with the other surface). */
   decline(kind: PostReplyOfferKind): boolean;
+  /** The offer last shown in `chatId` and its answer, or null if none was shown. */
+  pending(chatId: string): PendingPostReplyOffer | null;
+  /** Record the answer to the offer shown in `chatId`; the first answer wins. */
+  settle(chatId: string, outcome: PostReplyOfferOutcome): PostReplyOfferOutcome | null;
 }
 
 /**
@@ -63,6 +92,7 @@ export function createPostReplyOfferService(deps: PostReplyOfferServiceDeps): Po
   const now = deps.now ?? Date.now;
   // At most one offer per chat for this process's life.
   const offeredChats = new Set<string>();
+  const shown = new Map<string, PendingPostReplyOffer>();
   return {
     next(input) {
       const turn = readPostReplyTurnFacts(input.session, input.stoppedByCeiling ?? false);
@@ -81,12 +111,24 @@ export function createPostReplyOfferService(deps: PostReplyOfferServiceDeps): Po
         return null;
       }
       offeredChats.add(input.chatId);
-      return kind === "repeat_task"
-        ? describeRepeatOffer(turn.request.trim(), safe(deps.telegramPaired))
-        : describeConnectOffer();
+      const offer =
+        kind === "repeat_task"
+          ? describeRepeatOffer(turn.request.trim(), safe(deps.telegramPaired))
+          : describeConnectOffer();
+      shown.set(input.chatId, { offer, outcome: null });
+      return offer;
     },
     decline(kind) {
       return updatePostReplyOfferState(deps.stateDir(), (s) => recordOfferDeclined(s, kind, now())) !== null;
+    },
+    pending(chatId) {
+      return shown.get(chatId) ?? null;
+    },
+    settle(chatId, outcome) {
+      const entry = shown.get(chatId);
+      if (entry === undefined) return null;
+      if (entry.outcome === null) entry.outcome = outcome;
+      return entry.outcome;
     },
   };
 }
@@ -95,11 +137,12 @@ export function describeRepeatOffer(request: string, telegramPaired: boolean): P
   const cadence = suggestRepeatCadence(request);
   return {
     kind: "repeat_task",
-    question: `Repeat this ${repeatCadenceLabel(cadence)}?`,
+    question: `Repeat this ${describeRepeatSchedule(cadence, DEFAULT_REPEAT_HOUR)}?`,
     detail: telegramPaired
-      ? "It runs at 9:00 as a scheduled task and sends the result to Telegram."
-      : "It runs at 9:00 as a scheduled task; results wait in its own chat.",
+      ? "It runs as a scheduled task in local time and sends the result to Telegram."
+      : "It runs as a scheduled task in local time; results wait in its own chat.",
     cadence,
+    hour: DEFAULT_REPEAT_HOUR,
     request,
   };
 }

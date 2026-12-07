@@ -2,7 +2,7 @@
  * Post-reply offers (ATO-4569, ATO-4570): one quiet line after a good
  * answer that gives the person a reason to come back.
  *
- *  - `repeat_task`: "Repeat this every morning?" after a request whose
+ *  - `repeat_task`: "Repeat this every day at 09:00?" after a request whose
  *    tools all ran fine, turned into a scheduled task on accept;
  *  - `connect_channel`: "Get results in Telegram?" after a good answer,
  *    while no Telegram or Discord owner is paired.

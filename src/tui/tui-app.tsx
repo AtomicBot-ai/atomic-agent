@@ -1024,6 +1024,7 @@ export interface TuiAppCallbacks {
   onPostReplyOfferAnswered?(
     answer: import("./post-reply-offer/post-reply-offer-state.js").PostReplyOfferAnswer,
     cadence?: import("../runtime/offers/index.js").RepeatCadence,
+    hour?: number,
   ): void;
   /** Self-update settled: user pressed a key to re-exec the new binary. */
   onUpdateRestart?(): void;

@@ -11,7 +11,7 @@ function make(offer: ReturnType<PostReplyOfferService["next"]>, paired = false) 
   const report = vi.fn();
   const startTelegramSetup = vi.fn();
   const create = vi.fn(() => ({ id: "task-9" }));
-  const service = { next: vi.fn(() => offer), decline: vi.fn(() => true) };
+  const service = { next: vi.fn(() => offer), decline: vi.fn(() => true), pending: vi.fn(() => null), settle: vi.fn(() => null) };
   const runtime = {
     config: { paths: { stateDir: "/state" }, tasks: { enabled: true } },
     taskRunner: { create },
@@ -27,9 +27,10 @@ function make(offer: ReturnType<PostReplyOfferService["next"]>, paired = false) 
 
 const repeatOffer = {
   kind: "repeat_task" as const,
-  question: "Repeat this every morning?",
+  question: "Repeat this every day at 09:00?",
   detail: "d",
   cadence: "daily" as const,
+  hour: 9,
   request: "summarize my inbox",
 };
 
@@ -41,7 +42,7 @@ describe("PostReplyOfferOrchestrator", () => {
     expect(service.next).toHaveBeenCalledWith({ chatId: "chat-1", session, busy: false });
     expect(emit).toHaveBeenCalledWith({
       type: "post_reply_offer_shown",
-      prompt: { kind: "repeat_task", question: "Repeat this every morning?", detail: "d", sessionId: "chat-1", cadence: "daily" },
+      prompt: { kind: "repeat_task", question: "Repeat this every day at 09:00?", detail: "d", sessionId: "chat-1", cadence: "daily", hour: 9 },
     });
     expect(report).toHaveBeenCalledWith("shown", { offer: "repeat_task" });
   });
@@ -61,6 +62,15 @@ describe("PostReplyOfferOrchestrator", () => {
     // Answered once: a second answer does nothing.
     o.answer("accept", "weekly");
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("schedules at the hour picked on the line, in local time", () => {
+    const { o, create, emit } = make(repeatOffer);
+    o.afterTurn(session, false);
+    o.answer("accept", "weekdays", 7);
+    const schedule = (create.mock.calls[0] as unknown as [{ schedule: unknown }])[0].schedule;
+    expect(schedule).toEqual({ kind: "cron", expression: "0 7 * * 1-5" });
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ text: expect.stringContaining("every weekday at 07:00") }));
   });
 
   it("accepting Telegram opens the Integrations tab and starts the one-step setup", () => {

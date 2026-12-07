@@ -19,10 +19,11 @@ function key(overrides: Partial<Key> = {}): Key {
 
 const repeat: PostReplyOfferPrompt = {
   kind: "repeat_task",
-  question: "Repeat this every morning?",
+  question: "Repeat this every day at 09:00?",
   detail: "",
   sessionId: "session",
   cadence: "daily",
+  hour: 9,
 };
 
 function context(prompt: PostReplyOfferPrompt = repeat) {
@@ -53,6 +54,23 @@ describe("post-reply offer keys", () => {
     expect(reduceTuiState(moved, { type: "post_reply_offer_closed" }).postReplyOffer).toBeNull();
   });
 
+  it("moves the hour round midnight through the reducer", () => {
+    const shown = reduceTuiState(createInitialTuiState(fakeSession({ sessionId: "session" })), {
+      type: "post_reply_offer_shown", prompt: { ...repeat, hour: 23 },
+    });
+    const later = reduceTuiState(shown, { type: "post_reply_offer_hour_moved", delta: 1 });
+    expect(later.postReplyOffer?.hour).toBe(0);
+    expect(reduceTuiState(later, { type: "post_reply_offer_hour_moved", delta: -1 }).postReplyOffer?.hour).toBe(23);
+  });
+
+  it("drops the offer when the person leaves the chat view", () => {
+    const shown = reduceTuiState(createInitialTuiState(fakeSession({ sessionId: "session" })), {
+      type: "post_reply_offer_shown", prompt: repeat,
+    });
+    expect(reduceTuiState(shown, { type: "tab_changed", tab: "llm" }).postReplyOffer).toBeNull();
+    expect(reduceTuiState(shown, { type: "ui_mode_set", mode: "debug" }).postReplyOffer).toBeNull();
+  });
+
   it("closes when the next message is sent", () => {
     const shown = reduceTuiState(createInitialTuiState(fakeSession({ sessionId: "session" })), {
       type: "post_reply_offer_shown", prompt: repeat,
@@ -63,7 +81,7 @@ describe("post-reply offer keys", () => {
   it.each([["y", "accept"], ["Y", "accept"], ["d", "no_thanks"]] as const)("answers ctrl+%s as %s with the picked cadence", (input, answer) => {
     const ctx = context();
     expect(handleAppKey(input, key({ ctrl: true }), ctx)).toBe(true);
-    expect(ctx.callbacks.onPostReplyOfferAnswered).toHaveBeenCalledWith(answer, "daily");
+    expect(ctx.callbacks.onPostReplyOfferAnswered).toHaveBeenCalledWith(answer, "daily", 9);
     expect(ctx.dispatch).toHaveBeenCalledWith({ type: "post_reply_offer_closed" });
   });
 
@@ -83,6 +101,44 @@ describe("post-reply offer keys", () => {
     ctx.state.inputValue = "and also";
     expect(postReplyOfferHotkey(ctx.state, "", key({ escape: true }))).toBeNull();
     expect(postReplyOfferHotkey(ctx.state, "", key({ leftArrow: true }))).toBeNull();
+  });
+
+  it("steps the hour with up and down on an empty composer", () => {
+    const ctx = context();
+    expect(handleAppKey("", key({ upArrow: true }), ctx)).toBe(true);
+    expect(ctx.dispatch).toHaveBeenCalledWith({ type: "post_reply_offer_hour_moved", delta: 1 });
+    expect(postReplyOfferHotkey(ctx.state, "", key({ downArrow: true }))).toBe("hour_down");
+    ctx.state.inputValue = "x";
+    expect(postReplyOfferHotkey(ctx.state, "", key({ upArrow: true }))).toBeNull();
+  });
+
+  it("leaves Esc to an open menu", () => {
+    const ctx = context();
+    ctx.state.menuOpen = true;
+    handleAppKey("", key({ escape: true }), ctx);
+    expect(ctx.callbacks.onPostReplyOfferAnswered).not.toHaveBeenCalled();
+    expect(ctx.dispatch).not.toHaveBeenCalledWith({ type: "post_reply_offer_closed" });
+    expect(postReplyOfferVisible(ctx.state)).toBe(false);
+  });
+
+  it("leaves the arrows to the LLM tab", () => {
+    const ctx = context();
+    ctx.state.uiMode = "debug";
+    ctx.state.activeTab = "llm";
+    handleAppKey("", key({ leftArrow: true }), ctx);
+    handleAppKey("", key({ rightArrow: true }), ctx);
+    expect(ctx.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "post_reply_offer_cadence_moved" }));
+    expect(postReplyOfferHotkey(ctx.state, "", key({ rightArrow: true }))).toBeNull();
+  });
+
+  it("leaves Esc to vim, where it ends insert mode", () => {
+    const ctx = context();
+    ctx.state.vimMode = true;
+    handleAppKey("", key({ escape: true }), ctx);
+    expect(ctx.callbacks.onPostReplyOfferAnswered).not.toHaveBeenCalled();
+    expect(postReplyOfferHotkey(ctx.state, "", key({ escape: true }))).toBeNull();
+    // The chords still answer in vim mode.
+    expect(postReplyOfferHotkey(ctx.state, "y", key({ ctrl: true }))).toBe("accept");
   });
 
   it("has no cadence keys on the Telegram offer", () => {

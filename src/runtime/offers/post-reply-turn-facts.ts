@@ -37,7 +37,9 @@ export function readPostReplyTurnFacts(
       else facts.failedTools += 1;
     }
     // The request that opened the turn, not a correction steered into it.
-    if (turn.kind === "user" && turn.steered !== true) facts.request = turn.namedPathsText ?? turn.text;
+    // The full text: for a slash command that is the rendered template;
+    // `namedPathsText` is only the arguments typed after it.
+    if (turn.kind === "user" && turn.steered !== true) facts.request = turn.text;
   }
   return facts;
 }

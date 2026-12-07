@@ -37,10 +37,20 @@ describe("post-reply offer service (ATO-4569, ATO-4570)", () => {
   it("offers the repeat, records the show, and offers nothing else in that chat", () => {
     const s = service();
     const offer = s.next({ chatId: "c1", session: { turns: taskTurns(), status: "pending" }, busy: false });
-    expect(offer).toMatchObject({ kind: "repeat_task", cadence: "daily", request: "summarize my inbox" });
-    expect(offer?.question).toBe("Repeat this every morning?");
+    expect(offer).toMatchObject({ kind: "repeat_task", cadence: "daily", hour: 9, request: "summarize my inbox" });
+    expect(offer?.question).toBe("Repeat this every day at 09:00?");
     expect(readPostReplyOfferState(dir).repeat_task.shownAt).toEqual([NOW]);
     expect(s.next({ chatId: "c1", session: { turns: taskTurns(), status: "pending" }, busy: false })).toBeNull();
+  });
+
+  it("keeps the shown offer per chat, and the first answer wins", () => {
+    const s = service();
+    expect(s.pending("c1")).toBeNull();
+    expect(s.settle("c1", { answer: "accept" })).toBeNull();
+    s.next({ chatId: "c1", session: { turns: taskTurns(), status: "pending" }, busy: false });
+    expect(s.pending("c1")).toMatchObject({ offer: { kind: "repeat_task" }, outcome: null });
+    expect(s.settle("c1", { answer: "accept", result: { id: "t1" } })).toEqual({ answer: "accept", result: { id: "t1" } });
+    expect(s.settle("c1", { answer: "accept", result: { id: "t2" } })).toEqual({ answer: "accept", result: { id: "t1" } });
   });
 
   it("offers Telegram in another chat the same day, never both after one reply", () => {

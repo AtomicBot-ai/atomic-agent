@@ -449,6 +449,8 @@ export type TuiAction =
   | { type: "post_reply_offer_closed" }
   /** ←/→ on the repeat offer: another cadence. */
   | { type: "post_reply_offer_cadence_moved"; delta: 1 | -1 }
+  /** ↑/↓ on the repeat offer: one hour later or earlier. */
+  | { type: "post_reply_offer_hour_moved"; delta: 1 | -1 }
   /** User accepted: the install script is now running. */
   | { type: "update_started" }
   /** The install script settled. */

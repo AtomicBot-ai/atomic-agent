@@ -3,7 +3,8 @@ import {
   createRepeatTask,
   isAnyChannelPaired,
   isTelegramPaired,
-  repeatCadenceLabel,
+  DEFAULT_REPEAT_HOUR,
+  describeRepeatSchedule,
   type PostReplyOffer,
   type PostReplyOfferService,
   type RepeatCadence,
@@ -72,6 +73,7 @@ export class PostReplyOfferOrchestrator {
       detail: offer.detail,
       sessionId: session.id,
       ...(offer.cadence !== undefined ? { cadence: offer.cadence } : {}),
+      ...(offer.hour !== undefined ? { hour: offer.hour } : {}),
     };
     this.pending = {
       prompt,
@@ -82,8 +84,8 @@ export class PostReplyOfferOrchestrator {
     this.report("shown", { offer: offer.kind });
   }
 
-  /** The line's answer; `cadence` is the one picked on the line when it was answered. */
-  answer(answer: PostReplyOfferAnswer, cadence?: RepeatCadence): void {
+  /** The line's answer; `cadence` and `hour` are the ones picked on the line when it was answered. */
+  answer(answer: PostReplyOfferAnswer, cadence?: RepeatCadence, hour?: number): void {
     const pending = this.pending;
     this.pending = null;
     if (!pending) return;
@@ -107,10 +109,10 @@ export class PostReplyOfferOrchestrator {
       void Promise.resolve(this.deps.startTelegramSetup()).catch(() => undefined);
       return;
     }
-    this.acceptRepeat(pending, cadence ?? pending.prompt.cadence ?? "daily");
+    this.acceptRepeat(pending, cadence ?? pending.prompt.cadence ?? "daily", hour ?? pending.prompt.hour ?? DEFAULT_REPEAT_HOUR);
   }
 
-  private acceptRepeat(pending: Pending, cadence: RepeatCadence): void {
+  private acceptRepeat(pending: Pending, cadence: RepeatCadence, hour: number): void {
     const runtime = this.deps.runtime;
     const notifyTelegram = isTelegramPaired(runtime);
     try {
@@ -124,6 +126,7 @@ export class PostReplyOfferOrchestrator {
         {
           request: pending.request ?? "",
           cadence,
+          hour,
           workingDir: pending.workingDir,
           notifyTelegram,
           origin: "tui",
@@ -131,7 +134,7 @@ export class PostReplyOfferOrchestrator {
       );
       this.report("accepted", { offer: "repeat_task", cadence });
       this.info(
-        `Scheduled ${repeatCadenceLabel(cadence)} at 9:00 (task ${task.id})` +
+        `Scheduled ${describeRepeatSchedule(cadence, hour)}, local time (task ${task.id})` +
           (notifyTelegram ? ", results go to Telegram." : ".") +
           " /tasks shows it; cancel it there.",
       );
