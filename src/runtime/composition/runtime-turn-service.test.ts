@@ -493,6 +493,26 @@ describe("runtime turn ownership recipes", () => {
     expect(resolveLlmConfig(fixture.config).providers.find((p) => p.id === "cloud")?.defaultChatModel).toBe("default-model");
   });
 
+  it("message_sent carries the tool calls of the turn as tool_calls (ATO-4571)", async () => {
+    const capture = vi.fn();
+    fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
+    fixture.loop.runTurn.mockImplementationOnce(async (value: SessionState) => ({
+      session: { ...value, turns: [
+        ...value.turns,
+        { kind: "user", text: "request", at: 1 },
+        { kind: "assistant_tool_call", tool: "os.fs.read", args: {}, at: 2 },
+        { kind: "assistant_tool_call", tool: "os.fs.list", args: {}, at: 3 },
+        { kind: "assistant_reply", text: "answer", at: 4 },
+      ] },
+      reason: "reply", stepCount: 1,
+    }));
+
+    await fixture.service.runTurn(session(), "request");
+
+    const sent = capture.mock.calls.find(([name]) => name === "message_sent");
+    expect(sent?.[1]).toMatchObject({ step_count: 1, tool_calls: 2 });
+  });
+
   it("a per-turn model is refused before enqueue on a local provider or without a provider (ATO-1148)", async () => {
     const enqueue = vi.spyOn(fixture.turnController, "enqueue");
     await expect(fixture.service.runTurn(session(), "request", { providerId: "local-llama", model: "other.gguf" }))

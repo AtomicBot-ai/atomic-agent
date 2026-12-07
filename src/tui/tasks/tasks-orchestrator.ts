@@ -149,6 +149,7 @@ export class TasksOrchestrator {
         triggerSource: "user",
       });
       this.bus.emit({ type: "tasks_create_submit_settled" });
+      this.runtime.reportProductEvent?.({ name: "task_created", kind: input.schedule.kind });
       this.bus.emit({
         type: "runtime_info",
         line: `task ${record.id} scheduled (${input.kind})`,
@@ -169,7 +170,10 @@ export class TasksOrchestrator {
       const after = this.runtime.taskRunner.cancel(taskId);
       let line: string;
       if (after === null) line = `task ${taskId} not found`;
-      else if (after.status === "cancelled") line = `task ${taskId} cancelled`;
+      else if (after.status === "cancelled") {
+        line = `task ${taskId} cancelled`;
+        this.runtime.reportProductEvent?.({ name: "task_action", action: "cancel" });
+      }
       else line = `task ${taskId} already ${after.status} (cannot cancel)`;
       this.bus.emit({ type: "runtime_info", line });
     } catch (err) {
@@ -192,6 +196,7 @@ export class TasksOrchestrator {
         const result = await this.runtime.taskRunner.runOne(taskId, undefined, {
           evenIfPaused: true,
         });
+        if (result) this.runtime.reportProductEvent?.({ name: "task_action", action: "run" });
         this.bus.emit({
           type: "runtime_info",
           line: result

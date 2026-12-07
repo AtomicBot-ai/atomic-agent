@@ -27,6 +27,7 @@ import {
   type UpdateInstalledContext,
 } from "../../analytics/index.js";
 import { getAppVersion } from "../../version.js";
+import { captureTerminalProductEvent, type TerminalProductEvent } from "../../analytics/index.js";
 import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
 
 export function createRuntimeObservability(
@@ -192,6 +193,10 @@ export function createRuntimeObservability(
     ): void => {
       analytics?.capture(INTERVIEW_INVITE_EVENTS[kind], { ...props });
     };
+    // ATO-4571: the terminal's side of the desktop's product events.
+    const reportProductEvent = (event: TerminalProductEvent): void => {
+      captureTerminalProductEvent(analytics, event);
+    };
     return {
       setAnalyticsEnabled,
       reportOnboardingStep,
@@ -202,6 +207,7 @@ export function createRuntimeObservability(
       reportUpdateInstalled,
       interviewInviteIdentity,
       reportInterviewInvite,
+      reportProductEvent,
     };
   };
 

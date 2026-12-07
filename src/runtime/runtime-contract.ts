@@ -951,6 +951,16 @@ export interface AgentRuntime {
     props: { via?: string; reason?: string },
   ): void;
   /**
+   * Send one terminal product event (ATO-4571): approvals answered, the
+   * working folder, tasks, Telegram / Discord / MCP / skill setup. Same
+   * event and property names as the desktop; fixed words and counts only,
+   * each checked against its list. A no-op while analytics is off.
+   * Optional so test doubles and older hosts need not implement it.
+   */
+  reportProductEvent?(
+    event: import("../analytics/index.js").TerminalProductEvent,
+  ): void;
+  /**
    * Register what restarts the managed local model with a smaller context
    * window after it ran out of memory (ATO-334), or `null` to clear it.
    * The process that owns the model registers one (the TUI); with none, a

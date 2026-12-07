@@ -325,6 +325,7 @@ export class SkillsOrchestrator {
           throw new Error(`plugin not installed: ${pluginSkill.plugin}`);
         }
         this.bus.emit({ type: "skills_toggle_settled", name, disabled });
+        this.runtime.reportProductEvent?.({ name: "skill_action", action: disabled ? "disable" : "enable" });
         this.bus.emit({ type: "runtime_info", line: disabled ? `skill disabled: ${name}` : `skill enabled: ${name}` });
         await this.runtime.refreshSkills();
         this.refresh();
@@ -347,6 +348,7 @@ export class SkillsOrchestrator {
       resetConfigCache();
       this.runtime.skillRegistry.setDisabledNames(nextDisabled);
       this.bus.emit({ type: "skills_toggle_settled", name, disabled });
+      this.runtime.reportProductEvent?.({ name: "skill_action", action: disabled ? "disable" : "enable" });
       this.bus.emit({
         type: "runtime_info",
         line: disabled ? `skill disabled: ${name}` : `skill enabled: ${name}`,
@@ -457,6 +459,7 @@ export class SkillsOrchestrator {
       this.pruneDisabledEntry(name);
       this.bus.emit({ type: "skills_remove_confirm_closed" });
       this.bus.emit({ type: "runtime_info", line: `skill removed: ${name}` });
+      this.runtime.reportProductEvent?.({ name: "skill_action", action: "remove" });
       await this.runtime.refreshSkills();
       this.refresh();
     } catch (err) {
@@ -714,6 +717,7 @@ export class SkillsOrchestrator {
       // — emitting only a `runtime_info` chat line left the operator with
       // no feedback while on the Skills tab.
       this.bus.emit({ type: "skills_install_failed", error: msg });
+      this.runtime.reportProductEvent?.({ name: "skill_installed", result: "error", riskAcknowledged: false });
       this.bus.emit({
         type: "runtime_info",
         line: `install ${identifier} failed: ${msg}`,
@@ -735,6 +739,7 @@ export class SkillsOrchestrator {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.bus.emit({ type: "skills_install_confirm_closed" });
+      this.runtime.reportProductEvent?.({ name: "skill_installed", result: "error", riskAcknowledged: true });
       this.bus.emit({
         type: "runtime_info",
         line: `install ${identifier} failed: ${msg}`,
@@ -763,6 +768,7 @@ export class SkillsOrchestrator {
     });
     this.bus.emit({ type: "skills_install_confirm_closed" });
     this.bus.emit({ type: "skills_hub_closed" });
+    this.runtime.reportProductEvent?.({ name: "skill_installed", result: "ok", riskAcknowledged: staged.scan.verdict !== "ok" });
     this.bus.emit({
       type: "runtime_info",
       line: `installed ${result.manifest.name} (v${result.manifest.version}) from ${staged.identifier}`,

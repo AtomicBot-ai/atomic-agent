@@ -94,6 +94,9 @@ export interface AppInstalledContext {
  *                    turn's completions, and tokens generated per second
  *                    of generation. From llama.cpp's own `timings`.
  *                    Omitted for cloud turns, which report no timings.
+ *  - `toolCalls`   — tool calls the turn made (ATO-4571), sent as
+ *                    `tool_calls`, the desktop's name on `chat_turn_ui`.
+ *                    A count only, never a tool name or argument.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -113,6 +116,7 @@ export interface MessageEventContext {
   prefillMs?: number;
   genMs?: number;
   genTokensPerS?: number;
+  toolCalls?: number;
 }
 
 /**
@@ -298,6 +302,7 @@ export function captureMessageSent(
     ...(context.genTokensPerS !== undefined
       ? { gen_tokens_per_s: context.genTokensPerS }
       : {}),
+    ...(context.toolCalls !== undefined ? { tool_calls: context.toolCalls } : {}),
   });
 }
 

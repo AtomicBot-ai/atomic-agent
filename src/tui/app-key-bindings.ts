@@ -95,6 +95,8 @@ export interface AppKeyCallbacks {
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt: the deny that follows also stops the turn (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   onAbort(): void;
   /** Persist the Enter-while-busy mode after a Ctrl+T flip. */
   onWhileBusyModePersistRequested?(mode: WhileBusySubmitMode): void;
@@ -1279,6 +1281,7 @@ function handleApprovalKey(
   // Ctrl+C keeps aborting even with a draft in the buffer: it is the
   // "stop everything" key, not a prompt answer.
   if (key.ctrl && input === "c") {
+    ctx.callbacks.onApprovalAborted?.(request.approvalId);
     decideApproval(request, false, ctx);
     ctx.callbacks.onAbort();
     ctx.dispatch({ type: "abort_requested" });

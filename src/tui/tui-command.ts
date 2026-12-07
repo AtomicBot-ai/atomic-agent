@@ -103,6 +103,8 @@ import { createMentionSender } from "./file-mentions/mention-sender.js";
 import type { InitialTuiLayoutOptions, TuiSessionInfo } from "./tui-state.js";
 import { FUSION_RUNS_EMPTY } from "./run-mode/fusion-intro.js";
 import { runBackgroundJobsCommand } from "./commands/ps-command.js";
+import { createApprovalAnswerReporter, reportApprovalAnswered } from "./report-approval-answered.js";
+import { workspaceChosenToReport } from "./report-workspace-chosen.js";
 import {
   loadUninstallPreview,
   performUninstall,
@@ -561,6 +563,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
     },
     source: (id) => runtime.sessionStore.listChatLines(id),
   });
+  const approvalAnswers = createApprovalAnswerReporter(runtime);
   const ink = render(
     React.createElement(TuiApp, {
       session: sessionInfo,
@@ -573,7 +576,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
           council.cancel();
           orchestrator.quit();
         },
+        onApprovalAborted: (approvalId) => approvalAnswers.aborting(approvalId),
         onApprovalDecision: (approvalId, approved, grant) => {
+          approvalAnswers.decided(approvalId, approved, grant);
           runtime.approvals.resolve({
             approvalId,
             approved,
@@ -584,6 +589,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           });
         },
         onApprovalRetarget: (approvalId, path) => {
+          reportApprovalAnswered(runtime, approvalId, "allow_once");
           runtime.approvals.resolve({
             approvalId,
             approved: true,
@@ -605,6 +611,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           // fast with the operator's words, then steer. Steering before
           // the resolve would push the note at a turn still parked on
           // `await approvals.request(...)`.
+          reportApprovalAnswered(runtime, approvalId, "deny_with_text");
           runtime.approvals.resolve({
             approvalId,
             approved: false,
@@ -1138,6 +1145,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
       text: formatRestoredWorkingDirNotice(workingDir, homedir()),
     });
   }
+  const chosenVia = workspaceChosenToReport(args, startupDir, homedir(), config.paths.stateDir);
+  if (chosenVia) runtime.reportProductEvent?.({ name: "workspace_chosen", via: chosenVia });
 
   // Project skills and AGENTS.md/CLAUDE.md files of the opened folder load
   // only after the operator trusted them (ATO-298); ask once if any are new.
