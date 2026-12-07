@@ -53,7 +53,7 @@ import type { MetricSink } from "../tracing/metrics-collector.js";
 import type { AgentMetrics } from "../tracing/agent-metrics.js";
 import type { TraceSink } from "../tracing/trace/index.js";
 import type { ApprovalRequest } from "../approval/approval-gate.js";
-import type { AnalyticsDisabledVia, AnalyticsSurface, UiActionVia, UpdateCheckedContext } from "../analytics/index.js";
+import type { AnalyticsDisabledVia, AnalyticsSurface, UiActionVia, UpdateCheckedContext, UpdateInstalledContext } from "../analytics/index.js";
 import type { BrokenPipePolicy, LoopbackResetPolicy } from "../error-reporting/index.js";
 
 
@@ -911,6 +911,13 @@ export interface AgentRuntime {
    * test doubles and older hosts need not implement it.
    */
   reportUpdateChecked?(context: UpdateCheckedContext): void;
+  /**
+   * Count one successful in-app update of the terminal (`update_installed`):
+   * the release archive it downloaded is not a new install, and the metrics
+   * digest subtracts it from the GitHub download count. A no-op while
+   * analytics is off. Optional so test doubles need not implement it.
+   */
+  reportUpdateInstalled?(context: UpdateInstalledContext): void;
   /**
    * The interview invite's view of analytics (ATO-1467): the anonymous
    * shared install id and the whole days since install, or `null` while

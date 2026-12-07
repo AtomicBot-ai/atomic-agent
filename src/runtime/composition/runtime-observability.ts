@@ -15,6 +15,7 @@ import {
   captureStarterSuggestionShown,
   captureUiAction,
   captureUpdateChecked,
+  captureUpdateInstalled,
   createTelemetryToggle,
   INTERVIEW_INVITE_EVENTS,
   detectOtherSurfaceInstalled,
@@ -24,6 +25,7 @@ import {
   type LocalEngineFailedContext,
   type UiActionVia,
   type UpdateCheckedContext,
+  type UpdateInstalledContext,
 } from "../../analytics/index.js";
 import { getAppVersion } from "../../version.js";
 import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
@@ -176,6 +178,9 @@ export function createRuntimeObservability(
     const reportStarterSuggestionShown = (): void => {
       captureStarterSuggestionShown(analytics);
     };
+    const reportUpdateInstalled = (context: UpdateInstalledContext): void => {
+      captureUpdateInstalled(analytics, context);
+    };
     // ATO-1467: the interview invite reads the id and the install age
     // only while analytics is on; its events carry fixed words only.
     const interviewInviteIdentity = () => {
@@ -199,6 +204,7 @@ export function createRuntimeObservability(
       reportUiAction,
       reportUpdateChecked,
       reportStarterSuggestionShown,
+      reportUpdateInstalled,
       interviewInviteIdentity,
       reportInterviewInvite,
     };
