@@ -2,6 +2,7 @@ import type {
   EmbeddingModelRow,
   LocalModelRow,
 } from "../local-models/local-models-panel-state.js";
+import type { ModelDownloadTrigger } from "../../analytics/index.js";
 import type { TuiAction } from "../tui-action.js";
 import type { TuiAppCallbacks } from "../tui-app.js";
 import type { TuiState } from "../tui-state.js";
@@ -18,11 +19,13 @@ export function triggerLlmPrimary(
   state: TuiState,
   dispatch: (action: TuiAction) => void,
   callbacks: TuiAppCallbacks,
+  /** For a local model's download (ATO-4754): the composer passes `selector`; absent means the LLM pane. */
+  trigger?: ModelDownloadTrigger,
 ): void {
   if (!row) return;
   switch (row.kind) {
     case "localTextModel":
-      triggerLocalChatModel(row.model, state, callbacks);
+      triggerLocalChatModel(row.model, state, callbacks, trigger);
       return;
     case "localEmbeddingModel":
       triggerLocalEmbeddingModel(row.model, state, callbacks);
@@ -141,16 +144,19 @@ function triggerLocalChatModel(
   model: LocalModelRow,
   state: TuiState,
   callbacks: TuiAppCallbacks,
+  trigger?: ModelDownloadTrigger,
 ): void {
   if (isPullInFlight(state, "chat", model.id)) return;
-  if (!model.downloaded) {
-    callbacks.onLocalModelsPullRequested?.(model.id, "with-mmproj");
-    return;
+  // The trigger is passed only when given, so the host's default stays in charge.
+  const pull = (mode: "with-mmproj" | "mmproj-only"): void => void (trigger
+    ? callbacks.onLocalModelsPullRequested?.(model.id, mode, trigger)
+    : callbacks.onLocalModelsPullRequested?.(model.id, mode));
+  if (!model.downloaded) return pull("with-mmproj");
+  if (!model.active) {
+    if (trigger) callbacks.onLocalModelsSetActiveRequested?.(model.id, trigger);
+    else callbacks.onLocalModelsSetActiveRequested?.(model.id);
   }
-  if (!model.active) callbacks.onLocalModelsSetActiveRequested?.(model.id);
-  if (!isLocalTextActive(state)) {
-    callbacks.onProvidersSetActiveText?.("local-llama");
-  }
+  if (!isLocalTextActive(state)) callbacks.onProvidersSetActiveText?.("local-llama");
   const chatUp =
     state.localModelsPanel.daemon.running ||
     state.localModelsPanel.daemonPhase === "starting";
@@ -158,9 +164,7 @@ function triggerLocalChatModel(
   // A vision row whose projector is not here yet: the weights work on
   // their own, so the model goes live first and the projector follows.
   // A projector the repo stopped serving then costs vision, not the model.
-  if (model.mmprojStatus === "missing") {
-    callbacks.onLocalModelsPullRequested?.(model.id, "mmproj-only");
-  }
+  if (model.mmprojStatus === "missing") pull("mmproj-only");
 }
 
 function triggerLocalEmbeddingModel(

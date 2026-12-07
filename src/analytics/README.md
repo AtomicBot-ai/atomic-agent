@@ -45,6 +45,16 @@ Every built-in slash command the TUI runs sends one `ui_action` (ATO-1465), the 
 
 Only names from the built-in registry are sent. Skills, plugin commands, unknown input and plain messages send nothing. The event goes through the normal client, so it is dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `reportBuiltInSlashCommand` in `src/tui/submit-handler.ts` → `TuiAppCallbacks.onUiAction` → `runtime.reportUiAction` → `captureUiAction`.
 
+TUI navigation is counted the same way (ATO-4756), with action words in the desktop's `sanitizeAct` style ([nav-ui-action.ts](../tui/nav-ui-action.ts)):
+
+- `tab:<tab>`: a Manage / Observe tab or pane came on screen (`tab:models`, `tab:integrations`, `tab:swarm`, ...), `tab:chat` when the chat came back. Any way of getting there counts once: a key, a click, a button.
+- `menu:<node id>`: a menu node that runs no slash command was activated (today only `go.observe.llm-logs`). A node that runs a command is counted as that `/command`, with `via: menu`.
+- `backend:<cloud|local|custom|fusion>`: a backend picked in the composer switch.
+
+`via` takes more of the desktop's `UI_VIA` words here: `shortcut` (a key, a `ctrl+g` chord), `click` (a mouse press), `menu`, and `other` when the change came more than a second after the last key or click (a step that finished on its own). An unknown `via` is sent as `other` (it used to be `slash`).
+
+Every tail comes from a registry in code: the `TuiTab` union, the menu registry, `ComposerBackendKind`; [ui-action-words.ts](ui-action-words.ts) drops anything not shaped like a slash name or `tab:` / `menu:` / `backend:` plus a lowercase id. One input is counted once: when a slash command or a menu node already sent its `ui_action`, the tab change it causes is not sent again. At most 200 navigation `ui_action` (`tab:` / `menu:` / `backend:`) per process, the desktop's cap per app session (`runtime.reportUiAction`); slash commands stay uncapped, as before.
+
 
 ## `update_checked` from the terminal
 
@@ -89,6 +99,8 @@ The TUI sends the desktop's product events where it has the same action (ATO-457
 | `mcp_server_action` | `action` (`toggle` / `restart` / `remove`) | After that action on the MCP tab succeeded. |
 | `skill_installed` | `result` (`ok` / `error`), `risk_acknowledged` | A hub install; `risk_acknowledged` is `true` when the scan warned and the operator confirmed (`SkillsOrchestrator`). |
 | `skill_action` | `action` (`enable` / `disable` / `remove`) | After that action on the Skills tab succeeded. |
+| `model_download_started` | `model_id` (a curated catalogue id, else `hf_custom`; `custom` for a file already on disk), `source` (`curated` / `hf`), `size_gb` (1 decimal), `has_projector`, `trigger` (`onboarding` / `settings` / `selector` / `first_run` / `upgrade` / `other`, from the desktop's list), `projector_only` | A chat-model download the operator asked for begins in the TUI: `settings` from the Models and LLM panes and for a model added from Hugging Face or from a file, `selector` for a model picked in the composer's model or worker switch, `onboarding` from the first-run picker, `first_run` for the automatic starter, `upgrade` for the offered upgrade after the starter, `other` for `/model pull` and `/model use` ([model-download-report.ts](../tui/local-models/model-download-report.ts), `LocalModelsOrchestrator.pullModel`, ATO-4754). A model already on disk sends nothing. One `started` per download job in a process: resuming a paused job, or watching it again after another pull detached the watch, sends no second one ([model-download-reports.ts](../tui/local-models/model-download-reports.ts)). |
+| `model_download_finished` | the started properties, plus `result` (`ok` / `failed` / `cancelled`), `ms`, `percent_reached` (100 on `ok`), `projector_skipped` (the weights landed, the vision projector did not) | Once per download job run. A pause sends nothing (the job is not over); only a real cancel sends `cancelled`. A download that was detached (another pull of the same kind, the TUI closing) and is adopted later, in this process or the next launch, sends its finish then, with `trigger: other` when this process did not see it start and `ms` from the worker record's start and end times (left out when the record has no end time). The desktop's `quant`, `fit`, `reason` and `avg_mbps` are not sent: the terminal cannot measure them honestly (a resumed partial makes the byte count say more than this run moved). Validated in [model-download-event-properties.ts](model-download-event-properties.ts); a user-added id or a path never passes. |
 
 `message_sent` also carries `tool_calls`: how many tool calls the turn made, counted back from the transcript to the previous turn's reply ([count-turn-tool-calls.ts](count-turn-tool-calls.ts); the desktop's `chat_turn_ui` uses the same name). `step_count` stays: it counts inferences, and one inference can run several calls. Sent for every surface's `message_sent`, a count only.
 
@@ -100,6 +112,28 @@ A cancelled turn (`outcome: cancelled`) also carries `cancel_phase` and, when th
 - `cancel_by`: `user` (Esc then `1`, Ctrl+C then `1`, `/abort`), `app` (the app quitting: Ctrl+C twice, `/quit`), `window_closed` (SIGHUP: the terminal window was closed), `signal` (SIGTERM or SIGINT from outside the app). The TUI aborts the turn with a `TurnCancelledError` that carries it ([turn-cancel-reason.ts](../agent/turn-cancel-reason.ts)); other hosts send none, so the property is absent there.
 
 Enum words only. On shutdown the runtime waits for stopped turns to settle (`SHUTDOWN_TURN_GRACE_MS`) before it flushes analytics, so the event of a turn stopped by a quit or a closed window is sent when the turn ends inside that wait.
+
+## Why a turn failed, on `message_sent`
+
+A failed turn (`outcome: failed`) also carries `error_category` (ATO-4753): the failure class from the runtime's taxonomy (`LlmFailureCategory`, [failure-category.ts](../llm/reliability/failure-category.ts)): `transport`, `grammar`, `model`, `tool` or `cancelled`. The property name and the list are the desktop's `chat_turn_ui.error_category`, so one breakdown reads both surfaces. The desktop's bundled agent sends `message_sent` through this same runtime, so desktop turns carry it too.
+
+- Source: the category on the turn's `loop_failed` event; for a turn that threw instead of resolving, the category of the thrown value only when it is a typed `LlmFailure` ([turn-error-category.ts](../runtime/composition/turn-error-category.ts)). Any other throw (a `UserPromptSubmit` hook refusal, a full disk on save) sends no `error_category` rather than a guessed `tool`.
+- A turn that threw because it was stopped (its signal aborted, or an abort, e.g. stopped while still queued behind another turn) is sent as `outcome: cancelled`, with `cancel_phase` / `cancel_by` when known, not as `failed`.
+- Only the category word, checked against the list in [message-error-category.ts](message-error-category.ts); a value outside it sends nothing. Never the error's message, a status line or a URL.
+- Absent on every other outcome (`reply`, `finish`, `cancelled`, `max_steps`). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`, like every event.
+
+## `app_closed` from the terminal
+
+When the TUI ends it sends one `app_closed` (ATO-4755), the desktop's event name, so a dashboard reads both surfaces with one breakdown. Properties:
+
+- `session_minutes`: how long the run lasted, one decimal (desktop name).
+- `turns_in_session`: how many of the person's turns typed in this TUI the run sent (`message_sent` with origin `tui`, desktop name). A Telegram, Discord or HTTP turn the same process runs does not count. A TUI turn still running when the app is told to close counts as one.
+- `how`: `quit` (`/quit`, the menu's Quit, or another exit the app asked for: a restart after an update, an uninstall), `ctrl_c` (Ctrl+C twice), `window_closed` (SIGHUP: the terminal window was closed), `signal` (SIGTERM or SIGINT from outside the app). The first one said wins.
+- `last_actions`: the run's last 15 actions, oldest first, from an in-memory ring ([recent-actions.ts](recent-actions.ts)), in the desktop's vocabulary: `cmd:<name>` for a slash command `ui_action` (`/report` becomes `cmd:report`), a navigation `ui_action` word as sent (`tab:models`, `menu:...`, `backend:...`), `onb:<step>` for each `onboarding_step`, `turn:<outcome>` for each counted TUI turn with `/<error_category>` on a failed one (`turn:failed/transport`), and `download:<result>` for each `model_download_finished`. The terminal's turn outcomes are `message_sent`'s (`reply` / `finish` / `cancelled` / `failed` / `max_steps`); the desktop's are `chat_turn_ui`'s, so a breakdown on `turn:` words should split by surface. A turn still running at close adds `turn:cancelled`. Only words already checked against their lists go in; never text, an id or a path. Nothing is written to disk.
+
+`how` and `last_actions` are new for both surfaces: the desktop sends the same names and words.
+
+Captured once per process, at the moment the TUI says how it is ending, while the analytics client is still open; shutdown's bounded flush then sends it ([runtime-app-session.ts](../runtime/composition/runtime-app-session.ts)). If that capture throws, `beforeAnalyticsFlush` in `runtime-lifecycle.ts` tries once more right before the flush; otherwise it does nothing. Only a host that says how it ends sends it: the TUI calls `runtime.reportAppClosing` from its quit callback and its signal handler; `serve`, the sidecar and one-shot `run` send none. Dropped while analytics is off, offline, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`.
 
 ## Post-reply offers
 
