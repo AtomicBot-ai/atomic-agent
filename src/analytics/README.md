@@ -56,6 +56,10 @@ Each successful startup update check in the TUI sends one `update_checked` (ATO-
 
 A failed check (offline, rate limit) sends nothing. The check, and so the event, only runs where the startup check runs: `update.checkOnStartup` on, a binary that can update itself, and not a deb, rpm or AUR install. Wiring: `ChatOrchestrator.checkForUpdate` → `runtime.reportUpdateChecked` → `captureUpdateChecked`.
 
+## `suggestion_shown` from the terminal
+
+When the TUI's empty chat draws its starter suggestions (ATO-4566: "Sort the 214 files in Downloads", "Explain this project", built from the names at the top of the working folder, [starter suggestions](../starter-suggestions/README.md)), it sends one `suggestion_shown`, once per appearance of the empty chat. Same event name as the desktop's, and the same properties: none. Never the folder, a file name or a suggestion's text. The desktop sends this name for its next-step suggestion (ATO-1096); split the two by `surface` (`tui` here). Dropped while analytics is off, under `ATOMIC_AGENT_ANALYTICS=off` and under `DO_NOT_TRACK`. Wiring: `SplashBanner` → `TuiAppCallbacks.onStarterSuggestionsShown` → `runtime.reportSuggestionShown` → `captureSuggestionShown`.
+
 ## Local turn speed on `message_sent`
 
 A turn served by a local llama-server also carries `prefill_ms` (time spent reading the prompt), `gen_ms` (time spent generating) and `gen_tokens_per_s`, summed over the turn's completions from llama.cpp's own `timings` (ATO-1026, [turn-usage-meter.ts](turn-usage-meter.ts) `recordTiming`). Completions with a `usage` block (cloud providers, subscription CLIs) and OpenAI-compatible servers that report zero times add nothing, so cloud turns carry none of the three. Model loading time is not in these figures: llama-server does not report it per completion.

@@ -898,6 +898,13 @@ export interface AgentRuntime {
    */
   reportUiAction?(action: string, via: UiActionVia): void;
   /**
+   * Count the TUI's empty chat drawing its starter suggestions
+   * (`suggestion_shown`, ATO-4566), no properties. A no-op while
+   * analytics is off. Optional so test doubles and older hosts need not
+   * implement it.
+   */
+  reportSuggestionShown?(): void;
+  /**
    * Count one successful startup update check (`update_checked`,
    * ATO-1007): the latest release and whether this install is on it or
    * must leave its version. A no-op while analytics is off. Optional so

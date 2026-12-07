@@ -12,6 +12,7 @@ import {
   captureLocalEngineFailed,
   captureModelConfigured,
   captureOnboardingStep,
+  captureSuggestionShown,
   captureUiAction,
   captureUpdateChecked,
   createTelemetryToggle,
@@ -172,6 +173,9 @@ export function createRuntimeObservability(
     const reportUpdateChecked = (context: UpdateCheckedContext): void => {
       captureUpdateChecked(analytics, context);
     };
+    const reportSuggestionShown = (): void => {
+      captureSuggestionShown(analytics);
+    };
     // ATO-1467: the interview invite reads the id and the install age
     // only while analytics is on; its events carry fixed words only.
     const interviewInviteIdentity = () => {
@@ -194,6 +198,7 @@ export function createRuntimeObservability(
       reportLocalEngineFailed,
       reportUiAction,
       reportUpdateChecked,
+      reportSuggestionShown,
       interviewInviteIdentity,
       reportInterviewInvite,
     };

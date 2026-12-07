@@ -43,6 +43,7 @@ import { handleUninstallKey } from "./uninstall/uninstall-key-bindings.js";
 import type { UninstallChoice } from "./uninstall/uninstall-state.js";
 import { handleIssueReportKey } from "./issue-report/issue-report-key-bindings.js";
 import { isShellSecretRequest } from "./secret-input/secret-input-keys.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
 
 /**
  * Number of **terminal rows** a single PageUp / PageDown keypress
@@ -707,6 +708,13 @@ export function handleAppKey(
     !state.slashPaletteOpen &&
     !state.pendingApproval
   ) {
+    // ATO-4566: the empty chat's suggestion list. Ahead of the scroll,
+    // which has nothing to scroll on an empty chat anyway.
+    const starter = starterSuggestionKeyAction(state, input, key);
+    if (starter) {
+      dispatch(starter);
+      return true;
+    }
     if (shouldTreatArrowAsChatScroll(input, key, state)) {
       dispatch({
         type: "chat_scrolled",

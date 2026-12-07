@@ -65,6 +65,8 @@ interface ChatLogProps {
    * may omit this — the visual clamp on its own is enough.
    */
   dispatch?: (action: TuiAction) => void;
+  /** ATO-4566: the empty chat's suggestions were drawn (`suggestion_shown`). */
+  onStarterSuggestionsShown?: () => void;
 }
 
 /**
@@ -103,6 +105,7 @@ export function ChatLog({
   dispatch,
   onPlanExecute,
   onPlanDismiss,
+  onStarterSuggestionsShown,
 }: ChatLogProps): ReactElement {
   const terminalSize = useTerminalSize();
   const finalised = state.messages;
@@ -243,7 +246,14 @@ export function ChatLog({
         {state.updateBanner?.required === "broken" ? (
           <UpdateRequiredScreen latest={state.updateBanner.latest} />
         ) : (
-          <SplashBanner extraChromeRows={extraChromeRows} />
+          <SplashBanner
+            extraChromeRows={extraChromeRows}
+            workingDir={state.session.workingDir}
+            dispatch={dispatch}
+            suggestions={state.starterSuggestions ?? null}
+            suggestionCursor={state.starterSuggestionCursor ?? null}
+            onSuggestionsShown={onStarterSuggestionsShown}
+          />
         )}
       </Box>
     );

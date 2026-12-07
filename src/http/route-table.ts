@@ -120,6 +120,7 @@ import {
   createListIdeasHandler,
   createRefreshIdeasHandler,
 } from "./route-ideas.js";
+import { createStarterSuggestionsHandler } from "./route-starter-suggestions.js";
 import { createWebhookHandler } from "./route-webhooks.js";
 import { createListWebhooksHandler } from "./route-webhooks-list.js";
 import {
@@ -569,6 +570,7 @@ export function buildRouteTable(options: RouteTableOptions = {}): RouteDefinitio
     { method: "POST", path: "/api/ideas/refresh", handler: createRefreshIdeasHandler() },
     { method: "POST", path: "/api/ideas/{id}/accept", handler: createAcceptIdeaHandler() },
     { method: "POST", path: "/api/ideas/{id}/dismiss", handler: createDismissIdeaHandler() },
+    { method: "GET", path: "/api/starter-suggestions", handler: createStarterSuggestionsHandler() },
     {
       method: "GET",
       path: "/api/webhooks",

@@ -1,3 +1,4 @@
+import type { StarterSuggestionsView } from "./starter-suggestions/starter-suggestions-actions.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
 import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
 import {
@@ -546,6 +547,14 @@ export interface TuiState {
    * session change drops it.
    */
   nextStepSuggestion: string | null;
+  /**
+   * ATO-4566: three first tasks for the empty chat, built from the names
+   * at the top of the working folder (src/starter-suggestions/). Optional
+   * so state fixtures that predate it stay valid; absent reads as none.
+   */
+  starterSuggestions?: StarterSuggestionsView | null;
+  /** Highlighted suggestion row, `null` while the composer has the arrows. */
+  starterSuggestionCursor?: number | null;
   /**
    * Live provider outage, or `null` when the link is answering.
    *
