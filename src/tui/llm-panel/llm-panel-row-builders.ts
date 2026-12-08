@@ -5,6 +5,7 @@ import type {
 import { getCachedOpenAiCompatModelsForBaseUrl } from "../../llm/provider/openai/fetch-openai-compat-models.js";
 import { getCachedGeminiModelsForPanel } from "../../llm/provider/gemini/fetch-gemini-models.js";
 import { GEMINI_DEFAULT_CHAT_MODEL } from "../../llm/provider/gemini/gemini-provider.js";
+import { geminiRedirectHint } from "../../llm/provider/gemini/gemini-redirected-models.js";
 import { filterIdsByPricing } from "../../llm/provider/model-pricing-filter.js";
 import {
   filterModelIds,
@@ -419,9 +420,10 @@ function cloudChatEnterEffect(
     const details = formatAimlapiChatModelDetails(modelId);
     return active ? `Current · ${details}` : details;
   }
-  return active
-    ? `Current: ${provider.id}/${modelId}`
-    : `Enter: use ${provider.id}/${modelId}`;
+  // ATO-4600: a model Google answers with another one names it first (the row is cut at the width).
+  const redirect = provider.kind === "gemini" ? geminiRedirectHint(modelId) : null;
+  const effect = active ? `Current: ${provider.id}/${modelId}` : `Enter: use ${provider.id}/${modelId}`;
+  return redirect ? `${redirect} · ${effect}` : effect;
 }
 
 function cloudEmbeddingEnterEffect(
