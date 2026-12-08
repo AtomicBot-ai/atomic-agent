@@ -127,6 +127,7 @@ import type { SkillCatalogEntry, ToolDescriptor } from "../prompt/stable-prefix.
 import { AgentLoop } from "../agent/agent-loop.js";
 
 import { TurnUsageMeter } from "../analytics/index.js";
+import type { AppClosedHow } from "../analytics/index.js";
 
 import { installGlobalErrorHandlers } from "../error-reporting/index.js";
 import { PermissionHooks, SessionHookEngine, ToolHookEngine, installTaskCompletedHooks, installToolHooks } from "../hooks/index.js";
@@ -990,6 +991,7 @@ export async function createAgentRuntime(
     get consolidatorJob() { return consolidatorJob; },
     get taskStore() { return taskStore; },
     get analytics() { return observability.getAnalytics(); },
+    beforeAnalyticsFlush: () => observability.appSession.captureClosed(),
     get errorReporter() { return observability.getErrorReporter(); },
     traceExport: { shutdown: traces.shutdownTraceExport },
     sessionHooks,
@@ -1312,6 +1314,7 @@ export async function createAgentRuntime(
     reportInterviewInvite,
     reportProductEvent,
     reportPostReplyOffer,
+    reportAppClosing: (how: AppClosedHow) => observability.appSession.noteClosing(how),
     setLocalModelRestarter: (restarter: LocalModelRestarter | null) => {
       localModelRestarter = restarter;
     },

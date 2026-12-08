@@ -151,6 +151,8 @@ import { ChatPullMirror, downloadProgressFor } from "../local-turn-gate.js";
 import { starterUpgradeOfferFor } from "./starter-upgrade-offer-wiring.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
+import type { ModelDownloadTrigger, TerminalProductEvent } from "../../analytics/index.js";
+import { ModelDownloadReports } from "./model-download-reports.js";
 
 /**
  * Human-readable summary of how the configured device preference
@@ -233,6 +235,11 @@ export interface LocalModelsOrchestratorHooks {
    * offers "download again". For `local_engine_failed`.
    */
   onLocalEngineFailed?: (failure: CoreFailureInfo) => void;
+  /**
+   * `model_download_started` / `model_download_finished` for a chat model
+   * the operator asked for (ATO-4754). The composition root sends it on.
+   */
+  onModelDownloadEvent?: (event: TerminalProductEvent) => void;
   /**
    * Test seams for the download worker. The defaults launch a detached
    * copy of this program; a test substitutes an in-process runner so
@@ -438,6 +445,8 @@ export class LocalModelsOrchestrator {
    * download progress instead of pretending nothing is happening.
    */
   private readonly chatPull = new ChatPullMirror();
+  /** ATO-4754: the chat downloads this process reports, one started and one finished per job. */
+  private readonly downloadReports = new ModelDownloadReports((event) => this.hooks?.onModelDownloadEvent?.(event));
   /**
    * The Hugging Face lookup currently in flight, if any. Cancelling
    * replaces the ref, so a response that lands afterwards finds itself
@@ -741,6 +750,7 @@ export class LocalModelsOrchestrator {
       if (!isBackendDownloaded(dataDir, getConfig().localModels.managed.engine)) return;
     }
 
+    const reportJobId = downloadJobId("chat", id);
     try {
       const wantGguf = mode !== "mmproj-only";
       const wantMmproj =
@@ -756,8 +766,23 @@ export class LocalModelsOrchestrator {
             ? "with-mmproj"
             : "gguf-only"
           : "mmproj-only";
+        // ATO-4754: one started and one finished per job. An adopted
+        // download (`unattended`) gets only its finish; a resumed or
+        // re-watched job reuses the report it already has.
+        if (opts?.unattended) {
+          this.downloadReports.adopt(reportJobId, def, workerMode === "mmproj-only");
+        } else {
+          this.downloadReports.begin(reportJobId, def, {
+            trigger: opts?.trigger ?? "other",
+            projectorOnly: workerMode === "mmproj-only",
+          });
+        }
         const watched = await this.runDownloadJob("chat", id, workerMode, opts);
+        // Detached (another watch, the TUI closing) and paused stay open:
+        // the job is not over. Only a real cancel or the end sends a finish.
         if (watched.outcome === "detached") return;
+        if (watched.outcome === "done") this.downloadReports.finish(reportJobId, "ok", watched.job);
+        if (watched.outcome === "cancelled") this.downloadReports.finish(reportJobId, "cancelled", watched.job);
         if (watched.outcome === "cancelled" || watched.outcome === "paused") {
           this.bus.emit({
             type: "local_models_pull_failed",
@@ -807,6 +832,10 @@ export class LocalModelsOrchestrator {
       // the follow-up again.
       removeDownloadJob(dataDir, downloadJobId("chat", id));
     } catch (e) {
+      // An abort is not a finished download: the worker may still run.
+      if (!isAbortError(e)) {
+        this.downloadReports.finish(reportJobId, "failed", readDownloadJob(dataDir, reportJobId));
+      }
       if (isAbortError(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bus.emit({
@@ -1499,6 +1528,10 @@ export class LocalModelsOrchestrator {
     job: DownloadJob,
   ): Promise<void> {
     const dataDir = getConfig().paths.localModelsDataDir;
+    // ATO-4754: it finished while nobody watched; its finish goes out now,
+    // once per job run.
+    this.downloadReports.adopt(job.id, def, job.mode === "mmproj-only");
+    this.downloadReports.finish(job.id, "ok", job);
     const projectorError = job.mmprojError ?? null;
     let finished = true;
     try {
@@ -1727,7 +1760,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   /**
@@ -1756,7 +1789,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   async pullBackend(): Promise<void> {
@@ -1926,19 +1959,28 @@ export class LocalModelsOrchestrator {
    * still start it — the user's intent in selecting a model is "make
    * this one live".
    */
-  async setActive(id: LocalModelId): Promise<void> {
+  /**
+   * `trigger` (ATO-4754) is where the pick came from, for the download a
+   * model not on disk yet starts: `selector` (the composer switch),
+   * `settings` (LLM / Models panes), `other` (slash command). Default `other`.
+   */
+  async setActive(id: LocalModelId, opts?: { trigger?: ModelDownloadTrigger }): Promise<void> {
     if (this.closing) return;
     if (this.selectedRequest?.id === id && this.selectedRequest.revision === this.operations.revision) return this.selectedRequest.done;
     this.selectionRevision++;
     this.chatReadyError = "The selected model is not ready. Choose a ready model and retry the message.";
     this.bus.emit({ type: "composer_notice", text: `Loading ${getLocalModelDef(id).name}… You can choose another model while it starts.` });
-    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted), undefined);
+    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted, opts?.trigger), undefined);
     const request = { id, revision: this.operations.revision, done };
     this.selectedRequest = request;
     try { await done; } finally { if (this.selectedRequest === request) this.selectedRequest = null; }
   }
 
-  private async applySelectedModel(id: LocalModelId, current: () => boolean): Promise<void> {
+  private async applySelectedModel(
+    id: LocalModelId,
+    current: () => boolean,
+    trigger: ModelDownloadTrigger = "other",
+  ): Promise<void> {
     const cfg = getConfig();
     const dataDir = cfg.paths.localModelsDataDir;
     persistUserLocalModelsConfig({ mode: "managed", managed: { modelId: id } });
@@ -1963,7 +2005,7 @@ export class LocalModelsOrchestrator {
       });
       // The detached download must not hold the launch queue. Completion
       // activates it only if no newer model was selected in the meantime.
-      void this.pullModel(id).catch(() => {});
+      void this.pullModel(id, undefined, { trigger }).catch(() => {});
       return;
     }
     const running = await getDaemonStatus(
@@ -4044,6 +4086,8 @@ export interface PullOptions {
    * after the starter asks "switch now / later" first). Default lands.
    */
   land?: boolean;
+  /** Where the pull was asked for, for `model_download_*` (ATO-4754). Default `other`. */
+  trigger?: ModelDownloadTrigger;
 }
 
 /** `"Qwen 3.5 4B (gguf)"` → `"Qwen 3.5 4B"`: the phase is worker detail. */

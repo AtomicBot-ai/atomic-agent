@@ -167,7 +167,7 @@ export function parseModelRingList(raw: string): { ring: ModelRingEntry[] } | { 
   for (const part of raw.split(",")) {
     if (part.trim().length === 0) continue;
     const entry = parseModelRingEntry(part);
-    if (!entry) return { error: `--models: "${part.trim()}" is not provider/model (for example openai/gpt-5)` };
+    if (!entry) return { error: `--models: "${part.trim()}" is not provider/model (for example openai/gpt-6.2-sol)` };
     if (!ring.some((e) => sameModelRingEntry(e, entry))) ring.push(entry);
   }
   if (ring.length === 0) return { error: "--models needs at least one provider/model" };

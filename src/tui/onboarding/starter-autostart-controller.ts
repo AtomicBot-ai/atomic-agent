@@ -37,7 +37,7 @@ export interface StarterModelPuller {
   pullModel(
     id: LocalModelId,
     mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
-    opts?: { askNotify?: boolean },
+    opts?: { askNotify?: boolean; trigger?: "first_run" },
   ): Promise<void>;
   /** The engine alone (coalesced with any other caller's). */
   pullBackend(): Promise<void>;
@@ -110,7 +110,7 @@ export class StarterAutostart {
       // Esc (another pick) or an engine failure happened meanwhile.
       if (this.phaseValue !== "downloading" || !this.backendReady()) return;
     }
-    await this.models.pullModel(modelId, "with-mmproj", { askNotify: false });
+    await this.models.pullModel(modelId, "with-mmproj", { askNotify: false, trigger: "first_run" });
   }
 
   /**

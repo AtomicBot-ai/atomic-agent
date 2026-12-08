@@ -375,6 +375,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
   let quitSignal: string | undefined;
   const signalQuit = makeSignalQuit({
     stopWork: () => {
+      // ATO-4755: SIGHUP is the window closing, any other signal came from outside.
+      runtime.reportAppClosing?.(quitSignal === "SIGHUP" ? "window_closed" : "signal");
       council.cancel();
       orchestrator.quit(cancelByForSignal(quitSignal));
     },
@@ -587,7 +589,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
       ...(herdrReporter ? { herdrReporter } : {}),
       callbacks: {
         onAbort: () => orchestrator.abortCurrentTurn(),
-        onQuit: () => {
+        onQuit: (how) => {
+          // ATO-4755: how the app ends, for `app_closed`; the first word wins.
+          runtime.reportAppClosing?.(how ?? "quit");
           council.cancel();
           orchestrator.quit();
         },
@@ -964,9 +968,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onIssueReportCloseRequested: () => orchestrator.issueReport.close(),
         onLocalModelsAutoRefreshStart: () =>
           orchestrator.localModels.startAutoRefresh(),
-        onLocalModelsPullRequested: (id, mode) => {
+        onLocalModelsPullRequested: (id, mode, trigger) => {
           orchestrator.starter.noteUserPick();
-          void orchestrator.localModels.pullModel(id, mode);
+          void orchestrator.localModels.pullModel(id, mode, { trigger: trigger ?? "settings" });
         },
         onLocalModelsPullCancelRequested: (kind) =>
           void orchestrator.localModels.cancelPull(kind),
@@ -975,9 +979,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onComposerEngineRequested: (engine, leg) => { void orchestrator.chooseComposerEngine(engine, leg); },
         onComposerFusionModelRequested: (leg, model) => { void orchestrator.chooseComposerFusionModel(leg, model); },
         onLocalModelsEngineRequested: (engine) => { void orchestrator.localModels.chooseEngine(engine); },
-        onLocalModelsSetActiveRequested: (id) => {
+        onLocalModelsSetActiveRequested: (id, trigger) => {
           orchestrator.starter.noteUserPick();
-          void orchestrator.localModels.setActive(id);
+          void orchestrator.localModels.setActive(id, { trigger: trigger ?? "settings" });
         },
         onLocalModelsUseManagedRequested: () =>
           void orchestrator.localModels.useManagedMode(),

@@ -166,6 +166,38 @@ describe("captureMessageSent", () => {
     });
   });
 
+  it.each(["transport", "grammar", "model", "tool", "cancelled"])(
+    "attaches error_category %s to a failed message_sent (ATO-4753)",
+    (category) => {
+      const client = fakeClient();
+      const store = fakeStore({ firstMessage: true });
+      captureMessageSent(client, store, { ...ctx, outcome: "failed", errorCategory: category });
+      expect(client.capture).toHaveBeenCalledWith(ANALYTICS_EVENTS.messageSent, {
+        provider: "openrouter",
+        model: "gpt",
+        outcome: "failed",
+        error_category: category,
+      });
+    },
+  );
+
+  it("leaves error_category off a successful turn and drops an unknown value (ATO-4753)", () => {
+    const client = fakeClient();
+    const store = fakeStore({ firstMessage: true });
+    captureMessageSent(client, store, { ...ctx, outcome: "reply", errorCategory: "transport" });
+    captureMessageSent(client, store, { ...ctx, outcome: "failed", errorCategory: "socket hang up" });
+    expect(client.capture).toHaveBeenNthCalledWith(1, ANALYTICS_EVENTS.messageSent, {
+      provider: "openrouter",
+      model: "gpt",
+      outcome: "reply",
+    });
+    expect(client.capture).toHaveBeenNthCalledWith(2, ANALYTICS_EVENTS.messageSent, {
+      provider: "openrouter",
+      model: "gpt",
+      outcome: "failed",
+    });
+  });
+
   it("keeps shape metrics off first_message_sent (only provider + model)", () => {
     const client = fakeClient();
     const store = fakeStore(); // first message not yet sent
@@ -414,6 +446,28 @@ describe("captureUiAction (ATO-1465)", () => {
 
   it("no-ops when analytics is disabled (null client)", () => {
     expect(() => captureUiAction(null, "/report", "slash")).not.toThrow();
+    expect(captureUiAction(null, "/report", "slash")).toBe(false);
+  });
+
+  it("sends a navigation act with its trigger (ATO-4756)", () => {
+    const client = fakeClient();
+    expect(captureUiAction(client, "tab:models", "shortcut")).toBe(true);
+    captureUiAction(client, "menu:go.observe.llm-logs", "menu");
+    captureUiAction(client, "backend:fusion", "click");
+    expect(client.capture.mock.calls).toEqual([
+      [ANALYTICS_EVENTS.uiAction, { action: "tab:models", via: "shortcut" }],
+      [ANALYTICS_EVENTS.uiAction, { action: "menu:go.observe.llm-logs", via: "menu" }],
+      [ANALYTICS_EVENTS.uiAction, { action: "backend:fusion", via: "click" }],
+    ]);
+  });
+
+  it("sends an unknown trigger as other and drops a malformed act (ATO-4756)", () => {
+    const client = fakeClient();
+    captureUiAction(client, "tab:models", "keyboard" as never);
+    expect(captureUiAction(client, "tab:/Users/me", "click")).toBe(false);
+    expect(client.capture.mock.calls).toEqual([
+      [ANALYTICS_EVENTS.uiAction, { action: "tab:models", via: "other" }],
+    ]);
   });
 });
 

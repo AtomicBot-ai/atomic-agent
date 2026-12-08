@@ -58,7 +58,7 @@ describe("StarterAutostart (ATO-4564)", () => {
     starter.begin(STARTER_LOCAL_MODEL_ID);
     await tick();
     expect(models.pullBackend).not.toHaveBeenCalled();
-    expect(models.pullModel).toHaveBeenCalledWith(STARTER_LOCAL_MODEL_ID, "with-mmproj", { askNotify: false });
+    expect(models.pullModel).toHaveBeenCalledWith(STARTER_LOCAL_MODEL_ID, "with-mmproj", { askNotify: false, trigger: "first_run" });
     expect(lines(actions)).toEqual(["Downloading the starter model (1.3 GB). esc to pick another."]);
     expect(starter.phase).toBe("downloading");
   });
