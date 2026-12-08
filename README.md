@@ -882,7 +882,7 @@ If a small local model keeps repeating itself, `localModels.drySampler: true` tu
 Some models call tools reliably only when the provider constrains decoding to the tool's schema: OpenAI's **strict mode**. Set `strictTools` on the provider entry to send every function as `strict`:
 
 ```json
-"llm": { "providers": [{ "id": "mercury", "kind": "openai-compatible", "strictTools": true }] }
+"llm": { "providers": [{ "id": "my-endpoint", "kind": "openai-compatible", "strictTools": true }] }
 ```
 
 Off by default, and only for OpenAI-compatible kinds (`openai-compatible`, `qwen-openai-compatible`, `openrouter`, `aimlapi`, `gemini`). `strict` is a field on each tool, so `extraBody` cannot reach it; `tools` is a reserved key that is re-applied after that merge.
