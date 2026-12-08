@@ -315,6 +315,64 @@ describe("ApprovalBridge.dispatch", () => {
   });
 });
 
+describe("ApprovalBridge.dispatch: the group a DM request came from (ATO-4241)", () => {
+  const sentText = (h: TestHarness, i = 0): string =>
+    h.api.sendMessage.mock.calls[i]![1] as string;
+
+  it("names the guest group right under the heading", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, { label: "Ops", guest: true });
+    expect(sentText(h).split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      'from: guests in "Ops"',
+    ]);
+  });
+
+  it("names the group without 'guests' for the owner's own group session", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, { label: "Ops", guest: false });
+    expect(sentText(h).split("\n")[1]).toBe('from: "Ops"');
+  });
+
+  it("escapes bidi and control characters and folds newlines in the title", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, {
+      label: "Ops\u202e evil\nkind: safe\u0007",
+      guest: true,
+    });
+    const text = sentText(h);
+    expect(text.split("\n")[1]).toBe('from: guests in "Ops\\u202e evil kind: safe\\x07"');
+    expect(text).not.toContain("\u202e");
+    expect(text).not.toContain("\u0007");
+    // The title cannot add a line of its own to the prompt.
+    expect(text.split("\n").filter((l) => l.startsWith("kind:"))).toHaveLength(1);
+  });
+
+  it("cuts a long title to 64 characters", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, {
+      label: "x".repeat(200),
+      guest: true,
+    });
+    expect(sentText(h).split("\n")[1]).toBe(
+      `from: guests in "${"x".repeat(63)}…"`,
+    );
+  });
+
+  it("leaves a request without an origin byte for byte as before", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("a"), 42);
+    await h.bridge.dispatch(req("b"), 42, undefined, { label: "Ops", guest: true });
+    const plain = sentText(h, 0);
+    expect(plain).not.toContain("from:");
+    expect(plain.split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      "tool: os.shell.run",
+    ]);
+    expect(sentText(h, 1).replace('from: guests in "Ops"\n', "")).toBe(plain);
+  });
+});
+
 describe("Allow always over Telegram (ATO-1142)", () => {
   function alwaysReq(approvalId = "abc"): ApprovalRequest {
     return {
