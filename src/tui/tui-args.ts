@@ -172,7 +172,7 @@ export function parseTuiArgs(args: string[]): TuiArgsResult {
       case "--models": {
         const value = args[++i];
         if (!value || value.startsWith("-"))
-          return { error: "--models requires a list (e.g. --models openai/gpt-5,local-llama/qwen-3.5-4b)" };
+          return { error: "--models requires a list (e.g. --models openai/gpt-6.2-sol,local-llama/qwen-3.5-4b)" };
         const list = parseModelRingList(value);
         if ("error" in list) return { error: list.error };
         models = list.ring;
