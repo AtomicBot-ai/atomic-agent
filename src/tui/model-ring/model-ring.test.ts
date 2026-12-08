@@ -136,6 +136,7 @@ describe("--models", () => {
 
   it("names a bad entry, refuses an empty list and one past the cap", () => {
     expect(parseModelRingList("openai/gpt-5,gpt-5")).toEqual({ error: expect.stringContaining('"gpt-5" is not provider/model') });
+    expect(parseModelRingList("gpt-5")).toEqual({ error: expect.stringContaining("for example openai/gpt-6.2-sol") });
     expect(parseModelRingList(" , ")).toEqual({ error: expect.stringContaining("at least one") });
     const many = Array.from({ length: MODEL_RING_MAX + 1 }, (_, i) => `openai/m${i}`).join(",");
     expect(parseModelRingList(many)).toEqual({ error: expect.stringContaining(`at most ${MODEL_RING_MAX}`) });

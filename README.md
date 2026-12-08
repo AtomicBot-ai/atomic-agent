@@ -853,6 +853,7 @@ The promise is not magic secrecy. The promise is that the agent control plane do
 - macOS workflows may need Accessibility, Screen Recording, Automation, or Reminders permissions.
 
 **Linux notes:**
+- **libatomic:** the install script and the release archive need the system's libatomic (minimal Docker and CI images often lack it). If `atomic-agent` fails with "libatomic.so.1: cannot open shared object file", install it: `sudo apt-get install libatomic1` (Debian, Ubuntu), `sudo dnf install libatomic` (Fedora, RHEL); the deb, rpm and AUR packages pull it in themselves.
 - **Desktop tools** (install via your package manager): `ripgrep` (file search; bundled binary used when present), `xclip`/`xsel` (X11) or `wl-clipboard` (Wayland) for clipboard, `libnotify-bin` for notifications, `wmctrl` for window control (X11/XWayland only), `gio` (glib2) or `trash-cli` for `fs.trash`.
 - **Browser:** Chromium-family sandboxing can fail under some Linux setups (containers, certain kernels). If Chrome refuses to launch, set `ATOMIC_AGENT_BROWSER_NO_SANDBOX=1` so the agent starts it with `--no-sandbox` (containers and CI only).
 - **GPU acceleration (managed mode):** the backend always starts and falls back to CPU when no GPU driver is available. For GPU offload install a Vulkan driver. Intel/AMD: `mesa-vulkan-drivers` (+ `vulkan-loader`/`libvulkan1`); NVIDIA: the stock proprietary driver bundles its Vulkan ICD. Device auto-selected at start; override with `atomic-agent models use-device <auto|cpu|Vulkan0>`, inspect with `atomic-agent models devices`, or press `G` on the TUI LLM tab's Local pane. Multi-GPU: set `localModels.managed.tensorSplit` in `config.json` (e.g. `[3, 1]` for a 75%/25% layer split) to launch llama-server with `--split-mode layer --tensor-split` across every visible GPU; combine with `use-device Vulkan0,Vulkan1` to restrict which devices join the split.
@@ -882,7 +883,7 @@ If a small local model keeps repeating itself, `localModels.drySampler: true` tu
 Some models call tools reliably only when the provider constrains decoding to the tool's schema: OpenAI's **strict mode**. Set `strictTools` on the provider entry to send every function as `strict`:
 
 ```json
-"llm": { "providers": [{ "id": "mercury", "kind": "openai-compatible", "strictTools": true }] }
+"llm": { "providers": [{ "id": "my-endpoint", "kind": "openai-compatible", "strictTools": true }] }
 ```
 
 Off by default, and only for OpenAI-compatible kinds (`openai-compatible`, `qwen-openai-compatible`, `openrouter`, `aimlapi`, `gemini`). `strict` is a field on each tool, so `extraBody` cannot reach it; `tools` is a reserved key that is re-applied after that merge.

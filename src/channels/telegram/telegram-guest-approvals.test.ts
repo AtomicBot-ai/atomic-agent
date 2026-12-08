@@ -172,6 +172,12 @@ describe("TelegramChannel guest approvals (ATO-2221)", () => {
     const prompts = state.sent.slice(before);
     expect(prompts.some((m) => m.chatId === OWNER)).toBe(true);
     expect(prompts.some((m) => m.chatId === GROUP)).toBe(false);
+    // ...and says which group's guests asked (ATO-4241).
+    const prompt = prompts.find((m) => m.chatId === OWNER)!;
+    expect(prompt.text.split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      'from: guests in "Ops"',
+    ]);
 
     // A fresh DM session binds the same chat id; the shared group
     // binding survives it.
@@ -183,6 +189,55 @@ describe("TelegramChannel guest approvals (ATO-2221)", () => {
       "s-3",
     ]);
     expect(unsubscribes[1]!).not.toHaveBeenCalled();
+    await channel.stop();
+  });
+
+  it("names the group for the owner's group turn and leaves the owner's DM prompt unchanged (ATO-4241)", async () => {
+    const { factory, state } = makeFactory();
+    const setHandler = vi.fn(() => vi.fn());
+    const channel = new TelegramChannel({
+      runtime: runtimeWith(setHandler),
+      config: config(dir),
+      token: "1234:abcdef",
+      logger: new StructuredLogger({ level: "warn", sinks: [] }),
+      botFactory: factory,
+      lock,
+      emitStatus: () => undefined,
+    });
+    await channel.start();
+    await state.textHandler!({
+      from: { id: OWNER },
+      chat: { id: OWNER, type: "private" },
+      text: "hi",
+      message_id: 1,
+    });
+    await state.textHandler!({
+      from: { id: OWNER },
+      chat: { id: GROUP, type: "supergroup", title: "Ops" },
+      text: "@test_bot deploy",
+      message_id: 2,
+    });
+    const routes = setHandler.mock.calls as unknown as Array<
+      [string, (r: ApprovalRequest) => void]
+    >;
+    expect(routes.map((c) => c[0])).toEqual(["s-1", "s-2"]);
+
+    const before = state.sent.length;
+    routes[0]![1](request("a-dm", "s-1"));
+    await new Promise((r) => setImmediate(r));
+    const dmPrompt = state.sent.slice(before).find((m) => m.chatId === OWNER)!;
+    expect(dmPrompt.text).not.toContain("from:");
+    expect(dmPrompt.text.split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      "tool: os.fs.read",
+    ]);
+
+    const mid = state.sent.length;
+    routes[1]![1](request("a-group", "s-2"));
+    await new Promise((r) => setImmediate(r));
+    const groupPrompt = state.sent.slice(mid).find((m) => m.chatId === OWNER)!;
+    expect(groupPrompt.text.split("\n")[1]).toBe('from: "Ops"');
+    expect(groupPrompt.text.replace('from: "Ops"\n', "")).toBe(dmPrompt.text);
     await channel.stop();
   });
 });

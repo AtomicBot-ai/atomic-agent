@@ -227,7 +227,7 @@ describe("handleInboundText: guests in groups (ATO-2221)", () => {
     expect(ensureApprovalSession).toHaveBeenCalledWith(
       expect.any(String),
       { chatId: OWNER },
-      { shared: true },
+      { shared: true, origin: { label: "Ops", guest: true } },
     );
   });
 

@@ -23,7 +23,7 @@ import {
   type TelegramBotIdentity,
   type TelegramTarget,
 } from "./inbound-handler.js";
-import { ApprovalBridge } from "./approval-bridge.js";
+import { ApprovalBridge, type ApprovalOrigin } from "./approval-bridge.js";
 import { TelegramSessionPointer } from "./telegram-session-pointer.js";
 import { TelegramLockfile, type ChannelLock } from "./telegram-lockfile.js";
 import { defaultGrammyBotFactory } from "./telegram-bot-factory.js";
@@ -227,7 +227,12 @@ export class TelegramChannel implements Channel {
    */
   private readonly approvalSubscriptions = new Map<
     string,
-    { target: TelegramTarget; unsubscribe: () => void; shared?: boolean }
+    {
+      target: TelegramTarget;
+      unsubscribe: () => void;
+      shared?: boolean;
+      origin?: ApprovalOrigin;
+    }
   >();
   private currentState: ChannelStatus["state"] = "disabled";
   private currentError: string | null = null;
@@ -1229,14 +1234,17 @@ export class TelegramChannel implements Channel {
   private ensureApprovalSession(
     sessionId: string,
     target: TelegramTarget,
-    opts: { shared?: boolean } = {},
+    opts: { shared?: boolean; origin?: ApprovalOrigin } = {},
   ): void {
     const shared = opts.shared === true;
+    const origin = opts.origin;
     const existing = this.approvalSubscriptions.get(sessionId);
     if (
       existing &&
       existing.target.chatId === target.chatId &&
-      existing.target.threadId === target.threadId
+      existing.target.threadId === target.threadId &&
+      existing.origin?.label === origin?.label &&
+      existing.origin?.guest === origin?.guest
     ) {
       return;
     }
@@ -1264,13 +1272,14 @@ export class TelegramChannel implements Channel {
     const unsubscribe = this.deps.runtime.setApprovalHandlerForSession(
       sessionId,
       (request) => {
-        void bridge.dispatch(request, target.chatId, target.threadId);
+        void bridge.dispatch(request, target.chatId, target.threadId, origin);
       },
     );
     this.approvalSubscriptions.set(sessionId, {
       target,
       unsubscribe,
       ...(shared ? { shared: true } : {}),
+      ...(origin ? { origin } : {}),
     });
   }
 
