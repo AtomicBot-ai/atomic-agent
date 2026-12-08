@@ -91,6 +91,14 @@
 .ghostchip:hover .gc-ic{color:var(--ink)}
 .ghostchip .gc-t{max-width:100%;font-size:var(--fs-ui);line-height:20px;font-weight:500;color:var(--ink)}
 .ghostchip .gc-d{max-width:100%;font-size:var(--fs-label);line-height:16px;color:var(--ink-2)}
+/* ATO-4751: in the two-column grid (a narrow column, e.g. with the Files
+   panel open) a long title or hint wrapped to a second line, the cards grew
+   taller and the empty chat, opened at the bottom, cut its heading off. There
+   each line stays one line and ends in an ellipsis; the button's title holds
+   the full text. The four-column row on a wide column wraps as before. */
+@container (max-width:639.98px){
+  .ghostchip .gc-t, .ghostchip .gc-d{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
 
 /* ---------------- user bubble ----------------
    "Messages from user should be sticky to the right side of the dialogue
