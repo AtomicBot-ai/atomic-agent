@@ -9,6 +9,7 @@ import {
 import { formatRiskLine } from "../../approval/risk-review.js";
 import { formatEgressLine } from "../../approval/egress-scan.js";
 import { formatSecurityFindingLine } from "../../approval/security-finding-line.js";
+import { visiblePreviewLine } from "../../approval/approval-preview.js";
 import type { StructuredLogger } from "../../tracing/structured-logger.js";
 
 import {
@@ -52,6 +53,36 @@ export interface InboundCallbackUpdate {
   message?: { chat: { id: number }; message_id: number };
   /** Verbatim `callback_data` payload from the inline button. */
   data?: string;
+}
+
+/**
+ * Where a request routed to the owner's DM came from (ATO-4241): with
+ * guests configured a group session's approvals land in the DM, and
+ * without this the owner cannot tell which group asked. `label` is the
+ * group's title (and topic); `guest` marks the group's guest session.
+ */
+export interface ApprovalOrigin {
+  label: string;
+  guest: boolean;
+}
+
+/** Longest group label shown in the prompt, in characters. */
+const ORIGIN_LABEL_MAX_CHARS = 64;
+
+/**
+ * The `from:` line for a request from a group. The title is set by the
+ * group's members, so newlines become spaces and controls and bidi
+ * marks are escaped like the preview: a title must not fake extra
+ * lines of the prompt or reorder it.
+ */
+function formatOriginLine(origin: ApprovalOrigin): string {
+  const chars = Array.from(origin.label.replace(/[\r\n\t\u2028\u2029]+/g, " ").trim());
+  const label =
+    chars.length <= ORIGIN_LABEL_MAX_CHARS
+      ? chars.join("")
+      : `${chars.slice(0, ORIGIN_LABEL_MAX_CHARS - 1).join("")}…`;
+  const shown = `"${visiblePreviewLine(label)}"`;
+  return origin.guest ? `from: guests in ${shown}` : `from: ${shown}`;
 }
 
 export interface ApprovalBridgeDeps {
@@ -198,12 +229,14 @@ export class ApprovalBridge {
    * inbound handler) is responsible for picking the correct chat —
    * the bridge does not own a chat reference itself because a future
    * Slack-style channel would resolve the same way (channel id, not
-   * chat id) and the dispatch shape stays clean.
+   * chat id) and the dispatch shape stays clean. `origin` names the
+   * group a request in the owner's DM came from (ATO-4241).
    */
   async dispatch(
     request: ApprovalRequest,
     chatId: number,
     threadId?: number,
+    origin?: ApprovalOrigin,
   ): Promise<void> {
     if (this.pending.has(request.approvalId)) {
       // Defensive: the gate enforces single-pending-per-session, so a
@@ -216,7 +249,7 @@ export class ApprovalBridge {
     // A cut preview: the full command goes first, as a file, so it sits
     // right above the prompt it belongs to and the prompt can say
     // whether it arrived.
-    const attached = formatApprovalText(request, null).cut
+    const attached = formatApprovalText(request, null, origin).cut
       ? await this.attachFullCommand(request, chatId, threadId)
       : null;
     const alwaysLabel =
@@ -235,6 +268,7 @@ export class ApprovalBridge {
             : attached
               ? FULL_COMMAND_ATTACHED_NOTE
               : FULL_COMMAND_MISSING_NOTE,
+          origin,
         ).text,
         withThread(
           {
@@ -704,13 +738,15 @@ const FULL_COMMAND_MISSING_NOTE =
 function formatApprovalText(
   req: ApprovalRequest,
   attachNote: string | null,
+  origin?: ApprovalOrigin,
 ): { text: string; cut: boolean } {
   if (req.question) return { text: formatQuestionText(req.question), cut: false };
-  const head: string[] = [
-    "Approval requested",
+  const head: string[] = ["Approval requested"];
+  if (origin) head.push(formatOriginLine(origin));
+  head.push(
     `tool: ${req.tool}`,
     `kind: ${formatApprovalCategory(req.category)}`,
-  ];
+  );
   if (req.reason) head.push(`reason: ${req.reason}`);
   // Smart approval's verdict (ATO-1268). This message is plain text (no
   // parse_mode), so the reason needs no escaping.
