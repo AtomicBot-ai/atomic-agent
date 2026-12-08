@@ -31,6 +31,7 @@ import { estimateTokens } from "../../prompt/token-budget.js";
 import { routeTurnProvider } from "./runtime-turn-router.js";
 import { resolveStepGrammar } from "../../agent/step/step-inference.js";
 import { TurnCancelledError } from "../../agent/turn-cancel-reason.js";
+import { createRuntimeAppSession } from "./runtime-app-session.js";
 
 // The real router, watched: the size facts it is handed (ATO-2537).
 vi.mock("./runtime-turn-router.js", async (importOriginal) => {
@@ -512,6 +513,55 @@ describe("runtime turn ownership recipes", () => {
 
     const sent = capture.mock.calls.find(([name]) => name === "message_sent");
     expect(sent?.[1]).toMatchObject({ step_count: 1, tool_calls: 2 });
+  });
+
+  it("app_closed counts only the person's TUI turns, not Telegram, Discord or HTTP turns in the same process (ATO-4755)", async () => {
+    const capture = vi.fn();
+    const appSession = createRuntimeAppSession(() => ({ capture }) as never);
+    fixture.deps.telemetry.observability.appSession = appSession;
+
+    await fixture.service.runTurn(session("tui"), "request", { origin: "tui" });
+    await fixture.service.runTurn(session("telegram"), "request", { origin: "telegram" });
+    await fixture.service.runTurn(session("discord"), "request", { origin: "discord" });
+    await fixture.service.runTurn(session("http"), "request", { origin: "http" });
+    appSession.noteClosing("quit");
+
+    const closed = capture.mock.calls.find(([name]) => name === "app_closed");
+    expect(closed?.[1]).toMatchObject({ turns_in_session: 1 });
+    expect((closed?.[1] as { last_actions: string[] }).last_actions.filter((w) => w.startsWith("turn:"))).toHaveLength(1);
+  });
+
+  it("a TUI turn whose message_sent capture throws leaves no running turn behind for app_closed (ATO-4755)", async () => {
+    const capture = vi.fn((name: string, _properties?: Record<string, unknown>) => {
+      if (name === "message_sent") throw new Error("analytics down");
+    });
+    const appSession = createRuntimeAppSession(() => ({ capture }) as never);
+    fixture.deps.telemetry.observability.appSession = appSession;
+    fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
+    vi.spyOn(fixture.turnController, "enqueue").mockRejectedValue(new Error("boom"));
+
+    await expect(fixture.service.runTurn(session(), "request", { origin: "tui" })).rejects.toThrow();
+    appSession.noteClosing("quit");
+
+    const closed = capture.mock.calls.find(([name]) => name === "app_closed");
+    expect(closed?.[1]).toMatchObject({ turns_in_session: 0 });
+    expect(closed?.[1]?.last_actions).not.toContain("turn:cancelled");
+  });
+
+  it("a turn whose enqueue rejects under an aborted signal sends message_sent as cancelled, with no error_category (ATO-4753)", async () => {
+    const capture = vi.fn();
+    fixture.deps.telemetry.observability.getAnalytics = () => ({ capture }) as never;
+    const reason = new TurnCancelledError("user");
+    const abort = new AbortController();
+    abort.abort(reason);
+    vi.spyOn(fixture.turnController, "enqueue").mockRejectedValue(reason);
+
+    await expect(fixture.service.runTurn(session(), "request", { origin: "tui", signal: abort.signal })).rejects.toBe(reason);
+
+    const sent = capture.mock.calls.find(([name]) => name === "message_sent");
+    expect(sent?.[1]).toMatchObject({ outcome: "cancelled", cancel_by: "user" });
+    expect(sent?.[1]).toHaveProperty("cancel_phase");
+    expect(sent?.[1]).not.toHaveProperty("error_category");
   });
 
   it("a per-turn model is refused before enqueue on a local provider or without a provider (ATO-1148)", async () => {

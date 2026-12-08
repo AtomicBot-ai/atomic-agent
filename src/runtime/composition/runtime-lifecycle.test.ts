@@ -81,6 +81,30 @@ describe("runtime lifecycle ownership", () => {
     expect(seen[1]?.crashed).toBeFalsy();
   });
 
+  it("gives a late app_closed one more chance after stopped turns settle, right before the analytics flush (ATO-4755)", async () => {
+    const events: string[] = [];
+    const { resources } = fixture(events);
+    const lifecycle = createRuntimeLifecycle({
+      ...resources,
+      beforeAnalyticsFlush: () => { events.push("app_closed"); },
+    });
+    await lifecycle.shutdown();
+    const at = (name: string) => events.indexOf(name);
+    expect(at("app_closed")).toBeGreaterThan(at("turns.settle:1500"));
+    expect(at("app_closed")).toBe(at("analytics.stop") - 1);
+  });
+
+  it("a throwing beforeAnalyticsFlush still flushes analytics (ATO-4755)", async () => {
+    const events: string[] = [];
+    const { resources } = fixture(events);
+    const lifecycle = createRuntimeLifecycle({
+      ...resources,
+      beforeAnalyticsFlush: () => { throw new Error("boom"); },
+    });
+    await lifecycle.shutdown();
+    expect(events).toEqual(order);
+  });
+
   it("aborts an in-flight prompt enhance on shutdown", async () => {
     const events: string[] = [];
     const { resources } = fixture(events);

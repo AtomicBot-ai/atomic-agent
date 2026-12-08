@@ -485,6 +485,10 @@ export class AppUpdateController {
   /** macOS: Electron's autoUpdater.quitAndInstall goes through lateQuit (once per process). */
   private quitGated = false;
   private lateQuitting = false;
+  /** ATO-4757: installFailed ran; the phase stays "installing" for the toast, but no install is under way. */
+  private installBroken = false;
+  /** ATO-4757: a late finish (macOS) is quitting to install now. */
+  private lateQuitCalled = false;
   /** macOS: where the app runs from and its signature, read once before the first check. */
   private eligibility: Promise<void> | null = null;
 
@@ -525,6 +529,11 @@ export class AppUpdateController {
 
   get fake(): boolean {
     return this.fakeVersion !== null;
+  }
+
+  /** ATO-4757: a live quitAndInstall that has not failed, nor gone late without finishing; analytics reads it at the quit. */
+  installUnderway(): boolean {
+    return installUnderway({ phase: this.phase, broken: this.installBroken, late: this.installLate, lateQuitCalled: this.lateQuitCalled });
   }
 
   state(): UpdateState {
@@ -1087,7 +1096,7 @@ export class AppUpdateController {
     this.lateQuitting = true;
     try {
       while (this.phase === "installing") {
-        if (!(await this.turnRunningAnywhere())) return quit();
+        if (!(await this.turnRunningAnywhere())) { this.lateQuitCalled = true; return quit(); }
         const note = "The update is ready. Atomic Agent restarts when the running answer finishes.";
         if (this.installNote !== note) {
           this.installNote = note;
@@ -1128,6 +1137,7 @@ export class AppUpdateController {
      second quitAndInstall in this session is never made. */
   private installFailed(err: unknown, agentStopped: boolean): void {
     console.error(`[updater] install failed: ${err instanceof Error ? err.message : String(err)}`);
+    this.installBroken = true;
     if (this.installTimer) clearTimeout(this.installTimer);
     this.installTimer = null;
     this.prefs.pendingInstall = null;
@@ -1163,6 +1173,8 @@ export class AppUpdateController {
     this.installNote = null;
     this.installerFile = null;
     this.installLate = false;
+    this.installBroken = false;
+    this.lateQuitCalled = false;
     this.eligibility = null;
     this.fakeTurnBusy = null;
     this.fakeBusyProbe = null;
@@ -1209,6 +1221,17 @@ let controller: AppUpdateController | null = null;
 export function initAppUpdater(deps: UpdaterDeps): AppUpdateController {
   controller ??= new AppUpdateController(deps);
   return controller;
+}
+
+/**
+ * ATO-4757: whether a quit now is the update's own. After a failed install the
+ * phase stays "installing" (the toast says what to do) and after a late one it
+ * does too while Squirrel may still finish; neither is under way until the
+ * late finish actually quits.
+ */
+export function installUnderway(f: { phase: string; broken: boolean; late: boolean; lateQuitCalled: boolean }): boolean {
+  if (f.phase !== "installing" || f.broken) return false;
+  return !f.late || f.lateQuitCalled;
 }
 
 /** The one controller, once main has made it (null before app.whenReady). */

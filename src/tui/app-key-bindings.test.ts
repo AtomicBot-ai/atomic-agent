@@ -1335,7 +1335,8 @@ describe("handleAppKey during onboarding", () => {
     const handled = handleAppKey("c", emptyKey({ ctrl: true }), c);
     expect(handled).toBe(true);
     expect(c.callbacks.onAbort).toHaveBeenCalled();
-    expect(c.callbacks.onQuit).toHaveBeenCalled();
+    // ATO-4755: `app_closed.how` tells Ctrl+C apart from `/quit`.
+    expect(c.callbacks.onQuit).toHaveBeenCalledWith("ctrl_c");
     expect(c.dispatch).toHaveBeenCalledWith({ type: "quit_requested" });
   });
 

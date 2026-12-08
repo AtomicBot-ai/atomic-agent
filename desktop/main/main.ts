@@ -200,6 +200,7 @@ import { cleanRemoteUrl, readRemoteAgent, writeRemoteAgent, type KeyBox } from "
 import { createBinCache, envPath, fsIsExecutable, withSkillBins } from "./skill-bins.js";
 import { readBackgroundPrefs, setStartAtLogin, startsAtLogin, writeBackgroundPrefs, type LoginItemHost } from "./background-mode.js";
 import { CloseWhileWorking, lastWindowAction } from "./close-while-working.js";
+import { LastWindowQuit } from "./last-window-quit.js";
 import { blockerWanted, KEEP_AWAKE_MODES, KEEP_AWAKE_POLL_MS, KeepAwakeBlocker, readKeepAwakeMode, workRunning, writeKeepAwakeMode, type KeepAwakeMode } from "./keep-awake.js";
 import {
   activateProvider,
@@ -11944,6 +11945,8 @@ const heldWaitNotes = new Set<Notification>();
 
 /* ATO-1699: the window closed with chats still working and Keep Running off:
    the app waits in the tray for them, then quits (close-while-working.ts). */
+/* ATO-4757: the quit under way was started by the last window's close (app_closed.how). */
+const lastWindowQuit = new LastWindowQuit();
 const closeWhileWorking = new CloseWhileWorking({
   makeTray: async () => {
     const icon = await trayIcon();
@@ -11982,7 +11985,7 @@ const closeWhileWorking = new CloseWhileWorking({
     n.show();
   },
   windowOpen: () => !!win && !win.isDestroyed(),
-  quit: () => app.quit(),
+  quit: () => lastWindowQuit.quit(() => app.quit()),   // ATO-4757: the closed window's wait ending
   every: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return () => clearInterval(t); },
 });
 
@@ -12028,7 +12031,11 @@ app.on("window-all-closed", () => {
   });
   // A smoke run or the first-run probe ends on its own terms: no wait.
   if (action === "quit-when-done" && (SMOKE || FIRST_RUN_PROBE)) app.quit();
-  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) app.quit(); });
+  else if (action === "quit-when-done") void closeWhileWorking.begin().then((shown) => { if (!shown) lastWindowQuit.quit(() => app.quit()); });
+  // ATO-4757: macOS keeps the app running with no window; this close is where most sessions end.
+  // Not while an update installs: its own close of the window comes before its quit, which says `update`.
+  // Nor while the OS logs off or shuts down: its quit follows and says `os_shutdown`.
+  else if (A.macCloseSends({ platform: process.platform, osEnding, installUnderway: appUpdater()?.installUnderway() === true })) void A.lastWindowClosedKeptRunning();
 });
 
 /* Item 30: the quit's own shutdown — the agent's stop, then the model
@@ -12110,7 +12117,7 @@ app.on("before-quit", (event) => {
         detail: ask.detail,
       };
       const pick = win && windowUp ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts);
-      if (pick !== 0) { event.preventDefault(); return; }
+      if (pick !== 0) { event.preventDefault(); lastWindowQuit.cancelled(); return; }
       queuedQuitAsked = true;
     }
   }
@@ -12123,7 +12130,7 @@ app.on("before-quit", (event) => {
   fileTranscriber.kill();
   stopForQuit();
   // Analytics: app_closed and a last flush, bounded (2 s); idempotent across repeated Quits.
-  const analyticsClosed = A.appClosing();
+  const analyticsClosed = A.appClosing(A.quitHow({ installing: appUpdater()?.installUnderway() === true, osEnding, lastWindow: lastWindowQuit.active }));
   // Item 30: a Quit while the quit's shutdown runs waits for it (quitShutdown).
   if (quitShutdown) {
     if (!quitShutdown.done) event.preventDefault();

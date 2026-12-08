@@ -52,7 +52,11 @@ export interface OnboardingScreenCallbacks {
   /** Report the screen the first-run flow just reached (analytics). */
   onOnboardingStep?(step: string, outcome?: string): void;
   /** Start a model pull. Owned by `LocalModelsOrchestrator`. */
-  onLocalModelsPullRequested?(modelId: LocalModelId): void;
+  onLocalModelsPullRequested?(
+    modelId: LocalModelId,
+    mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
+    trigger?: import("../../analytics/index.js").ModelDownloadTrigger,
+  ): void;
   /** Run the import step's write; the flow has no dry-run screen. */
   onOnboardingImportRequested?(
     plan: import("./import-step.js").OnboardingImportPlan,
