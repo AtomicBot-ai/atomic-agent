@@ -4610,7 +4610,7 @@ function composer() {
          chip stands for is its `data-id`, which is what the drivers and the
          smoke compare. */
       + '<div class="cfoot' + (selHasKind('workers') ? ' is-fusion' : '') + '">'
-        + (composerNeedsSetup() ? setupSlotHtml() : routeChipsHtml(backend))
+        + routeSlotHtml(backend)
         + '<span class="cgrow"></span>'
         + contextChip()
         // W2: Chat · Goal · Run overnight · Voice conversation, one chip (composer-mode.js).
@@ -4695,6 +4695,20 @@ function downloadingChipHtml(slot) {
 function setupChipHtml() {
   return '<button class="cchip setupchip" data-act="settings:llm:local" title="No model is set up yet. Open Settings › Models › Local models"'
     + ' aria-label="Set up a model">' + ic('plus') + '<span class="cval">Set up a model</span></button>';
+}
+/* ATO-4599: until the agent's config lands (LIVE_CONFIG), the route is not
+   known yet. composerNeedsSetup() reads false then, and routeChipsHtml drew
+   the selector's seeds ("Cloud", "No provider", a stock model id) for a beat
+   before the real state replaced them. Now the slot holds three blank chips
+   of the ready row's shape: no names, nothing to click, aria-busy. */
+function routeSlotHtml(backend) {
+  if (!LIVE_CONFIG) return routeLoadingHtml();
+  return composerNeedsSetup() ? setupSlotHtml() : routeChipsHtml(backend);
+}
+function routeLoadingHtml() {
+  return '<span class="cchip loadchip lc-where" role="status" aria-busy="true" aria-label="Loading model settings"></span>'
+    + '<span class="cchip loadchip lc-provider" aria-hidden="true"></span>'
+    + '<span class="cchip loadchip lc-model" aria-hidden="true"></span>';
 }
 /** Where · Provider · Model (· Fusion's seats), as the route draws them. */
 function routeChipsHtml(backend) {
@@ -25297,6 +25311,8 @@ function modelChipHtml() {
 function composerChipRepaint() {
   const foot = document.querySelector('#composer .cfoot');
   if (!foot) return;
+  // ATO-4599: the loading row (no config yet) takes no model chip; the render the config brings redraws it.
+  if (foot.querySelector(':scope > .loadchip')) return;
   const setup = foot.querySelector(':scope > .setupchip');
   if (setup) {
     if (composerNeedsSetup()) chipSwap(setup, setupSlotHtml());

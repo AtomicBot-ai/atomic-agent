@@ -284,6 +284,12 @@
 .cfoot .cchip.setupchip > svg{color:var(--blue)}
 /* The wizard's download running: a status, not a control, so no hover. */
 .cfoot .cchip.pullchip,.cfoot .cchip.pullchip:hover{background:var(--brand-wash);cursor:default}
+/* ATO-4599: the route slot before the config lands. Blank chips the size of
+   the ready ones, so the row does not jump; a status, not a control. */
+.cfoot .cchip.loadchip,.cfoot .cchip.loadchip:hover{background:color-mix(in srgb, var(--ink) 7%, transparent);cursor:default;flex:0 1 auto;min-width:30px}
+.cfoot .cchip.loadchip.lc-where{width:76px}
+.cfoot .cchip.loadchip.lc-provider{width:96px}
+.cfoot .cchip.loadchip.lc-model{width:128px}
 
 /* Fusion: the ⇄ between the two seats and the fourth control, `workers`
    (composer-meta-controls.tsx). Neutral like the rest of the row — the
