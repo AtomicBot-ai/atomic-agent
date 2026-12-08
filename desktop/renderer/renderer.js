@@ -3140,7 +3140,7 @@ const EMPTY_STARTERS = [
 ];
 function starterCardHTML(c) {
   const studio = c.studio && window.STUDIO && STUDIO.pages && STUDIO.pages[c.studio];
-  return '<button class="ghostchip" ' + (studio ? 'data-act="studio:open:' + esc(c.studio) + '"' : 'data-fill="' + esc(c.fill) + '"') + '>'
+  return '<button class="ghostchip" ' + (studio ? 'data-act="studio:open:' + esc(c.studio) + '"' : 'data-fill="' + esc(c.fill) + '"') + ' title="' + esc(c.t + '. ' + c.d) + '">'
     + '<span class="gc-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + c.ic + '</svg></span>'
     + '<span class="gc-t">' + esc(c.t) + '</span><span class="gc-d">' + esc(c.d) + '</span></button>';
 }
