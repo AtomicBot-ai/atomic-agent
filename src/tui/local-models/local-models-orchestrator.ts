@@ -58,6 +58,9 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  withEngineTooOldHintFor,
+  quantWarningForModelFile,
+  resolveChatModelWeightsPath,
   isOfferedOnEngine,
   engineRequirementNote,
   buildCustomModelDef,
@@ -2354,6 +2357,8 @@ export class LocalModelsOrchestrator {
       type: "runtime_info",
       line: `local-llm: starting ${def.name} on port ${cfg.localModels.managed.port}…`,
     });
+    // ATO-4601: the engine log counts for this start only if written from here on.
+    const attemptStartedAt = Date.now();
     this.beginActiveRefresh();
     try {
       const tpl = resolveChatTemplatePath(def) ?? undefined;
@@ -2400,6 +2405,17 @@ export class LocalModelsOrchestrator {
           type: "runtime_info",
           line: `local-llm: ${def.name} needs ~${needGb.toFixed(1)} GB but GPU budget ~${gpuBudgetGb!.toFixed(1)} GB — may fail to load / OOM`,
         });
+      }
+      // ATO-4601: weights this engine runs wrong (or a quant type it does not know), said
+      // in the chat before the load; the start still goes ahead.
+      const quantNote = quantWarningForModelFile(
+        def.name,
+        resolveChatModelWeightsPath(dataDir, def),
+        readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag,
+      );
+      if (quantNote) {
+        this.bus.emit({ type: "runtime_info", line: `local-llm: ${quantNote}` });
+        this.bus.emit({ type: "system_message", variant: "warn", text: quantNote });
       }
       // What `parallel: "auto"` means depends on which way fusion is
       // pointing (see `resolveLocalLegRole`): serving a fan-out wants
@@ -2539,11 +2555,13 @@ export class LocalModelsOrchestrator {
       ) {
         return await this.fallBackToCpuBackendAndRetry(dataDir, msg, opts?.signal, opts?.contextSize);
       }
-      this.bus.emit({ type: "local_models_daemon_error_set", message: msg });
+      // ATO-4601: a model newer than the engine is said in words (Core's answer may not say it).
+      const shown = withEngineTooOldHintFor(msg, dataDir, { modelId: mid, startedAt: attemptStartedAt });
+      this.bus.emit({ type: "local_models_daemon_error_set", message: shown });
       if (!this.reportCoreFailure(e)) {
         this.bus.emit({
           type: "runtime_info",
-          line: `local-llm: start failed — ${msg}`,
+          line: `local-llm: start failed — ${shown}`,
         });
       }
       return false;

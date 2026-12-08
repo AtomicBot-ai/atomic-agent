@@ -43,6 +43,7 @@ import {
   resolveSenderRole,
 } from "./guest-access.js";
 import { rotateGuestSession } from "./guest-session-reset.js";
+import type { ApprovalOrigin } from "./approval-bridge.js";
 import {
   formatAttachmentFailure,
   sendAttachments,
@@ -207,7 +208,14 @@ export interface InboundContext {
   ensureApprovalSession?: (
     sessionId: string,
     target: TelegramTarget,
-    opts?: { shared?: boolean },
+    opts?: {
+      shared?: boolean;
+      /**
+       * The group a `shared` binding's requests come from, named in the
+       * owner's DM prompt (ATO-4241). Absent for a chat's own binding.
+       */
+      origin?: ApprovalOrigin;
+    },
   ) => void;
   /**
    * Guests besides the owner (`telegram.allowedUsers`, ATO-2221). Heard
@@ -950,6 +958,7 @@ async function dispatchToRuntime(
   // approval or read-scope grants. Same chat target, so replies still
   // land in the group; its own key for the session map, `inflight` and
   // the live status. `/cancel` from the owner reaches it too.
+  const chatLabel = ref.label;
   if (role === "guest") {
     ref = { ...ref, key: telegramGuestChatKey(ref.key), label: `${ref.label} (guests)` };
   }
@@ -975,7 +984,9 @@ async function dispatchToRuntime(
     ctx.ensureApprovalSession?.(
       session.id,
       { chatId: ctx.ownerUserId },
-      { shared: true },
+      // Named in the DM prompt, so the owner knows which group (and
+      // whether its guests) asked (ATO-4241).
+      { shared: true, origin: { label: chatLabel, guest: role === "guest" } },
     );
   } else {
     ctx.ensureApprovalSession?.(session.id, ref.target);

@@ -17,10 +17,10 @@ import {
 } from "./models-catalog.js";
 
 describe("models-catalog", () => {
-  it("has exactly 16 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
-    expect(LOCAL_MODELS_CATALOG.length).toBe(16);
+  it("has exactly 19 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
+    expect(LOCAL_MODELS_CATALOG.length).toBe(19);
     const ids = new Set(LOCAL_MODELS_CATALOG.map((m) => m.id));
-    expect(ids.size).toBe(16);
+    expect(ids.size).toBe(19);
   });
 
   it("names a small starter that is never auto-recommended (ATO-1041)", () => {
@@ -75,6 +75,9 @@ describe("models-catalog", () => {
       "qwen-3.5-2b",
       "qwen-3-next-80b-a3b",
       "qwen-4-35b-a3b",
+      "qwen-4-35b-a3b-iq2-xxs",
+      "qwen-4-35b-a3b-q2-k-xl",
+      "qwen-4-35b-a3b-q3-k-xl",
       "nemotron-3.5-30b-a3b",
     ]);
     for (const def of textOnly) {

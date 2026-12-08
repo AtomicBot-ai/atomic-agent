@@ -43,9 +43,11 @@ export const ENGINE_EXIT_PATTERNS: ReadonlyArray<readonly [EngineExitWord, RegEx
     /invalid (?:gguf|magic)|not a gguf|failed to read (?:magic|header|key|tensor)|tensor [^\n]*(?:out of|not within) [^\n]*bounds|wrong number of tensors|corrupt/i,
   ],
   /* A good file the bundled engine is too old to read: llama.cpp says "unknown
-     model architecture" for a model newer than it. After the damage check,
-     since a truncated file's bounds error can be followed by this line. */
-  ["model_unsupported", /unknown (?:model )?architecture/i],
+     model architecture" for a model newer than it, or "unknown pre-tokenizer
+     type" for one whose tokenizer is newer (Qwen 4 before llama.cpp b12969,
+     ATO-4601). After the damage check, since a truncated file's bounds error
+     can be followed by this line. */
+  ["model_unsupported", /unknown (?:model )?architecture|unknown pre-tokenizer type/i],
   /* A library the engine loads is missing ("libcudart.so.12: cannot open
      shared object file: No such file or directory"): the driver stack or the
      engine's own files, never the model. "No such file or directory" alone is

@@ -1010,6 +1010,8 @@ const ENGF = {f: null, said: 0, dismissed: 0, fresh: false};
    because the GPU build could not load it ({at}, or null). Said once on the app
    line, and kept as one line in Settings › Models. */
 const CPUFB = {on: null, said: 0};
+/* ATO-4601: main's word that the last start warned about the model's quant type ({text, at}). Said once on the app line. */
+const QUANTW = {said: 0};
 
 let BUILD = null;
 /* Provider ids whose key was saved without ever being checked. Read from
@@ -9864,6 +9866,11 @@ function cpufbApply(n) {
   }
   if (llmVisible()) llmRepaint();
 }
+function quantwApply(n) {
+  if (!n || typeof n !== 'object' || typeof n.text !== 'string' || !(Number(n.at) > 0) || QUANTW.said === Number(n.at)) return;
+  QUANTW.said = Number(n.at);
+  appSay(n.text, 'caution');
+}
 /* ATO-858: after the switch the agent keeps `localModels.managed.backendVariant: "cpu"`,
    so later starts run the CPU build with no switch in their output and main's word
    goes back to null. The saved setting says the model is still on the CPU build.
@@ -11914,7 +11921,7 @@ function onChatEvent(ev) {
   }
   /* ATO-483: the person's fallback provider answered instead of the one they
      picked. The agent words it ("OpenRouter is rate-limited, switched to
-     Gemini (gemini-2.5-flash)."); one line in the transcript, before the
+     Gemini (gemini-3.5-flash-lite)."); one line in the transcript, before the
      reply, so a switch is never silent. An agent without a `notice` (none
      sends this frame yet) is worded here from the ids. */
   if (ev.kind === 'provider_switched') {
@@ -13199,6 +13206,9 @@ if (BR) {
   // ATO-374: the agent moved the local model to the CPU build; a window opened later hears it too.
   if (BR.onEngineCpuFallback) BR.onEngineCpuFallback(cpufbApply);
   if (BR.engineCpuFallback) BR.engineCpuFallback().then((n) => { if (n) cpufbApply(n); }).catch(() => {});
+  // ATO-4601: the model's quant type is one the engine runs wrong; a window opened later hears it too.
+  if (BR.onEngineQuantWarning) BR.onEngineQuantWarning(quantwApply);
+  if (BR.engineQuantWarning) BR.engineQuantWarning().then((n) => { if (n) quantwApply(n); }).catch(() => {});
   // The launch installing Core's backend before the model starts: its bar, and a word that it is happening.
   if (BR.onEngineLaunchInstall) BR.onEngineLaunchInstall(engfLaunchInstall);
   if (BR.engineLaunchInstall) BR.engineLaunchInstall().then((st) => { if (st && st.running) engfLaunchInstall(st); }).catch(() => {});
@@ -28594,7 +28604,8 @@ function llmChatRow(p, modelId) {
   // formatter the CLI does not print, so every kind gets the generic effect here.
   return {kind:'cloudChatModel', id:'cloud-text:' + p.id + ':' + modelId, provider:p, providerId:p.id, modelId, active, available:hasKey,
     primaryAction: !hasKey ? 'configure' : active ? 'current' : 'use',
-    enterEffect: !hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId,
+    enterEffect: (p.kind === 'gemini' && geminiRedirectHint(modelId) ? geminiRedirectHint(modelId) + ' · ' : '')   // ATO-4600 (gemini-redirect.js)
+      + (!hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId),
     text: p.id + '/' + modelId + ' [text]'};
 }
 function llmEmbRow(p, modelId) {

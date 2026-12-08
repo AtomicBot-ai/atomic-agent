@@ -751,6 +751,10 @@ contextBridge.exposeInMainWorld("atomic", {
   onEngineCpuFallback: (cb: (payload: unknown) => void) => on("engine:cpuFallback", cb),
   /** The CPU switch main keeps, for a window opened after it happened. */
   engineCpuFallback: () => ipcRenderer.invoke("engine:cpuFallback"),
+  /** ATO-4601: the last start warned that the model's quant type is one the engine runs wrong: {text, at}, or null once a start has nothing to say. */
+  onEngineQuantWarning: (cb: (payload: unknown) => void) => on("engine:quantWarning", cb),
+  /** The quant warning main keeps, for a window opened after it happened. */
+  engineQuantWarning: () => ipcRenderer.invoke("engine:quantWarning"),
   /** The launch installing Atomic Core's backend before the model starts: {running}. Its progress comes as `cli:pull` frames (kind runtime). */
   onEngineLaunchInstall: (cb: (payload: unknown) => void) => on("engine:launchInstall", cb),
   engineLaunchInstall: () => ipcRenderer.invoke("engine:launchInstall"),

@@ -319,6 +319,7 @@ import {
   atagRun,
   modelsRecommend,
   onModelStarted,
+  onQuantWarning,
   type ImportSourceId,
 } from "./agent-cli.js";
 import { readStateConfig, wireModelPortDrift } from "./model-port-drift.js";
@@ -1080,6 +1081,20 @@ function noteCpuFallback(answer: unknown): void {
     send("engine:cpuFallback", null);
   }
 }
+/* ATO-4601: the last start warned that the model's quant type is one the
+   engine runs wrong ({text, at}, or null). Said once on the app line; a window
+   opened later asks (engine:quantWarning). The start itself ran. */
+let engineQuantWarning: { text: string; at: number } | null = null;
+onQuantWarning((text) => {
+  if (!text) {
+    // A later start with nothing to say: a window opened from now on hears nothing old.
+    if (engineQuantWarning) { engineQuantWarning = null; send("engine:quantWarning", null); }
+    return;
+  }
+  engineQuantWarning = { text, at: Date.now() };
+  console.warn(`[desktop] local-llm: ${text}`);
+  send("engine:quantWarning", engineQuantWarning);
+});
 function noteEngine(answer: unknown, opts: { clears?: boolean; via?: EngineVia } = {}): void {
   noteCpuFallback(answer);
   // Core in play: a model it could not load is read as that, not left as a raw start error.
@@ -2804,6 +2819,7 @@ function wireIpc(client: AgentClient): void {
   ipcMain.handle("cli:modelsStart", () => startDaemonNow().then((res) => (noteEngine(res, { clears: true, via: "start" }), res)));
   ipcMain.handle("engine:failure", () => engineFailure);
   ipcMain.handle("engine:cpuFallback", () => engineCpuFallback);
+  ipcMain.handle("engine:quantWarning", () => engineQuantWarning);
   ipcMain.handle("engine:launchInstall", () => ({ running: launchInstall }));
   ipcMain.handle("cli:traceUsage", (_event, payload: unknown) => {
     const { stateDir, sessionId } = (payload ?? {}) as { stateDir?: unknown; sessionId?: unknown };

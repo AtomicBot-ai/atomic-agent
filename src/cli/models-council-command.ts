@@ -11,7 +11,7 @@ const USAGE =
 /** Shown when fewer than two models were named: the council needs `--models` (ATO-2770). */
 const MODELS_HINT =
   "A council compares two or more models. Name them with --models (a provider id, or <provider>/<model>; : works too), for example:\n" +
-  '  atomic-agent models council "<question>" --models openrouter:openai/gpt-5,openrouter:anthropic/claude-sonnet-4.5\n';
+  '  atomic-agent models council "<question>" --models openrouter:openai/gpt-6.2-sol,openrouter:anthropic/claude-sonnet-4.5\n';
 
 /** Flags that take a value; their value is not part of the question. */
 const VALUE_FLAGS = new Set(["--models", "--judge", "--chairman", "--max-usd"]);

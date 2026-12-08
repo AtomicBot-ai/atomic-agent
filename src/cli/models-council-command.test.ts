@@ -150,6 +150,7 @@ describe("models council (ATO-2232)", () => {
     expect(err).toContain("only one answer; nothing to compare");
     expect(err).toContain("Name them with --models");
     expect(err).toMatch(/models council "<question>" --models \S+,\S+/);
+    expect(err).toContain("openrouter:openai/gpt-6.2-sol");
   });
 
   it("does not repeat the --models hint when two models were named and one failed", async () => {
