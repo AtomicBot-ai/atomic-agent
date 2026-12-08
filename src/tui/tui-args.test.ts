@@ -131,7 +131,7 @@ describe("parseTuiArgs --models (ATO-2500)", () => {
   });
 
   it("refuses a missing value and an entry that is not provider/model", () => {
-    expect(parseTuiArgs(["--models"])).toHaveProperty("error");
+    expect(parseTuiArgs(["--models"])).toEqual({ error: expect.stringContaining("openai/gpt-6.2-sol") });
     expect(parseTuiArgs(["--models", "--no-mouse"])).toHaveProperty("error");
     expect(parseTuiArgs(["--models", "gpt-5"])).toEqual({ error: expect.stringContaining('"gpt-5"') });
   });
