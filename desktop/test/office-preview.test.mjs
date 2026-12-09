@@ -179,12 +179,13 @@ test("a zip bomb is refused, not inflated", () => {
 // KB compressed, under every byte cap). A scan that retries from each opening
 // is quadratic and froze main; these must come back at once.
 // Alone a case takes ~170 ms; in the full parallel run one pass hit 1.9 s
-// (ATO-4764). So take the best of three passes (the first also warms up)
-// against ~10x the normal time. A quadratic scan of these sizes takes minutes.
-const LINEAR_MS = 2000;
+// (ATO-4764). So allow ~18x the normal time and retry up to three passes,
+// stopping at the first one under it (a pass under load can be slow once).
+// A quadratic scan of these sizes takes minutes, far past any of this.
+const LINEAR_MS = 3000;
 function timed(buf, type) {
   let d, ms = Infinity;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 3 && ms >= LINEAR_MS; i++) {
     const t0 = performance.now();
     d = officePreview(buf, type);
     ms = Math.min(ms, performance.now() - t0);
