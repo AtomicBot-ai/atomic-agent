@@ -129,3 +129,40 @@ test("the speaker model can be removed, or downloaded from the offer, with the s
     M.MS.prefs = prefs; M.MS.voices = voices; M.MS.download = null;
   }
 });
+
+test("ATO-4770: one failed read keeps the other part on screen, with its own red line", async () => {
+  const getS = globalThis.BR.meetingSettingsGet, getL = globalThis.BR.meetingList;
+  const prefs = M.MS.prefs, folder = M.MS.folder;
+  try {
+    // Before the settings arrive, the default label does not pose as the real folder.
+    M.MS.prefs = null; M.MS.folder = "";
+    const early = M.meetingsTab();
+    assert.doesNotMatch(early, /Documents, Atomic Agent, Meetings/);
+    assert.match(early, /set-path[^>]*>…</);
+
+    // The settings read fails: the meetings still show, the red line names the folder setting.
+    globalThis.BR.meetingSettingsGet = async () => { throw new Error("ipc"); };
+    M.meetingsTabEntered();
+    for (let i = 0; i < 5; i++) await tick();
+    assert.equal(M.MS.items.length, 1);
+    assert.equal(M.MS.err, null);
+    let html = M.meetingsTab();
+    assert.match(html, /ms-item/);
+    assert.match(html, /folder setting could not be read/);
+    assert.doesNotMatch(html, /The meetings could not be read/);
+
+    // The list read fails: the chosen folder shows, the red line names the meetings.
+    globalThis.BR.meetingSettingsGet = getS;
+    globalThis.BR.meetingList = async () => { throw new Error("ipc"); };
+    M.meetingsTabEntered();
+    for (let i = 0; i < 5; i++) await tick();
+    assert.equal(M.MS.folder, "/Users/x/Documents/Atomic Agent/Meetings");
+    html = M.meetingsTab();
+    assert.match(html, /set-path[^>]*>\/Users\/x\/Documents\/Atomic Agent\/Meetings</);
+    assert.match(html, /The meetings could not be read/);
+    assert.doesNotMatch(html, /folder setting could not be read/);
+  } finally {
+    globalThis.BR.meetingSettingsGet = getS; globalThis.BR.meetingList = getL;
+    M.MS.prefs = prefs; M.MS.folder = folder; M.MS.err = null; M.MS.folderErr = null;
+  }
+});
