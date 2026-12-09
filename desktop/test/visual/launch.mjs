@@ -19,6 +19,7 @@ import { join } from 'node:path';
 
 import { App, DESKTOP_DIR, launch as driveLaunch } from '../drive.mjs';
 import { assertThrowawayStateDir, driveEnv } from '../state-guard.mjs';
+import { makeFakeWindowsHome } from './fake-home.mjs';
 
 const WIN = process.platform === 'win32';
 
@@ -45,14 +46,11 @@ async function launchWindows(o) {
     throw new Error('desktop/out is missing: run `npm run build` in desktop/ first');
   }
   /* Windows reads the profile from USERPROFILE / APPDATA, not HOME, so the
-     run gets its own copies inside the throwaway dir, as smoke-ci.mjs does. */
-  const home = join(o.stateDir, 'home');
-  const appData = join(home, 'AppData', 'Roaming');
-  const localAppData = join(home, 'AppData', 'Local');
-  for (const d of [home, appData, localAppData]) mkdirSync(d, { recursive: true });
+     run gets its own copies inside the throwaway dir (fake-home.mjs). */
+  const { env: homeEnv } = makeFakeWindowsHome(o.stateDir);
   const env = driveEnv(
     o.stateDir,
-    { HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData },
+    homeEnv,
     o.workspace ? { ATOMIC_AGENT_WORKSPACE: o.workspace } : {},
     o.env,
   );
