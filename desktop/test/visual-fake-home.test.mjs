@@ -1,6 +1,7 @@
 // The visual suite's fake Windows home must look like a real profile,
 // Documents included: Settings, Meetings reads app.getPath("documents"), and
-// 8 settings-meetings snapshots timed out on Windows without it (ATO-4771).
+// a missing Documents is the suspected cause of the 8 settings-meetings
+// snapshot timeouts on Windows (ATO-4771).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
