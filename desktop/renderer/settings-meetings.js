@@ -23,6 +23,7 @@ const MS = {
   voices: null,        // meeting:voices-status
   download: null,      // 0..1 while the speaker model downloads
   err: null,
+  folderErr: null,     // the settings read failed (the list may still have come back)
   msg: null,
   loading: false,
   busy: null,          // what a call runs for
@@ -129,13 +130,20 @@ async function msRefresh() {
   if (!br) { MS.err = 'Meetings needs the desktop app.'; msRepaint(); return; }
   if (MS.loading) return;
   MS.loading = true;
+  // ATO-4770: two reads, two outcomes. A failed list must not hide the chosen
+  // folder, and a failed settings read must not hide the meetings.
   try {
-    const [s, l] = await Promise.all([br.meetingSettingsGet(), br.meetingList()]);
-    msTake(s);
-    MS.items = l && l.ok && Array.isArray(l.items) ? l.items : [];
-    MS.err = null;
-  } catch (e) {
-    MS.err = 'The meetings could not be read. Try again.';
+    // .then: a call that throws at once counts as that read failing, not both.
+    const [s, l] = await Promise.allSettled([Promise.resolve().then(() => br.meetingSettingsGet()), Promise.resolve().then(() => br.meetingList())]);
+    const took = s.status === 'fulfilled' && msTake(s.value);
+    MS.folderErr = took ? null : 'The meetings folder setting could not be read. Try again.';
+    if (l.status === 'fulfilled') {
+      const v = l.value;
+      MS.items = v && v.ok && Array.isArray(v.items) ? v.items : [];
+      MS.err = null;
+    } else {
+      MS.err = 'The meetings could not be read. Try again.';
+    }
   } finally {
     MS.loading = false;
   }
@@ -144,7 +152,7 @@ async function msRefresh() {
 }
 
 function meetingsTabEntered() {
-  MS.confirm = null; MS.msg = null; MS.err = null;
+  MS.confirm = null; MS.msg = null; MS.err = null; MS.folderErr = null;
   msListen();
   msRefresh();
 }
@@ -244,8 +252,11 @@ function msItemHTML(item) {
 function meetingsTab() {
   const about = '<div class="mf-about"><p class="mf-intro">' + esc(MS_INTRO) + '</p></div>';
   const custom = MS.prefs && MS.prefs.folder;
+  // Until the settings arrive the real folder is unknown: no default label posing as it.
+  const where = MS.prefs ? (MS.folder || 'Documents, Atomic Agent, Meetings') : '…';
+  const ferr = MS.folderErr ? '<div class="tuierr tk-notice tk-notice--red mf-note">' + ic('alert') + '<span class="grow">' + esc(MS.folderErr) + '</span></div>' : '';
   const folder = '<div class="tk-setrow ms-row"><div class="body"><div class="t">Save transcripts in</div>'
-    + '<div class="d"><span class="mono set-path" title="' + esc(MS.folder) + '">' + esc(MS.folder || 'Documents, Atomic Agent, Meetings') + '</span></div></div>'
+    + '<div class="d"><span class="mono set-path" title="' + esc(MS.folder) + '">' + esc(where) + '</span></div></div>'
     + (custom ? '<button class="btn btn-s sm" data-act="meetings:folderReset"' + (MS.busy ? ' disabled' : '') + '>Use default</button>' : '')
     + '<button class="btn btn-s sm" data-act="meetings:folder"' + (MS.busy ? ' disabled' : '') + '>Change…</button></div>';
   const sys = msSwitchRow('systemAudio', 'Record the other side of the call', 'Your microphone is Me, the sound of the call is Them. On a Mac this asks for Screen and System Audio Recording once.');
@@ -266,7 +277,7 @@ function meetingsTab() {
     body = '<div class="tk-empty set-empty mf-empty"><span class="tk-ico tk-ico--lg">' + ic('mic') + '</span><h4>No meetings yet</h4>'
       + '<p>Start one with Record a meeting. When you click Make notes, the transcript is saved here.</p></div>';
   } else body = '<div class="tk-list mf-list">' + rows.map(msItemHTML).join('') + '</div>';
-  return '<div class="set-pane mf-pane ms-pane">' + about + folder + sys + voices + vrow + head + err + msg + body + '</div>';
+  return '<div class="set-pane mf-pane ms-pane">' + about + folder + ferr + sys + voices + vrow + head + err + msg + body + '</div>';
 }
 
 if (typeof module !== 'undefined' && module.exports) {
