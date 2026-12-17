@@ -38,7 +38,7 @@
 
 const { execFileSync } = require("node:child_process");
 
-const feedUrl = (process.env.ATAG_UPDATE_FEED_URL || "").trim().replace(/\/+$/, "");
+const feedUrl = ""; // Forgeworks development builds must not consume upstream desktop updates.
 const channel = (process.env.ATAG_UPDATE_CHANNEL || "stable").trim() || "stable";
 
 /* The feed decides what the app installs, so it is https. The one exception
@@ -58,8 +58,8 @@ if (feedUrl) {
 if (!/^[a-z0-9-]+$/.test(channel)) throw new Error(`ATAG_UPDATE_CHANNEL must be a plain name like stable or canary: ${channel}`);
 
 const config = {
-  "appId": "io.atomicagent.desktop",
-  "productName": "Atomic Agent",
+  "appId": "com.forgeworks.ai",
+  "productName": "Forgeworks AI",
   "copyright": "Copyright (c) 2026 Atomic Bot",
   "asar": true,
   "files": [
@@ -110,7 +110,7 @@ const config = {
        turns the space into a dot on upload, and the update feed's
        stable-mac.yml then points at a name that 404s. Same pattern as win
        and linux; the DMG overrides it under "dmg" below. */
-    "artifactName": "Atomic-Agent-${version}-${arch}-mac.${ext}",
+    "artifactName": "Forgeworks-AI-${version}-${arch}-mac.${ext}",
     "identity": null,
     "hardenedRuntime": true,
     "entitlements": "build/entitlements.mac.plist",
@@ -140,7 +140,7 @@ const config = {
   },
   "dmg": {
     "title": "Atomic Agent",
-    "artifactName": "Atomic-Agent-${version}-${arch}.${ext}",
+    "artifactName": "Forgeworks-AI-${version}-${arch}.${ext}",
     "contents": [
       {
         "x": 170,
@@ -174,7 +174,7 @@ const config = {
         "target": "nsis"
       }
     ],
-    "artifactName": "Atomic-Agent-Setup-${version}-${arch}.${ext}",
+    "artifactName": "Forgeworks-AI-Setup-${version}-${arch}.${ext}",
     /* Atomic Chat Core (scripts/fetch-core.mjs). electron-builder's signtool
        hook only signs what it builds (the app exe, the installer, the
        uninstaller), so CI signs this file in desktop/build/core before
@@ -228,7 +228,7 @@ const config = {
       "deb",
       "rpm"
     ],
-    "artifactName": "Atomic-Agent-${version}-${arch}.${ext}",
+    "artifactName": "Forgeworks-AI-${version}-${arch}.${ext}",
     /* Atomic Chat Core (scripts/fetch-core.mjs); Linux builds are unsigned. */
     "extraResources": [
       {

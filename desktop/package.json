@@ -1,6 +1,6 @@
 {
-  "name": "atomic-agent-desktop",
-  "productName": "Atomic Agent",
+  "name": "forgeworks-ai",
+  "productName": "Forgeworks AI",
   "version": "0.0.8",
   "description": "Desktop client for atomic-agent. Supervises a local `atag serve` process and drives it over the loopback HTTP API.",
   "license": "MIT",
@@ -9,7 +9,7 @@
     "name": "Atomic Bot",
     "url": "https://atomicagent.io"
   },
-  "desktopName": "atomic-agent-desktop.desktop",
+  "desktopName": "forgeworks-ai.desktop",
   "private": true,
   "type": "commonjs",
   "main": "out/main/main.js",
