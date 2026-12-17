@@ -78,11 +78,11 @@ function absoluteValue(raw: string | undefined): string | null {
 
 /** The operator's terminal-agent directory, and (ATO-416) the desktop's
  *  default too: on a default install the two are the same string. */
-export const TUI_STATE_DIR = join(homedir(), ".atomic-agent");
+export const TUI_STATE_DIR = join(homedir(), ".local", "share", "forgeworks-ai");
 
 /** ATO-416: where every desktop before this release kept its state. Read once,
  *  by the one-time migration (state-migrate.ts); nothing else opens it. */
-export const LEGACY_DESKTOP_STATE_DIR = join(homedir(), ".atomic-agent-desktop");
+export const LEGACY_DESKTOP_STATE_DIR = join(homedir(), ".local", "share", "forgeworks-ai-legacy-desktop");
 
 /**
  * The resolution, as a pure function of the environment and the home
@@ -93,7 +93,7 @@ export const LEGACY_DESKTOP_STATE_DIR = join(homedir(), ".atomic-agent-desktop")
 export function resolveDesktopStateDir(env: Record<string, string | undefined>, home: string): string {
   return absoluteValue(env["ATOMIC_AGENT_STATE_DIR"])
     ?? absoluteValue(env["ATOMIC_AGENT_DESKTOP_STATE_DIR"])
-    ?? join(home, ".atomic-agent");
+    ?? join(home, ".local", "share", "forgeworks-ai");
 }
 
 /** Where the desktop's agent keeps everything. Absolute, always. */

@@ -68,12 +68,17 @@
 import { cpSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
-import { ipcMain } from "electron";
+import { app, ipcMain } from "electron";
+import { homedir } from "node:os";
 
 import { reapOrphanedServe, resolveBinary } from "./agent-client.js";
 import { DESKTOP_STATE_DIR, STATE_DIR_FROM_ENV, TUI_STATE_DIR } from "./state-dir.js";
 import { configCameFromDesktop, runDesktopStateMigrationAtBoot, takeStateMergeNotice } from "./state-migrate.js";
 
+// Forgeworks keeps Electron preferences separate from upstream Atomic Agent.
+const forgeworksPreferences = join(homedir(), ".config", "forgeworks-ai");
+mkdirSync(forgeworksPreferences, { recursive: true, mode: 0o700 });
+app.setPath("userData", forgeworksPreferences);
 process.env.ATOMIC_AGENT_STATE_DIR = DESKTOP_STATE_DIR;
 
 /**
