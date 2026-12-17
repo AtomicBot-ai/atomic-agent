@@ -1,0 +1,55 @@
+name: Forgeworks Linux candidate
+on:
+  push:
+    branches: [desktop-develop]
+    paths:
+      - 'desktop/**'
+      - 'src/**'
+      - 'packaging/forgeworks/**'
+      - '.github/workflows/forgeworks-linux.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      FORGEWORKS_MANAGED_RELEASE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.7'
+      - name: Installer regression
+        run: bash packaging/forgeworks/test-install.sh
+      - run: npm ci
+      - run: npm run build
+      - run: npm run bundle:sea
+      - run: npm run bundle:fetch-assets
+      - run: npm run bundle:build-binary
+      - run: node desktop/scripts/fetch-core.mjs --slug linux-x64
+      - run: npx tsx scripts/package-bundle.ts linux-x64
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run build
+        working-directory: desktop
+      - run: npm run test:unit
+        working-directory: desktop
+      - run: npx electron-builder --linux AppImage --x64 --publish never
+        working-directory: desktop
+      - name: Assemble candidate
+        run: |
+          mkdir candidate
+          cp desktop/release/*.AppImage candidate/
+          cp packaging/forgeworks/{install,update,uninstall}.sh candidate/
+          cp packaging/forgeworks/README.md candidate/
+          cp desktop/LICENSE desktop/THIRD-PARTY-NOTICES.txt candidate/
+          cd candidate
+          sha256sum *.AppImage > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Forgeworks-Linux-candidate
+          path: candidate/
+          if-no-files-found: error
