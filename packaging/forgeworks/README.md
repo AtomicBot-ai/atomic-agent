@@ -1,0 +1,3 @@
+# Forgeworks AI Linux packaging
+
+Development scripts, not a released installer. Place scripts alongside exactly one Forgeworks-AI-*-x86_64.AppImage and a trusted SHA256SUMS from the same release. Run bash install.sh or bash update.sh. Updates are local package updates, not network downloads. The previous executable is retained for manual recovery; no automatic health check is implemented. Run bash uninstall.sh to remove application files or bash uninstall.sh --purge to confirm removal of the intended Forgeworks data paths. Do not use with upstream Atomic Agent packages. Desktop identity and actual runtime data paths must be isolated and verified before distribution. No root, Docker or system services required by these scripts.
