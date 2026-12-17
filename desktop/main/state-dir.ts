@@ -196,6 +196,7 @@ export function agentEnv(): NodeJS.ProcessEnv {
     ...(path !== undefined && path !== process.env.PATH ? { PATH: path } : {}),
     ...agentAnalyticsEnv(DESKTOP_STATE_DIR),
     ATOMIC_AGENT_STATE_DIR: DESKTOP_STATE_DIR,
+    FORGEWORKS_MANAGED_RELEASE: "1",
     /* ATO-416: the desktop holds a model-session marker of its own under the
        managed data dir (model-sessions.ts), keyed by THIS pid. An `atag`
        child counts a marker with this pid as itself, so a `models stop` or a
