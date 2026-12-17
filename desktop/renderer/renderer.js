@@ -93,7 +93,7 @@ const PLAN_TRACE = [];
    is never written into a transcript. Main hands it out once. Declared up
    here, with the window's other state: render() runs while this file is
    still loading, and emptyChat reads these. */
-const SHARED_SETUP_NOTICE = 'Atomic Agent on this computer is already set up. The desktop app uses the same chats, memory, skills and settings as the terminal.';
+const SHARED_SETUP_NOTICE = 'Forgeworks AI on this computer is already set up. The desktop app uses the same chats, memory, skills and settings as the terminal.';
 const SHARED_SETUP = { show: false };
 /* src/tui/components/plan-handoff.tsx EXECUTE_PLAN_MESSAGE, verbatim. */
 const EXECUTE_PLAN_MESSAGE = 'Carry out the plan you just described. Plan mode is off now, so your tools work again — go ahead and make the changes.';
@@ -519,11 +519,11 @@ let obRailPhase = '01';
 /* The screen's own title, in the app's voice rather than the TUI's status
    line. Plainest possible form: what this screen asks you to decide.
    The first one asks the person, not about the app in the third person
-   (Danya, 30.09: it was "Choose how Atomic Agent gets its model"). */
+   (Danya, 30.09: it was "Choose how Forgeworks AI gets its model"). */
 const OB_TITLES = {
   choose: 'Where should your model run?',
   cloud: 'Choose a provider',
-  custom_chat_url: 'Point Atomic Agent at your endpoint',
+  custom_chat_url: 'Point Forgeworks AI at your endpoint',
   custom_embedding_url: 'Embeddings endpoint',
   local_pick: 'Choose a model to run on ' + THIS_MACHINE,
   local_hf_ref: 'Find a model on Hugging Face',
@@ -566,9 +566,9 @@ const OB_COPY = {
   // "press any key" line: the desktop's card leaves by itself (backlog 03).
   tagline: 'Local AI-First Agent',
   taglineMsPerChar: 45,
-  wordmark: 'Atomic Agent',
+  wordmark: 'Forgeworks AI',
   // onboarding-header.tsx:9
-  headerWordmark: 'Atomic Agent',
+  headerWordmark: 'Forgeworks AI',
   // onboarding-local-pick-step.tsx:25-27, :108
   localHeading: 'Recommended models',
   // onboarding-url-step.tsx:8-19
@@ -600,7 +600,7 @@ const OB_COPY = {
   cloudReadyLabel: 'Cloud model ready',
   // onboarding-propose-step.tsx:11-33
   proposeExplainer: [
-    'Atomic Agent runs both side by side — local for private or offline work,',
+    'Forgeworks AI runs both side by side — local for private or offline work,',
     'cloud for the heavy turns, switchable mid-session. You have one of the two.'],
   // ATO-447: going to the agent is the first row and the default; the second
   // backend is offered on the row under it, never pre-selected.
@@ -608,7 +608,7 @@ const OB_COPY = {
   // onboarding-import-step.tsx:25-34, :200-212; import-step.ts:80-85
   importExplainer: [
     'Other agents keep skills, memory, sessions and keys on this machine.',
-    'Tick which ones to bring into Atomic Agent — nothing is written before',
+    'Tick which ones to bring into Forgeworks AI — nothing is written before',
     'you see a preview, and nothing is ever removed from the source.'],
   importSkipLabel: 'Skip adding data from other agents',
   importSkipDetail: 'Go straight to your agent — /import works any time later.',
@@ -907,7 +907,7 @@ let FIRSTRUN = null;
 /* Coding modes need a route the released agent does not have. The
    version, not the route name: `/api/coding-mode` is our word for it and
    means nothing to the person reading it. */
-const MODE_NEEDS_NEWER = 'Coding modes need Atomic Agent 0.5.7 or newer.';
+const MODE_NEEDS_NEWER = 'Coding modes need Forgeworks AI 0.5.7 or newer.';
 /* The turn is parked, not dead.
    The agent waits out a provider outage instead of failing: same step, tried
    again after a backoff, up to a budget. It has always told the TUI; the
@@ -1135,7 +1135,7 @@ const MENU_GROUPS = [
     {id:'help.quit', label:'Quit', chord:'q'},
   ]],
   ['Danger zone', [
-    {id:'danger.uninstall', label:'Uninstall Atomic Agent…', na:true},
+    {id:'danger.uninstall', label:'Uninstall Forgeworks AI…', na:true},
   ]],
 ];
 /* The desktop act each menu verb already has. Nodes with a `tab` and
@@ -1464,7 +1464,7 @@ const OB_KEY_PAGES = {openrouter:'https://openrouter.ai/keys', aimlapi:'https://
 const PROVIDER_KEY_ENV_FALLBACK = {openrouter:'OPENROUTER_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', groq:'GROQ_API_KEY', aimlapi:'AIMLAPI_API_KEY', openai:'OPENAI_API_KEY'}; // agent-cli.ts PROVIDER_KEY_ENV, the env names the LLM tab asks about
 // ATO-859 / ATO-822 item 1: shown only when the running agent has no pairing route (it answered 404). The terminal's
 // pairing is under Integrations, and the app must be quit first: it holds telegram.lock (shared ~/.atomic-agent, ATO-426).
-const TG_PAIRING_NOTE = 'This agent cannot pair from the app. Update Atomic Agent, or quit the app, run `atag tui`, open Integrations › Telegram and press p.';
+const TG_PAIRING_NOTE = 'This agent cannot pair from the app. Update Forgeworks AI, or quit the app, run `atag tui`, open Integrations › Telegram and press p.';
 // ATO-435: the pairing steps only make sense with a token and no owner yet; these say what to do instead.
 const TG_PAIR_NEEDS_TOKEN = 'Pairing needs a bot token first. Press t to paste the one from @BotFather.';
 const TG_PAIR_HAS_OWNER = 'The bot is already paired. To pair a different Telegram account, press Replace beside the owner and confirm.';
@@ -1529,7 +1529,7 @@ const VOICE_REASONS = {
   'voice-helper-missing':'Voice input needs the speech helper, which this build was packaged without',
   'voice-helper-failed':'The speech helper did not answer, so voice input is off',
   'voice-no-model':'macOS has no on-device model for this language yet',
-  'voice-mic-denied':'Microphone access is turned off for Atomic Agent',
+  'voice-mic-denied':'Microphone access is turned off for Forgeworks AI',
   'voice-mic-stale':'macOS is holding a microphone permission for an older build of this app, so it will not start the device. Resetting it makes macOS ask again.',
   'voice-no-mic':'No microphone was found',
   'voice-no-bridge':'Voice input needs the desktop app',
@@ -1611,7 +1611,7 @@ const STEER = {ahead:0, chain:Promise.resolve(), recovery:null, mine:[]};
 const MAX_QUEUED = 20; // chat-orchestrator.ts:66 MAX_QUEUED_MESSAGES
 
 /* ============================================================
-   Atomic Agent Desktop — clickable prototype, no backend.
+   Forgeworks AI Desktop — clickable prototype, no backend.
    Command/menu wording, the slash registry and its rank order,
    the approval categories and their auto-approve levels, and the
    approval footer text are taken from the shipped TUI:
@@ -1865,7 +1865,7 @@ const SLASH = [
   ['abort','abort the running turn'],
   // ATO-965: the terminal's and Telegram's /status (status-snapshot.js).
   ['status','what the running turn is doing: now, last result, waiting on you, time'],
-  ['quit','exit Atomic Agent'],
+  ['quit','exit Forgeworks AI'],
   ['debug','show or hide the console'],
   ['chat','back to the chat'],
   // ATO-431 (U-33): the row is ~560px, so a short hint leaves the description room;
@@ -3544,7 +3544,7 @@ function toolCardsTurnEnded(ev) {
   return n > 0;
 }
 /* Calm (S7): a call that is waiting on the approval card under it has not
-   started; "Running touch x" above "Allow Atomic Agent to run…?" read as if
+   started; "Running touch x" above "Allow Forgeworks AI to run…?" read as if
    it already had. The newest running card of the tool the pending approval
    names reads "Waiting for your OK to run touch x" instead. */
 function toolAwaitsApproval(m) {
@@ -3766,9 +3766,9 @@ function apprAlwaysTitle(m) {
   const label = String(m.alwaysLabel || '').trim();
   return (label || 'Always allow this') + '. Saved as a rule; remove it in Settings, Privacy.';
 }
-/** The question: "Allow Atomic Agent to run `touch approved.txt`?" (html). */
+/** The question: "Allow Forgeworks AI to run `touch approved.txt`?" (html). */
 function apprAsk(m) {
-  const q = (h) => 'Allow Atomic Agent to ' + h + '?';
+  const q = (h) => 'Allow Forgeworks AI to ' + h + '?';
   const r = String(m.reason || '').trim();
   const pv = String(m.preview || '').trim();
   const firstLine = (s) => String(s).split('\n')[0].trim();
@@ -3817,7 +3817,7 @@ function apprWhy(m) {
        rest of this chat (ReadScopeGrants), so the card says so up front. */
     return 'Allowing it also lets the agent read anything in ' + apprCode(apprPath(m.readRoot || m.affectsDir + m.affectsBase)) + ' for the rest of this chat.';
   }
-  if (m.cat === 'trust_config') return 'This changes what Atomic Agent may do without asking you.';
+  if (m.cat === 'trust_config') return 'This changes what Forgeworks AI may do without asking you.';
   if (m.cat === 'fs_trash') return 'You can put them back from the Trash.';
   if (m.cat === 'paid_generation') return m.tool === 'video.generate' ? esc(VIDEO_PAID_WHY) : 'OpenRouter charges your account for each image.';
   if (m.cat === 'shell' || m.tool === 'os.shell.run') {
@@ -3957,7 +3957,7 @@ function composer() {
       + '<div class="field"><textarea id="entry" rows="1" placeholder="'
         + (running ? 'Send to steer this turn…'
            : PLAN.on ? 'Type to change the plan — it stays in plan mode…'
-           : 'Ask Atomic Agent\u2026') + '"></textarea>'
+           : 'Ask Forgeworks AI\u2026') + '"></textarea>'
       + attButtonHTML() + (typeof wsnapButtonHTML === 'function' ? wsnapButtonHTML() : '') + micButton() + sendButton() + '</div>'
       /* B.7, Soft Tactile: Backend · Provider · Model, a
          spacer, then Context · Mode. Every chip is a direct child of `.cfoot`,
@@ -5880,7 +5880,7 @@ async function approvalRulesAct(v) {
   render();
   const res = await pending;
   render();
-  if (res && res.ok) toast('Rule deleted', 'Atomic Agent will ask about it again');
+  if (res && res.ok) toast('Rule deleted', 'Forgeworks AI will ask about it again');
 }
 async function refreshSkillList() {
   if (!BR || !BR.skillList) return;
@@ -6725,7 +6725,7 @@ function helpReport() {
   const b2 = BUILD || {};
   const body = [
     'What happened:', '', '', 'What I expected:', '', '',
-    '---', 'Atomic Agent ' + (b2.version || '?') + (b2.build ? ' (' + b2.build + ')' : '') + ' · ' + (b2.platform || '?') + ' ' + (b2.arch || '?'),
+    '---', 'Forgeworks AI ' + (b2.version || '?') + (b2.build ? ' (' + b2.build + ')' : '') + ' · ' + (b2.platform || '?') + ' ' + (b2.arch || '?'),
     'Agent: ' + (S.live.binary || 'not started'),
   ].join('\n');
   const url = 'https://github.com/AtomicBot-ai/atomic-agent/issues/new'
@@ -6926,7 +6926,7 @@ function act(a) {
   if (a === 'tools') { act('settings:skills'); skillsAct('tools'); return; }
   if (a === 'restart') { close(); render(); toast('Agent runtime restarted'); return; }
   if (a === 'quit') { close(); if (BR && BR.quit) { BR.quit(); return; } render(); toast('This is a prototype', 'Nothing to quit'); return; }
-  if (a === 'about') { close(); render(); toast('Atomic Agent 0.3.7', 'Local-first agent · GAIA L1 69.8%'); return; }
+  if (a === 'about') { close(); render(); toast('Forgeworks AI 0.3.7', 'Local-first agent · GAIA L1 69.8%'); return; }
   if (a === 'update') { close(); render(); toast('You are up to date', 'Version 0.3.7, stable channel'); return; }
   if (a === 'copy:session' || a === 'session:id') {
     // The TUI's /session prints the real id; the desktop shows the one it is talking to.
@@ -8356,7 +8356,7 @@ function voiceCapture(seq) {
       } else if (name === 'AbortError' || name === 'NotReadableError') {
         /* The OS refused to START the device, which is different from
            refusing permission — and on an unsigned build it usually means
-           exactly one thing: System Settings lists Atomic Agent with the
+           exactly one thing: System Settings lists Forgeworks AI with the
            switch ON, but that row belongs to a PREVIOUS build. macOS keys
            the grant to the code-signature identity and an unsigned app's
            identity changes every rebuild, so the row the operator is
@@ -11135,7 +11135,7 @@ function placeAfterRow(row, entry) {
 /* Q60 (QA items 20/21): which chat a request for approval belongs to is
    the chat on screen or not. Two chats, the same prompt in each, Ask first:
    chat 2's request was drawn in chat 1 as well, so chat 1 showed "Allow
-   Atomic Agent to write test.txt?" twice, and y/n there (S.pending) answered
+   Forgeworks AI to write test.txt?" twice, and y/n there (S.pending) answered
    chat 2's. A request now goes on screen only in its own chat; another
    chat's is kept for that chat (APPROVAL_CARDS, PENDING_APPROVALS: its
    sidebar dot says it waits) and drawn when it is opened (openSession).
@@ -11571,7 +11571,7 @@ function apprChatFallback(req, decision, res) {
    and the shape is the binary name the model chose, so it is escaped. */
 function apprChatGrantedNote(req) {
   return {id:nid(), k:'system', apprNote:true,
-    text:'Allowed in this chat. Atomic Agent won\u2019t ask again about <code>' + esc(req.shape) + '</code> commands until you start a new chat.'};
+    text:'Allowed in this chat. Forgeworks AI won\u2019t ask again about <code>' + esc(req.shape) + '</code> commands until you start a new chat.'};
 }
 /* ATO-1142: "Always allow" the agent did not take. A 400 (it saves no rule
    for this request, or no rules store is installed) resolves nothing, so the
@@ -11603,7 +11603,7 @@ function apprAlwaysSavedNote(req, data) {
   const rule = data && data.rule;
   const what = label || (rule && Array.isArray(rule.commandPrefix) && rule.commandPrefix.length ? 'Always allow <code>' + esc(rule.commandPrefix.join(' ')) + '</code>' : 'Always allow this');
   return {id:nid(), k:'system', apprNote:true,
-    text:'Rule saved: ' + (label ? esc(label) : what) + '. Atomic Agent won\u2019t ask about it again. You can remove it in Settings, Privacy.'};
+    text:'Rule saved: ' + (label ? esc(label) : what) + '. Forgeworks AI won\u2019t ask about it again. You can remove it in Settings, Privacy.'};
 }
 function answerLive(req, key) {
   const approve = key === 'y' || key === 's' || key === 'a' || key === 'c' || key === 'w';
@@ -11617,7 +11617,7 @@ function answerLive(req, key) {
   req.at = new Date().toTimeString().slice(0, 8);
   if (key === 's' || key === 'a') {
     placeAfterRow(req, {id:nid(), k:'system', apprNote:true,
-      text:'Allowed once. Atomic Agent can only allow a call once for now.'});
+      text:'Allowed once. Forgeworks AI can only allow a call once for now.'});
   }
   /* r6 (human-scenario round): the window has to go back to LOOKING busy.
      onApprovalEvent clears S.busy so the strip can say "Waiting for your
@@ -14997,7 +14997,7 @@ function obFootHTML() {
 /** The whole surface. The intro draws no header and no column. */
 function obHTML() {
   if (OB.step === 'intro') {
-    return '<div id="onboarding" class="ob-intro-layer" role="dialog" aria-modal="true" aria-label="Set up Atomic Agent">'
+    return '<div id="onboarding" class="ob-intro-layer" role="dialog" aria-modal="true" aria-label="Set up Forgeworks AI">'
       + obIntroHTML() + '</div>';
   }
   let body = '';
@@ -15036,7 +15036,7 @@ function obHTML() {
      r2 (DMG feedback): no keycap hint strip under the action bar. Every verb
      it named is a button on the bar or a card in the body (r6), and the
      chords still work. */
-  return '<div id="onboarding" role="dialog" aria-modal="true" aria-label="Set up Atomic Agent">'
+  return '<div id="onboarding" role="dialog" aria-modal="true" aria-label="Set up Forgeworks AI">'
     + obRailHTML()
     + '<div class="ob">' + obHeadHTML() + '<div class="ob-body">' + body + err + '</div>'
     + obFootHTML() + '</div></div>';
@@ -16220,7 +16220,7 @@ async function obDetectAgents() {
       OB.tuiSetup = t || null;
       if (t && t.ok && t.present) {
         const has = t.has || {};
-        rows.push({id: OB_TUI_AGENT_ID, label: 'Atomic Agent in the terminal',
+        rows.push({id: OB_TUI_AGENT_ID, label: 'Forgeworks AI in the terminal',
           dir: t.path + '  ·  ' + [
             has.providers + ' provider' + (has.providers === 1 ? '' : 's'),
             (has.keys || []).length + ' key' + ((has.keys || []).length === 1 ? '' : 's'),
@@ -18058,7 +18058,7 @@ function selRows() {
          : noCloud ? 'no provider yet' : 'no API key yet',
        addProvider: noCloud, active: here === 'cloud'},
       {type:'backend', id:'local', label:'local',
-       detail: 'a model Atomic Agent runs on ' + THIS_MACHINE,
+       detail: 'a model Forgeworks AI runs on ' + THIS_MACHINE,
        active: here === 'local'},
       {type:'backend', id:'custom', label:'custom',
        detail: customHost ? 'your llama.cpp server at ' + customHost : 'your own llama.cpp server · set it up in Settings › Models',
@@ -20840,8 +20840,8 @@ function customProviderId(url) {
    own folder that keeps it. */
 function keySavedHint() {
   return IS_WIN
-    ? 'Saved in Atomic Agent\u2019s settings file in your user folder.'
-    : 'Saved in Atomic Agent\u2019s settings file on ' + THIS_MACHINE + ', readable only by your user account.';
+    ? 'Saved in Forgeworks AI\u2019s settings file in your user folder.'
+    : 'Saved in Forgeworks AI\u2019s settings file on ' + THIS_MACHINE + ', readable only by your user account.';
 }
 
 /* U29: kinds the agent cannot build without a chat model
@@ -25420,7 +25420,7 @@ async function mcpAddSubmit(json) {
   MCP.addModal = null;
   const added = 'mcp: added ' + JSON.stringify(parsed.server.name) + ' (config.json updated, ' + (servers.length + 1) + ' total)';
   MCP.msg = res.live ? {text:added + '. Press Restart on its row to connect it.'}
-    : {text:added + ' — restart Atomic Agent for the new server to connect', restart:true};
+    : {text:added + ' — restart Forgeworks AI for the new server to connect', restart:true};
   await mcpRefresh();
   return {ok:true, name:parsed.server.name};
 }
@@ -25444,7 +25444,7 @@ async function mcpRemoveConfirm() {
   if (MCP.mode === 'detail' && MCP.detailName === c.name) { MCP.mode = 'list'; MCP.detailName = null; }
   const removed = 'mcp: removed ' + JSON.stringify(c.name) + ' (config.json updated, ' + next.length + ' remaining)';
   MCP.msg = (off && off.ok) || servers[idx].enabled === false ? {text:removed + '.'}
-    : {text:removed + ' — restart Atomic Agent to drop the live connection', restart:true};
+    : {text:removed + ' — restart Forgeworks AI to drop the live connection', restart:true};
   await mcpRefresh();
 }
 function mcpAct(what) {
@@ -28415,7 +28415,7 @@ function tgConnected(enabled, owner) { return tgHasToken() === true && owner !==
 function tgStatusHTML(enabled, owner) {
   // ATO-758: the settings say connected, but another poller holds the live channel off.
   const on = tgConnected(enabled, owner) && !tgOtherPollerHTML(TG.channel);
-  const line = on ? 'Message your bot in Telegram to talk to Atomic Agent. Send /help there for its commands.'
+  const line = on ? 'Message your bot in Telegram to talk to Forgeworks AI. Send /help there for its commands.'
     : owner === null ? 'Almost there: confirm your Telegram account below.'
     : enabled !== true ? 'Turned off: the bot does not answer until you turn it on below.'
     : 'Waiting for a restart: the agent loads the token and these settings when it starts. Press Restart agent below; the app stays open.';
@@ -28473,7 +28473,7 @@ function tgOtherPollerHTML(ch) {
   const o = ch && ch.state !== 'up' ? ch.otherPoller : null;
   if (!o) return '';
   const text = o.where === 'this_computer'
-    ? 'Another Atomic Agent on this computer is already answering this bot' + (o.pid ? ' (process ' + o.pid + ')' : '') + ', so this one cannot. Quit the other one (the terminal agent, or an old agent left running), then press Restart agent.'
+    ? 'Another Forgeworks AI on this computer is already answering this bot' + (o.pid ? ' (process ' + o.pid + ')' : '') + ', so this one cannot. Quit the other one (the terminal agent, or an old agent left running), then press Restart agent.'
     : 'This bot is already answering from somewhere else (another computer or app using the same token), so this agent cannot. Stop it there, or give this agent its own bot, then press Restart agent.';
   return '<div class="tk-notice tk-notice--amber">' + ic('alert') + '<span class="grow">' + esc(text) + '</span></div>';
 }
@@ -28914,7 +28914,7 @@ function importTab() {
   const meta = impMeta(f.source);
   const report = (IMP.mode === 'preview' || IMP.mode === 'done') && IMP.report;
   const previewing = IMP.mode === 'configure' || (IMP.mode === 'running' && !IMP.applying);
-  let body = report ? '' : '<div class="tk-bar sd-imphead">' + impLogoHTML(f.source, 'sm') + '<h3 class="sd-title">' + esc(meta.label) + ' → Atomic Agent</h3>'
+  let body = report ? '' : '<div class="tk-bar sd-imphead">' + impLogoHTML(f.source, 'sm') + '<h3 class="sd-title">' + esc(meta.label) + ' → Forgeworks AI</h3>'
     // ATO-1156: continue one stopped Claude Code / Codex task instead of importing everything.
     + '<button class="btn btn-g sm" data-act="handoff:open">' + ic('arrowR') + 'Continue a task…</button>'
     + (previewing ? '<span class="grow"></span><button class="btn btn-p sm' + (f.focus === 'run' && IMP.mode === 'configure' ? ' sd-kfocus' : '') + '" data-act="import:preview"'

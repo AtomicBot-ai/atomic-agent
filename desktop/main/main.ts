@@ -2631,7 +2631,7 @@ function wireIpc(client: AgentClient): void {
     return { ok: true, granted: false, status: before };
   });
   /* The recovery for the case the operator is actually in: System Settings
-     lists Atomic Agent with the switch ON, and getUserMedia still fails.
+     lists Forgeworks AI with the switch ON, and getUserMedia still fails.
      That happens because macOS records the grant against the CODE SIGNATURE
      identity, and an unsigned build's identity changes every time it is
      rebuilt — so the row they are looking at belongs to a previous build.
@@ -3072,7 +3072,7 @@ function wireIpc(client: AgentClient): void {
       // ATO-241: every team build is 0.0.1; the commit and the CI run tell them apart.
       const b = buildStamp();
       writeFileSync(out, [
-        `Atomic Agent ${app.getVersion()} (${buildStampLabel(b)}) · ${process.platform} ${process.arch}`,
+        `Forgeworks AI ${app.getVersion()} (${buildStampLabel(b)}) · ${process.platform} ${process.arch}`,
         `build: commit ${b.sha ?? "unknown"}${b.run ? ` · CI run ${b.run}` : ""}${b.runId ? ` (run id ${b.runId})` : ""}`,
         `written ${new Date().toISOString()}`,
         "",
@@ -5926,8 +5926,8 @@ async function settingsTest(
     // no route behind it; this is the desktop's own version of the same
     // intent, so it takes the same chord.
     ["Help", "Report an issue…", "R"], ["Help", "Quit", "q"],
-    // A.4: the product is Atomic Agent in every user-facing string.
-    ["Danger zone", "Uninstall Atomic Agent…", null],
+    // A.4: the product is Forgeworks AI in every user-facing string.
+    ["Danger zone", "Uninstall Forgeworks AI…", null],
   ];
   const nodes = await js<Array<{ group: string; id: string; label: string; chord: string | null; na: boolean; tab: string | null }>>("window.__menuNodes()");
   check("settings: every menu node has its TUI label and chord", same(nodes.map((n) => [n.group, n.label, n.chord]), NODES), JSON.stringify(nodes.map((n) => [n.group, n.label, n.chord])));
@@ -8134,7 +8134,7 @@ async function settingsTestPartC(
      without /api/telegram/pairing, says to update it (TG_PAIRING_NOTE). Never the old "use atag tui" line. */
   const tgPairOffer = (body: string) =>
     (body.includes("Press Pair for a one-time code, then send /start and the code to your bot in Telegram.")
-      || body.includes("This agent cannot pair from the app. Update Atomic Agent, or quit the app, run `atag tui`, open Integrations › Telegram and press p."))
+      || body.includes("This agent cannot pair from the app. Update Forgeworks AI, or quit the app, run `atag tui`, open Integrations › Telegram and press p."))
     && !body.includes("Pairing needs the live channel");
   if (!envHas && !dotenvHas) {
     // The card's one action: the "Paste a bot token" button (Calm S5: its Enter keycap moved to the tooltip).
@@ -8257,7 +8257,7 @@ async function settingsTestPartC(
   );
   // Release fix 49 (Д52): the limit field says what it limits ("Limit" before).
   // ATO-531: Overwrite carries an amber "Can replace your data" tag and says what it replaces.
-  const impDrawn = impView.title === "Hermes → Atomic Agent"
+  const impDrawn = impView.title === "Hermes → Forgeworks AI"
     // ATO-1034 (folders): "Put imported chats into folders" sits before Overwrite.
     && same(impView.labels, ["Source", "Source folder", "Sessions", "Cron jobs", "Secrets", "Put imported chats into folders", "Overwrite Can replace your data", "Sessions to import"])
     && same(impView.source, ["Hermes"]) && impView.dir === imp.form.sourceDir && impView.limit === imp.form.limit
@@ -10602,11 +10602,11 @@ async function syncTray(): Promise<void> {
   // No image to show: no tray, so window-all-closed quits as before rather than leave an app nobody can reach.
   if (icon.isEmpty()) { console.error("[desktop] keep running: no tray icon on this system, closing the window still quits"); return; }
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip("Atomic Agent");
+  tray.setToolTip("Forgeworks AI");
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "Open Atomic Agent", click: () => openWindowAgain() },
+    { label: "Open Forgeworks AI", click: () => openWindowAgain() },
     { type: "separator" },
-    { label: "Quit Atomic Agent", click: () => app.quit() },
+    { label: "Quit Forgeworks AI", click: () => app.quit() },
   ]));
   // Windows and Linux: a click on the icon opens the window; macOS opens the menu.
   if (process.platform !== "darwin") tray.on("click", () => openWindowAgain());
@@ -11024,7 +11024,7 @@ async function onboardingTest(
     check(
       "wizard opens on the title card, and a repaint leaves it alone",
       openedNow.open && openedNow.step === "intro" &&
-        cardBefore.includes("Atomic Agent") && cardAfter === cardBefore &&
+        cardBefore.includes("Forgeworks AI") && cardAfter === cardBefore &&
         openRows === 3 && openTitle === "Where should your model run?",
       `open=${JSON.stringify(openedNow)} card=${JSON.stringify(cardBefore.slice(0, 60))}` +
         ` same=${cardAfter === cardBefore} rows=${openRows} title=${JSON.stringify(openTitle)}`,
@@ -11070,7 +11070,7 @@ async function onboardingTest(
     check(
       "wizard: the title card is the mark, the name and one rule — no build line, no hint strip, no dismiss line",
       ob.step === "intro" && !card.canvas && !card.head
-        && card.word === "Atomic Agent" && card.rule === 3
+        && card.word === "Forgeworks AI" && card.rule === 3
         && card.build === 0 && card.hints === 0
         && card.dismissLabel === "" && card.extras === 3,
       JSON.stringify(card),
@@ -12004,7 +12004,7 @@ async function onboardingTest(
         wizCopy.filter((l) => /API key/i.test(l)).length === 1 &&
         wizCopy.includes("Your key stays on this Mac.") &&
         // ATO-132: the key is kept in config.json, readable only by this user.
-        wizKeyTip === "Saved in Atomic Agent\u2019s settings file on this Mac, readable only by your user account.",
+        wizKeyTip === "Saved in Forgeworks AI\u2019s settings file on this Mac, readable only by your user account.",
       `list=${JSON.stringify(listCopy)} key=${JSON.stringify(wizCopy)} tip=${JSON.stringify(wizKeyTip)}`,
     );
     await js<ObState>("window.__obKey('esc')");
@@ -12388,7 +12388,7 @@ async function planHandoffTest(
     "dismiss|✕ dismiss plan",
   ];
   const HINT = "Type to change the plan — it stays in plan mode…";
-  const IDLE_HINT = "Ask Atomic Agent\u2026";
+  const IDLE_HINT = "Ask Forgeworks AI\u2026";
 
   const seed = await agent!.codingMode();
   if (!seed.supported) {
@@ -13987,7 +13987,7 @@ async function r5SeamTest(
   );
   check(
     "seam: the terminal-setup row's counts come from the bridge, not from a placeholder",
-    !!row && row.label === "Atomic Agent in the terminal"
+    !!row && row.label === "Forgeworks AI in the terminal"
       && row.dir.startsWith(presence.path)
       && row.dir.includes(`${presence.has.providers} provider`)
       && row.dir.includes(`${presence.has.keys.length} key`)
