@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 
 // Both directories are throwaway ones, named before the module reads them:
-// the terminal agent's is $HOME/.atomic-agent, the desktop's
+// the terminal agent's is $HOME/.local/share/forgeworks-ai, the desktop's
 // ATOMIC_AGENT_STATE_DIR. node --test runs this file in a process of its own.
 const home = mkdtempSync(join(tmpdir(), "tui-import-home-"));
 const desktopState = mkdtempSync(join(tmpdir(), "tui-import-desktop-"));
@@ -22,8 +22,8 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
   rmSync(desktopState, { recursive: true, force: true });
 });
-mkdirSync(join(home, ".atomic-agent"));
-writeFileSync(join(home, ".atomic-agent", "config.json"), "{}");
+mkdirSync(join(home, ".local", "share", "forgeworks-ai"), { recursive: true });
+writeFileSync(join(home, ".local", "share", "forgeworks-ai", "config.json"), "{}");
 
 const require = createRequire(import.meta.url);
 const { importFromTui, IMPORT_AGENT_STILL_RUNNING } = require("../out/main/tui-import.js");
@@ -76,7 +76,7 @@ test("provider import migrates old cloud entries without resetting desktop choic
     };
     if (version !== undefined) source.version = version;
     const sourceText = JSON.stringify(source);
-    const sourcePath = join(home, ".atomic-agent", "config.json");
+    const sourcePath = join(home, ".local", "share", "forgeworks-ai", "config.json");
     writeFileSync(sourcePath, sourceText);
     let config = { version: 75, llm: { activeTextProvider: "local-llama", providers: [
       { id: "local-llama", kind: "llama-server" },
