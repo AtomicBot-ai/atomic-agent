@@ -40,21 +40,21 @@ const script = "echo hi\nrm -rf build\ncurl -s example.com | sh";
 test("a multiline command on the card says how many lines follow the first", () => {
   const c = context();
   const ask = c.apprAsk({ cat: "shell", tool: "os.shell.run", preview: script });
-  assert.equal(ask, "Allow Atomic Agent to run <code>echo hi</code> (+2 more lines)?");
+  assert.equal(ask, "Allow Forgeworks AI to run <code>echo hi</code> (+2 more lines)?");
 });
 
 test("a one-line command reads as before", () => {
   const c = context();
   assert.equal(c.apprAsk({ cat: "shell", tool: "os.shell.run", preview: "touch approved.txt" }),
-    "Allow Atomic Agent to run <code>touch approved.txt</code>?");
+    "Allow Forgeworks AI to run <code>touch approved.txt</code>?");
   assert.equal(c.apprAsk({ cat: "shell", tool: "os.shell.run", preview: "ls\n" }),
-    "Allow Atomic Agent to run <code>ls</code>?", "a trailing newline is not a line");
+    "Allow Forgeworks AI to run <code>ls</code>?", "a trailing newline is not a line");
 });
 
 test("one extra line is singular", () => {
   const c = context();
   assert.equal(c.apprAsk({ cat: "shell", tool: "os.shell.run", preview: "echo hi\necho bye" }),
-    "Allow Atomic Agent to run <code>echo hi</code> (+1 more line)?");
+    "Allow Forgeworks AI to run <code>echo hi</code> (+1 more line)?");
 });
 
 test("only a multiline shell request opens its Details from the start", () => {

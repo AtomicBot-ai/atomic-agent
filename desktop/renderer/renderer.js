@@ -2384,6 +2384,7 @@ function renderSidebar() {
     + '</div>'
     // The bottom-left Settings entry: gear icon (ATO-166; it was a house) and the word. The ⌘ , chord
     // lives in the tooltip, the palette and the app menu, not on the button.
+    + (BR ? '<button class="btn fw-projects" data-act="project-sources" title="Project Sources" aria-label="Project Sources">' + ic('folder') + '<span>Project Sources</span></button>' : '')
     + '<div class="sb-footwrap">'
       + '<button class="btn sb-settings" data-act="settings:open" title="' + kbdText('Settings (⌘ ,)') + '" aria-label="' + kbdText('Settings (⌘ ,)') + '">'
         + '<span class="sb-settings-ic">' + ic('gear') + '</span>'
@@ -6740,6 +6741,21 @@ function helpReport() {
 }
 
 function act(a) {
+  if (a === 'project-sources') {
+    const current = () => SK.workingDir || workingDir();
+    if (!current()) { act('workspace:choose'); return; }
+    const session = S.agentSession;
+    ForgeworksSources.open(current(), () => act('workspace:choose'), (context, folder) => {
+      if (current() !== folder || S.agentSession !== session) throw Error('Chat changed. Reopen Project Sources.');
+      if (S.room !== 'chat' || S.settings) throw Error('Open a chat before inserting context.');
+      S.draft = [S.draft, context].filter(Boolean).join('\n\n');
+      ctxDraftChanged();
+      render();
+      const entry = $('#entry');
+      if (entry) { entry.value = S.draft; autosize(entry); }
+    });
+    return;
+  }
   if (!a) return;
   /* Item 7 lane fix, found by the suite rather than by a spec: `split(':')`
      took only the FIRST segment as the value, and this agent's own session

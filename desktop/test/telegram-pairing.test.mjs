@@ -124,7 +124,7 @@ test('renderer copy: the update note names Integrations and quitting the app (AT
     return m[1];
   };
   const note = line('TG_PAIRING_NOTE');
-  assert.ok(/Update Atomic Agent/.test(note) && /quit the app/.test(note) && /Integrations › Telegram/.test(note), note);
+  assert.ok(/Update Forgeworks AI/.test(note) && /quit the app/.test(note) && /Integrations › Telegram/.test(note), note);
   assert.ok(!/Telegram tab in `atag tui`/.test(note), 'not the old "Telegram tab" wording');
   for (const name of ['TG_PAIRING_NOTE', 'TG_PAIR_HOWTO', 'TG_PAIR_HAS_OWNER']) assert.ok(!line(name).includes('—'), name);
   for (const s of [P.TG_PAIR_EXPIRED, P.TG_PAIR_NOT_RUNNING]) assert.ok(!s.includes('—'), s);
