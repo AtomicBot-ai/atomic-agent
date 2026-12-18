@@ -1,0 +1,4 @@
+[
+  { "id": "1111", "createdAt": "2026-10-01T10:00:00Z", "suggestedTitle": "Fix login redirect" },
+  { "id": "2222", "createdAt": "2026-10-05T09:30:00Z", "suggestedTitle": "Add rate limit" }
+]

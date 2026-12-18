@@ -378,6 +378,68 @@ describe("runModelsSearch", () => {
         { providerId: "anthropic", id: "claude-sonnet-5" },
       ]);
     });
+
+    // Groq's /v1/models lists text-to-speech, speech-to-text and prompt
+    // classifiers next to its chat models; the desktop picker offered
+    // them all and each one failed on the first message.
+    it("drops live ids the chat route cannot take, and keeps the chat ones and userModels", async () => {
+      const chatIds = [
+        "allam-2-7b",
+        "groq/compound",
+        "groq/compound-mini",
+        "llama-3.3-70b-versatile",
+        "moonshotai/kimi-k2-instruct",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3-32b",
+      ];
+      const nonChatIds = [
+        "canopylabs/orpheus-arabic-saudi",
+        "distil-whisper-large-v3-en",
+        "meta-llama/llama-guard-4-12b",
+        "meta-llama/llama-prompt-guard-2-22m",
+        "nomic-embed-text-v1.5",
+        "openai/gpt-oss-safeguard-20b",
+        "playai-tts",
+        "playai-tts-arabic",
+        "whisper-large-v3",
+      ];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                data: [...nonChatIds, ...chatIds].map((id) => ({ id })),
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+        ),
+      );
+
+      const hits = await collectHits(
+        [
+          {
+            id: "groq",
+            kind: "openai-compatible",
+            baseUrl: "https://api.groq.com/openai",
+            apiKey: "gsk-non-chat-filter",
+            userModels: [
+              {
+                id: "my/llama-guard-finetune",
+                kind: "chat",
+                contextWindow: 8_000,
+              },
+            ],
+          },
+        ],
+        true,
+      );
+
+      expect(hits.map((hit) => hit.id)).toEqual([
+        "my/llama-guard-finetune",
+        ...chatIds,
+      ]);
+    });
   });
 
   it("--refresh logs why the live catalog did not load and still answers from the bundled one", async () => {

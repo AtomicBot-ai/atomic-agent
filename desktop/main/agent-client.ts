@@ -1,3 +1,4 @@
+import type { ChatExportWire } from "./chat-export.js";
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -12,6 +13,10 @@ import { LineSplitter, lineLevel } from "./agent-output.js";
 import { agentEnv, DESKTOP_STATE_DIR } from "./state-dir.js";
 import { localLlamaKeyFor } from "./local-llama-key.js";
 import { chatSessionIdFor } from "./chat-session.js";
+import { incognitoBodyField } from "./incognito-chats.js";
+import { runMemoryWrite, type MemoryWriteResult } from "./memory-write.js";
+import { projectBodyFields as projectFields } from "./projects-store.js";
+import { reasoningBodyField, type ReasoningLevel } from "./reasoning-level.js";
 import {
   pairingRequest,
   readPairingReply,
@@ -19,6 +24,7 @@ import {
   type TelegramPairingOp,
   type TelegramPairingResult,
 } from "./telegram-pairing.js";
+import { readPhoneAccess, serveHostFor, servePortFor, withServeHost } from "./phone-access.js";
 import {
   agentBinaryCandidates,
   bundledAgentFileName,
@@ -31,6 +37,7 @@ import {
   WATCH_SENTINEL_SOURCE,
   WINDOWS_GRACEFUL_MS,
 } from "./platform.js";
+import { serveSpawnArgs, startServe } from "./serve-launch.js";
 
 /**
  * Supervises one `atag serve` child process and speaks to it over the
@@ -52,6 +59,7 @@ import {
  *   POST /v1/chat/completions       the agent loop, streamed as SSE
  *   GET  /api/events                SSE stream of approval requests
  *   POST /api/approval/resolve      allow-once | allow-in-chat | allow-always | deny
+ *   POST /api/question/answer       an ask_user question's answer (ATO-1502)
  *
  * The server is bound to 127.0.0.1 on an ephemeral port and gated by a
  * bearer token generated per launch, so nothing outside this app can
@@ -139,6 +147,12 @@ const KILL_WAIT_MS = 3_000;
  * blocking the main thread. It holds the databases while it is there.
  */
 const LINGER_WAIT_MS = 5_000;
+/** ATO-661: the compact POST's body, `{"instructions": …}` only when the person said what to keep. */
+export function compactBody(instructions?: string): string {
+  const keep = typeof instructions === "string" ? instructions.trim() : "";
+  return keep ? JSON.stringify({ instructions: keep }) : "{}";
+}
+
 /**
  * ATO-259: a manual compaction is answered when the summary is written.
  * The agent caps the whole operation at ten minutes by default
@@ -207,6 +221,35 @@ export function requestErrorText(err: unknown): string {
   return detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message;
 }
 
+/** ATO-4569 / ATO-4570: one post-reply offer from `POST /api/offers/post-reply` (src/runtime/offers/). */
+export interface PostReplyOffer {
+  kind: "repeat_task" | "connect_channel";
+  question: string;
+  detail: string;
+  cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour suggested first, 0 to 23 local time. */
+  hour?: number;
+  request?: string;
+}
+
+/** ATO-4569 / ATO-4570: the body of `POST /api/offers/post-reply/answer`. */
+export interface PostReplyOfferAnswerBody {
+  offer: "repeat_task" | "connect_channel";
+  answer: "accept" | "no_thanks" | "later";
+  sessionId?: string;
+  cadence?: "daily" | "weekdays" | "weekly";
+  /** The hour the repeat runs at, 0 to 23 local time; the agent uses 9 when absent. */
+  hour?: number;
+}
+
+/** ATO-1461: the agent's `GET /api/fallback/local-question` answer (src/runtime/append-local-question.ts). */
+export interface AppendLocalQuestionStatus {
+  question: string | null;
+  detail: string | null;
+  appendLocal: boolean;
+  answer: "keep" | "off" | null;
+}
+
 /** ATO-1250: the agent's `GET /api/project-trust` answer (src/runtime/project-trust.ts). */
 export interface ProjectTrustStatus {
   workingDir: string;
@@ -217,6 +260,26 @@ export interface ProjectTrustStatus {
   question: string | null;
   hasEarlierAnswer: boolean;
   hint: string;
+}
+/** ATO-2441: the agent's `GET /api/commands` answer (src/http/route-commands.ts). */
+export interface CommandListing {
+  workingDir: string;
+  commands: Array<{ name: string; command: string; description: string; argumentHint?: string; source: string; model?: string; runsShell?: boolean }>;
+  hiddenProjectCommands: number;
+  errors: string[];
+}
+/**
+ * ATO-2441: the agent's `POST /api/commands/render` answer. ATO-2285: an own
+ * command's `model:` comes back resolved as `turnModel` (the fields for
+ * `POST /v1/chat/completions`, that one turn only) or as `modelRefused`
+ * (why it cannot be used; the turn runs on the current model).
+ */
+export interface CommandRendered {
+  text: string;
+  source: string;
+  model?: string;
+  turnModel?: { provider_id: string; provider_model: string };
+  modelRefused?: string;
 }
 export interface ProjectTrustAnswerBody {
   sessionId?: string;
@@ -246,6 +309,40 @@ export interface ApprovalRulesList {
   globalPath: string;
   projectPath?: string;
   projectRules: ApprovalRule[];
+}
+
+/**
+ * ATO-1087: the agent's offline mode (network kill switch, ATO-1084) as
+ * `GET/POST /api/offline-mode` reports it. `egress` counts traffic to
+ * anything but this computer since `since` (reset when the mode turns on).
+ */
+export interface OfflineModeStatus {
+  enabled: boolean;
+  egress: { bytesOut: number; requestsOut: number; requestsBlocked: number; since: string } | null;
+}
+
+/**
+ * ATO-1082: Privacy Shield as `GET/POST /api/privacy-shield` reports it.
+ * `masked` is the distinct values (emails, phones, cards, IBANs, keys) the
+ * agent masked before they went to a cloud model, since it started; null
+ * when the agent sent no readable number.
+ */
+export interface PrivacyShieldStatus {
+  enabled: boolean;
+  masked: number | null;
+  /**
+   * ATO-2527: names, addresses and organisations found by a local model:
+   * `{ enabled, state: "off" | "ready" | "no-local-model" | "provider-not-shielded", model }` as the
+   * agent sent it (renderer/privacy-names.js checks the shape), or null
+   * from an agent without the names switch.
+   */
+  localNames: unknown;
+  /**
+   * ATO-3033: `{ shielded, provider, kind }` for the active chat provider
+   * (ATO-3029), as the agent sent it (renderer/privacy-shield.js checks the
+   * shape), or null from an agent without it.
+   */
+  coverage: unknown;
 }
 
 /** The `error.message` of an agent's JSON error body, else the HTTP status. */
@@ -379,11 +476,43 @@ export function commandOf(pid: number): string | null {
   }
 }
 
+/**
+ * ATO-921: `commandOf` without blocking the main process. On Windows the
+ * probe is a cold PowerShell with a CIM query (often 1-3 s, up to the 10 s
+ * timeout on a slow or scanned machine); run synchronously on Electron's main
+ * process it froze the window long enough for Windows to call it
+ * unresponsive. Every caller on a path the window waits on uses this one.
+ */
+export function commandOfAsync(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const probe = commandLineProbe(process.platform, pid, process.env.SystemRoot);
+      if (probe.kind === "procfs") {
+        resolve(procCmdline(readFileSync(probe.file, "utf8")).trim() || null);
+        return;
+      }
+      execFile(
+        probe.command,
+        probe.args,
+        { encoding: "utf8", timeout: process.platform === "win32" ? 10_000 : 4000, windowsHide: true },
+        (err, stdout) => resolve(err ? null : String(stdout).trim() || null),
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 /** True when `pid` really is the `atag serve` we recorded on `port`. */
 function looksLikeOurServe(pid: number, port: number): boolean {
   const cmd = commandOf(pid);
   if (!cmd) return false;
   return looksLikeServeCommand(cmd, port);
+}
+
+async function looksLikeOurServeAsync(pid: number, port: number): Promise<boolean> {
+  const cmd = await commandOfAsync(pid);
+  return cmd ? looksLikeServeCommand(cmd, port) : false;
 }
 
 /** A short blocking pause. `/bin/sleep` on macOS, as it always was; there is
@@ -494,6 +623,54 @@ export function reapOrphanedServe(
   return { pid: rec.pid, killed };
 }
 
+/**
+ * ATO-921: `reapOrphanedServe` for an agent start, which runs while the
+ * window is up. Same decisions in the same order; the probe, the Windows tree
+ * kill and the POSIX wait no longer block the main process. The synchronous
+ * one stays for the boot-time state-dir step, before any window exists.
+ */
+export async function reapOrphanedServeAsync(
+  path: string = serveRecordPath(),
+  own: ReadonlySet<number> = new Set(),
+): Promise<{ pid: number; killed: boolean } | null> {
+  let rec: ServeRecord;
+  try {
+    rec = JSON.parse(readFileSync(path, "utf8")) as ServeRecord;
+  } catch {
+    return null;
+  }
+  if (!rec || typeof rec.pid !== "number" || typeof rec.port !== "number") {
+    forgetServeRecord(path);
+    return null;
+  }
+  if (own.has(rec.pid)) return null;
+  if (!(await looksLikeOurServeAsync(rec.pid, rec.port))) {
+    forgetServeRecord(path);
+    return null;
+  }
+  let killed = false;
+  try {
+    if (process.platform === "win32") {
+      // Awaited before the replacement is spawned: two agents on one state
+      // directory is worse than a slow launch, but the window keeps painting.
+      await taskkillTree(rec.pid);
+      killed = true;
+    } else {
+      process.kill(rec.pid, "SIGTERM");
+      const until = Date.now() + 3000;
+      while (Date.now() < until && (await looksLikeOurServeAsync(rec.pid, rec.port))) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (await looksLikeOurServeAsync(rec.pid, rec.port)) process.kill(rec.pid, "SIGKILL");
+      killed = true;
+    }
+  } catch {
+    /* it exited between the check and the signal — the good outcome */
+  }
+  forgetServeRecord(path);
+  return { pid: rec.pid, killed };
+}
+
 function rememberServeRecord(path: string, pid: number, port: number): void {
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -583,6 +760,8 @@ export class AgentClient extends EventEmitter {
   private turns = new Map<string, AbortController>();
   /** turnId → the agent's `X-Atomic-Completion-Id`, once the stream opens. */
   private completions = new Map<string, string>();
+  /** ATO-1026: turns stopped by their own cancel(), not by stopNow (analytics' cancel_by). */
+  private readonly cancelledByUser = new Set<string>();
   /** Set by stop(), cleared as the next start begins: the turns stop() drops end no `idle`. */
   private stopping = false;
 
@@ -674,8 +853,11 @@ export class AgentClient extends EventEmitter {
     return `http://127.0.0.1:${this.port}`;
   }
 
-  /** ATO-1127: what `models list` / `models status` print on the agent's own machine (GET /api/local-models/*); null when it cannot say. */
-  async localModelsText(view: "list" | "status"): Promise<string | null> {
+  /**
+   * ATO-1127: what `models list` / `models status` print on the agent's own machine (GET /api/local-models/*); null when it cannot say.
+   * ATO-1213: and `models list-embeddings`; an agent older than that answers 404, so null.
+   */
+  async localModelsText(view: "list" | "status" | "list-embeddings"): Promise<string | null> {
     try {
       const res = await fetch(`${this.base()}/api/local-models/${view}`, { headers: this.headers(), signal: AbortSignal.timeout(20_000) });
       if (!res.ok) return null;
@@ -684,6 +866,32 @@ export class AgentClient extends EventEmitter {
     } catch {
       return null;
     }
+  }
+
+  /** ATO-2493: the host the last spawned `atag serve` listens on (phone-access.ts); loopback by default. */
+  listenHost = "127.0.0.1";
+
+  /**
+   * ATO-2493: one of the agent's paired-phone routes (`/api/devices/*`,
+   * src/http/route-devices.ts), answered as the status and the parsed JSON
+   * body (null when there is none); phone-devices.ts words the answer. A
+   * request that never got one throws.
+   */
+  async devicesRoute(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(`${this.base()}/api/devices${path}`, {
+      method,
+      headers: this.headers(),
+      ...(method === "POST" ? { body: "{}" } : {}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    let parsed: unknown = null;
+    try {
+      const raw = await res.text();
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, body: parsed };
   }
 
   /** The bearer token: the remote agent's, or the one this client gave its own `atag serve`. */
@@ -840,7 +1048,7 @@ export class AgentClient extends EventEmitter {
        a crash, a SIGKILL — and would otherwise sit there for ever. A child
        this client let go of is not that, and is left alone (reapOrphanedServe). */
     const own = new Set([...this.lingering].map((c) => c.pid).filter((pid): pid is number => pid !== undefined));
-    const orphan = reapOrphanedServe(this.recordPath, own);
+    const orphan = await reapOrphanedServeAsync(this.recordPath, own);
     if (orphan) {
       // Both places a person might look: the Diagnostics pane, and the
       // terminal when the app was started from one.
@@ -849,11 +1057,14 @@ export class AgentClient extends EventEmitter {
       this.emit("orphan-reaped");
     }
     const token = randomBytes(24).toString("hex");
-    const port = await freePort();
+    // ATO-2493: Settings › Connect phone's "Allow phones on this Wi-Fi" (phone-access.ts): 0.0.0.0 on a fixed port.
+    const phones = readPhoneAccess();
+    const port = await servePortFor(phones, freePort);
     // Backlog 41: a stop came while the port was found. Nothing was spawned, and there is nothing to say.
     if (superseded()) return gaveWay();
     this.token = token;
     this.port = port;
+    this.listenHost = serveHostFor(phones);
     this.setStatus({ state: "starting", binary, port, error: null });
     /* A "status" listener runs inside that call, and one that stopped the
        client has already looked for a child to end and found none: nothing
@@ -864,25 +1075,16 @@ export class AgentClient extends EventEmitter {
     const sentinel = process.platform === "win32" ? spawnWatchSentinel() : null;
     let child: ChildProcess;
     try {
-      child = spawn(
+      child = startServe(
         binary,
-        [
-          "serve",
-          "--host",
-          "127.0.0.1",
-          "--port",
-          String(port),
-          "--api-key",
-          token,
-          ...serveWatchArgs(process.platform, sentinel?.pid),
-        ],
+        // ATO-2538: the key goes on stdin, in neither the command line nor the environment.
+        withServeHost(serveSpawnArgs(port, serveWatchArgs(process.platform, sentinel?.pid)), serveHostFor(phones)),
         {
           cwd: this.status.workingDir,
           // r5 item 9: `atag serve` runs on the desktop's own state directory.
+          // startServe drops any key from it and sends this launch's key on stdin (serve-launch.ts).
           env: agentEnv(),
-          stdio: ["ignore", "pipe", "pipe"],
-          // Windows: a console child of a GUI app otherwise opens a console window.
-          windowsHide: true,
+          token,
         },
       );
     } catch (err) {
@@ -980,6 +1182,8 @@ export class AgentClient extends EventEmitter {
       phase: this.status.state === "starting" ? "starting" : "running",
       uptimeMs: at === undefined ? null : Date.now() - at,
       sentinelAlive,
+      // ATO-2416: whether a turn was streaming from it (a count, the error report's bucket).
+      turnsInFlight: this.turns.size,
     });
     this.setStatus({
       state: "error",
@@ -1104,7 +1308,10 @@ export class AgentClient extends EventEmitter {
     void (async () => {
       while (!controller.signal.aborted && alive()) {
         try {
-          const res = await fetch(`${this.base()}/api/events`, {
+          // ATO-1492: `?elicitation=1` says this window draws MCP servers'
+          // questions; an agent from before it ignores the parameter and
+          // never sends those frames.
+          const res = await fetch(`${this.base()}/api/events?elicitation=1`, {
             headers: { authorization: `Bearer ${this.authToken()}` },
             signal: controller.signal,
           });
@@ -1112,7 +1319,7 @@ export class AgentClient extends EventEmitter {
           for await (const frame of sseFrames(res.body, controller.signal)) {
             if (frame.data === "[DONE]") continue;
             try {
-              this.emit("approval", JSON.parse(frame.data));
+              this.emit(eventsFrameChannel(frame.event), JSON.parse(frame.data));
             } catch {
               /* ignore malformed frame */
             }
@@ -1141,6 +1348,8 @@ export class AgentClient extends EventEmitter {
   config = () => this.json<unknown>("/api/config");
   /** ATO-32: Cheap / Balanced / Best picks per provider (agent presets/model-tiers.ts). 404 on an older core. */
   modelTiers = () => this.json<unknown>("/api/model-tiers");
+  /** ATO-2442: tokens and cost per day, tools, projects, saved by local (usage-ipc.ts). 404 on an older core. */
+  usageReport = (query: string) => this.json<unknown>(`/api/usage${query}`);
   skills = (sessionId?: string | null) => this.json<unknown>(`/api/skills${this.workspaceQuery(sessionId)}`);
   // Item 7 (settings surface): the TUI lists with DEFAULT_LIST_LIMIT = 200
   // (tasks-orchestrator.ts:25); route-tasks.ts defaults to 50 and caps at 500.
@@ -1155,12 +1364,19 @@ export class AgentClient extends EventEmitter {
   // chat could not be reached — or pinned — at all. 200 is the route's cap and
   // the TUI's own scan window (chat-orchestrator.ts RAIL_SCAN_LIMIT).
   // ATO-731: chats keep their own folders; an agent from before `scope` lists this folder's, as before.
-  sessions = () => this.json<unknown>("/api/sessions?limit=200&scope=all");
+  sessions = () => this.json<unknown>("/api/sessions?limit=1000&scope=all");
+  /** ATO-2513: the newest `limit` rows of every folder; the pet reads them for turns the desktop did not start (main/pet-outside-poll.ts). */
+  recentSessions = (limit: number) => this.json<unknown>(`/api/sessions?limit=${encodeURIComponent(String(limit))}&scope=all`);
+  /** GET /api/sessions/search (ATO-1149): words in past chats, every folder. */
+  searchSessions = (q: string) => this.json<unknown>(`/api/sessions/search?q=${encodeURIComponent(q)}&limit=25&scope=all`);
   models = () => this.json<unknown>("/v1/models");
   session = (id: string) => this.json<unknown>(`/api/sessions/${encodeURIComponent(id)}`);
   /** `DELETE /api/sessions/{id}` — purge one session row (idempotent on 0.5.4). Harness-only today: the smoke removes the task fixtures' empty sessions. */
   deleteSession = (id: string) => this.request<unknown>("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
   /** ATO-455: `PATCH /api/sessions/{id}` `{title}` — the operator's name for a chat; the agent's namer never replaces it. 404 "no route" on an agent from before it. */
+  /** ATO-1054: `GET /api/sessions/{id}/export?format=` — the chat as a document (main/chat-export.ts). 404 on an agent from before it. */
+  exportSession = (id: string, format: "markdown" | "html" | "docx") =>
+    this.json<ChatExportWire>(`/api/sessions/${encodeURIComponent(id)}/export?format=${format}`);
   renameSession = (id: string, title: string) =>
     this.request<{ id: string; title: string | null }>("PATCH", `/api/sessions/${encodeURIComponent(id)}`, { title });
 
@@ -1243,6 +1459,49 @@ export class AgentClient extends EventEmitter {
       { text },
     );
 
+  /* ATO-2485: the agent's kept shell jobs in the terminal panel
+     (agent-jobs-ipc.ts). An agent from before these routes answers 404
+     "No route"; the panel then never shows. The person's text in
+     `shellJobInput` goes to the job only and is never logged here. */
+  shellJobs = (sessionId: string) =>
+    this.request<unknown>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/shell-jobs`);
+  shellJobOutput = (sessionId: string, jobId: number, since: number) =>
+    this.request<unknown>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/shell-jobs/${jobId}/output?since=${since}`,
+    );
+  /** `secret`: Hide typing is on; the agent masks the value for the model and answers `masked`. */
+  shellJobInput = (sessionId: string, jobId: number, text: string, eof: boolean, secret = false) =>
+    this.request<unknown>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/shell-jobs/${jobId}/input`, {
+      text,
+      eof,
+      ...(secret ? { secret: true } : {}),
+    });
+  /** `{resized:false}` when the job's terminal has a fixed size. */
+  resizeShellJob = (sessionId: string, jobId: number, cols: number, rows: number) =>
+    this.request<unknown>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/shell-jobs/${jobId}/resize`, { cols, rows });
+  stopShellJob = (sessionId: string, jobId: number) =>
+    this.request<unknown>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/shell-jobs/${jobId}/stop`, {});
+  /* ATO-2486: a job's password the agent asked for (`shell_secret_input`), as
+     answerQuestion does: 400 keeps the request open, the body comes back
+     as is. The value is never logged here. */
+  answerShellSecret = async (approvalId: string, answer: { value: string } | { skip: true }): Promise<unknown> => {
+    const res = await fetch(`${this.base()}/api/shell/secret`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ approvalId, ...answer }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.json();
+  };
+
+  /* ATO-1040: the chat's goal, read and set / paused / resumed / cleared
+     (session-goal-ipc.ts). An agent from before the routes answers 404. */
+  sessionGoal = (sessionId: string) =>
+    this.json<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/goal`);
+  sessionGoalAction = (sessionId: string, body: Record<string, unknown>) =>
+    this.request<unknown>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/goal`, body);
+
   task = (id: string) => this.json<unknown>(`/api/tasks/${encodeURIComponent(id)}`);
   /** ATO-1113: `POST /api/tasks`, the overnight run (overnight-ipc.ts); `workingDir` opens its session in that folder. */
   createTask = (body: Record<string, unknown>) => this.request<unknown>("POST", "/api/tasks", body);
@@ -1250,6 +1509,36 @@ export class AgentClient extends EventEmitter {
   /** Runs one attempt synchronously — an agent turn — so it waits longer than a read. */
   runTask = (id: string) =>
     this.request<unknown>("POST", `/api/tasks/${encodeURIComponent(id)}/run`, undefined, 180_000);
+  /* ATO-590 — schedule controls. An agent from before these routes answers
+     404 "no route"; task-controls-ipc.ts reports that as unsupported. */
+  pauseTask = (id: string) => this.request<unknown>("POST", `/api/tasks/${encodeURIComponent(id)}/pause`, {});
+  resumeTask = (id: string) => this.request<unknown>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`, {});
+  /** `{runs:[{id, attempt, sessionId, startedAt, endedAt, outcome, error, errorCategory}], available}`, newest first. */
+  taskRuns = (id: string, limit = 50) =>
+    this.request<unknown>("GET", `/api/tasks/${encodeURIComponent(id)}/runs?limit=${encodeURIComponent(String(limit))}`);
+  /* ATO-2257: the task board (workboard-ipc.ts): `{lanes, cards, counts, available}`, and a card's
+     lane / note / assignee. An agent from before these routes answers 404 "no route". */
+  taskBoard = (limit = 200) =>
+    this.request<unknown>("GET", `/api/task-board?limit=${encodeURIComponent(String(limit))}`);
+  moveTaskCard = (id: string, body: Record<string, unknown>) =>
+    this.request<unknown>("POST", `/api/tasks/${encodeURIComponent(id)}/board`, body);
+  /* ATO-2498: a card's comment thread and the profiles it can be assigned to. */
+  boardComments = (id: string) =>
+    this.request<unknown>("GET", `/api/tasks/${encodeURIComponent(id)}/board/comments?limit=100`);
+  addBoardComment = (id: string, text: string) =>
+    this.request<unknown>("POST", `/api/tasks/${encodeURIComponent(id)}/board/comments`, { text });
+  boardProfiles = (taskId?: string) =>
+    this.request<unknown>("GET", `/api/task-board/profiles${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""}`);
+  /* ATO-458 — suggested tasks (ideas-ipc.ts): rebuilt from failed tasks and
+     stopped goals, then accepted (filed as a task) or dismissed for good.
+     404 "no route" on an agent from before them, 404 when tasks are off. */
+  refreshIdeas = () => this.request<unknown>("POST", "/api/ideas/refresh", {});
+  acceptIdea = (id: string) => this.request<unknown>("POST", `/api/ideas/${encodeURIComponent(id)}/accept`, {});
+  dismissIdea = (id: string) => this.request<unknown>("POST", `/api/ideas/${encodeURIComponent(id)}/dismiss`, {});
+  /* ATO-4566 — three first tasks for the empty chat, from the names at the
+     top of the folder (starter-suggestions-ipc.ts). 404 "no route" on an older agent. */
+  starterSuggestions = (dir: string) =>
+    this.request<unknown>("GET", `/api/starter-suggestions?dir=${encodeURIComponent(dir)}`);
   health = () => this.json<unknown>("/health");
   /** ATO-134: /health without its llama probe (agent `?llama=0`; an older one ignores it and probes) — for busyTurns before a switch. */
   turnsHealth = () => this.json<unknown>("/health?llama=0");
@@ -1266,6 +1555,32 @@ export class AgentClient extends EventEmitter {
     this.request<{ server: unknown }>(
       "POST",
       `/api/mcp/servers/${encodeURIComponent(name)}/${op}`,
+      undefined,
+      60_000,
+    );
+  /*
+   * Browser sign-in (OAuth) for a remote MCP server. `start` answers
+   * `{ state: "pending", authUrl }` for the browser, or `{ state:
+   * "signed_in" }` when a saved token was enough; it runs discovery and
+   * client registration, so it gets a longer timeout. An agent from before
+   * the routes answers 404.
+   */
+  mcpAuthStart = (name: string) =>
+    this.request<{ state: "pending" | "signed_in"; authUrl?: string }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(name)}/auth/start`,
+      undefined,
+      60_000,
+    );
+  mcpAuthStatus = (name: string) =>
+    this.request<{ state: "signed_out" | "pending" | "signed_in"; error?: string }>(
+      "GET",
+      `/api/mcp/servers/${encodeURIComponent(name)}/auth`,
+    );
+  mcpAuthSignOut = (name: string) =>
+    this.request<{ state: "signed_out" }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(name)}/auth/signout`,
       undefined,
       60_000,
     );
@@ -1364,6 +1679,32 @@ export class AgentClient extends EventEmitter {
   }
 
   /**
+   * ATO-1639: `PUT /api/secrets/{name}` — the running agent saves one key
+   * wherever it keeps keys (`.env`, or the OS keychain when that is on) and
+   * starts using it at once. The value goes only in the request body. Null
+   * when the route is not there (an older agent) or the agent did not
+   * answer, so the caller uses `atag config secrets set` instead.
+   */
+  async putSecret(name: string, value: string | null): Promise<
+    { ok: true; store: "env" | "keychain" } | { ok: false; error: string } | null
+  > {
+    try {
+      const res = await fetch(`${this.base()}/api/secrets/${encodeURIComponent(name)}`, {
+        method: "PUT",
+        headers: this.headers(),
+        body: JSON.stringify({ value }),
+        signal: AbortSignal.timeout(120_000), // a macOS keychain dialog may be waiting for the person
+      });
+      if (res.status === 404) return null;
+      const body = (await res.json().catch(() => ({}))) as { store?: unknown; error?: { message?: string } };
+      if (res.ok) return { ok: true, store: body.store === "keychain" ? "keychain" : "env" };
+      return { ok: false, error: `the agent could not save the key: ${body.error?.message ?? `HTTP ${res.status}`}` };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * ATO-1024: `POST /api/memory/embeddings/reconnect` — have the running agent
    * attach the embedding server it did not find at boot. Null when the agent
    * has no such route or did not answer; never throws.
@@ -1382,13 +1723,24 @@ export class AgentClient extends EventEmitter {
     }
   }
 
+  /** ATO-582: the Memory tab's edit or delete, through the agent's own memory routes (memory-write.ts). Never throws. */
+  memoryWrite(op: unknown): Promise<MemoryWriteResult> {
+    return runMemoryWrite(op, () => ({ base: this.base(), headers: this.headers() }));
+  }
+
+  /** ATO-1624: where the "My files" routes go (main/my-files.ts calls them). Throws when no agent is running. */
+  filesTarget(): { base: string; headers: Record<string, string> } {
+    return { base: this.base(), headers: this.headers() };
+  }
+
   /**
    * The composer's coding mode, applied live on the runtime by
    * /api/coding-mode exactly as the TUI does — no config write, no
    * restart. Older agents have no such route; a 404 is reported as
-   * unsupported so the chip can say why it is off.
+   * unsupported so the chip can say why it is off. With a `sessionId` the
+   * mode is that chat's own (ATO-4205); without one, the standing mode.
    */
-  async codingMode(mode?: string): Promise<{
+  async codingMode(mode?: string, sessionId?: string): Promise<{
     ok: boolean; supported: boolean; mode?: string; approvalLevel?: number;
     planMode?: boolean; baseLevel?: number; error?: string;
     // The route returns its own copy of the mode's label/detail/tone/summary.
@@ -1398,10 +1750,11 @@ export class AgentClient extends EventEmitter {
     look?: { label: string; detail: string; tone: string; summary: string };
   }> {
     try {
-      const res = await fetch(`${this.base()}/api/coding-mode`, {
+      const query = mode === undefined && sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      const res = await fetch(`${this.base()}/api/coding-mode${query}`, {
         method: mode === undefined ? "GET" : "POST",
         headers: this.headers(),
-        ...(mode === undefined ? {} : { body: JSON.stringify({ mode }) }),
+        ...(mode === undefined ? {} : { body: JSON.stringify(sessionId ? { mode, sessionId } : { mode }) }),
         signal: AbortSignal.timeout(10_000),
       });
       if (res.status === 404) return { ok: false, supported: false, error: "this agent has no coding-mode route" };
@@ -1439,11 +1792,13 @@ export class AgentClient extends EventEmitter {
 
   /**
    * ATO-758: `/api/telegram/channel` — the channel's state, and another poller
-   * of the same bot when that is what holds it off. Null on an agent without
-   * the route, or one that is not up; never throws.
+   * of the same bot when that is what holds it off, and (ATO-2520) the bot's
+   * id and @username from the agent's getMe; an older agent sends no `bot`.
+   * Null on an agent without the route, or one that is not up; never throws.
    */
   async telegramChannel(): Promise<{
     available: boolean; state: string | null; lastError: string | null;
+    bot?: { id: number; username: string | null } | null;
     otherPoller: { where: "this_computer"; pid: number | null } | { where: "elsewhere" } | null;
   } | null> {
     try {
@@ -1455,6 +1810,127 @@ export class AgentClient extends EventEmitter {
       return (await res.json()) as NonNullable<Awaited<ReturnType<AgentClient["telegramChannel"]>>>;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * ATO-516: `/api/discord/channel` — the Discord bot's live state (up, down,
+   * starting...), the bot's name once Discord said it, and another
+   * atomic-agent on this computer holding the bot. Null on an agent without
+   * the route, or one that is not up; never throws. Never carries the token.
+   */
+  async discordChannel(): Promise<{
+    available: boolean; state: string | null; lastError: string | null; hasToken: boolean;
+    bot: { id: string; username: string | null } | null;
+    otherPoller: { where: "this_computer"; pid: number | null } | null;
+  } | null> {
+    try {
+      const res = await fetch(`${this.base()}/api/discord/channel`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as NonNullable<Awaited<ReturnType<AgentClient["discordChannel"]>>>;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ATO-1094: the next-step suggestion the agent stored after this chat's last
+   * turn (ATO-1093), `GET /api/sessions/{id}/next-step` answering
+   * `{ sessionId, suggestion: string | null }`. `supported: false` on an agent
+   * without the route (its "No route for GET" 404), so the window stops asking;
+   * `text: null` when there is none yet, the chat is unknown, or the agent is
+   * not up. Never throws.
+   */
+  async nextStep(id: string): Promise<{ supported: true; text: string | null } | { supported: false }> {
+    try {
+      const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(id)}/next-step`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5_000),
+      });
+      const body = (await res.json().catch(() => null)) as
+        | { suggestion?: unknown; error?: { message?: unknown } }
+        | null;
+      if (!res.ok) {
+        const msg = body && body.error && typeof body.error.message === "string" ? body.error.message : "";
+        return res.status === 404 && /^No route for /.test(msg) ? { supported: false } : { supported: true, text: null };
+      }
+      const text = body && typeof body.suggestion === "string" ? body.suggestion.trim() : "";
+      return { supported: true, text: text || null };
+    } catch {
+      return { supported: true, text: null };
+    }
+  }
+
+  /**
+   * ATO-1150: archive or unarchive a chat in the agent's own session
+   * metadata (`POST /api/sessions/{id}/archived`), so the terminal sees it
+   * too. `supported: false` on an agent from before the route ("No route
+   * for"): the window then keeps the flag in prefs.json, as it did before.
+   * `notFound` for a chat the agent does not hold. Never throws.
+   */
+  async setSessionArchived(id: string, archived: boolean): Promise<
+    | { supported: false }
+    | { supported: true; ok: true; archived: boolean }
+    | { supported: true; ok: false; notFound: boolean; error: string }
+  > {
+    try {
+      const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(id)}/archived`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ archived }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (res.ok) {
+        let stored = archived;
+        try { stored = (JSON.parse(text) as { archived?: unknown }).archived === true; } catch { /* the asked value */ }
+        return { supported: true, ok: true, archived: stored };
+      }
+      let message = `HTTP ${res.status}`;
+      try { message = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? message; } catch { /* not JSON */ }
+      return { supported: true, ok: false, notFound: res.status === 404, error: message };
+    } catch (err) {
+      // Not reached (agent down, timeout): not a missing route, just not done now.
+      return { supported: true, ok: false, notFound: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * ATO-592: how many tasks the agent is running now (`GET /api/tasks?status=running`),
+   * for Keep Computer Awake. Null when the agent did not answer.
+   */
+  async runningTaskCount(): Promise<number | null> {
+    try {
+      const res = await fetch(`${this.base()}/api/tasks?status=running`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { tasks?: unknown };
+      return Array.isArray(body.tasks) ? body.tasks.length : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ATO-592: the computer just woke up; ask the agent to run tasks that fell
+   * due during sleep now (`POST /api/tasks/wake`). An agent without the route
+   * answers 404 and simply runs them at its next tick.
+   */
+  async wakeTasks(): Promise<void> {
+    try {
+      await fetch(`${this.base()}/api/tasks/wake`, {
+        method: "POST",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      /* not running yet, or gone: its own scheduler catches up */
     }
   }
 
@@ -1488,6 +1964,102 @@ export class AgentClient extends EventEmitter {
   }
 
   /**
+   * ATO-875: `POST /api/complete` — one plain request to the agent's current
+   * model, no tools, no chat kept. The agent routes it the way a chat step
+   * goes (local / Core, cloud key, subscription, Fusion's base model).
+   * `supported: false` on an agent from before the route (404 "No route for",
+   * or 501 from a runtime without it) or when it cannot be reached, so the
+   * caller falls back. A timeout is an answer (504). Never throws.
+   */
+  async plainComplete(
+    body: { prompt: string; system?: string; max_tokens?: number },
+    timeoutMs = 70_000,
+  ): Promise<{ supported: false } | { supported: true; ok: true; text: string } | { supported: true; ok: false; status: number; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/complete`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      if ((res.status === 404 && /No route for/.test(text)) || res.status === 501) return { supported: false };
+      // A named type, not `typeof parsed`: after `= null` that reads as `null` and narrows to never.
+      type CompleteReply = { text?: unknown; error?: { message?: unknown } };
+      let parsed: CompleteReply | null = null;
+      try { parsed = JSON.parse(text) as CompleteReply; } catch { /* not JSON */ }
+      if (res.ok && typeof parsed?.text === "string") return { supported: true, ok: true, text: parsed.text };
+      const message = typeof parsed?.error?.message === "string" ? parsed.error.message : `HTTP ${res.status}`;
+      return { supported: true, ok: false, status: res.status, error: message };
+    } catch (err) {
+      // A slow model is an answer, not an old agent: asking it again directly would wait twice.
+      if (err && typeof err === "object" && (err as { name?: unknown }).name === "TimeoutError") {
+        return { supported: true, ok: false, status: 504, error: "timed out" };
+      }
+      return { supported: false };
+    }
+  }
+
+  /**
+   * ATO-2472: `POST /api/mentions/expand`, the message's `@` mentions read
+   * by the agent in `workingDir` (the terminal's own expansion). `null` on
+   * an agent from before the route, a refusal or no answer in 20 s, so the
+   * caller falls back to the plain file mentions. Never throws.
+   */
+  async expandMentions(text: string, workingDir: string, timeoutMs = 20_000): Promise<string | null> {
+    try {
+      const res = await fetch(`${this.base()}/api/mentions/expand`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ text, workingDir }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return null;
+      const parsed = (await res.json()) as { text?: unknown };
+      return typeof parsed.text === "string" ? parsed.text : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ATO-1152: `POST /api/btw` — a side question beside the chat (`/btw`),
+   * answered with the chat as read-only context, no tools, nothing saved.
+   * The agent's own deadline is 90 s; ten more cover the queue. `supported:
+   * false` on an agent from before the route (404 "No route for", or 501).
+   * Never throws.
+   */
+  async askSideQuestion(
+    question: string,
+    sessionId?: string,
+    timeoutMs = 100_000,
+  ): Promise<{ ok: true; supported: true; text: string } | { ok: false; supported: boolean; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/btw`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ question, ...(sessionId ? { session_id: sessionId } : {}) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      if ((res.status === 404 && /No route for/.test(text)) || res.status === 501) {
+        return { ok: false, supported: false, error: "This agent cannot answer side questions" };
+      }
+      type BtwReply = { text?: unknown; error?: { message?: unknown } };
+      let parsed: BtwReply | null = null;
+      try { parsed = JSON.parse(text) as BtwReply; } catch { /* not JSON */ }
+      if (res.ok && typeof parsed?.text === "string") return { ok: true, supported: true, text: parsed.text };
+      const message = typeof parsed?.error?.message === "string" ? parsed.error.message : `HTTP ${res.status}`;
+      return { ok: false, supported: true, error: message };
+    } catch (err) {
+      if (err && typeof err === "object" && (err as { name?: unknown }).name === "TimeoutError") {
+        return { ok: false, supported: true, error: "timed out" };
+      }
+      return { ok: false, supported: true, error: requestErrorText(err) };
+    }
+  }
+
+  /**
    * ATO-1250: `GET /api/project-trust` — the agent's one-time question about
    * a folder's own skills and instruction files (ATO-298). An agent from
    * before the route answers "No route for", reported as unsupported so the
@@ -1505,6 +2077,134 @@ export class AgentClient extends EventEmitter {
       return { supported: true, ok: true, status: JSON.parse(text) as ProjectTrustStatus };
     } catch (err) {
       return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-2441: `GET /api/commands`, your own slash commands and plugin
+   * commands for the chat's folder (renderer/own-commands.js). An agent
+   * from before the route is reported as unsupported. Never throws.
+   */
+  async commandList(sessionId?: string | null): Promise<{ supported: false } | { supported: true; ok: true; data: CommandListing } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/commands${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      return { supported: true, ok: true, data: JSON.parse(text) as CommandListing };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-2441: `POST /api/commands/render`, the message `/name args` sends.
+   * Shell lines run in the agent and ask through the normal approval
+   * stream, so this waits as long as they do (at most 10 lines of 60 s).
+   * A line that was not allowed answers `code: "command_refused"`.
+   */
+  async commandRender(body: { name: string; args?: string; sessionId?: string }): Promise<{ ok: true; data: CommandRendered } | { ok: false; code?: string; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/commands/render`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(11 * 60_000),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        let code: string | undefined;
+        try { code = (JSON.parse(text) as { error?: { code?: string } }).error?.code; } catch { /* not JSON */ }
+        return { ok: false, ...(typeof code === "string" ? { code } : {}), error: errorMessage(text, res.status) };
+      }
+      return { ok: true, data: JSON.parse(text) as CommandRendered };
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-1461: `GET /api/fallback/local-question` — the agent's one-time
+   * "Local model is set as your last-resort fallback. Keep it?" question.
+   * An agent from before the route is reported as unsupported, so the
+   * window shows nothing. Never throws.
+   */
+  async appendLocalQuestion(): Promise<{ supported: false } | { supported: true; ok: true; status: AppendLocalQuestionStatus } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/fallback/local-question`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      return { supported: true, ok: true, status: JSON.parse(text) as AppendLocalQuestionStatus };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /** ATO-1461: `POST /api/fallback/local-question` — Keep or Turn off, remembered by the agent. */
+  async answerAppendLocalQuestion(answer: "keep" | "off"): Promise<{ supported: false } | { ok: true; status: AppendLocalQuestionStatus } | { ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/fallback/local-question`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ answer }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (res.ok) return { ok: true, status: JSON.parse(text) as AppendLocalQuestionStatus };
+      return { ok: false, error: errorMessage(text, res.status) };
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-4569 / ATO-4570: `POST /api/offers/post-reply` after a reply ended
+   * in `sessionId`: the one offer to show (repeat on a schedule, or get
+   * results in Telegram), or null. The agent counts a returned offer as
+   * shown. An agent without the route is unsupported. Never throws.
+   */
+  async postReplyOffer(sessionId: string): Promise<{ supported: false } | { ok: true; offer: PostReplyOffer | null; busy?: true } | { ok: false; error: string }> {
+    return this.postReplyOfferPost("/api/offers/post-reply", { sessionId }, 10_000, (body) => ({
+      ok: true as const,
+      offer: (body as { offer?: PostReplyOffer | null }).offer ?? null,
+      // A turn still holds the chat: nothing was shown or counted.
+      ...((body as { busy?: unknown }).busy === true ? { busy: true as const } : {}),
+    }));
+  }
+
+  /** ATO-4569 / ATO-4570: `POST /api/offers/post-reply/answer`; accepting the repeat creates the scheduled task. */
+  async postReplyOfferAnswer(body: PostReplyOfferAnswerBody): Promise<{ supported: false } | { ok: true; task?: { id: string; scheduledFor: number | null } } | { ok: false; error: string; stale?: true }> {
+    return this.postReplyOfferPost("/api/offers/post-reply/answer", body, 30_000, (json) => ({
+      ok: true as const,
+      ...((json as { task?: { id: string; scheduledFor: number | null } }).task ? { task: (json as { task: { id: string; scheduledFor: number | null } }).task } : {}),
+    }));
+  }
+
+  private async postReplyOfferPost<T>(path: string, body: unknown, timeoutMs: number, done: (json: unknown) => T): Promise<{ supported: false } | T | { ok: false; error: string; stale?: true }> {
+    try {
+      const res = await fetch(`${this.base()}${path}`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      // 409: the agent does not know this offer (it restarted since showing
+      // it, or it was answered already). The line is stale, not an error.
+      if (res.status === 409) return { ok: false, error: errorMessage(text, res.status), stale: true };
+      if (!res.ok) return { ok: false, error: errorMessage(text, res.status) };
+      return done(JSON.parse(text));
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
     }
   }
 
@@ -1580,6 +2280,142 @@ export class AgentClient extends EventEmitter {
     }
   }
 
+  /**
+   * ATO-1087: `GET /api/offline-mode`, or with `enabled` a `POST` that
+   * switches it (the agent persists `network.offline` and applies it live).
+   * An agent from before the route (ATO-1084) answers "No route for",
+   * reported as unsupported so Settings can say so. Never throws.
+   */
+  /**
+   * ATO-1082: `GET /api/privacy-shield`, or with `enabled` a `POST` that
+   * switches it (the agent persists `privacy.shield.enabled` and applies it
+   * to the next cloud request). An agent from before the route answers
+   * "No route for", reported as unsupported. Never throws.
+   * ATO-2527: `localNames` posts `{ localNames }` (alone when `enabled` is
+   * undefined) to switch the names pass.
+   */
+  async privacyShield(enabled?: boolean, localNames?: boolean): Promise<{ supported: false } | { supported: true; ok: true; data: PrivacyShieldStatus } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/privacy-shield`, {
+        method: enabled === undefined && localNames === undefined ? "GET" : "POST",
+        headers: this.headers(),
+        ...(enabled === undefined && localNames === undefined ? {} : {
+          body: JSON.stringify({ ...(enabled === undefined ? {} : { enabled }), ...(localNames === undefined ? {} : { localNames }) }),
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      const body = JSON.parse(text) as { enabled?: unknown; masked?: unknown; localNames?: unknown; coverage?: unknown };
+      if (typeof body.enabled !== "boolean") return { supported: true, ok: false, error: "the agent sent no Privacy Shield state" };
+      const masked = typeof body.masked === "number" && Number.isFinite(body.masked) && body.masked >= 0 ? Math.floor(body.masked) : null;
+      const names = body.localNames !== null && typeof body.localNames === "object" ? body.localNames : null;
+      const coverage = body.coverage !== null && typeof body.coverage === "object" ? body.coverage : null;
+      return { supported: true, ok: true, data: { enabled: body.enabled, masked, localNames: names, coverage } };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  async offlineMode(enabled?: boolean): Promise<{ supported: false } | { supported: true; ok: true; data: OfflineModeStatus } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/offline-mode`, {
+        method: enabled === undefined ? "GET" : "POST",
+        headers: this.headers(),
+        ...(enabled === undefined ? {} : { body: JSON.stringify({ enabled }) }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      const body = JSON.parse(text) as { enabled?: unknown; egress?: unknown };
+      if (typeof body.enabled !== "boolean") return { supported: true, ok: false, error: "the agent sent no offline mode state" };
+      return { supported: true, ok: true, data: { enabled: body.enabled, egress: (body.egress ?? null) as OfflineModeStatus["egress"] } };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-2483: `GET /api/model-share`, or with `body` a `POST` that sets
+   * where the shared model listens (off / local / network) and, with
+   * `rotate`, makes a new key. The answer carries the share key; it goes to
+   * the window for Copy and is never logged. An agent from before the route
+   * answers "No route for", reported as unsupported. Never throws.
+   */
+  async modelShare(body?: { mode: string; rotate?: boolean }): Promise<{ supported: false } | { supported: true; ok: true; data: unknown } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/model-share`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: this.headers(),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      return { supported: true, ok: true, data: JSON.parse(text) as unknown };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-445: Settings › Tasks › Webhooks. `GET /api/webhooks` lists the saved
+   * routes (never their secrets); `baseUrl` is where this agent answers, so
+   * the screen can show the full address. An agent from before the route
+   * answers "No route for" and is reported as unsupported. Never throws.
+   */
+  async webhooks(): Promise<{ supported: false } | { supported: true; ok: true; data: unknown; baseUrl: string; remote: boolean } | { supported: true; ok: false; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/webhooks`, { headers: this.headers(), signal: AbortSignal.timeout(10_000) });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (!res.ok) return { supported: true, ok: false, error: errorMessage(text, res.status) };
+      return { supported: true, ok: true, data: JSON.parse(text) as unknown, baseUrl: this.base(), remote: this.isRemote };
+    } catch (err) {
+      return { supported: true, ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /** ATO-445: `POST /api/webhooks`. The reply's `secret` is the only time it is shown. */
+  async createWebhook(body: Record<string, unknown>): Promise<{ supported: false } | { ok: true; data: unknown } | { ok: false; conflict?: boolean; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/webhooks`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (res.ok) return { ok: true, data: JSON.parse(text) as unknown };
+      if (res.status === 409) return { ok: false, conflict: true, error: errorMessage(text, res.status) };
+      return { ok: false, error: errorMessage(text, res.status) };
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
+    }
+  }
+
+  /** ATO-445: `DELETE /api/webhooks/:name`. `notFound`: already gone. */
+  async deleteWebhook(name: string): Promise<{ supported: false } | { ok: true } | { ok: false; notFound?: boolean; error: string }> {
+    try {
+      const res = await fetch(`${this.base()}/api/webhooks/${encodeURIComponent(name)}`, {
+        method: "DELETE",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      if (res.status === 404 && /No route for/.test(text)) return { supported: false };
+      if (res.ok) return { ok: true };
+      if (res.status === 404) return { ok: false, notFound: true, error: errorMessage(text, res.status) };
+      return { ok: false, error: errorMessage(text, res.status) };
+    } catch (err) {
+      return { ok: false, error: requestErrorText(err) };
+    }
+  }
+
   // --- Lane B — context before the first message (item 3) ---
 
   /**
@@ -1632,7 +2468,11 @@ export class AgentClient extends EventEmitter {
   async contextPreview(sessionId: string | null, message: string): Promise<{
     ok: boolean; supported: boolean; basis?: "built";
     usage?: { tokens: number; contextWindow: number | null; conversationTokens: number; conversationPairs: number;
-      droppedPairs: number; conversationPairsCap: number; sections: Array<{ label: string; tokens: number }> };
+      droppedPairs: number; conversationPairsCap: number; sections: Array<{ label: string; tokens: number }>;
+      /** ATO-2453: what each row is made of (agent 0.10.1+); read by renderer/context-parts.js. */
+      parts?: Array<{ label: string; tokens: number; parent: string; mcpServer?: string;
+        tools?: Array<{ label: string; tokens: number }> }>;
+      toolSearchActive?: boolean };
     contextWindow?: number | null; reservedForReply?: number; replyCap?: number; pairsCap?: number; error?: string;
   }> {
     try {
@@ -1674,8 +2514,12 @@ export class AgentClient extends EventEmitter {
    * agent's "busy" (one already running). An agent without the route
    * answers its unknown-route 404 and is reported as unsupported; the
    * route's own 404 is an unknown session.
+   *
+   * ATO-661: `instructions` is what the summary must keep (`/compact <text>`,
+   * core PR #1359). Sent only when there is some; without it the body stays
+   * `{}`, which every agent accepts.
    */
-  async compactSession(sessionId: string): Promise<{
+  async compactSession(sessionId: string, instructions?: string): Promise<{
     ok: boolean; supported: boolean;
     status?: "compacted" | "noop" | "busy" | "failed" | "cancelled";
     tokensBefore?: number; tokensAfter?: number; message?: string; error?: string;
@@ -1685,7 +2529,7 @@ export class AgentClient extends EventEmitter {
       const answer = await postAndWait(
         `${this.base()}/api/sessions/${encodeURIComponent(sessionId)}/compact`,
         this.headers(),
-        "{}",
+        compactBody(instructions),
         signal,
       );
       const res = { status: answer.status, ok: answer.status >= 200 && answer.status < 300 };
@@ -1722,6 +2566,192 @@ export class AgentClient extends EventEmitter {
   }
 
   /**
+   * ATO-1299: take back the chat's last question and its answer, through the
+   * agent's `POST /api/sessions/{id}/rollback-last-turn`. On success the
+   * agent has already removed both and hands back the question's text, which
+   * the window sends again as a normal turn ("Regenerate"). A 409 is the
+   * agent refusing (the chat is unchanged) and carries a `code` the window
+   * words. The route's own 404 is an unknown chat (`session_not_found`); an
+   * agent without the route answers its unknown-route 404 with no code and is
+   * reported as unsupported, so the window falls back to resending.
+   */
+  async rollbackLastTurn(sessionId: string, expectText?: string, expectPriorQuestions?: number, expectUnanswered?: boolean): Promise<{
+    ok: boolean; supported: boolean; text?: string; code?: string; error?: string;
+  }> {
+    try {
+      const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(sessionId)}/rollback-last-turn`, {
+        method: "POST",
+        headers: this.headers(),
+        // The question on screen: the agent refuses (turn_mismatch) rather
+        // than take back a different one, e.g. when a failed turn's question
+        // never reached its store and its last question is the one before.
+        // expectPriorQuestions: its position (questions before it), since two
+        // questions can share a text ("continue").
+        body: JSON.stringify({
+          ...(typeof expectText === "string" && expectText ? { expectText } : {}),
+          ...(Number.isInteger(expectPriorQuestions) && (expectPriorQuestions as number) >= 0 ? { expectPriorQuestions } : {}),
+          // ATO-1420: the window shows no answer to it, so a stored question
+          // with one is not it (an agent without the field ignores it).
+          ...(expectUnanswered === true ? { expectUnanswered: true } : {}),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      let body: { id?: unknown; text?: unknown; error?: { message?: unknown; code?: unknown } } | null = null;
+      try {
+        const raw = await res.text();
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        /* not JSON */
+      }
+      const message = typeof body?.error?.message === "string" ? body.error.message : "";
+      const code = typeof body?.error?.code === "string" && body.error.code ? body.error.code : undefined;
+      if (res.status === 404) {
+        if (code === "session_not_found" || /session not found/i.test(message)) {
+          return { ok: false, supported: true, code: "session_not_found", error: "This chat is not saved yet" };
+        }
+        return { ok: false, supported: false, error: "This agent cannot take back a reply" };
+      }
+      if (res.ok && typeof body?.text === "string") return { ok: true, supported: true, text: body.text };
+      if (res.status === 409) {
+        return { ok: false, supported: true, ...(code ? { code } : {}), error: message || "The agent refused to take back this reply" };
+      }
+      return { ok: false, supported: true, ...(code ? { code } : {}), error: message || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, supported: true, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-563: put one file back as it was before one reply changed it,
+   * through the agent's `POST /api/sessions/{id}/fs/restore`, from the file
+   * checkpoint the agent took before that reply's first write (ATO-1056).
+   * The reply is named by its question: `priorQuestions` (questions before
+   * it, steers not counted) and `expectText`. The window asks the person
+   * first; this is the act. A 404 with no code is an agent without the route.
+   */
+  async restoreFile(sessionId: string, path: string, priorQuestions: number, expectText: string): Promise<{
+    ok: boolean; supported: boolean; code?: string; error?: string; action?: string;
+  }> {
+    try {
+      const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(sessionId)}/fs/restore`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ path, priorQuestions, expectText }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      let body: { action?: unknown; error?: { message?: unknown; code?: unknown } } | null = null;
+      try {
+        const raw = await res.text();
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        /* not JSON */
+      }
+      if (res.ok) return { ok: true, supported: true, ...(typeof body?.action === "string" ? { action: body.action } : {}) };
+      const message = typeof body?.error?.message === "string" ? body.error.message : "";
+      const code = typeof body?.error?.code === "string" && body.error.code ? body.error.code : undefined;
+      if (res.status === 404 && !code) {
+        return { ok: false, supported: false, error: "This agent cannot put files back yet; update it, or ask it to restore the file" };
+      }
+      const words: Record<string, string> = {
+        session_not_found: "This chat is not saved yet",
+        no_snapshot: "The agent kept no copy of this file from before this reply",
+        changed_later: "A later reply changed this file too; revert it from the latest reply",
+        not_restorable: "The agent could not keep a copy of this file (too large or not plain text)",
+        point_mismatch: "The agent's chat no longer matches this window; reopen the chat and try again",
+        turn_in_progress: "The agent is still working in this chat; revert the file when it finishes",
+      };
+      return { ok: false, supported: true, ...(code ? { code } : {}), error: (code && words[code]) || message || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, supported: true, error: requestErrorText(err) };
+    }
+  }
+
+  /**
+   * ATO-1056 / ATO-1058: one of the agent's rewind and fork routes of a chat
+   * (`/api/sessions/{id}/<path>`), answered as the status and the parsed JSON
+   * body (null when there is none). chat-rewind.ts words the answer; a request
+   * that never got one throws.
+   */
+  async sessionRoute(sessionId: string, path: string, method: "GET" | "POST", body?: unknown, timeoutMs = 60_000): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(sessionId)}/${path}`, {
+      method,
+      headers: this.headers(),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let parsed: unknown = null;
+    try {
+      const raw = await res.text();
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, body: parsed };
+  }
+
+  /**
+   * ATO-1629: one of the agent's `/api/import/facts/*` routes (import-facts.ts),
+   * answered as the status and the parsed JSON body; a request that never got one throws.
+   */
+  async importFactsRoute(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(`${this.base()}/api/import/facts/${path}`, {
+      method,
+      headers: this.headers(),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    let parsed: unknown = null;
+    try {
+      const raw = await res.text();
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, body: parsed };
+  }
+
+  /**
+   * ATO-448: continue a chat whose last turn a restart cut off, through the
+   * agent's `POST /api/sessions/{id}/resume`. On success the agent hands back
+   * the continuing message (a note to check before repeating side effects,
+   * then the cut-off request), which the window sends as a normal turn; it is
+   * offered once. `release` gives it back when the window could not send it.
+   * A 409 carries the agent's `code` (`nothing_to_resume`, `turn_in_progress`).
+   * The route's own 404 is an unknown chat; an agent without the route answers
+   * its unknown-route 404 with no code and is reported as unsupported.
+   */
+  async resumeInterruptedTurn(sessionId: string, release = false): Promise<{
+    ok: boolean; supported: boolean; text?: string; code?: string; error?: string;
+  }> {
+    try {
+      const res = await fetch(`${this.base()}/api/sessions/${encodeURIComponent(sessionId)}/resume`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(release ? { release: true } : {}),
+        signal: AbortSignal.timeout(30_000),
+      });
+      let body: { text?: unknown; released?: unknown; error?: { message?: unknown; code?: unknown } } | null = null;
+      try {
+        const raw = await res.text();
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        /* not JSON */
+      }
+      const message = typeof body?.error?.message === "string" ? body.error.message : "";
+      const code = typeof body?.error?.code === "string" && body.error.code ? body.error.code : undefined;
+      if (res.status === 404) {
+        if (code === "session_not_found") return { ok: false, supported: true, code, error: "This chat is not saved yet" };
+        return { ok: false, supported: false, error: "This agent cannot continue a reply a restart cut off" };
+      }
+      if (res.ok && release) return { ok: true, supported: true };
+      if (res.ok && typeof body?.text === "string") return { ok: true, supported: true, text: body.text };
+      return { ok: false, supported: true, ...(code ? { code } : {}), error: message || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, supported: true, error: requestErrorText(err) };
+    }
+  }
+
+  /**
    * Run one turn. Deltas are emitted as `chat` events rather than
    * returned, so the renderer can paint tokens as they arrive.
    */
@@ -1730,6 +2760,17 @@ export class AgentClient extends EventEmitter {
     messages: Array<{ role: string; content: string }>,
     sessionId?: string,
     workingDir?: string,
+    /**
+     * ATO-42: the instructions of the chat's project, re-sent every turn
+     * (`project_instructions` / `project_name`); null says the chat is in
+     * no project, so the agent drops any it stamped before. Undefined
+     * sends nothing (an agent from before the field ignores both anyway).
+     */
+    project?: { name: string; text: string } | null,
+    /** ATO-490: the chat's reasoning level; absent for Auto. */
+    reasoning?: ReasoningLevel,
+    /** ATO-1148: this turn runs on the chat's project cloud model (main/project-model.ts). */
+    turnModel?: { providerId: string; model: string },
   ): Promise<void> {
     const controller = new AbortController();
     this.turns.set(turnId, controller);
@@ -1746,6 +2787,10 @@ export class AgentClient extends EventEmitter {
              computer's screen, so only its own agent is told it can. A
              remote agent's points belong to another machine. */
           ...(this.remote ? {} : { "x-atomic-screen-overlay": "1" }),
+          /* ATO-1502: this window draws the agent's ask_user question card
+             (renderer/question-card.js), so its turns are offered the tool.
+             An agent without ask_user ignores the header. */
+          "x-atomic-questions": "1",
         },
         // `session_id` continues the session the agent already holds, and is
         // ALWAYS sent: without one the agent derives the id from the first
@@ -1756,11 +2801,21 @@ export class AgentClient extends EventEmitter {
           stream: true,
           messages,
           session_id: chatSessionIdFor(sessionId),
+          // ATO-586: every turn of an incognito chat says so, so an agent restarted under it opens it incognito again.
+          ...incognitoBodyField(sessionId),
           // ATO-731: the folder a NEW session works in; the agent keeps an existing session's own.
           ...(workingDir ? { working_dir: workingDir } : {}),
+          ...projectFields(project),
+          ...reasoningBodyField(reasoning),
+          // ATO-1148: for this turn only; the agent's config and active model stay as they are.
+          ...(turnModel ? { provider_id: turnModel.providerId, provider_model: turnModel.model } : {}),
         }),
         signal: controller.signal,
       });
+      // An agent from before ATO-1148 ignores the fields and runs its own model; say so in the log.
+      if (turnModel && res.ok && !res.headers.get("x-atomic-turn-model")) {
+        console.warn(`[desktop] project model: the agent ran this turn on its own model, not ${turnModel.providerId}/${turnModel.model} (older agent)`);
+      }
       if (!res.ok || !res.body) {
         const detail = res.ok ? "no response body" : `HTTP ${res.status}`;
         // ATO-275: `transport` / `httpStatus` are for the turn's analytics (chat-turns.ts); the window reads `error`.
@@ -1849,17 +2904,24 @@ export class AgentClient extends EventEmitter {
       }
       this.emit("chat", { turnId, kind: "done" });
     } catch (err) {
-      const aborted = controller.signal.aborted;
+      /* ATO-1688: a quit (close) ends the agent before it drops the turns'
+         streams, so a stream the agent's shutdown broke is the app ending
+         the turn, not the transport failing under it. */
+      const aborted = controller.signal.aborted || this.closed;
       this.emit("chat", {
         turnId,
         kind: aborted ? "aborted" : "error",
         error: aborted ? null : err instanceof Error ? err.message : String(err),
         // ATO-275: the stream broke under the turn (analytics only, see above).
         ...(aborted ? {} : { transport: true }),
+        /* ATO-1026 (analytics only): the turn's own Stop (cancel), or the
+           app ending every turn (stopNow: a restart, a quit). */
+        ...(aborted ? { by: this.cancelledByUser.has(turnId) ? "user" : "app" } : {}),
       });
     } finally {
       const ended = this.turns.delete(turnId);
       this.completions.delete(turnId);
+      this.cancelledByUser.delete(turnId);
       /* The last turn has ended on its own (finished, failed, or stopped from
          the window) — not by stop(), which drops them all and is a restart
          already. A restart a switch held back for the turns runs now. */
@@ -1886,6 +2948,7 @@ export class AgentClient extends EventEmitter {
     if (!controller) return false;
     const completionId = this.completions.get(turnId);
     if (completionId) void this.cancelCompletion(completionId);
+    this.cancelledByUser.add(turnId);   // ATO-1026: chat_turn_ui's cancel_by
     controller.abort();
     return true;
   }
@@ -1902,6 +2965,54 @@ export class AgentClient extends EventEmitter {
       // Agent gone or not answering: it has no turn to stop, and the
       // dropped stream is all that is left to do.
     }
+  }
+
+  /**
+   * ATO-1502: `POST /api/question/answer` — the answer to an ask_user
+   * question: `{ selected, other? }`, or `{ skip: true }`. The agent checks
+   * it against the question (400 and still open when it does not fit,
+   * 404 once it is no longer pending); the body comes back as is.
+   */
+  async answerQuestion(
+    approvalId: string,
+    answer: { selected?: string[]; other?: string; skip?: boolean },
+  ): Promise<unknown> {
+    const res = await fetch(`${this.base()}/api/question/answer`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ approvalId, ...answer }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.json();
+  }
+
+  /**
+   * ATO-1492: the person's answer to an MCP server's question
+   * (`POST /api/mcp/elicitation/answer`). Never the approval route: the
+   * approval ladder can answer approvals by itself, these only a person.
+   * Resolves `{ok:false, status, error}` on a refusal: 400 keeps the
+   * question open (an answer that does not fit), 404 means it is gone.
+   */
+  async answerMcpElicitation(
+    id: string,
+    action: "accept" | "decline" | "cancel",
+    content?: Record<string, unknown>,
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+    const res = await fetch(`${this.base()}/api/mcp/elicitation/answer`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ id, action, ...(content ? { content } : {}) }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) return { ok: true };
+    let error = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: { message?: string } };
+      if (body.error?.message) error = body.error.message;
+    } catch {
+      /* not JSON */
+    }
+    return { ok: false, status: res.status, error };
   }
 
   async resolveApproval(
@@ -1952,14 +3063,27 @@ export class AgentClient extends EventEmitter {
   private async stopNow(): Promise<boolean> {
     this.stopping = true;
     this.stopEpoch++;
-    for (const controller of this.turns.values()) controller.abort();
-    this.turns.clear();
-    this.completions.clear();
+    const child = this.child;
+    /* ATO-1688: the quit (close) tells the agent first and drops the turns'
+       streams once it has gone. Dropped first, the agent saw each turn's
+       request go away before its SIGTERM, ended the turn as a person's
+       Stop, and the chat came back after the relaunch with its reply cut
+       off and no word of it. Told first, the agent's own shutdown cuts the
+       turns off and records them as interrupted (ATO-448's Continue). A
+       restart still drops them first: the window goes on and must see its
+       turns end now. */
+    const signalFirst = this.closed && !!child;
+    const dropTurns = (): void => {
+      for (const controller of this.turns.values()) controller.abort();
+      this.turns.clear();
+      this.completions.clear();
+    };
+    if (!signalFirst) dropTurns();
     this.events?.abort();
     this.events = null;
     const starting = this.starting;
-    const child = this.child;
     const exited = child ? await this.endChild(child) : true;
+    if (signalFirst) dropTurns();
     // A start on its way gives up at its next look; the child it had spawned, if any, was `child`.
     if (starting) await starting.catch(() => undefined);
     this.port = null;
@@ -2051,6 +3175,17 @@ export class AgentClient extends EventEmitter {
     }
     return false;
   }
+}
+
+/**
+ * Which client event a `GET /api/events` frame becomes. Approval frames
+ * keep the old unnamed / `approval_request` behaviour; an MCP server's
+ * question (ATO-1492) never reaches the approval path.
+ */
+export function eventsFrameChannel(event: string): "approval" | "mcpElicitation" | "mcpElicitationClosed" {
+  if (event === "mcp_elicitation") return "mcpElicitation";
+  if (event === "mcp_elicitation_closed") return "mcpElicitationClosed";
+  return "approval";
 }
 
 /** Minimal SSE frame reader: yields `{event, data}` per blank-line-delimited block. */

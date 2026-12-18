@@ -115,6 +115,30 @@ describe("advisor escalation of a stuck worker (ATO-942)", () => {
     expect(escalated.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("asks the escalation provider for the target's own model when it has one (ATO-1560)", async () => {
+    const asked: Array<string | undefined> = [];
+    const h = harness(
+      async (_s, options) => {
+        for (let i = 0; i < 6; i += 1) sameStep(options.eventHook, i);
+        await flush();
+        return done();
+      },
+      {
+        escalationComplete: async ({ model }) => {
+          asked.push(model);
+          return { content: "Write a.txt with os.fs.write." };
+        },
+      },
+    );
+    await runWorkerTasks(h.deps, {
+      ...BASE,
+      tasks: TASK,
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, turnModel: "big" }, pricing: PRICING },
+    });
+    expect(asked).toEqual(["big"]);
+  });
+
   it("does nothing automatically when escalation is not turned on", async () => {
     const h = harness(async (_s, options) => {
       for (let i = 0; i < 6; i += 1) sameStep(options.eventHook, i);
@@ -210,6 +234,140 @@ describe("advisor escalation of a stuck worker (ATO-942)", () => {
     expect(providers).toEqual(["local", "cloud"]);
     expect(row!.status).toBe("ok");
     expect(row!.notes?.join("\n")).toMatch(/re-run on big after the local worker stayed stuck/);
+  });
+
+  it("sends the re-run to the escalation provider with the escalation model, not the worker's (ATO-1653)", async () => {
+    const asked: Array<{ providerId?: string; model?: string; hasModel: boolean }> = [];
+    const stuckThenDone = async (_s: SessionState, options: TurnOptions): Promise<RunTurnResult> => {
+      asked.push({
+        providerId: options.providerId,
+        model: options.model,
+        hasModel: Object.prototype.hasOwnProperty.call(options, "model"),
+      });
+      if (options.providerId === "cloud") return done();
+      for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      for (let i = 3; i < 6; i += 1) sameStep(options.eventHook, i);
+      return {
+        session: createEmptySessionState({ id: "s-x", workingDir: "/repo" }),
+        reason: options.signal?.aborted ? "cancelled" : "reply",
+        stepCount: 6,
+      } as RunTurnResult;
+    };
+    const h = harness(stuckThenDone);
+    const [row] = await runWorkerTasks(h.deps, {
+      ...BASE,
+      tasks: TASK,
+      turnModel: "small-wire",
+      signal: new AbortController().signal,
+      escalation: {
+        target: { ...TARGET, replace: true, turnModel: "big-wire" },
+        pricing: PRICING,
+      },
+    });
+    // The local turn asks for the worker's model; the re-run asks the
+    // escalation provider for the escalation model, the field that
+    // becomes the request's model (`runTurn` options.model, ATO-1560).
+    expect(asked).toEqual([
+      { providerId: "local", model: "small-wire", hasModel: true },
+      { providerId: "cloud", model: "big-wire", hasModel: true },
+    ]);
+    expect(row!.notes?.join("\n")).toMatch(/re-run on big after the local worker stayed stuck/);
+
+    // A target whose model is the entry's own chat model has no
+    // `turnModel`: the re-run names no model, so the provider's own one
+    // answers, and the worker's model never leaks onto the cloud leg.
+    asked.length = 0;
+    const plain = harness(stuckThenDone);
+    await runWorkerTasks(plain.deps, {
+      ...BASE,
+      tasks: TASK,
+      turnModel: "small-wire",
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, replace: true }, pricing: PRICING },
+    });
+    expect(asked).toEqual([
+      { providerId: "local", model: "small-wire", hasModel: true },
+      { providerId: "cloud", model: undefined, hasModel: false },
+    ]);
+  });
+});
+
+describe("the re-run's money is counted once (ATO-1319)", () => {
+  it("keeps the local attempt's usage on the row and counts the re-run as escalation spend", async () => {
+    const completed = (
+      hook: TurnOptions["eventHook"],
+      promptTokens: number,
+      completionTokens: number,
+    ): void =>
+      hook?.({
+        type: "llm_event",
+        event: {
+          type: "llm_completed",
+          completion: {
+            content: "",
+            usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+          },
+        },
+      } as never);
+    const h = harness(async (_s, options) => {
+      if (options.providerId === "cloud") {
+        completed(options.eventHook, 10_000, 1_000);
+        return done();
+      }
+      completed(options.eventHook, 100, 10);
+      for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      for (let i = 3; i < 6; i += 1) sameStep(options.eventHook, i);
+      return {
+        session: createEmptySessionState({ id: "s-x", workingDir: "/repo" }),
+        reason: options.signal?.aborted ? "cancelled" : "reply",
+        stepCount: 6,
+      } as RunTurnResult;
+    });
+    const escalationSpend: number[] = [];
+    const [row] = await runWorkerTasks(h.deps, {
+      ...BASE,
+      tasks: TASK,
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, replace: true, maxUsd: 10 }, pricing: PRICING },
+      onEscalationSpend: (_t, usd) => escalationSpend.push(usd),
+    });
+    expect(row!.usage?.promptTokens).toBe(100);
+    expect(row!.usage?.completionTokens).toBe(10);
+    // advisor call(s) plus the re-run's one completion, each counted once
+    expect(escalationSpend.some((usd) => Math.abs(usd - (10_000 * 1 + 1_000 * 4) / 1e6) < 1e-9)).toBe(true);
+  });
+});
+
+describe("the re-run's side effects reach the checkpoint at once (ATO-1316)", () => {
+  it("reports the re-run's tool calls as they start", async () => {
+    const h = harness(async (_s, options) => {
+      if (options.providerId === "cloud") {
+        options.eventHook?.({
+          type: "llm_event",
+          event: { type: "tool_call_parsed", call: { tool: "os.shell.run", args: {} } },
+        } as never);
+        return done();
+      }
+      for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      for (let i = 3; i < 6; i += 1) sameStep(options.eventHook, i);
+      return {
+        session: createEmptySessionState({ id: "s-x", workingDir: "/repo" }),
+        reason: options.signal?.aborted ? "cancelled" : "reply",
+        stepCount: 6,
+      } as RunTurnResult;
+    });
+    const tools: Array<[string, string]> = [];
+    await runWorkerTasks(h.deps, {
+      ...BASE,
+      tasks: TASK,
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, replace: true }, pricing: PRICING },
+      onWorkerTool: (taskId, tool) => tools.push([taskId, tool]),
+    });
+    expect(tools).toContainEqual(["t0", "os.shell.run"]);
   });
 });
 

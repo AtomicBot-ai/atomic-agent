@@ -331,5 +331,5 @@ function mcpAddPreviewHTML(res, name, h) {
 
 if (typeof module !== 'undefined') {
   module.exports = {mcpNormalizeShortcut, mcpParseAddJson, mcpSplitCommand, mcpSlug, mcpNameFromPackage, mcpNameFromUrl,
-    mcpNameFromCommand, mcpDetectAddInput, mcpParseAddInput, mcpAddPreviewHTML};
+    mcpNameFromCommand, mcpDetectAddInput, mcpParseAddInput, mcpAddPreviewHTML, mcpTakeEnv, MCP_RUNNERS};
 }

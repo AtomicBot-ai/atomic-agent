@@ -1,10 +1,15 @@
 import type { AgentLoopEvent } from "../agent/agent-contract.js";
 import { HISTORY_TRIMMED_NOTICE } from "../agent/history-trim-warning.js";
+import { toolDisabledNotice } from "../agent/tool-disabled-notice.js";
+import { cliOutdatedNotice } from "../agent/cli-outdated-notice.js";
+import { prefixDriftInfoLine, prefixDriftWarning } from "../agent/prefix-drift-warning.js";
 import { formatUsageReport } from "../session/usage-meter.js";
 import { describeFailedAttempts, falloverSentence } from "../llm/fallback/index.js";
 import {
   LOCAL_SERVER_NOT_FOUND_CODE,
   classifyLocalServerError,
+  findDailySpendLimitError,
+  isAtomicChatNotRunning,
   isLocalEngineDown,
   isLocalOutOfMemory,
 } from "../llm/reliability/index.js";
@@ -18,23 +23,26 @@ import {
 } from "./detached-turns.js";
 import {
   formatAgentErrorForChat,
+  formatAtomicChatNotRunningForChat,
   formatLocalEngineDownForChat,
   formatLocalServerErrorForChat,
 } from "./chat/format-agent-error-for-chat.js";
 import { formatProviderFalloverNotice } from "./format-provider-fallover.js";
+import { addStepSpend } from "./step-spend.js";
 import {
   formatProviderGaveUpLine,
   formatProviderResumedNotice,
   formatProviderWaitNotice,
 } from "./format-provider-outage.js";
 import { reduceMemoryHealthWarning } from "./reduce-memory-health-warning.js";
-import { formatFeedLine } from "./format-event.js";
+import { formatFeedLine, formatPathRuleAttached } from "./format-event.js";
 import {
   formatFusionWorkerLine,
   fusionWorkerLineColor,
 } from "./format-fusion-worker-line.js";
 import { reduceFusionLiveWorkers } from "./fusion-live-workers.js";
 import { nextApprovalPreviewPage } from "./approval-preview-pages.js";
+import { approvalSessionOnScreen } from "./commands/command-shell-session.js";
 import {
   appendChatMessage,
   appendFeed,
@@ -52,6 +60,7 @@ import {
   upsertReasoning,
 } from "./reducer-helpers.js";
 import {
+  discardDeadAttempt,
   parkProviderOutage,
   retryProviderOutage,
 } from "./provider-outage-state.js";
@@ -60,6 +69,7 @@ import { reduceComposerSwitchAction } from "./composer-switch/composer-switch-re
 import { selectComposerBackend } from "./composer-switch/composer-backend-selectors.js";
 import { reduceLocalModelsAction } from "./local-models/local-models-reducer.js";
 import { reduceTasksAction } from "./tasks/tasks-reducer.js";
+import { reduceStarterSuggestionsAction } from "./starter-suggestions/starter-suggestions-reducer.js";
 import { reduceSessionRailAction } from "./session-rail/session-rail-reducer.js";
 import { reduceSkillsAction } from "./skills/skills-reducer.js";
 import { reduceMemoryAction } from "./memory/memory-reducer.js";
@@ -80,7 +90,12 @@ import {
   isIssueReportAction,
   reduceIssueReport,
 } from "./issue-report/index.js";
+import { stepSpeedFromCompletion } from "../llm/step-speed.js";
 import { withReportHint } from "./chat/format-agent-error-for-chat.js";
+import { formatProviderRefusalForChat, isAccountStateFailure } from "./chat/format-provider-refusal-for-chat.js";
+import { rejectedKeyProviderId } from "./chat/rejected-key-provider.js";
+import { withoutMcpAppPage } from "../mcp/mcp-apps.js";
+import { dropOfferOnNavigation, moveOfferCadence, moveOfferHour } from "./post-reply-offer/post-reply-offer-reducer.js";
 import type { TuiAction } from "./tui-action.js";
 import type { RunOutcome, StreamingToolCall, TuiState } from "./tui-state.js";
 
@@ -94,6 +109,9 @@ function clearContextCompaction(state: TuiState, sessionId: string): TuiState {
 }
 
 export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
+  // Leaving the chat drops the post-reply offer (ATO-4569/4570) before any
+  // slice handles the navigation, whichever slice that is.
+  state = dropOfferOnNavigation(state, action);
   // First in the chain, and only ever claims an action while the
   // first-run flow is open. Several actions belong to two owners then —
   // a finished model pull, a saved provider — and the flow has to see
@@ -106,6 +124,8 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
   if (localModelsHandled !== null) return localModelsHandled;
   const tasksHandled = reduceTasksAction(state, action);
   if (tasksHandled !== null) return tasksHandled;
+  const starterHandled = reduceStarterSuggestionsAction(state, action);
+  if (starterHandled !== null) return starterHandled;
   const sessionRailHandled = reduceSessionRailAction(state, action);
   if (sessionRailHandled !== null) return sessionRailHandled;
   const skillsHandled = reduceSkillsAction(state, action);
@@ -178,10 +198,12 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
         ...(action.switchToSessionId
           ? { switchToSessionId: action.switchToSessionId }
           : {}),
+        ...(action.action ? { action: action.action } : {}),
       });
     case "session_created":
       return {
         ...state,
+        nextStepSuggestion: null,
         session: { ...state.session, sessionId: action.sessionId },
         // A different thread has a different window fill. Carrying the
         // old figure over would read as "this fresh session is already
@@ -191,6 +213,9 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
         plan: null,
         // Same for spend: a fresh thread has spent nothing.
         sessionUsage: null,
+        stepSpend: {},
+        // The last turn's worker rows belong to the thread just left.
+        fusionLiveWorkers: [],
       };
     case "skill_count_changed":
       return {
@@ -282,8 +307,9 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       // visible turn in the same press. The request stays pending at
       // the gate; the transcript gets a pointer naming the owner, and
       // `switchSession` re-raises the prompt once that owner is
-      // visible.
-      if (action.request.sessionId !== state.session.sessionId) {
+      // visible. A slash command's shell line in a new chat (ATO-2441)
+      // asks before any session exists: it counts as the chat on screen.
+      if (action.request.sessionId !== approvalSessionOnScreen(state)) {
         return appendChatMessage(state, {
           role: "system",
           text: formatBackgroundApprovalNotice(action.request),
@@ -298,6 +324,7 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
         // prompt's draft must not leak into it.
         approvalPathDraft: null,
         approvalPreviewPage: null,
+        approvalAlwaysArmed: null,
       };
     case "approval_resolved":
       if (state.pendingApproval?.approvalId !== action.approvalId) return state;
@@ -306,12 +333,13 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
         pendingApproval: null,
         approvalPathDraft: null,
         approvalPreviewPage: null,
+        approvalAlwaysArmed: null,
         // Resolving the visible turn's request resumes that turn:
         // `running`. Resolving a background turn's request resumes a
         // turn this transcript is not showing — the visible status
         // (idle, or a run of its own) is left alone.
         status:
-          state.pendingApproval.sessionId === state.session.sessionId
+          state.pendingApproval.sessionId === approvalSessionOnScreen(state)
             ? "running"
             : state.status,
       };
@@ -323,6 +351,10 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return { ...state, approvalPathDraft: action.value };
     case "approval_path_edit_closed":
       return { ...state, approvalPathDraft: null };
+    case "approval_always_armed":
+      // Only the prompt on screen can be armed (ATO-2759).
+      if (state.pendingApproval?.approvalId !== action.approvalId) return state;
+      return { ...state, approvalAlwaysArmed: action.approvalId };
     case "approval_preview_paged": {
       const request = state.pendingApproval;
       if (!request) return state;
@@ -341,6 +373,17 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
     case "composer_notice":
       if (state.composerNotice === action.text) return state;
       return { ...state, composerNotice: action.text };
+    case "next_step_suggestion_accepted":
+      if (state.nextStepSuggestion === null || state.inputValue.length > 0) {
+        return state;
+      }
+      return {
+        ...state,
+        inputValue: state.nextStepSuggestion,
+        nextStepSuggestion: null,
+        inputHistoryCursor: null,
+        inputHistoryDraft: null,
+      };
     case "composer_selection_changed":
       if (state.composerHasSelection === action.hasSelection) return state;
       return { ...state, composerHasSelection: action.hasSelection };
@@ -386,6 +429,8 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         inputValue: action.value,
+        // Typing anything retires the suggestion (ATO-1095).
+        ...(action.value.length > 0 ? { nextStepSuggestion: null } : {}),
         inputHistoryCursor: null,
         inputHistoryDraft: null,
       };
@@ -414,7 +459,8 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       if (action.sessionId !== state.session.sessionId) return state;
       return { ...appendUserMessage(state, action.text), pendingModelMessage: { sessionId: action.sessionId, text: action.text } };
     case "message_submitted":
-      return startNewRun(state);
+      // A new message is the answer "not now" to a standing offer.
+      return startNewRun(state.postReplyOffer ? { ...state, postReplyOffer: null } : state);
     case "turn_gate_blocked": {
       state = { ...state, pendingModelMessage: null };
       const withMessage = appendChatMessage(
@@ -438,6 +484,16 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
         withMessage,
         "blocked: local model not ready",
       );
+    }
+    case "command_not_sent": {
+      // ATO-2441: a command started from an idle chat put the app in
+      // `running` (`message_submitted`) while its shell lines ran; one was
+      // refused, so no turn follows. Hand the composer back, as for a
+      // gated submit, without a run-history entry.
+      const withNote = appendChatMessage(state, { role: "system", text: action.text, variant: "warn" });
+      return action.resetRun && withNote.status !== "idle" && withNote.status !== "quitting"
+        ? finishRunWithoutHistory(withNote, "command not sent")
+        : withNote;
     }
     case "quit_requested":
       return { ...state, status: "quitting", aborting: true };
@@ -494,7 +550,11 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         updatePrompt: { current: action.current, latest: action.latest },
-        updateBanner: { current: action.current, latest: action.latest },
+        updateBanner: {
+          current: action.current,
+          latest: action.latest,
+          ...(action.required ? { required: action.required } : {}),
+        },
       };
     case "update_dismissed":
       return { ...state, updatePrompt: null };
@@ -502,6 +562,20 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
       return { ...state, projectTrustPrompt: action.prompt };
     case "project_trust_closed":
       return { ...state, projectTrustPrompt: null };
+    case "append_local_asked":
+      return { ...state, appendLocalPrompt: action.prompt };
+    case "append_local_closed":
+      return { ...state, appendLocalPrompt: null };
+    case "model_upgrade_prompt_set":
+      return { ...state, modelUpgradePrompt: action.prompt };
+    case "post_reply_offer_shown":
+      return { ...state, postReplyOffer: action.prompt };
+    case "post_reply_offer_closed":
+      return { ...state, postReplyOffer: null };
+    case "post_reply_offer_cadence_moved":
+      return moveOfferCadence(state, action.delta);
+    case "post_reply_offer_hour_moved":
+      return moveOfferHour(state, action.delta);
     case "update_started":
       return appendFeed(
         { ...state, updatePrompt: null, updateStatus: "running" },
@@ -530,6 +604,15 @@ export function reduceTuiState(state: TuiState, action: TuiAction): TuiState {
   }
 }
 
+/**
+ * One line of plain text, or `null` when nothing usable is left: the
+ * composer paints the suggestion as its single placeholder row.
+ */
+export function normaliseNextStepSuggestion(raw: string): string | null {
+  const text = raw.replace(/\s+/g, " ").trim();
+  return text.length > 0 ? text : null;
+}
+
 function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
   switch (event.type) {
     case "user_message": {
@@ -537,6 +620,11 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
       const next = { ...state, pendingModelMessage: null };
       return pending?.sessionId === state.session.sessionId && pending?.text === event.text
         ? next : appendUserMessage(next, event.text);
+    }
+    case "next_step_suggestion": {
+      const text = normaliseNextStepSuggestion(event.text);
+      if (text === state.nextStepSuggestion) return state;
+      return { ...state, nextStepSuggestion: text };
     }
     case "steer_applied":
       // A message the operator sent mid-turn, folded into the prompt of
@@ -557,9 +645,14 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
     case "turn_started":
       return {
         ...state,
+        // A suggestion is about the turn that ended, never the next one.
+        nextStepSuggestion: null,
         status: "running",
         currentTurnToolSteps: 0,
         runStartedAt: Date.now(),
+        promptProgress: null,
+        // `/why` step cost (ATO-34): a new turn starts its own count.
+        stepSpend: {},
       };
     case "turn_finished": {
       // `waiting` and `retrying` are claims about a turn that is still
@@ -608,6 +701,7 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
           status: "running",
           currentStep: event.stepIndex,
           stepStartedAt: Date.now(),
+          promptProgress: null,
         },
         event.stepIndex,
       );
@@ -701,6 +795,10 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
               role: "system",
               variant: "warn",
               action: "configure-fallback",
+              ...(event.failure === "auth_rejected" ||
+              (event.failure === undefined && event.cause === "auth")
+                ? { fixKeyProviderId: event.from }
+                : {}),
               text: formatProviderFalloverNotice(
                 event.from,
                 event.to,
@@ -769,14 +867,41 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
       const localServer = engineDown ? null : classifyLocalServerError(event.error);
       const badRequest =
         localServer !== null && localServer.code !== LOCAL_SERVER_NOT_FOUND_CODE ? localServer : null;
+      // ATO-649: the daily cloud limit stopped the turn on purpose. Its
+      // sentence says what happened and what to change; the transport
+      // wording ("couldn't reach the provider") would not be true.
+      const spendLimit = findDailySpendLimitError(event.error);
+      // ATO-1673: a cloud provider that refused (credit, key, rate limit,
+      // model) says which in plain words; its sentence goes under Details.
+      const providerRefusal = formatProviderRefusalForChat(
+        event.failure,
+        event.error.message,
+        !["cloud", "fusion"].includes(selectComposerBackend(state)),
+        describeFailedAttempts(event.error),
+      );
       // ATO-334: the out-of-memory sentence is already plain and says
       // what to do; the transport wording around it would not.
-      const chatError = isLocalOutOfMemory(event.error)
+      // ATO-1686: the model kept calling tools that don't exist; the
+      // catalog's sentence and where to pick another model, not "a tool
+      // call failed".
+      const chatError = event.failure?.cause === "unknown_tools_repeated"
+        ? `${event.failure.phrase} Pick one with /model.\nDetails: ${event.error.message}`
+        // ATO-1678: the sentence already says what fills the window and
+        // what to change; the generic wording would only bury it.
+        : event.failure?.cause === "context_window_too_small"
+        ? event.error.message
+        : spendLimit !== null
+        ? spendLimit.message
+        : isLocalOutOfMemory(event.error)
         ? event.error.message
         : engineDown
         ? formatLocalEngineDownForChat()
+        : isAtomicChatNotRunning(event.error)
+        ? formatAtomicChatNotRunningForChat()
         : badRequest !== null
           ? formatLocalServerErrorForChat(badRequest, event.error.message)
+          : providerRefusal !== null
+          ? providerRefusal
           : formatAgentErrorForChat(
         event.category,
         event.error.message,
@@ -829,9 +954,14 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
           }),
           {
             role: "system",
-            text: withReportHint(failureText),
+            // ATO-1673: an empty account or a rate limit is not a bug to file.
+            text: isAccountStateFailure(event.failure) ? failureText : withReportHint(failureText),
             variant: "warn",
             retryText: failedPrompt.length > 0 ? failedPrompt : undefined,
+            // ATO-1457: a refused key gets a `[check key]` button.
+            ...(event.failure?.cause === "auth_rejected"
+              ? fixKeyFields(rejectedKeyProviderId(event.error))
+              : {}),
           },
         ),
         { outcome: "failed", reason: event.error.message, lastRunStatus },
@@ -842,7 +972,7 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
         event.nextRetryMs / 1000,
       )}s, waited ${Math.round(event.waitedMs / 1000)}s of ${Math.round(
         event.maxWaitMs / 1000,
-      )}s · Esc stops`;
+      )}s · esc stops`;
       const next: TuiState = parkProviderOutage(state, {
         reason: event.reason,
         ...(event.cause !== undefined ? { cause: event.cause } : {}),
@@ -1020,6 +1150,7 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
           stepIndex: null,
           line: formatFusionWorkerLine(event),
           color: fusionWorkerLineColor(event),
+          ...(event.model ? { brandModel: event.model } : {}),
         },
       );
     }
@@ -1039,6 +1170,15 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
         color: "yellow",
       });
     }
+    case "reply_time_limit_retried":
+      // A feed line and no outage state: the provider is answering. The
+      // retry streams from the start, so the lost reply is dropped here.
+      return appendFeed(discardDeadAttempt(state, event.stepIndex), {
+        kind: "runtime_info",
+        stepIndex: event.stepIndex,
+        line: `» the provider's time limit ended this reply and none of it was kept. Asking for a shorter one (${event.attempt}/${event.budget})`,
+        color: "yellow",
+      });
     case "empty_completion_recovered":
       // Same reason as above, and more so: an empty completion produces
       // literally nothing, so without this line the feed shows a step
@@ -1055,7 +1195,7 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
       return state;
     case "compaction_completed":
       return appendChatMessage({ ...state, ...(event.contextUsage ? { contextUsage: event.contextUsage } : {}) }, {
-        role: "system", text: `Context compacted: ~${event.result.tokensBefore} → ~${event.result.tokensAfter} tokens. Summary usage: ${event.usage.totalTokens} tokens (${event.calls} calls)${event.result.costUsd !== undefined ? `, ~$${event.result.costUsd.toFixed(4)}` : ""}.`,
+        role: "system", text: `Context compacted: ~${event.result.tokensBefore} → ~${event.result.tokensAfter} tokens. Summary usage: ${event.usage.totalTokens} tokens (${event.calls} calls)${event.result.costUsd !== undefined ? `, ~$${event.result.costUsd.toFixed(4)}` : ""}.${event.result.message ? ` ${event.result.message}` : ""}`,
       });
     case "compaction_failed":
       return appendChatMessage(state, { role: "system", text: event.result.status === "cancelled"
@@ -1069,6 +1209,30 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
       // ATO-295: the packer left older history out of the prompt. The
       // loop says so once per cut, so this cannot fill the transcript.
       return appendChatMessage(state, { role: "system", text: HISTORY_TRIMMED_NOTICE });
+    case "tool_disabled":
+      // ATO-1417: the server refused this tool's schema and the provider
+      // resent the request without it, so the model cannot call it. The
+      // loop says so once per tool per turn.
+      return appendChatMessage(state, { role: "system", text: toolDisabledNotice(event.tool) });
+    case "cli_outdated":
+      // ATO-2523: the Claude Code / Codex CLI is older than we support.
+      // The loop says so once per session, before a missing flag breaks a turn.
+      return appendChatMessage(state, { role: "system", text: cliOutdatedNotice(event) });
+    case "prefix_drift":
+      // ATO-316: the cached prompt prefix moved between steps. A change
+      // the runtime made on purpose (skills refreshed, a new model) is a
+      // dim feed line; one nothing explains is a chat warning, once per
+      // set of sections, then feed lines so a drift on every step does
+      // not fill the transcript.
+      if (event.expected || event.repeat) {
+        return appendFeed(state, {
+          kind: "runtime_info",
+          stepIndex: event.stepIndex,
+          line: event.expected ? prefixDriftInfoLine(event) : prefixDriftWarning(event),
+          color: event.expected ? "gray" : "yellow",
+        });
+      }
+      return appendChatMessage(state, { role: "system", text: prefixDriftWarning(event) });
     case "profile_clipped": {
       // Issue #407: the clip used to show only as a `[truncated]` inside
       // a prompt nobody reads. The loop fires this once per session, and
@@ -1086,9 +1250,18 @@ function reduceAgentEvent(state: TuiState, event: AgentLoopEvent): TuiState {
       // ATO-569: spend and limits for the composer readout. Session
       // scoped: a background thread's spend must not land on the chat on
       // screen.
-      return event.sessionId === state.session.sessionId
-        ? { ...state, sessionUsage: event.usage }
-        : state;
+      // ATO-34: the difference from the previous reading is the call
+      // that just finished, kept on the running step for `/why`. Outside
+      // a turn (the next-step suggestion call) nothing is attributed.
+      if (event.sessionId !== state.session.sessionId) return state;
+      return {
+        ...state,
+        sessionUsage: event.usage,
+        stepSpend:
+          state.status === "running" || state.status === "awaiting_approval"
+            ? addStepSpend(state.stepSpend, state.sessionUsage, event.usage, state.currentStep)
+            : state.stepSpend,
+      };
     case "loop_detected":
       // Deliberately not rendered: the loop detector's own `### notice`
       // changes what the model does, and the operator sees the effect
@@ -1224,8 +1397,11 @@ function reduceStepEvent(
         status: event.result.status,
         summary: event.result.summary,
         truncated: event.result.truncated ?? false,
+        // An MCP App's page (`details.mcpApp`, ATO-1135, up to 4 MB) is
+        // not drawn in the terminal; the card and `latestResult` keep
+        // everything else.
         ...(event.result.details !== undefined
-          ? { details: event.result.details }
+          ? { details: withoutMcpAppPage(event.result.details) }
           : {}),
       });
       return {
@@ -1235,7 +1411,7 @@ function reduceStepEvent(
           status: event.result.status,
           summary: event.result.summary,
           ...(event.result.details !== undefined
-            ? { details: event.result.details }
+            ? { details: withoutMcpAppPage(event.result.details) }
             : {}),
         },
         metrics: { ...withCard.metrics, toolsOk, toolsError },
@@ -1250,6 +1426,9 @@ function reduceStepEvent(
         ...state,
         plan: event.plan.items.length > 0 ? event.plan : null,
       };
+    case "path_rule_attached":
+      // ATO-2443: one line in the chat, after the call that matched the rule.
+      return appendChatMessage(state, { role: "system", text: formatPathRuleAttached(event.path) });
     case "rare_tool_autoloaded":
       return appendFeed(state, {
         kind: "runtime_info",
@@ -1373,10 +1552,18 @@ function reduceStepEvent(
       // Prefer it, and leave the estimate standing when nothing was
       // reported.
       const counted = event.completion.timing?.promptTokens ?? 0;
-      if (counted <= 0) return state;
+      // ATO-631: the step's speed for the composer bar. A completion
+      // that reported nothing leaves the last reading standing.
+      const speed = stepSpeedFromCompletion(event.completion);
+      if (counted <= 0 && speed === null) return state;
       return {
         ...state,
-        contextUsage: { ...state.contextUsage, tokens: counted },
+        ...(counted > 0
+          ? { contextUsage: { ...state.contextUsage, tokens: counted } }
+          : {}),
+        ...(speed !== null
+          ? { metrics: { ...state.metrics, stepSpeedLast: speed } }
+          : {}),
       };
     }
     case "llm_raw_completion":
@@ -1384,16 +1571,32 @@ function reduceStepEvent(
       // The trace recorder wants them; the chat feed would drown in
       // them. Listed so the exhaustiveness check holds.
       return state;
-    case "first_token":
     case "prompt_progress":
-      // ATO-1027: the wait before the first token, for an HTTP host's
-      // status line. The TUI's own streaming tail already shows output
-      // the moment it starts. Listed so the exhaustiveness check holds.
-      return state;
+      // ATO-1001: how far a local model has read the prompt, for the
+      // thinking indicator ("reading prompt · 40%"). A long prefill used
+      // to show only "thinking" for a minute, and people cancelled.
+      if (event.total <= 0) return state;
+      return {
+        ...state,
+        promptProgress: { processed: Math.max(0, event.processed), total: event.total },
+      };
+    case "first_token":
+      // Output has started: the streaming tail takes over from here.
+      return state.promptProgress == null ? state : { ...state, promptProgress: null };
     default: {
       const unhandled: never = event;
       void unhandled;
       return state;
     }
   }
+}
+
+/** The `[check key]` fields for a turn that failed on a refused key. */
+function fixKeyFields(providerId: string | undefined): {
+  action: "fix-key";
+  fixKeyProviderId?: string;
+} {
+  return providerId !== undefined
+    ? { action: "fix-key", fixKeyProviderId: providerId }
+    : { action: "fix-key" };
 }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isBareTuiLaunchFlag,
   nonInteractiveStdinError,
   parseTuiArgs,
+  selfUpdateRelaunchArgs,
   TUI_HELP,
 } from "./tui-args.js";
 
@@ -111,5 +113,80 @@ describe("parseTuiArgs --session / --send", () => {
     expect(parseTuiArgs(["--session", "--no-mouse"])).toHaveProperty("error");
     expect(parseTuiArgs(["--send"])).toHaveProperty("error");
     expect(parseTuiArgs(["--send", "  "])).toHaveProperty("error");
+  });
+});
+
+describe("parseTuiArgs --models (ATO-2500)", () => {
+  it("stays off by default", () => {
+    expect(parseTuiArgs([])).toMatchObject({ models: null });
+  });
+
+  it("reads this session's favorites in order", () => {
+    expect(parseTuiArgs(["--models", "openai/gpt-5,local-llama/qwen-3.5-4b"])).toMatchObject({
+      models: [
+        { provider: "openai", model: "gpt-5" },
+        { provider: "local-llama", model: "qwen-3.5-4b" },
+      ],
+    });
+  });
+
+  it("refuses a missing value and an entry that is not provider/model", () => {
+    expect(parseTuiArgs(["--models"])).toEqual({ error: expect.stringContaining("openai/gpt-6.2-sol") });
+    expect(parseTuiArgs(["--models", "--no-mouse"])).toHaveProperty("error");
+    expect(parseTuiArgs(["--models", "gpt-5"])).toEqual({ error: expect.stringContaining('"gpt-5"') });
+  });
+
+  it("may lead a bare launch; other flags may not", () => {
+    expect(isBareTuiLaunchFlag("--models")).toBe(true);
+    expect(isBareTuiLaunchFlag("--cwd")).toBe(false);
+    expect(isBareTuiLaunchFlag(undefined)).toBe(false);
+  });
+
+  it("is in the help and survives a self-update relaunch", () => {
+    expect(TUI_HELP).toContain("--models <list>");
+    expect(selfUpdateRelaunchArgs(["/n", "/c.js"], ["--models", "openai/gpt-5"], false)).toEqual([
+      "/c.js",
+      "tui",
+      "--models",
+      "openai/gpt-5",
+    ]);
+  });
+});
+
+describe("selfUpdateRelaunchArgs", () => {
+  // `atag handoff` opens the TUI in-process with these args (ATO-1413).
+  const handoffArgv = ["/usr/bin/node", "/opt/atag/cli.js", "handoff", "--from", "claude"];
+  const handoffTuiArgs = ["--cwd", "/work", "--session", "s-abc", "--send", "- continue the task"];
+
+  it("relaunches into the saved chat instead of re-running the handoff", () => {
+    expect(selfUpdateRelaunchArgs(handoffArgv, handoffTuiArgs, false)).toEqual([
+      "/opt/atag/cli.js",
+      "tui",
+      "--cwd",
+      "/work",
+      "--session",
+      "s-abc",
+    ]);
+  });
+
+  it("drops the script slot under SEA", () => {
+    const seaArgv = ["/usr/local/bin/atag", "/usr/local/bin/atag", "handoff", "--from", "claude"];
+    expect(selfUpdateRelaunchArgs(seaArgv, handoffTuiArgs, true)).toEqual([
+      "tui",
+      "--cwd",
+      "/work",
+      "--session",
+      "s-abc",
+    ]);
+  });
+
+  it("keeps a plain tui launch as is, including a dash-led value", () => {
+    expect(
+      selfUpdateRelaunchArgs(
+        ["/usr/bin/node", "/opt/atag/cli.js"],
+        ["--cwd", "--send", "--fake-update", "9.9.9", "--no-mouse"],
+        false,
+      ),
+    ).toEqual(["/opt/atag/cli.js", "tui", "--cwd", "--send", "--fake-update", "9.9.9", "--no-mouse"]);
   });
 });

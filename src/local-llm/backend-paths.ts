@@ -1,12 +1,14 @@
 import { join } from "node:path";
 import { readCoreBackend, type ManagedEngine } from "./core/core-state.js";
+import { getModelsDirOverride } from "./models-dir-override.js";
 
 export function resolveBackendDir(dataDir: string): string {
   return join(dataDir, "backend");
 }
 
+/** `<dataDir>/models`, or the folder `localModels.managed.modelsDirOverride` names (ATO-2106). */
 export function resolveModelsDir(dataDir: string): string {
-  return join(dataDir, "models");
+  return getModelsDirOverride() ?? join(dataDir, "models");
 }
 
 export function resolveServerBinPath(
@@ -112,6 +114,17 @@ export function resolveThroughputFilePath(dataDir: string): string {
  */
 export function resolveLaunchFilePath(dataDir: string): string {
   return join(dataDir, "llama-server.launch.json");
+}
+
+/**
+ * The chat daemon's saved prompt caches (`--slot-save-path`, ATO-456):
+ * one llama.cpp slot state file per conversation the server held when it
+ * was stopped, each beside a JSON fingerprint of the launch it came from
+ * (`prompt-disk-cache.ts`). Only used while
+ * `localModels.managed.promptDiskCache` is on.
+ */
+export function resolvePromptCacheDir(dataDir: string): string {
+  return join(dataDir, "prompt-cache");
 }
 
 /**

@@ -370,6 +370,10 @@ describe("extractSessionTitleText", () => {
         toolCalls: [{ function: { name: "x", arguments: "not json" } }] as never,
       }),
     ).toBe("prose");
+    // ATO-3945: the call written out as prose is read as the call.
+    expect(
+      extractSessionTitleText({ content: 'emit_session_title({"title":"Подсчёт вхождений"})' }),
+    ).toBe("Подсчёт вхождений");
     expect(extractSessionTitleText({ content: "prose" })).toBe("prose");
   });
 });

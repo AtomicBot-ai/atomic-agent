@@ -1,12 +1,17 @@
 import { PostHog } from "posthog-node";
 
+import { isOfflineNetwork } from "../llm/offline-network.js";
+
 import {
   POSTHOG_HOST,
   POSTHOG_PLACEHOLDER_KEY,
   POSTHOG_PROJECT_KEY,
 } from "./posthog-config.js";
+import { isCiEnvironment } from "./read-ci-environment.js";
+import { isTeamRun } from "./read-team-run-marker.js";
 import { isAnalyticsKilledByEnv } from "./read-analytics-kill-switch.js";
 import type { AnalyticsDimensions } from "./resolve-analytics-dimensions.js";
+import { resolveSurface } from "./resolve-surface.js";
 
 /**
  * Sentinel IP sent as the `$ip` event property. Overriding with a truthy
@@ -37,11 +42,23 @@ export interface AnalyticsClientOptions {
   version: string;
   /**
    * Process-wide dimensions (`surface`, `arch`, `install_channel`,
-   * `desktop_version`) stamped on every event. `arch` falls back to
+   * `install_source`, `desktop_version`) stamped on every event. `arch` falls back to
    * `process.arch` when omitted.
    */
   dimensions?: AnalyticsDimensions;
   logger?: AnalyticsLogger;
+  /**
+   * ATO-1247: this is our own machine or test run (see isTeamRun). Every
+   * event then carries `test_run: true` and sets the person property
+   * `atomic_team: true`, so PostHog can leave it out of the metrics.
+   */
+  team?: boolean;
+  /**
+   * ATO-272: this process runs on a CI server (see isCiEnvironment). Every
+   * event then carries `automation: true` and sets the person property
+   * `automation: true`. Events are still sent: CI use counts as use.
+   */
+  automation?: boolean;
   /** Test seam — inject a fake PostHog implementation. */
   posthog?: PostHogLike;
 }
@@ -57,8 +74,10 @@ export interface AnalyticsClientOptions {
  *     request IP is captured instead, so the override must be a real string;
  *   - stamped with the `platform` OS tag (`darwin` / `linux` / `win32`);
  *   - stamped with the `app_version` tag (the running app version);
- *   - stamped with `arch`, and — when dimensions are given — `surface`,
- *     `install_channel` and `desktop_version` (desktop only).
+ *   - stamped with `arch` and `surface` (always; without dimensions the
+ *     surface comes from `ATOMIC_AGENT_SURFACE`, else `cli`), and — when
+ *     dimensions are given — `install_channel`, `install_source` and
+ *     `desktop_version` (desktop only).
  *
  * The client is fire-safe: capture failures are swallowed so an
  * analytics outage never disturbs the agent runtime.
@@ -69,6 +88,8 @@ export class AnalyticsClient {
   private readonly platform: string;
   private readonly version: string;
   private readonly globals: Record<string, string>;
+  private readonly team: boolean;
+  private readonly automation: boolean;
   private readonly logger?: AnalyticsLogger;
 
   constructor(options: AnalyticsClientOptions) {
@@ -76,6 +97,8 @@ export class AnalyticsClient {
     this.platform = options.platform;
     this.version = options.version;
     this.globals = globalProperties(options.dimensions);
+    this.team = options.team === true;
+    this.automation = options.automation === true;
     if (options.logger) this.logger = options.logger;
     this.posthog =
       options.posthog ??
@@ -89,6 +112,11 @@ export class AnalyticsClient {
   }
 
   capture(event: string, properties: Record<string, unknown> = {}): void {
+    // ATO-1085: offline mode switched on while this client was alive.
+    // Drop the event here instead of queueing it for the HTTP pool to
+    // refuse: nothing is sent, nothing is counted as a blocked request,
+    // and nothing is replayed once the mode goes off.
+    if (isOfflineNetwork()) return;
     try {
       this.posthog.capture(this.message(event, properties));
     } catch (err) {
@@ -118,6 +146,8 @@ export class AnalyticsClient {
     event: string,
     properties: Record<string, unknown> = {},
   ): Promise<boolean> {
+    // ATO-1085: not delivered, so the caller keeps its "send later" flag.
+    if (isOfflineNetwork()) return false;
     const posthog = this.posthog;
     if (!posthog.captureImmediate || !posthog.on) {
       this.capture(event, properties);
@@ -160,6 +190,11 @@ export class AnalyticsClient {
         // a truthy `$ip` override — a `null`/falsy value is ignored and the
         // request IP is used instead, so the sentinel MUST be a real string.
         $ip: IP_PLACEHOLDER,
+        // ATO-1247: our own runs, tagged on the event and on the person.
+        ...(this.team ? { test_run: true } : {}),
+        // ATO-272: CI runs, tagged the same way (still counted as use).
+        ...(this.automation ? { automation: true } : {}),
+        ...personTags(this.team, this.automation),
       },
       disableGeoip: true,
     };
@@ -193,6 +228,10 @@ export function createAnalyticsClient(options: {
   posthog?: PostHogLike;
   /** Test seam for the kill-switch env (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
+  /** Test seam for the team marker (defaults to isTeamRun()). */
+  team?: boolean;
+  /** Test seam for the CI tag (defaults to isCiEnvironment()). */
+  automation?: boolean;
 }): AnalyticsClient | null {
   if (!options.enabled) return null;
   if (isAnalyticsKilledByEnv(options.env)) return null;
@@ -207,22 +246,42 @@ export function createAnalyticsClient(options: {
     installId: options.installId,
     platform: options.platform,
     version: options.version,
+    team: options.team ?? isTeamRun(options.env),
+    automation: options.automation ?? isCiEnvironment(options.env),
     ...(options.dimensions ? { dimensions: options.dimensions } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.posthog ? { posthog: options.posthog } : {}),
   });
 }
 
+/** The `$set` person properties for team and CI runs, or nothing. */
+function personTags(
+  team: boolean,
+  automation: boolean,
+): { $set?: Record<string, true> } {
+  if (!team && !automation) return {};
+  const set: Record<string, true> = {};
+  if (team) set.atomic_team = true;
+  if (automation) set.automation = true;
+  return { $set: set };
+}
+
 /** Event properties derived from the process-wide dimensions. */
 function globalProperties(
   dimensions: AnalyticsDimensions | undefined,
 ): Record<string, string> {
+  // ATO-1603: `surface` is on every event, with or without dimensions,
+  // so a dashboard split by surface never sees a null. Without dimensions
+  // it is read the same way the resolver reads it (env, else `cli`).
   const props: Record<string, string> = {
     arch: dimensions?.arch ?? process.arch,
+    surface: dimensions?.surface ?? resolveSurface(),
   };
   if (!dimensions) return props;
-  props.surface = dimensions.surface;
   props.install_channel = dimensions.installChannel;
+  if (dimensions.installSource !== undefined) {
+    props.install_source = dimensions.installSource;
+  }
   if (dimensions.desktopVersion !== undefined) {
     props.desktop_version = dimensions.desktopVersion;
   }

@@ -62,6 +62,16 @@ describe("sanitizeLlmFailureTags", () => {
     });
   });
 
+  it("sends the managed engine's fault as a fixed word, never anything else (ATO-1279)", () => {
+    expect(sanitizeLlmFailureTags({ localEngine: "llama-server", localFault: "out_of_memory" })).toEqual({
+      local_engine: "llama-server",
+      local_fault: "out_of_memory",
+    });
+    expect(sanitizeLlmFailureTags({ localFault: "server_crashed" })).toEqual({ local_fault: "server_crashed" });
+    expect(sanitizeLlmFailureTags({ localFault: "GGML_ASSERT in /Users/me/src" })).toEqual({ local_fault: "unknown" });
+    expect(sanitizeLlmFailureTags({ localEngine: "external", localFault: "none" })).toEqual({ local_engine: "external" });
+  });
+
   it("returns undefined when there is nothing to tag", () => {
     expect(sanitizeLlmFailureTags(undefined)).toBeUndefined();
     expect(sanitizeLlmFailureTags({})).toBeUndefined();
@@ -135,6 +145,48 @@ describe("local refusal tags (ATO-421, ATO-769)", () => {
     expect(alive("unknown")).toBe("unknown");
     expect(alive("pid 4242 at /Users/someone")).toBe("unknown");
     expect(alive(undefined)).toBe("unknown");
+  });
+
+  it("says why the managed engine was judged as it was, in fixed words only (ATO-1275)", () => {
+    expect(sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      connectionRefused: true,
+      engineLiveness: "unknown",
+      engineLivenessReason: "lock_held",
+      engineLock: "held",
+    })).toMatchObject({ engine_liveness: "unknown", engine_liveness_reason: "lock_held", engine_lock: "held" });
+    const odd = sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      connectionRefused: true,
+      engineLiveness: "pid 4242",
+      engineLivenessReason: "EACCES /Users/someone/.atomic-agent",
+      engineLock: "/tmp/lock",
+    });
+    expect(odd).toMatchObject({ engine_liveness: "unknown", engine_liveness_reason: "unknown", engine_lock: "unknown" });
+    expect(JSON.stringify(odd)).not.toContain("someone");
+  });
+
+  it("a lock held too long to be a real operation is its own word (ATO-1433)", () => {
+    expect(sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      connectionRefused: true,
+      engineLiveness: "no_pid",
+      engineLivenessReason: "no_pid_file",
+      engineLock: "stale_too_old",
+    })).toMatchObject({ engine_liveness: "no_pid", engine_lock: "stale_too_old" });
+  });
+
+  it("an external engine carries no liveness reason tags", () => {
+    const tags = sanitizeLlmFailureTags({
+      localEngine: "external",
+      connectionRefused: true,
+      engineLiveness: "dead",
+      engineLivenessReason: "pid_dead",
+      engineLock: "free",
+    });
+    expect(tags?.engine_liveness).toBeUndefined();
+    expect(tags?.engine_liveness_reason).toBeUndefined();
+    expect(tags?.engine_lock).toBeUndefined();
   });
 
   it("an external engine is never judged alive or dead", () => {
@@ -258,5 +310,108 @@ describe("llm_failure context through scrubber and envelope", () => {
       payloadOf(buildEnvelope(DSN, bare, META).body).fingerprint,
     );
     expect(payloadOf(buildEnvelope(DSN, bare, META).body).tags.local_engine).toBeUndefined();
+  });
+});
+
+describe("port_holder (ATO-1277)", () => {
+  it("says other_process for a 401 on the managed port with our engine gone", () => {
+    expect(sanitizeLlmFailureTags({ providerId: "local-llama", daemonState: "no_pid", portHeldByOther: true })).toEqual({
+      provider_id: "local-llama",
+      daemon_state: "no_pid",
+      port_holder: "other_process",
+    });
+  });
+
+  it("is absent otherwise", () => {
+    expect(sanitizeLlmFailureTags({ providerId: "local-llama", daemonState: "alive" })?.port_holder).toBeUndefined();
+    expect(sanitizeLlmFailureTags({ providerId: "local-llama", portHeldByOther: false })?.port_holder).toBeUndefined();
+  });
+});
+
+describe("sanitizeLlmFailureTags: the engine wait verdict (ATO-1432)", () => {
+  it("sends the last and first verdict with their reasons", () => {
+    expect(sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      engineWaitVerdict: "unknown",
+      engineWaitReason: "lock_held",
+      engineWaitFirstVerdict: "dead",
+      engineWaitFirstReason: "pid_dead",
+    })).toMatchObject({
+      engine_wait_verdict: "unknown",
+      engine_wait_reason: "lock_held",
+      engine_wait_first_verdict: "dead",
+      engine_wait_first_reason: "pid_dead",
+    });
+  });
+
+  it.each(["not_local_link", "not_active_provider", "not_managed", "lock_held", "lock_probe_failed", "pid_unreadable"])(
+    "keeps the reason %s",
+    (reason) => {
+      expect(sanitizeLlmFailureTags({ engineWaitVerdict: "unknown", engineWaitReason: reason })?.engine_wait_reason).toBe(reason);
+    },
+  );
+
+  it("turns any other value into unknown", () => {
+    const tags = sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      engineWaitVerdict: "pid 4242",
+      engineWaitReason: "EACCES /Users/someone/.atomic-agent",
+    });
+    expect(tags).toMatchObject({ engine_wait_verdict: "unknown", engine_wait_reason: "unknown" });
+    expect(JSON.stringify(tags)).not.toContain("someone");
+  });
+
+  it("a verdict with no reason sends the reason as unknown", () => {
+    expect(sanitizeLlmFailureTags({ engineWaitVerdict: "dead" })).toMatchObject({
+      engine_wait_verdict: "dead",
+      engine_wait_reason: "unknown",
+    });
+  });
+
+  it("sends nothing for an external engine", () => {
+    const tags = sanitizeLlmFailureTags({
+      localEngine: "external",
+      engineWaitVerdict: "unknown",
+      engineWaitReason: "not_managed",
+      engineWaitFirstVerdict: "unknown",
+      engineWaitFirstReason: "not_managed",
+    });
+    expect(tags?.engine_wait_verdict).toBeUndefined();
+    expect(tags?.engine_wait_reason).toBeUndefined();
+    expect(tags?.engine_wait_first_verdict).toBeUndefined();
+  });
+});
+
+describe("sanitizeLlmFailureTags: why the engine's process is gone (ATO-1435)", () => {
+  it.each(["out_of_memory", "model_file_missing", "model_file_corrupt", "model_unsupported", "gpu_driver", "port_in_use", "crashed_unknown", "no_log"])(
+    "sends %s for a refusal",
+    (reason) => {
+      expect(sanitizeLlmFailureTags({
+        localEngine: "llama-server",
+        connectionRefused: true,
+        engineLiveness: "dead",
+        engineExitReason: reason,
+      })?.engine_exit_reason).toBe(reason);
+    },
+  );
+
+  it("turns any other word into unknown", () => {
+    const tags = sanitizeLlmFailureTags({
+      localEngine: "atomic-core",
+      connectionRefused: true,
+      engineLiveness: "no_pid",
+      engineExitReason: "failed to open /Users/someone/model.gguf",
+    });
+    expect(tags?.engine_exit_reason).toBe("unknown");
+    expect(JSON.stringify(tags)).not.toContain("someone");
+  });
+
+  it("sends nothing for an external engine", () => {
+    expect(sanitizeLlmFailureTags({
+      localEngine: "external",
+      connectionRefused: true,
+      engineLiveness: "dead",
+      engineExitReason: "out_of_memory",
+    })?.engine_exit_reason).toBeUndefined();
   });
 });

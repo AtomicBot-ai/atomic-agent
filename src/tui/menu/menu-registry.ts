@@ -48,6 +48,12 @@ export interface MenuSlash {
   readonly description: string;
   readonly aliases?: readonly string[];
   /**
+   * Extra words the palette search matches, ranked below every name and
+   * alias match. Unlike aliases they never dispatch: `/fusion` is its own
+   * command, yet typing it should still surface `/runmode` (ATO-2772).
+   */
+  readonly keywords?: readonly string[];
+  /**
    * Position in the slash palette listing. Kept explicit because the
    * palette order is user-visible (empty query lists the registry in
    * order, and ties in a fuzzy search break by index) and is not the
@@ -339,7 +345,7 @@ export const MENU: readonly MenuNode[] = [
     slash: {
       name: "llm",
       description:
-        "open LLM Local/Cloud/External/Fallback panel · `/llm provider <id>` switch text provider · `/llm model-mode [local|cloud|inherit] [provider-id] [model-id]` select context policy · `/llm check` test the active route's streaming tool contract · `/llm fallback` edit the fallover chain · `/llm restart` bounce the local model server",
+        "open LLM Local/Cloud/External/Fallback panel · `/llm provider <id>` switch text provider · `/llm model-mode [local|cloud|inherit] [provider-id] [model-id]` select context policy · `/llm check` test the active route's streaming tool contract · `/llm fallback` edit the fallover chain · `/llm fallback local-first on|off` start each turn on the local model · `/llm restart` bounce the local model server",
       rank: 24,
     },
     section: "manage",
@@ -371,7 +377,7 @@ export const MENU: readonly MenuNode[] = [
     slash: {
       name: "import",
       description:
-        "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi or Oh-My-Pi)",
+        "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi, Oh-My-Pi or Jules)",
       rank: 31,
     },
     section: "manage",
@@ -423,6 +429,18 @@ export const MENU: readonly MenuNode[] = [
     },
   },
   {
+    // ATO-586: nothing from it is saved to memory; deleted on leave.
+    kind: "action",
+    id: "session.incognito",
+    label: "New incognito chat",
+    group: "session",
+    slash: {
+      name: "incognito",
+      description: "start an incognito chat: nothing saved to memory, deleted when you leave it",
+      rank: 20.5,
+    },
+  },
+  {
     kind: "action",
     id: "session.switch",
     label: "Switch session…",
@@ -430,7 +448,7 @@ export const MENU: readonly MenuNode[] = [
     chord: "u",
     slash: {
       name: "sessions",
-      description: "open session picker to switch threads",
+      description: "open session picker to switch threads · `/sessions --deleted` lists chats in Trash · `/sessions --restore <n>` brings one back",
       rank: 19,
     },
   },
@@ -447,20 +465,55 @@ export const MENU: readonly MenuNode[] = [
   },
   {
     kind: "action", id: "session.compact", label: "Compact context", group: "session",
-    slash: { name: "compact", description: "summarize older context; show displays the saved summary", rank: 44 },
+    slash: { name: "compact", description: "summarize older context; add text to say what to keep; show displays the saved summary", rank: 44 },
+  },
+  {
+    kind: "action", id: "session.rewind", label: "Rewind to a message…", group: "session",
+    slash: { name: "rewind", description: "take the chat back to an earlier message of yours; choose chat and files, chat only or files only", rank: 45.5 },
+  },
+  {
+    // ATO-1054: like Claude Code's `/export <file>`; after /rewind, before /plugins.
+    kind: "action", id: "session.export", label: "Export chat", group: "session",
+    slash: {
+      name: "export",
+      description: "save this chat as a file: `/export` writes Markdown to the current folder · `/export md|docx|pdf|html [path]`",
+      rank: 45.75,
+    },
   },
   {
     kind: "action", id: "session.enhance", label: "Enhance prompt", group: "session",
     slash: { name: "enhance", description: "rewrite a prompt into a clearer one in the composer; nothing is sent", rank: 45 },
   },
   {
+    kind: "action", id: "session.edit", label: "Edit prompt in $EDITOR", group: "session",
+    // Upper case like `L` / `M` / `R`: every free lower-case key is worth
+    // more to a daily verb, and `e` already opens Reasoning.
+    chord: "E",
+    slash: {
+      name: "edit",
+      description: "open the prompt in your $VISUAL / $EDITOR; save and close to put it back in the composer, nothing is sent",
+      // After /fusion and before /uninstall, which stays last.
+      rank: 47.5,
+    },
+  },
+  {
     kind: "action", id: "session.goal", label: "Goal mode…", group: "session",
     slash: {
       name: "goal",
       description:
-        "keep working until an acceptance list is green: `/goal <criteria; …>` | `/goal check add <cmd>` | `/goal status` | `/goal pause|resume|clear`",
+        "keep working until an acceptance list is green: `/goal <criteria; …>` | `/goal check add <cmd>` | `/goal tokens <n>|off` | `/goal status` | `/goal pause|resume|clear`",
       // After /plugins and before /worker, the order the registry gives them.
       rank: 46.25,
+    },
+  },
+  {
+    kind: "action", id: "session.persona", label: "Personas…", group: "session",
+    slash: {
+      name: "persona",
+      description:
+        "named instructions for the agent: `/persona` lists them · `/persona use <name|default>` · `/persona bind <name|default>` ties one to this folder; applies from the next session",
+      // ATO-54: right after /goal, before /worker.
+      rank: 46.3,
     },
   },
   {
@@ -470,7 +523,8 @@ export const MENU: readonly MenuNode[] = [
     group: "session",
     slash: {
       name: "context",
-      description: "show where this session's context window went",
+      description:
+        "show where this session's context window went · `/context detail` also lists each MCP server's tools",
       rank: 38,
     },
   },
@@ -481,7 +535,7 @@ export const MENU: readonly MenuNode[] = [
     group: "session",
     slash: {
       name: "usage",
-      description: "show this session's cost and the account's rate limits",
+      description: "show this session's cost and limits, and tokens per day over every chat",
       aliases: ["cost"],
       rank: 38.5,
     },
@@ -506,9 +560,32 @@ export const MENU: readonly MenuNode[] = [
     slash: {
       name: "model",
       description:
-        "open chat model picker · subcommands: pull <id> | use <id> | status | <base-url>",
+        "open chat model picker · subcommands: pull <id> | use <id> | favorite [add|remove] | status | <base-url> · ctrl+p switches to the next favorite",
       aliases: ["models", "local"],
       rank: 27,
+    },
+  },
+  // ATO-2490: Ollama / LM Studio / the Llama app running here, and their actions.
+  {
+    kind: "action",
+    id: "model.servers",
+    label: "Model servers running here",
+    group: "model",
+    slash: {
+      name: "servers",
+      description:
+        "Ollama, LM Studio and the Llama app running here · start | load | unload | pull | rm | adopt <ollama|lmstudio> [model]",
+      rank: 27.2,
+    },
+  },
+  {
+    kind: "action", id: "model.think", label: "Reasoning depth…", group: "model",
+    slash: {
+      name: "think",
+      description:
+        "how hard the model thinks on the next turns: `/think` shows the level · `/think auto|low|medium|high` sets it for this window",
+      // ATO-490: right after /model.
+      rank: 27.5,
     },
   },
   {
@@ -520,6 +597,9 @@ export const MENU: readonly MenuNode[] = [
       name: "runmode",
       description:
         "where the chat runs: `/runmode` opens the switch · `/runmode local|cloud|fusion` sets one · `/runmode status`",
+      // `fusion` and `mode` are other commands' names, so these only
+      // help the search find the switch (ATO-1640, ATO-2772).
+      keywords: ["fusion", "local", "cloud"],
       // 40 is /swarm and 41 is /report on this branch.
       rank: 42,
     },
@@ -596,14 +676,91 @@ export const MENU: readonly MenuNode[] = [
   },
   {
     kind: "action",
+    id: "run.btw",
+    label: "Side question (not saved)",
+    group: "run",
+    slash: {
+      name: "btw",
+      description:
+        "ask a quick side question: `/btw <question>` — the model sees this chat, runs no tools, and nothing is saved to the session",
+      // Beside /steer, /queue and /status, the other run-time asides.
+      rank: 35.75,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.council",
+    label: "Model council",
+    group: "run",
+    slash: {
+      name: "council",
+      description:
+        "ask several models at once: `/council <question>`. They answer, rank each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat",
+      // Between /btw (35.75) and /research (35.8), the other asides.
+      rank: 35.77,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.research",
+    label: "Deep research",
+    group: "run",
+    slash: {
+      name: "research",
+      description:
+        "research a question: `/research <question>` runs research.deep on the web (`--docs` for your My files documents only, `--both` for both) and saves a report with checked quotes in the working folder",
+      // Right after /btw (35.75), before /window (36).
+      rank: 35.8,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.why",
+    label: "Why: explain the last step",
+    group: "run",
+    slash: {
+      name: "why",
+      description:
+        "the agent's last step in plain words: what it called and with what, what came back, tokens, and its reasoning when the model gave one",
+      // Right after /status (35.5), its sibling.
+      rank: 35.6,
+    },
+  },
+  {
+    kind: "action",
     id: "run.queue",
     label: "Queued messages",
     group: "run",
     slash: {
       name: "queue",
       description:
-        "parked messages: `/queue` list | `/queue <msg>` park one | `/queue clear` | `/queue mode` make Enter queue",
+        "parked messages: `/queue` list | `/queue <msg>` park one | `/queue next <n>` send it next | `/queue move <n> <place>` | `/queue clear` | `/queue mode` make Enter queue",
       rank: 34,
+    },
+  },
+  // ATO-2437: the agent's background jobs in this chat, and stopping them.
+  {
+    kind: "action",
+    id: "run.ps",
+    label: "Background jobs",
+    group: "run",
+    slash: {
+      name: "ps",
+      description:
+        "background jobs the agent started in this chat: command, state, monitor | `/stop <id>` stops one",
+      // Right after /queue (34), before /steer (35).
+      rank: 34.2,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.stop",
+    label: "Stop background jobs",
+    group: "run",
+    slash: {
+      name: "stop",
+      description: "stop the agent's background jobs in this chat: `/stop` all running | `/stop <id>` one",
+      rank: 34.4,
     },
   },
   {
@@ -650,8 +807,21 @@ export const MENU: readonly MenuNode[] = [
     slash: {
       name: "fusion",
       description:
-        "a fusion run cut off by a restart: `/fusion` lists them · `/fusion resume [id]` continues from the unfinished wave · `/fusion discard [id]` drops it",
+        "a fusion run cut off by a restart: `/fusion` lists them · `/fusion resume [id]` continues from the unfinished wave · `/fusion discard [id]` drops it · to turn Fusion on, use `/runmode fusion`",
       rank: 47,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.resume",
+    label: "Continue a reply a restart cut off",
+    group: "run",
+    slash: {
+      name: "resume",
+      description:
+        "continue the last reply a restart cut off: starts a new turn from it, once (the model checks before repeating commands or writes)",
+      // Beside /fusion, the other restart verb (ATO-448).
+      rank: 47.25,
     },
   },
   {
@@ -689,6 +859,32 @@ export const MENU: readonly MenuNode[] = [
       // Between /collapse (17) and the next integer rank: the palette keeps
       // the three fold commands together.
       rank: 17.5,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.verbose",
+    label: "Verbose steps on/off",
+    group: "run",
+    slash: {
+      name: "verbose",
+      description:
+        "one plain note per step under its tool card: `/verbose` toggles | `/verbose on` | `/verbose off`",
+      // Beside /steps (17.5): both change how much of a turn the chat shows.
+      rank: 17.75,
+    },
+  },
+  {
+    kind: "action",
+    id: "run.pet",
+    label: "Terminal pet on/off",
+    group: "run",
+    slash: {
+      name: "pet",
+      description:
+        "a small face in the top bar that shows what the agent is doing: `/pet` toggles | `/pet on` | `/pet off`",
+      // After /verbose (17.75): another display switch.
+      rank: 17.8,
     },
   },
   {
@@ -733,6 +929,19 @@ export const MENU: readonly MenuNode[] = [
   },
   {
     kind: "action",
+    id: "setup.vim",
+    label: "Vim keys in the prompt on/off",
+    group: "setup",
+    slash: {
+      name: "vim",
+      description:
+        "vim keys in the prompt (NORMAL / INSERT): `/vim` toggles | `/vim on` | `/vim off`",
+      // Right after /mouse: both are how-the-input-behaves switches.
+      rank: 37.5,
+    },
+  },
+  {
+    kind: "action",
     id: "setup.sidebar",
     label: "Hide or show the sidebar",
     group: "setup",
@@ -763,6 +972,19 @@ export const MENU: readonly MenuNode[] = [
       description:
         "skill subcommand: `/skill enable <name>` | `/skill disable <name>`",
       rank: 22,
+    },
+  },
+  {
+    kind: "action",
+    id: "setup.learn",
+    label: "Learned skills…",
+    group: "setup",
+    slash: {
+      name: "learn",
+      description:
+        "skills the agent learned by itself after long tasks: `/learn` lists them · `/learn undo <id>` takes one back · `/learn show <id>` reads a draft pending review · `/learn approve|discard <id>` for it",
+      // ATO-67: right after /skill.
+      rank: 22.5,
     },
   },
   {
@@ -802,6 +1024,18 @@ export const MENU: readonly MenuNode[] = [
   },
   {
     kind: "action",
+    id: "help.settings",
+    label: "Find a setting",
+    group: "help",
+    slash: {
+      name: "settings",
+      description:
+        "find a config setting with its default and description: `/settings` | `/settings <words>`",
+      rank: 2.5,
+    },
+  },
+  {
+    kind: "action",
     id: "help.dump",
     label: "Write debug bundle",
     group: "help",
@@ -825,7 +1059,35 @@ export const MENU: readonly MenuNode[] = [
       name: "report",
       description:
         "file a GitHub issue with your logs attached — you choose how much leaves this machine",
+      // `/bug` is what Claude Code and Zed users type (ATO-1466).
+      aliases: ["bug"],
       rank: 41,
+    },
+  },
+  {
+    kind: "action",
+    id: "help.discord",
+    label: "Join Discord",
+    group: "help",
+    // ATO-1465: our server was nearly impossible to find from the app.
+    slash: {
+      name: "discord",
+      description:
+        "open our Discord server in the browser (the link is printed too, for SSH sessions)",
+      rank: 41.5,
+    },
+  },
+  {
+    kind: "action",
+    id: "help.feedback",
+    label: "Talk to the team ($50 credits)…",
+    group: "help",
+    // No chord: a rare verb, and the chord table is crowded.
+    slash: {
+      name: "feedback",
+      description:
+        "15 min call with the team, $50 in OpenRouter credits after it: `/feedback` opens the form · `/feedback never` hides the invite",
+      rank: 48,
     },
   },
   {

@@ -262,4 +262,12 @@ describe("extractEnhancedPromptText", () => {
       }),
     ).toEqual({ text: "Prose answer.", fromTool: false });
   });
+
+  it("reads a call written out in a fence as the tool's arguments (ATO-3945)", () => {
+    expect(
+      extractEnhancedPromptText({
+        content: '```\nemit_enhanced_prompt({"prompt": "Rewrite the README intro"})\n```',
+      }),
+    ).toEqual({ text: "Rewrite the README intro", fromTool: true });
+  });
 });

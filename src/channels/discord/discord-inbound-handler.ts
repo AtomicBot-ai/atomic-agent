@@ -27,10 +27,12 @@ import { runModelCommand } from "../model-command.js";
 import { withSenderIdentity, type SenderIdentity } from "../sender-identity.js";
 import type { DiscordApi } from "./discord-api.js";
 import { scrubDiscordError } from "./discord-channel-types.js";
+import { runDiscordFork } from "./discord-fork-command.js";
 import {
   formatDiscordAttachmentFailure,
   sendDiscordAttachments,
 } from "./discord-outbound-attachments.js";
+import { mentionWordCommand } from "./discord-mention-commands.js";
 import type { DiscordSessionPointer } from "./discord-session-pointer.js";
 
 /**
@@ -90,6 +92,11 @@ export interface DiscordInboundContext {
   tryClaimForPairing?: (event: DiscordMessageEvent) => boolean;
   onMessageReceived?: () => void;
   /**
+   * A message passed the owner gate and is about to be handled; the
+   * channel moves its catch-up cursor here (ATO-2248).
+   */
+  onAccepted?: (event: DiscordMessageEvent) => void;
+  /**
    * Where inbound files land — `<stateDir>/inbox/discord` in
    * production, a tmp dir in tests. The agent is told the saved path
    * and reads it with the ordinary fs / vision tools.
@@ -121,8 +128,11 @@ const HELP_TEXT = [
   "  `/sessions` — every channel this bot has a session for",
   "  `/switch <session-id>` — point this channel at an existing session",
   "  `/new` — rotate this channel to a fresh session (current one is archived)",
+  "  `/fork`: copy this channel's session into a new thread (in a DM, continue the copy here); `/fork <n>` copies it up to question n",
   "  `/model` — show the provider and model in use; `/model <provider> [model-id]` switches",
   "  `/cancel` — abort this channel's current turn if one is running",
+  "",
+  "In a channel, `@bot stop` and `@bot status` work like `/cancel` and `/status`.",
 ].join("\n");
 
 /** Where a message came from, resolved once per event. */
@@ -184,6 +194,7 @@ async function route(
   }
 
   ctx.onMessageReceived?.();
+  ctx.onAccepted?.(event);
   const text = stripMention(
     typeof event.content === "string" ? event.content : "",
     ctx.botUserId,
@@ -218,8 +229,15 @@ async function route(
     await dispatchWithAttachments(text, attachments, ref, sender, ctx);
     return;
   }
-  if (text.startsWith("/")) {
-    await handleSlashCommand(text, ref, ctx);
+  // "@bot stop" / "@bot status" are the slash commands, so a turn can
+  // be stopped without remembering the slash form (ATO-2248).
+  const command = text.startsWith("/")
+    ? text
+    : mentionsBot
+      ? mentionWordCommand(text)
+      : null;
+  if (command !== null) {
+    await handleSlashCommand(command, ref, ctx);
     return;
   }
   await dispatchToRuntime(text, ref, ctx, sender);
@@ -264,7 +282,10 @@ async function handleSlashCommand(
   ref: ChannelRef,
   ctx: DiscordInboundContext,
 ): Promise<void> {
-  const [verb, ...rest] = text.split(/\s+/);
+  // In a guild the owner may put the @mention after the command
+  // ("/fork <@bot>", "/fork 2 <@bot>"): the addressing is not an argument.
+  const botMention = new RegExp(`^<@!?${ctx.botUserId}>$`);
+  const [verb, ...rest] = text.split(/\s+/).filter((word) => !botMention.test(word));
   switch (verb) {
     case "/start":
     case "/help":
@@ -318,6 +339,9 @@ async function handleSlashCommand(
       );
       return;
     }
+    case "/fork":
+      for (const m of await runDiscordFork(ref, ctx, rest.join(" "))) await send(ctx, m.channelId, m.text);
+      return;
     case "/cancel": {
       const controller = ctx.inflight.get(ref.channelId);
       if (!controller) {

@@ -86,7 +86,7 @@ export interface PluginReviewOptions extends ScanGateOptions {
 /** Decide runs-code consent from a report. Exported for the sidecar and tests. */
 export async function decideCodeConsent(report: PluginInstallReport, options: PluginReviewOptions): Promise<PluginReviewDecision> {
   if (!report.snapshot.runsCode) return {};
-  if (report.consentCarriedOver) return { runsCodeAccepted: true };
+  if (report.consentCarriedOver) return { runsCodeAccepted: true, consentCarriedOver: true };
   const bound = options.approvedConsentId === undefined || options.approvedConsentId === report.consentId;
   if (options.acceptCode === true && bound) return { runsCodeAccepted: true };
   if (options.confirmCode && (await options.confirmCode(report))) return { runsCodeAccepted: true };

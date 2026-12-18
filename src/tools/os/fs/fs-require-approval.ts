@@ -1,16 +1,20 @@
 import {
   requireApproval,
+  requireGuardOnShortcut,
   savedRuleOverridesScope,
   type DangerousToolOptions,
 } from "../../../approval/dangerous-tool.js";
 import type { ApprovalCategory } from "../../../approval/approval-level.js";
 import { getProjectApprovalRulesPath } from "../../../approval/approval-rules-store.js";
+import { getProjectGuardPath } from "../../../approval/guard-rules.js";
 import {
   categorizeFsMutation,
   type FsMutationKind,
 } from "./fs-approval-scope.js";
 import type { DeclaredInputsRegistry } from "./fs-declared-inputs.js";
+import { realSensitiveWriteTargets, sensitiveWriteReason } from "./sensitive-write-targets.js";
 import type { FileRestoreStore } from "./fs-restore-store.js";
+import type { LspDiagnostics } from "./lsp/index.js";
 
 /**
  * `DangerousToolOptions` plus the injected trust-config surface every
@@ -55,6 +59,13 @@ export interface FsDangerousToolOptions extends DangerousToolOptions {
    * replaces. Omitted declares nothing.
    */
   declaredInputs?: Pick<DeclaredInputsRegistry, "inputsOf">;
+  /**
+   * Language-server diagnostics after a write, edit or patch (ATO-503,
+   * `lsp/`): the errors the change added, appended to the parse
+   * warning. Built by `registerOsTools` only when `tools.lsp.enabled`;
+   * omitted (the default, embedders, tests) says nothing.
+   */
+  lspDiagnostics?: Pick<LspDiagnostics, "diagnoseChange">;
 }
 
 /**
@@ -159,6 +170,9 @@ export async function requireFsApproval(
       : [
           ...(request.trustConfigPaths ?? []),
           getProjectApprovalRulesPath(request.workingDir),
+          // The project's security rules (ATO-2111): only additive, but
+          // deleting them would drop what they add.
+          getProjectGuardPath(request.workingDir),
         ];
   const category = await categorizeFsMutation(request.kind, request.paths, {
     workingDir: request.workingDir,
@@ -179,7 +193,13 @@ export async function requireFsApproval(
   // Nor a call a saved deny or ask rule covers: the scope speaks for a
   // directory, the rule for this action.
   const targetPaths = request.targetPaths ?? [];
+  // A shell startup file, the SSH folder or a credential file in home
+  // asks at every level, bypass and fan-out scopes included (ATO-2505).
+  // Symlinks are followed, as the category does, and the home folder
+  // itself counts (an extract or copy into it).
+  const sensitive = await realSensitiveWriteTargets(request.paths, request.workingDir);
   if (
+    sensitive.length === 0 &&
     category !== "trust_config" &&
     options.approvals.fanoutScopes.allows(request.sessionId, request.paths) &&
     !(
@@ -201,6 +221,23 @@ export async function requireFsApproval(
       workdir: request.workingDir,
     })
   ) {
+    // The fan-out's yes does not cover the person's security rules (ATO-2111).
+    await requireGuardOnShortcut(
+      options,
+      {
+        sessionId: request.sessionId,
+        tool: request.tool,
+        category,
+        reason: request.reason,
+        ...(request.preview !== undefined ? { preview: request.preview } : {}),
+        ...(request.affectedResources !== undefined
+          ? { affectedResources: request.affectedResources }
+          : {}),
+        workdir: request.workingDir,
+        targetPaths,
+      },
+      signal,
+    );
     return { category };
   }
   const outcome = await requireApproval(
@@ -209,7 +246,20 @@ export async function requireFsApproval(
       sessionId: request.sessionId,
       tool: request.tool,
       category,
-      reason: request.reason,
+      reason:
+        sensitive.length === 0
+          ? request.reason
+          : `${request.reason} (${sensitiveWriteReason(sensitive)})`,
+      ...(sensitive.length > 0
+        ? {
+            askEveryLevel: true as const,
+            securityFinding: {
+              rule: "dangerous.write_startup_file",
+              reason: sensitiveWriteReason(sensitive),
+              confidence: 1,
+            },
+          }
+        : {}),
       ...(request.preview !== undefined ? { preview: request.preview } : {}),
       ...(request.affectedResources !== undefined
         ? { affectedResources: request.affectedResources }

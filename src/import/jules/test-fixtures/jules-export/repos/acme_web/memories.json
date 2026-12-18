@@ -1,0 +1,4 @@
+[
+  { "Fact": "Use pnpm, not npm, in this repo" },
+  { "Fact": "Old fact that was archived", "archived": true }
+]

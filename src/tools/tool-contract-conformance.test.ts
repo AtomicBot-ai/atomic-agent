@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -41,16 +40,28 @@ import { registerGithubTools } from "./github/github-tools.js";
 import { registerSkillTools } from "./skill/index.js";
 import { buildToolViewTool } from "./tool-view/index.js";
 import { planUpdateTool } from "./plan/index.js";
+import { buildCanvasRenderTool } from "./canvas/index.js";
+import { uiRenderTool } from "./ui/index.js";
+import { buildAskUserTool } from "./conversation/index.js";
 import { buildToolSearchTool } from "./tool-search/index.js";
-import { registerMemoryTools } from "./memory/index.js";
+import { buildConversationHistoryTool, buildSessionsSearchTool, registerMemoryTools } from "./memory/index.js";
+import { buildFilesSearchTool } from "./files/index.js";
+import { buildResearchDeepTool } from "./research/index.js";
 import { registerTaskTools } from "./tasks/index.js";
+import { registerSessionTools } from "./sessions/index.js";
 import { registerVisionTools } from "./vision/index.js";
+import { registerLogbookTools } from "./logbook/index.js";
+import { registerAppTools } from "./app/index.js";
+import { registerAudioListenTools } from "./audio/index.js";
 import { registerImageTools } from "./image/index.js";
 import { registerVideoTools } from "./video/index.js";
+import { registerAudioTools } from "./audio/index.js";
 import { buildFusionDelegateTool } from "./fusion/fusion-delegate.js";
+import { buildSubagentRunTool } from "./subagent/index.js";
 import { TOOL_ROLES, descriptorsForRole, partitionByRole, roleAdmits } from "./tool-roles.js";
 import { confineReads } from "./read-scope/confine-reads.js";
 import { READ_TOOL_TARGETS } from "./read-scope/read-scope-targets.js";
+import { GUEST_GIT_TOOLS } from "./read-scope/guest-reads.js";
 
 import { OS_FS_READ_CONTRACT } from "./os/fs/fs-read-contract.js";
 import { OS_FS_LIST_CONTRACT } from "./os/fs/fs-list-contract.js";
@@ -108,20 +119,16 @@ const TERMINALS = {
   finish: { owner: "tools/finish + OpenAI adapter", reason: "Native adapter supplies the session terminal even when a role hides its descriptor; its wire schema overrides the catalog schema" },
 };
 const CONDITIONAL = {
-  registration: { owner: "runtime/bootstrap", reason: "Browser, memory, tasks, vision and screen builders follow their enabled gates" },
-  availability: { owner: "runtime/filter-disabled-tools", reason: "Web, email, GitHub, fusion, image and video definitions stay registered while unavailable descriptors are hidden" },
+  registration: { owner: "runtime/bootstrap", reason: "Browser, memory, tasks, sessions, vision, audio, screen and os.code.lsp builders follow their enabled gates" },
+  availability: { owner: "runtime/filter-disabled-tools", reason: "Web, email, GitHub, fusion, subagent, image and video definitions stay registered while unavailable descriptors are hidden" },
   mcp: { owner: "mcp/McpManager + runtime/bootstrap", reason: "Meta tools are registered once; server-qualified tools and external schemas belong to the live catalog" },
   wrapper: { owner: "tools/read-scope/confine-reads", reason: "The protection phase replaces selected definitions without changing their catalog metadata" },
 };
 
-// Existing catalog debt, independently captured from the immutable pre-05l graph.
-// Both copies affect stable-prefix bytes; discovery is last-wins and native wire is first-wins.
-// This bounded compatibility ledger grants no permission for another duplicate.
-const KNOWN_DESCRIPTOR_DUPLICATES = new Map<string, { indices: number[]; fingerprints: string[]; owner: string; reason: string }>([
-  ["os.git.push", { indices: [34, 44], fingerprints: ["093e96423e4d2e226a0c520bea7398f10f6f9fc22a02b382e57191b57412e67f", "9d8ae0fa05777782f8218cfa69b6661e2c85c0a191406ee581cc52a9e2602a48"], owner: "prompt/default-tool-descriptors-a", reason: "Preserve shipped prefix entries and first-wire/last-discovery resolution during the mechanical move" }],
-  ["os.git.commit", { indices: [33, 48], fingerprints: ["95ef51ed40cc6ce5a762a7138f9f840dfa3e932b6f0f01bea11dd81a02fed773", "76a621b86514c6c0de7bdc5987127ccb26ebec8534bdf273cf46a5fb2f83227e"], owner: "prompt/default-tool-descriptors-a", reason: "Preserve shipped prefix entries and first-wire/last-discovery resolution during the mechanical move" }],
-  ["os.git.checkout", { indices: [32, 49], fingerprints: ["838fd065d1f322f4948821d4e787582d513bd86336b003f3e7143142080030ce", "981cfd260f769a8d38355113818ad41766037e142d4e5f5bbe37fff689ee2e48"], owner: "prompt/default-tool-descriptors-a", reason: "Preserve shipped prefix entries and first-wire/last-discovery resolution during the mechanical move" }],
-]);
+// Descriptor names are unique, with no exceptions: ATO-1296 removed the last
+// duplicates (os.git.push/commit/checkout), whose second copies hid the first
+// from discovery (`getToolDescriptorByName` is last-wins) and doubled them in
+// the prompt.
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -200,8 +207,7 @@ interface Catalog {
 /**
  * A descriptor without its compact-prompt form (`compact`), which
  * `tool-descriptors.ts` attaches from its own table like
- * `argsJsonSchema`: neither is part of a tool's contract or of a known
- * duplicate's fingerprint.
+ * `argsJsonSchema`: neither is part of a tool's contract.
  */
 function withoutCompactForm(descriptor: GateDescriptor): GateDescriptor {
   const core = { ...descriptor };
@@ -210,17 +216,9 @@ function withoutCompactForm(descriptor: GateDescriptor): GateDescriptor {
 }
 function conformanceErrors(catalog: Catalog): string[] {
   const errors: string[] = [];
-  const admittedDebt = new Set<string>();
-  for (const [name, debt] of KNOWN_DESCRIPTOR_DUPLICATES) {
-    const entries = catalog.descriptors.flatMap((descriptor, index) => descriptor.name === name ? [{ descriptor, index }] : []);
-    const indices = entries.map((entry) => entry.index);
-    const fingerprints = entries.map((entry) => createHash("sha256").update(JSON.stringify(withoutCompactForm(entry.descriptor))).digest("hex"));
-    if (JSON.stringify(indices) === JSON.stringify(debt.indices) && JSON.stringify(fingerprints) === JSON.stringify(debt.fingerprints)) admittedDebt.add(name);
-    else errors.push(`changed known descriptor debt: ${name}`);
-  }
   const unique = (facet: string, names: readonly string[]): Set<string> => {
     const seen = new Set<string>();
-    for (const name of names) { if (seen.has(name) && !(facet === "descriptor" && admittedDebt.has(name))) errors.push(`duplicate ${facet}: ${name}`); seen.add(name); }
+    for (const name of names) { if (seen.has(name)) errors.push(`duplicate ${facet}: ${name}`); seen.add(name); }
     return seen;
   };
   const descriptors = unique("descriptor", catalog.descriptors.map((d) => d.name));
@@ -267,11 +265,14 @@ const names = (items: readonly { name: string }[]) => items.map((item) => item.n
 const gates: ToolGateConfig = {
   browser: { enabled: true }, web: { search: { enabled: true } },
   vision: { enabled: true, providerAvailable: true },
+  audio: { enabled: true },
   memory: { profile: { enabled: true }, notes: { enabled: true }, lessons: { enabled: true }, procedures: { enabled: true } },
-  tasks: { agentToolsEnabled: true }, email: { available: true }, mcp: { enabled: true }, github: { connected: true }, fusion: { enabled: true },
+  tasks: { agentToolsEnabled: true }, sessions: { agentToolsEnabled: true }, email: { available: true }, mcp: { enabled: true }, github: { connected: true }, fusion: { enabled: true },
   image: { available: true },
   video: { available: true },
   screen: { enabled: true, point: true },
+  lsp: { enabled: true },
+  logbook: { enabled: true },
 };
 
 let directory: string;
@@ -300,7 +301,8 @@ beforeAll(() => {
   registry.register(replyTool);
   for (const definition of buildBrowserTools(browser, dangerous)) registry.register(definition);
   registerOsTools(registry, { ...dangerous, shellJobs, listRecentSessionDirs: () => [], config: {
-    http: USER_CONFIG_DEFAULTS.http, projects: USER_CONFIG_DEFAULTS.projects, tools: USER_CONFIG_DEFAULTS.tools,
+    // `tools.lsp.enabled` registers os.code.lsp (ATO-2373); no server starts.
+    http: USER_CONFIG_DEFAULTS.http, projects: USER_CONFIG_DEFAULTS.projects, tools: { ...USER_CONFIG_DEFAULTS.tools, lsp: { enabled: true } },
     web: { fetch: USER_CONFIG_DEFAULTS.web.fetch, search: { ...USER_CONFIG_DEFAULTS.web.search, provider: "duckduckgo", persistCache: false } },
   } });
   registerOsScreenTools(registry, { ...dangerous, enabled: true, point: true, platform: "darwin" });
@@ -309,14 +311,32 @@ beforeAll(() => {
   registerSkillTools(registry, new SkillRegistry({ globalDir: join(directory, "skills"), projectDir: null }), dangerous);
   registry.register(buildToolViewTool());
   registry.register(planUpdateTool);
+  registry.register(buildCanvasRenderTool(dangerous));
+  registry.register(uiRenderTool);
+  registry.register(buildAskUserTool({ approvals: dangerous.approvals }));
   // Runtime registers it beside the live descriptor list (runtime-tool-catalog).
   registry.register(buildToolSearchTool({ catalog: () => ({ descriptors: DEFAULT_TOOL_DESCRIPTORS, deferred: new Set() }) }));
   registerMemoryTools(registry, memoryOptions(true));
+  // Runtime registers it beside the memory tools, always on (runtime-tool-catalog).
+  registry.register(buildSessionsSearchTool({ source: { searchTranscripts: unexpected, listSearchableChatLines: unexpected } }));
+  // Runtime registers it beside the memory tools, always on (runtime-tool-catalog, ATO-2261).
+  registry.register(buildConversationHistoryTool({ source: { load: unexpected } }));
+  // Runtime registers it when the My files index opens (runtime-tool-catalog).
+  registry.register(buildFilesSearchTool({ index: { search: async () => unexpected(), listFolders: unexpected, status: unexpected } }));
+  // Runtime registers it with the registry and the side-call model (runtime-tool-catalog, ATO-2133).
+  registry.register(buildResearchDeepTool({ ...dangerous, tools: registry, model: {} }));
   registerTaskTools(registry, taskOptions(true));
+  registerSessionTools(registry, sessionOptions(true));
   registerVisionTools(registry, { enabled: true, provider: () => undefined, maxImagesPerCall: 1, maxImageBytes: 1024 });
+  registerLogbookTools(registry, { ...dangerous, stateDir: directory, notesStayLocal: () => true });
+  registerAppTools(registry, { ...dangerous, stateDir: directory });
+  registerAudioListenTools(registry, { enabled: true, provider: () => undefined, maxAudioBytes: 1024 });
   registerImageTools(registry, { ...dangerous, dataDir: () => directory, openRouterKey: () => undefined });
   registerVideoTools(registry, { ...dangerous, dataDir: () => directory, openRouterKey: () => undefined });
+  registerAudioTools(registry, { ...dangerous, dataDir: () => directory });
   registry.register(buildFusionDelegateTool({ ...dangerous, slotManager: { poolSize: () => 1 }, resolveRunMode: unexpected, workerSupportsSlotAffinity: () => false, warmWorkerBackend: async () => unexpected(), outputCharCap: 1000, logger: new StructuredLogger({ level: "error", sinks: [] }), runTurn: async () => unexpected(), createEphemeralSession: unexpected, emitEvent: unexpected, workingDir: directory }));
+  // Runtime registers it beside fusion.delegate (runtime-tool-catalog, ATO-1670).
+  registry.register(buildSubagentRunTool({ approvals: dangerous.approvals, approvalRequired: true, resolveRunMode: unexpected, resolveSessionLeg: unexpected, workerSupportsSlotAffinity: () => false, outputCharCap: 1000, runTurn: async () => unexpected(), createEphemeralSession: unexpected, emitEvent: unexpected, workingDir: directory }));
   manager = new McpManager([], { toolRegistry: registry });
   for (const definition of [buildMcpResourceListTool(manager), buildMcpResourceReadTool(manager), buildMcpPromptListTool(manager), buildMcpPromptGetTool(manager)]) registry.register(definition);
 });
@@ -333,6 +353,9 @@ function memoryOptions(enabled: boolean) {
 function taskOptions(enabled: boolean) {
   return { taskStore, taskRunner, createSession: unexpected, agentToolsEnabled: enabled, defaultMaxAttempts: 1, defaultListLimit: 10 };
 }
+function sessionOptions(enabled: boolean) {
+  return { ...dangerous, sessionStore: { listSummaryPage: () => [], listChatLines: () => [], load: () => null }, taskStore, taskRunner, createSession: unexpected, defaultMaxAttempts: 1, enabled };
+}
 function catalog(): Catalog {
   return { descriptors: DEFAULT_TOOL_DESCRIPTORS, registrations: registry.registrations, schemaNames: schemaInventory(join(sourceRoot, "prompt/default-tool-args-schemas.ts"), "DEFAULT_TOOL_ARGS_SCHEMAS"), classes: new Map(Object.entries(listKnownToolResourceClasses())) };
 }
@@ -347,14 +370,8 @@ describe("whole built-in tool catalog conformance", () => {
       expect(names(DEFAULT_TOOL_DESCRIPTORS)).toContain(name);
       expect(resourceClassFor(name)).toBe("terminal");
     }
-    expect(DEFAULT_TOOL_DESCRIPTORS).toHaveLength(100);
-    expect(new Set(names(DEFAULT_TOOL_DESCRIPTORS)).size).toBe(97);
-    for (const [name, debt] of KNOWN_DESCRIPTOR_DUPLICATES) {
-      expect(debt.owner).not.toBe(""); expect(debt.reason).not.toBe("");
-      const copies = DEFAULT_TOOL_DESCRIPTORS.filter((descriptor) => descriptor.name === name);
-      expect(copies).toHaveLength(2);
-      expect(getToolDescriptorByName(name)).toBe(copies[1]);
-    }
+    expect(DEFAULT_TOOL_DESCRIPTORS).toHaveLength(138);
+    expect(new Set(names(DEFAULT_TOOL_DESCRIPTORS)).size).toBe(DEFAULT_TOOL_DESCRIPTORS.length);
     expect(registry.list()).toHaveLength(registry.registrations.length);
     for (const definition of registry.registrations) {
       expect(typeof definition.readonly).toBe("boolean");
@@ -382,10 +399,10 @@ describe("whole built-in tool catalog conformance", () => {
       { mutate: (input) => ({ ...input, descriptors: input.descriptors.map((item) => item === descriptor ? { ...item, argsJsonSchema: { type: "object", properties: {}, required: ["absent"], additionalProperties: true } } : item) }), expected: `invalid schema: ${descriptor.name}` },
     ];
     expect(conformanceErrors({ ...base, descriptors: [...base.descriptors, { ...descriptor, name: "orphan" }] })).toContain("missing registration: orphan");
-    const known = base.descriptors.find((item) => item.name === "os.git.push")!;
-    expect(conformanceErrors({ ...base, descriptors: base.descriptors.map((item) => item === known ? { ...item, summary: "changed known copy" } : item) })).toContain("changed known descriptor debt: os.git.push");
-    expect(conformanceErrors({ ...base, descriptors: [...base.descriptors, known] })).toContain("duplicate descriptor: os.git.push");
-    expect(conformanceErrors({ ...base, descriptors: base.descriptors.filter((item) => item.name !== "os.git.push") })).toContain("changed known descriptor debt: os.git.push");
+    for (const name of ["os.git.push", "os.git.commit", "os.git.checkout"]) {
+      const git = base.descriptors.find((item) => item.name === name)!;
+      expect(conformanceErrors({ ...base, descriptors: [...base.descriptors, { ...git, summary: "second copy" }] })).toContain(`duplicate descriptor: ${name}`);
+    }
     expect(conformanceErrors({ ...base, classes: new Map([...base.classes, [descriptor.name, "unrecognized"]]) })).toContain(`missing class: ${descriptor.name}`);
     for (const mutation of mutations) expect(conformanceErrors(mutation.mutate(base))).toContain(mutation.expected);
     expect(conformanceErrors(base)).toEqual([]); // Fixtures never mutate shipped references.
@@ -431,24 +448,35 @@ describe("whole built-in tool catalog conformance", () => {
     const disabled = new RecordingRegistry();
     registerMemoryTools(disabled, memoryOptions(false));
     registerTaskTools(disabled, taskOptions(false));
+    registerSessionTools(disabled, sessionOptions(false));
     registerVisionTools(disabled, { enabled: false, provider: () => undefined, maxImagesPerCall: 1, maxImageBytes: 1024 });
     registerVisionTools(disabled, { enabled: true, provider: undefined, maxImagesPerCall: 1, maxImageBytes: 1024 });
+    registerAudioListenTools(disabled, { enabled: false, provider: () => undefined, maxAudioBytes: 1024 });
+    registerAudioListenTools(disabled, { enabled: true, provider: undefined, maxAudioBytes: 1024 });
     registerOsScreenTools(disabled, { ...dangerous, enabled: false, platform: "darwin" });
-    registerOsScreenTools(disabled, { ...dangerous, enabled: true, platform: "linux" });
+    registerOsScreenTools(disabled, { ...dangerous, enabled: true, platform: "freebsd" });
+    registerOsScreenTools(disabled, { ...dangerous, enabled: false, point: true, platform: "linux" });
     expect(disabled.registrations).toEqual([]);
     const families = [
       { group: GATED_TOOL_NAMES.browser, next: { ...gates, browser: { enabled: false } } },
-      { group: GATED_TOOL_NAMES.webSearch, next: { ...gates, web: { search: { enabled: false } } } },
+      // ATO-2507: with web search off, research.deep goes too unless My files can feed it.
+      { group: [...GATED_TOOL_NAMES.webSearch, ...GATED_TOOL_NAMES.research], next: { ...gates, web: { search: { enabled: false } } } },
+      { group: GATED_TOOL_NAMES.webSearch, next: { ...gates, web: { search: { enabled: false } }, research: { documents: true } } },
       { group: GATED_TOOL_NAMES.vision, next: { ...gates, vision: { enabled: true, providerAvailable: false } } },
+      { group: GATED_TOOL_NAMES.audio, next: { ...gates, audio: { enabled: false } } },
       ...Object.entries(gates.memory).map(([key]) => ({ group: key === "profile" ? GATED_TOOL_NAMES.memoryProfile : key === "notes" ? GATED_TOOL_NAMES.memoryNotes : key === "lessons" ? GATED_TOOL_NAMES.memoryLessons : GATED_TOOL_NAMES.memoryProcedures, next: { ...gates, memory: { ...gates.memory, [key]: { enabled: false } } } })),
       { group: GATED_TOOL_NAMES.tasks, next: { ...gates, tasks: { agentToolsEnabled: false } } },
+      { group: GATED_TOOL_NAMES.sessions, next: { ...gates, sessions: { agentToolsEnabled: false } } },
       { group: GATED_TOOL_NAMES.email, next: { ...gates, email: { available: false } } },
       { group: GATED_TOOL_NAMES.mcp, next: { ...gates, mcp: { enabled: false } } },
       { group: GATED_TOOL_NAMES.github, next: { ...gates, github: { connected: false } } },
       { group: GATED_TOOL_NAMES.fusion, next: { ...gates, fusion: { enabled: false } } },
+      { group: GATED_TOOL_NAMES.subagent, next: { ...gates, subagent: { enabled: false } } },
       { group: GATED_TOOL_NAMES.image, next: { ...gates, image: { available: false } } },
       { group: GATED_TOOL_NAMES.video, next: { ...gates, video: { available: false } } },
       { group: GATED_TOOL_NAMES.screen, next: { ...gates, screen: { enabled: false } } },
+      { group: GATED_TOOL_NAMES.lsp, next: { ...gates, lsp: { enabled: false } } },
+      { group: GATED_TOOL_NAMES.logbook, next: { ...gates, logbook: { enabled: false } } },
     ];
     for (const family of families) {
       expect(names(filterToolDescriptorsByConfig(DEFAULT_TOOL_DESCRIPTORS, family.next))).toEqual(names(DEFAULT_TOOL_DESCRIPTORS).filter((name) => !new Set<string>(family.group).has(name)));
@@ -459,9 +487,17 @@ describe("whole built-in tool catalog conformance", () => {
     expect(names(perFamily.registrations)).toEqual([...GATED_TOOL_NAMES.memoryProfile, ...GATED_TOOL_NAMES.memoryNotes, ...GATED_TOOL_NAMES.memoryLessons, ...GATED_TOOL_NAMES.memoryProcedures]);
     const tasks = new RecordingRegistry(); registerTaskTools(tasks, taskOptions(true));
     expect(new Set(names(tasks.registrations))).toEqual(new Set(GATED_TOOL_NAMES.tasks));
+    const sessions = new RecordingRegistry(); registerSessionTools(sessions, sessionOptions(true));
+    expect(names(sessions.registrations)).toEqual([...GATED_TOOL_NAMES.sessions]);
     expect(new Set(names(buildBrowserTools(browser, dangerous)))).toEqual(new Set(GATED_TOOL_NAMES.browser));
     const screen = new RecordingRegistry(); registerOsScreenTools(screen, { ...dangerous, enabled: true, point: true, platform: "darwin" });
     expect(names(screen.registrations)).toEqual([...GATED_TOOL_NAMES.screen]);
+    const osOff = new RecordingRegistry();
+    registerOsTools(osOff, { ...dangerous, shellJobs, listRecentSessionDirs: () => [], config: {
+      http: USER_CONFIG_DEFAULTS.http, projects: USER_CONFIG_DEFAULTS.projects, tools: { ...USER_CONFIG_DEFAULTS.tools, lsp: { enabled: false } },
+      web: { fetch: USER_CONFIG_DEFAULTS.web.fetch, search: { ...USER_CONFIG_DEFAULTS.web.search, provider: "duckduckgo", persistCache: false } },
+    } });
+    for (const name of GATED_TOOL_NAMES.lsp) expect(osOff.has(name), name).toBe(false);
   });
 
   it("keeps role order, loaded-tool unions, native wire names and grammar membership aligned", async () => {
@@ -501,7 +537,7 @@ describe("whole built-in tool catalog conformance", () => {
     for (const definition of registry.registrations) scoped.register(definition);
     const firstPhase = scoped.registrations.length;
     const confined = confineReads(scoped, { grantedDirs: () => [], readScope: () => "working-dir", approvals: dangerous });
-    expect(new Set(confined)).toEqual(new Set([...READ_TOOL_TARGETS.keys(), "os.shell.run", ...(registry.has("verify.run") ? ["verify.run"] : [])]));
+    expect(new Set(confined)).toEqual(new Set([...READ_TOOL_TARGETS.keys(), ...[...GUEST_GIT_TOOLS].filter((name) => registry.has(name)), "os.shell.run", ...(registry.has("verify.run") ? ["verify.run"] : [])]));
     const replacements = scoped.registrations.slice(firstPhase);
     expect(names(replacements)).toEqual(confined);
     for (const definition of replacements) {

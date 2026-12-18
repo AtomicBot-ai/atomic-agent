@@ -43,6 +43,7 @@ export type TraceEvent =
   | TraceCompletionTruncated
   | TracePromptRepacked
   | TraceParseFailureRecovered
+  | TraceReplyTimeLimitRetried
   | TraceEmptyCompletionRecovered
   | TraceLessonDeprecated
   | TraceVoteApplied
@@ -146,10 +147,20 @@ export interface TracePromptCaptured extends TraceEventBase {
 }
 
 export interface TraceLlmTiming {
+  /** Prompt evaluation (prefill) time, ms. */
   promptMs: number;
+  /** Reply generation (decode) time, ms. */
   predictedMs: number;
   promptTokens: number;
   predictedTokens: number;
+  /**
+   * Decode rate the server stated, tokens/s (ATO-631). Absent on traces
+   * recorded before it, and for providers that do not report one.
+   */
+  predictedPerSecond?: number;
+  /** Speculative decoding: draft tokens proposed and kept (ATO-631). */
+  draftTokens?: number;
+  draftAcceptedTokens?: number;
 }
 
 export interface TraceLlmCompletion extends TraceEventBase {
@@ -181,6 +192,11 @@ export interface TraceLlmCompletion extends TraceEventBase {
   stopType?: string;
   /** The provider's generation id, when it sent one. */
   generationId?: string;
+  /**
+   * What the service said the call cost, in USD (`usage.costUsd`, e.g.
+   * OpenRouter's `usage.cost`). Absent when it said nothing.
+   */
+  costUsd?: number;
 }
 
 export interface TraceToolInvocation extends TraceEventBase {
@@ -206,6 +222,12 @@ export interface TraceToolInvocation extends TraceEventBase {
    * batched steps. Optional for back-compat (see `batchIndex`).
    */
   batchSize?: number;
+  /**
+   * The approvals the call raised, as on the tool result (ATO-2529):
+   * prompts and their answers, auto-approvals, and security rules
+   * refusals (`guard`), so a trace shows why a call was refused.
+   */
+  approvals?: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 
 export interface TraceParseRetry extends TraceEventBase {
@@ -340,6 +362,19 @@ export interface TraceProviderWaiting extends TraceEventBase {
  */
 export interface TraceParseFailureRecovered extends TraceEventBase {
   type: "parse_failure_recovered";
+  turnIndex: number;
+  stepIndex: number;
+  attempt: number;
+  budget: number;
+  reason: string;
+}
+
+/**
+ * A provider time limit ended a long reply and the step was retried with
+ * a notice asking for a shorter one.
+ */
+export interface TraceReplyTimeLimitRetried extends TraceEventBase {
+  type: "reply_time_limit_retried";
   turnIndex: number;
   stepIndex: number;
   attempt: number;

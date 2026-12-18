@@ -11,6 +11,8 @@ export interface SlashCommandDef {
   readonly description: string;
   /** Optional aliases matched in parsing but not shown in palette. */
   readonly aliases?: readonly string[];
+  /** Search-only words: matched by the palette below names and aliases, never dispatched. */
+  readonly keywords?: readonly string[];
   /** Present only for workspace catalog commands; never a built-in alias. */
   readonly skillName?: string;
   /** Present only for plugin commands: the full `plugin:command` name. */
@@ -31,21 +33,23 @@ export interface SlashCommandDef {
  * `slash-command-handler.ts` still knows how to action each name.
  */
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = toSlashCommands().map(
-  ({ name, description, aliases }) =>
-    aliases ? { name, description, aliases } : { name, description },
+  ({ name, description, aliases, keywords }) => ({
+    name,
+    description,
+    ...(aliases ? { aliases } : {}),
+    ...(keywords ? { keywords } : {}),
+  }),
 );
 
 /**
- * Everything the palette offers beyond the built-ins: cloud workspace
- * skills (cloud only), then plugin commands (any mode). Built-in names
- * and aliases always keep their meaning.
+ * Everything the palette offers beyond the built-ins: enabled skills (the
+ * cloud workspace catalog or the local registry, ATO-1469), then plugin
+ * commands. Built-in names and aliases always keep their meaning.
  */
 export function skillSlashCommands(panel: SkillsPanelState): readonly SlashCommandDef[] {
-  const skills: SlashCommandDef[] = panel.workspace
-    ? panel.rows
-      .filter(row => !row.disabled && resolveSlashCommand(row.name) === null)
-      .map(row => ({ name: row.name, description: row.description, skillName: row.name }))
-    : [];
+  const skills: SlashCommandDef[] = panel.rows
+    .filter(row => !row.disabled && resolveSlashCommand(row.name) === null)
+    .map(row => ({ name: row.name, description: row.description, skillName: row.name }));
   const plugins = pluginSlashCommands(panel.pluginCommands ?? [], skills);
   return plugins.length ? [...skills, ...plugins] : skills;
 }
@@ -53,20 +57,29 @@ export function skillSlashCommands(panel: SkillsPanelState): readonly SlashComma
 /**
  * Plugin commands as `/plugin:command`, plus the bare `/command` alias when
  * nothing else claims it. A built-in or a skill with the same name wins:
- * the plugin entry (or its alias) is dropped.
+ * the plugin entry (or its alias) is dropped. The operator's own commands
+ * (rows with a `source`) use their name as is and are tagged
+ * `(project)`, `(profile)` or `(~/.claude)` in the palette.
  */
 export function pluginSlashCommands(rows: readonly PluginCommandRow[], taken: readonly SlashCommandDef[] = []): readonly SlashCommandDef[] {
   if (rows.length === 0) return [];
   const takenNames = new Set(taken.map(cmd => cmd.name));
-  const usable = rows.filter(row => resolveSlashCommand(row.name) === null && !takenNames.has(row.name));
-  const usableNames = new Set(usable.map(row => row.name));
+  // Rows arrive project, profile, then plugin commands: the first row with a name wins.
+  const usable: PluginCommandRow[] = [];
+  const usableNames = new Set<string>();
+  for (const row of rows) {
+    if (resolveSlashCommand(row.name) !== null || takenNames.has(row.name) || usableNames.has(row.name)) continue;
+    usable.push(row);
+    usableNames.add(row.name);
+  }
   const aliases = shortCommandAliases(
     usable,
     alias => resolveSlashCommand(alias) !== null || takenNames.has(alias) || usableNames.has(alias),
   );
   return usable.map(row => {
     const alias = aliases.get(row.name);
-    const description = row.argumentHint ? `${row.description} ${row.argumentHint}`.trim() : row.description;
+    const described = row.argumentHint ? `${row.description} ${row.argumentHint}`.trim() : row.description;
+    const description = row.source ? `${described} (${row.source === "claude" ? "~/.claude" : row.source})` : described;
     return alias
       ? { name: row.name, description, aliases: [alias], pluginCommand: row.name }
       : { name: row.name, description, pluginCommand: row.name };
@@ -77,23 +90,27 @@ export function pluginSlashCommands(rows: readonly PluginCommandRow[], taken: re
  * Filter the registry by a slash query (the characters typed after `/`).
  * Empty queries return the full list. Non-empty queries are scored via
  * fuzzysort against the name and aliases, preserving registry order on
- * ties.
+ * ties. A command found only through its search keywords comes after
+ * every name or alias match, so `/fusion` still lists `/fusion` first
+ * and Enter keeps running what was typed.
  */
 export function filterSlashCommands(query: string, skills: readonly SlashCommandDef[] = []): readonly SlashCommandDef[] {
   const commands = skills.length ? [...SLASH_COMMANDS, ...skills] : SLASH_COMMANDS;
   const q = query.trim().toLowerCase();
   if (q.length === 0) return commands;
-  const scored = commands.map((cmd, idx) => {
-    const candidates = [cmd.name, ...(cmd.aliases ?? [])];
-    const scores = candidates.map(
-      (candidate) => fuzzysort.single(q, candidate)?.score ?? -Infinity,
+  const best = (candidates: readonly string[]): number =>
+    Math.max(
+      -Infinity,
+      ...candidates.map((candidate) => fuzzysort.single(q, candidate)?.score ?? -Infinity),
     );
-    const bestScore = Math.max(...scores);
-    return { cmd, score: bestScore, idx };
+  const scored = commands.map((cmd, idx) => {
+    const named = best([cmd.name, ...(cmd.aliases ?? [])]);
+    if (named > -Infinity) return { cmd, tier: 0, score: named, idx };
+    return { cmd, tier: 1, score: best(cmd.keywords ?? []), idx };
   });
   return scored
     .filter(({ score }) => score > -Infinity)
-    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .sort((a, b) => a.tier - b.tier || b.score - a.score || a.idx - b.idx)
     .map(({ cmd }) => cmd);
 }
 

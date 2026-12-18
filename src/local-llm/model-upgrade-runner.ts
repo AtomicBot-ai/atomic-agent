@@ -30,6 +30,23 @@ export interface RecommendSnapshot {
   activeModelId: string | null;
 }
 
+/**
+ * This machine, read with the configured engine and device. Also what
+ * the Hugging Face pickers pass to `resolveHuggingFaceGgufChoices`
+ * (ATO-450) to badge each quant.
+ */
+export function probeConfiguredMachine(
+  probe: typeof probeMachineForModels = probeMachineForModels,
+): Promise<MachineForModels> {
+  const cfg = getConfig();
+  const cpuMoe = cfg.localModels.managed.cpuMoe;
+  return probe({
+    dataDir: cfg.paths.localModelsDataDir,
+    engine: cfg.localModels.managed.engine,
+    configuredDevice: cfg.localModels.managed.device,
+  }).then((machine) => (cpuMoe === undefined ? machine : { ...machine, cpuMoe }));
+}
+
 /** Everything both subcommands print, read once from config and the machine. */
 export async function readRecommendSnapshot(
   probe: typeof probeMachineForModels = probeMachineForModels,
@@ -37,11 +54,7 @@ export async function readRecommendSnapshot(
   const cfg = getConfig();
   const dataDir = cfg.paths.localModelsDataDir;
   const managed = cfg.localModels.mode === "managed";
-  const machine = await probe({
-    dataDir,
-    engine: cfg.localModels.managed.engine,
-    configuredDevice: cfg.localModels.managed.device,
-  });
+  const machine = await probeConfiguredMachine(probe);
   const activeModelId = managed ? cfg.localModels.managed.modelId : null;
   const active = cfg.llm?.activeTextProvider;
   const downloadedIds = listLocalModels()
@@ -49,7 +62,9 @@ export async function readRecommendSnapshot(
     .map((def) => def.id);
   return {
     machine,
-    tiers: recommendModelTiers(machine),
+    // ATO-2455: the tiers say what runs with experts in RAM; the upgrade
+    // below does not fetch one (`ModelTierOptions.expertsInRam`).
+    tiers: recommendModelTiers(machine, { expertsInRam: true }),
     decision: decideModelUpgrade({
       machine,
       activeModelId,

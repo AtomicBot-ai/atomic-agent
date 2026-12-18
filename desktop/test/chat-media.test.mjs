@@ -65,6 +65,25 @@ test('tool_update goes to the newest running card of that tool in that turn', ()
   assert.equal(M.toolUpdateTarget(null, { tool: 'video.generate' }, 't1'), null);
 });
 
+test('tool_update in a batch goes to the call at work: the first running card of the newest step (ATO-2444)', () => {
+  // One step, two decks: both cards drawn before either runs; the first runs first.
+  const log = [
+    { k: 'tool', name: 'os.fs.write_pptx', ok: true, turn: 't1', callId: '1:0', id: 1 },
+    { k: 'tool', name: 'os.fs.write_pptx', ok: null, turn: 't1', callId: '3:0', id: 2 },
+    { k: 'tool', name: 'os.fs.write_pptx', ok: null, turn: 't1', callId: '3:1', id: 3 },
+  ];
+  const frame = { tool: 'os.fs.write_pptx', slide: { index: 0, count: 5, title: 'EU' } };
+  assert.equal(M.toolUpdateTarget(log, frame, 't1').id, 2);
+  log[1].ok = true;   // the first deck's tool_result
+  assert.equal(M.toolUpdateTarget(log, frame, 't1').id, 3);
+  // A card of an earlier step left running loses to the newest step's.
+  const stale = [
+    { k: 'tool', name: 'video.generate', ok: null, turn: 't1', callId: '0:0', id: 1 },
+    { k: 'tool', name: 'video.generate', ok: null, turn: 't1', callId: '2:0', id: 2 },
+  ];
+  assert.equal(M.toolUpdateTarget(stale, { tool: 'video.generate' }, 't1').id, 2);
+});
+
 test('tool_update folds into the card: clamped, never backwards, elapsed kept', () => {
   const card = { k: 'tool', name: 'video.generate', ok: null };
   M.toolUpdateApply(card, { tool: 'video.generate', fraction: 0, elapsed_ms: 1200, label: 'sent to google/veo-3.1-fast on OpenRouter' }, 10);
@@ -137,6 +156,98 @@ test('leaving the chat pauses a reply clip, and coming back does not start it ag
     assert.equal(v.isConnected, true);
     assert.equal(v.plays, 1, 'the clip does not start by itself on the way back');
     assert.equal(v.paused, true);
+  } finally {
+    globalThis.window = had.window; globalThis.document = had.document;
+  }
+});
+
+// ATO-1166: a reply clip can be kept from the chat, without opening Studio.
+test('a reply clip has Save As… and Show in Finder under it, each naming the clip', () => {
+  const html = M.chatVideoActionsHTML('/w/a "b".mp4', (s) => String(s).replace(/"/g, '&quot;'));
+  assert.match(html, /data-vid-act="save" data-vid-path="\/w\/a &quot;b&quot;\.mp4">Save As…<\/button>/);
+  assert.match(html, /data-vid-act="reveal" data-vid-path="\/w\/a &quot;b&quot;\.mp4">Show in Finder<\/button>/);
+  const had = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = { STUDIO: { mediaUrl: (p) => 'file://' + p } };
+  globalThis.document = { createElement: () => ({ addEventListener() {} }) };
+  try {
+    const slot = M.chatVideoSlotHTML('/w/ato-1166.mp4');
+    assert.match(slot, /^<div class="chat-vid-box"><div class="chat-vid" data-chat-vid="\/w\/ato-1166\.mp4"[^>]*><\/div><div class="chat-vid-acts">/);
+  } finally {
+    globalThis.window = had.window; globalThis.document = had.document;
+  }
+});
+
+test('Save As… says where the copy went, keeps quiet on cancel, and explains a failure', () => {
+  assert.deepEqual(M.chatVideoActionNote('save', { ok: true, path: '/Users/n/Desktop/clip.mp4' }), { title: 'Saved', sub: '/Users/n/Desktop/clip.mp4' });
+  assert.equal(M.chatVideoActionNote('save', { ok: false, reason: 'canceled' }), null);
+  assert.equal(M.chatVideoActionNote('save', { ok: false, reason: 'missing' }).title, 'Could not save it');
+  assert.match(M.chatVideoActionNote('save', { ok: false, reason: 'outside' }).sub, /home folder/);
+  // ATO-2793: never the bare system error.
+  assert.match(M.chatVideoActionNote('save', { ok: false, reason: 'failed', error: 'EACCES: permission denied, copyfile' }).sub, /no permission to write/);
+  assert.match(M.chatVideoActionNote('save', { ok: false, reason: 'failed', error: 'ENOSPC: no space left on device' }).sub, /disk is full/);
+  assert.match(M.chatVideoActionNote('reveal', { ok: false, reason: 'failed', error: 'EPERM' }).sub, /no permission to open/);
+  for (const error of ['EACCES', 'ENOSPC', 'EIO: i/o error, /Users/n/x.mp4']) {
+    const sub = M.chatVideoActionNote('save', { ok: false, reason: 'failed', error }).sub;
+    assert.doesNotMatch(sub, /E[A-Z]{2,}|\/Users\//, sub);
+  }
+  assert.equal(M.chatVideoActionNote('reveal', { ok: true }), null);
+  assert.equal(M.chatVideoActionNote('reveal', { ok: false, reason: 'missing' }).title, 'Could not show it');
+  assert.equal(M.chatVideoActionNote('save', null).title, 'Could not save it');
+});
+
+test('the actions go through the reply-file bridge routes, and an old bridge or a throw is a failure note', async () => {
+  const calls = [];
+  const api = {
+    replySaveAs: (p) => { calls.push(['save', p]); return { ok: true, path: '/d/copy.mp4' }; },
+    replyReveal: (p) => { calls.push(['reveal', p]); return Promise.resolve({ ok: true }); },
+  };
+  assert.deepEqual(await M.chatVideoAction('save', '/w/c.mp4', api), { title: 'Saved', sub: '/d/copy.mp4' });
+  assert.equal(await M.chatVideoAction('reveal', '/w/c.mp4', api), null);
+  assert.deepEqual(calls, [['save', '/w/c.mp4'], ['reveal', '/w/c.mp4']]);
+  assert.equal((await M.chatVideoAction('save', '/w/c.mp4', {})).title, 'Could not save it');
+  assert.equal((await M.chatVideoAction('reveal', '/w/c.mp4', { replyReveal: () => { throw new Error('x'); } })).title, 'Could not show it');
+  assert.equal((await M.chatVideoAction('save', '', api)).title, 'Could not save it');
+  assert.equal(calls.length, 2, 'no call without a path');
+});
+
+test('before it is played a reply clip shows the frame 0.5 s in, and the first Play starts from the top', () => {
+  assert.equal(M.chatPosterTime(8), 0.5);
+  assert.equal(M.chatPosterTime(0.6), 0.3);
+  assert.equal(M.chatPosterTime(NaN), 0.5);
+  const on = {};
+  const v = { paused: true, currentTime: 0, duration: 4, addEventListener(t, f) { (on[t] = on[t] || []).push(f); } };
+  const fire = (t) => (on[t] || []).forEach((f) => f());
+  const had = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = { STUDIO: { mediaUrl: (p) => 'file://' + p } };
+  globalThis.document = { createElement: () => v };
+  try {
+    M.chatVideo('/w/ato-1166-poster.mp4');
+    fire('loadedmetadata');
+    assert.equal(v.currentTime, 0.5, 'the poster frame');
+    fire('play');
+    assert.equal(v.currentTime, 0, 'the first Play rewinds');
+    v.currentTime = 2; fire('play');
+    assert.equal(v.currentTime, 2, 'later plays keep their place');
+    fire('loadedmetadata');
+    assert.equal(v.currentTime, 2, 'the poster is set once');
+  } finally {
+    globalThis.window = had.window; globalThis.document = had.document;
+  }
+});
+
+test('a scrub before the first Play is kept', () => {
+  const on = {};
+  const v = { paused: true, currentTime: 0, duration: 4, addEventListener(t, f) { (on[t] = on[t] || []).push(f); } };
+  const fire = (t) => (on[t] || []).forEach((f) => f());
+  const had = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = { STUDIO: { mediaUrl: (p) => 'file://' + p } };
+  globalThis.document = { createElement: () => v };
+  try {
+    M.chatVideo('/w/ato-1166-scrub.mp4');
+    fire('loadedmetadata');
+    v.currentTime = 3;          // the person drags the scrubber
+    fire('play');
+    assert.equal(v.currentTime, 3);
   } finally {
     globalThis.window = had.window; globalThis.document = had.document;
   }

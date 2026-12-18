@@ -5,6 +5,7 @@ import type {
   CliArgsInput,
   CliStreamEvent,
 } from "./cli-adapter-descriptor.js";
+import { cliInstallHint } from "./cli-install-hint.js";
 import {
   SubscriptionCliAuthError,
   SubscriptionCliInvocationError,
@@ -27,7 +28,20 @@ export const CODEX_CLI_SYSTEM_PROMPT =
   "message in that protocol, exactly as the prompt specifies. Emit only " +
   "that, with no preamble, no commentary, and no explanation of what " +
   "you would do. If the prompt asks for a file to be read, you emit the " +
-  "tool call that reads it; you never read it yourself.";
+  "tool call that reads it; you never read it yourself. " +
+  // Codex tells the model its own sandbox is read-only. Without this the
+  // model takes that as the user's workspace and refuses edits in prose
+  // ("this session is read-only, reopen with write access") instead of
+  // emitting the write call atomic-agent would have run (#1177).
+  "The read-only sandbox you see applies only to your own tools. The " +
+  "user's workspace is reached only through the protocol's tool calls, " +
+  "which the other program runs under its own permission rules, so " +
+  "that sandbox is never a reason to refuse. Never cite your own " +
+  "sandbox to the user and never tell the user to change Codex " +
+  "permissions or sandbox settings. When the request needs a file " +
+  "written, edited or deleted, emit that write as a tool call in the " +
+  "prompt's protocol, never through your own apply_patch or shell, and " +
+  "follow what the protocol's tool results say about whether it ran.";
 
 function baseArgs(input: CliArgsInput): string[] {
   return [
@@ -149,7 +163,7 @@ function parseResult(stdout: string, fallbackModel: string): CompletionResult {
         detail.slice(0, 500),
       );
     }
-    throw new SubscriptionCliInvocationError(`codex turn failed: ${detail}`);
+    throw new SubscriptionCliInvocationError(`codex turn failed: ${detail}`, null, "turn_failed");
   }
 
   // `cached_input_tokens` is a subset of `input_tokens` here, unlike
@@ -199,8 +213,8 @@ export const codexCliAdapter: CliAdapterDescriptor = {
   // rather than a limitation we could paper over.
   streamMode: "none",
   systemPrompt: CODEX_CLI_SYSTEM_PROMPT,
-  installHint:
-    "Install the Codex CLI (`npm i -g @openai/codex`) and run `codex login`, or set llm.providers[].subscriptionCli.binPath to the binary's absolute path.",
+  // The platform's own install words and file name (ATO-1679).
+  installHint: cliInstallHint("codex", process.platform),
   authHint:
     "Run `codex login` and sign in with your ChatGPT account, then retry.",
   // The `openai` provider's key from `.env` would otherwise reach
@@ -220,6 +234,10 @@ export const codexCliAdapter: CliAdapterDescriptor = {
   },
   healthArgs() {
     return ["--version"];
+  },
+  authStatusArgs() {
+    // Exits 1 when signed out; reads the local auth file, sends no turn.
+    return ["login", "status"];
   },
   parseResult,
   parseStreamEvent(): CliStreamEvent {

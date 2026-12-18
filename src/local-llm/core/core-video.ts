@@ -1,9 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { CoreRequestError, type CoreControlClient } from "./core-client.js";
+import { submitUnlessAborted } from "./core-image.js";
 
 /**
  * Video generation through Atomic Core's video jobs (`src/server/control/routes/diffusion-video.ts`
- * in atomic-chat-core; the same at v0.16.0 and v0.18.6):
+ * in atomic-chat-core; the same at v0.16.0, v0.18.6, v0.24.10 and v0.24.16):
  *
  * - `POST /atomic/v1/diffusion/video/jobs` takes a `VideoGenerateRequest`
  *   (`src/contracts/diffusion.ts`) and answers `{jobId}`;
@@ -182,15 +183,22 @@ export async function runCoreVideoJob(client: CoreControlClient, request: CoreVi
   const timeoutMs = opts.timeoutMs ?? CORE_VIDEO_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? POLL_MS;
   const sig = opts.signal ? { signal: opts.signal } : {};
+  // Esc mid-submit returns at once without cutting the request off: a job
+  // Core made meanwhile is cancelled when its id arrives (ATO-425).
+  opts.signal?.throwIfAborted();
   let jobId: string;
   try {
-    const answer = await client.call<{ jobId?: unknown }>("/diffusion/video/jobs", request, { ...sig, timeoutMs: 60_000 });
+    const answer = await submitUnlessAborted(client, "/diffusion/video/jobs", request, opts.signal);
     if (typeof answer.jobId !== "string" || answer.jobId.length === 0) throw new CoreVideoError("Atomic Core did not return a video job id.", "BAD_ANSWER");
     jobId = answer.jobId;
   } catch (err) { throw toVideoError(err); }
 
   const path = `/diffusion/video/jobs/${encodeURIComponent(jobId)}`;
   const cancel = () => client.call(`${path}/cancel`, {}, { timeoutMs: 5_000 }).catch(() => {});
+  if (opts.signal?.aborted) {
+    await cancel();
+    opts.signal.throwIfAborted();
+  }
   const deadline = Date.now() + timeoutMs;
   let misses = 0;
   try {

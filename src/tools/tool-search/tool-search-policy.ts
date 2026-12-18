@@ -25,8 +25,13 @@ export const TOOL_SEARCH_MODES: readonly ToolSearchMode[] = ["auto", "on", "off"
 /** `auto` defers the catalog at or below this context window (tokens). */
 export const TOOL_SEARCH_SMALL_WINDOW = 32_768;
 
-/** `auto` defers the catalog when it holds more descriptors than this. */
-export const TOOL_SEARCH_MAX_TOOLS = 100;
+/**
+ * `auto` defers the catalog when it holds more descriptors than this.
+ * Above the built-in set a default config offers (past 100 with the
+ * My apps tools, ATO-2459), so a wide window defers only once MCP
+ * servers or opt-in tools add a real crowd.
+ */
+export const TOOL_SEARCH_MAX_TOOLS = 128;
 
 /** Summary length of a deferred tool's one-line `# extras` entry. */
 export const DEFERRED_SUMMARY_CHARS = 100;
@@ -54,6 +59,8 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "os.fs.glob",
   "os.fs.grep",
   "os.fs.code_map",
+  // Only a descriptor while `tools.lsp.enabled` is on (ATO-2373).
+  "os.code.lsp",
   "os.fs.locate_project",
   "os.fs.move",
   "os.fs.trash",

@@ -9,7 +9,32 @@ import {
   type SessionStatus,
 } from "./session-state.js";
 import { normalizeSessionState } from "./normalize-session-state.js";
+import {
+  SESSION_ARCHIVED_METADATA_KEY,
+  SESSION_ARCHIVED_SET_AT_KEY,
+  readSessionArchivedSetAt,
+  withArchivedMetadata,
+  withSessionArchived,
+} from "./session-archived.js";
+import {
+  SESSION_TRASHED_METADATA_KEY,
+  SESSION_TRASHED_SET_AT_KEY,
+  withSessionTrashed,
+  withStoredTrashed,
+  parseStoredTrashPlace,
+  type StoredTrashed,
+} from "./session-trashed.js";
+import {
+  TRASHED_LIST_MAX,
+  TRASHED_LIST_SQL,
+  toTrashedSummary,
+  type TrashedRow,
+  type TrashedSessionSummary,
+} from "./session-trash-list.js";
+import { SESSION_TRASH_PLACE_METADATA_KEY, type TrashPlace } from "./session-trash-place.js";
 import { LIVE_SESSION_STATUSES } from "./session-retention.js";
+import { SESSION_LLM_METADATA_KEY } from "./session-llm.js";
+import { withStoredLlmStamp } from "./session-llm-carry.js";
 import type { SessionSummary } from "./session-summary.js";
 import {
   summaryPageParams,
@@ -44,6 +69,33 @@ import {
   type TurnProgress,
   type TurnProgressStatements,
 } from "./turn-progress.js";
+import {
+  ARCHIVED_TURNS_KEY,
+  TURN_ARCHIVE_TABLE,
+  archivedTurnsMarker,
+  carriesArchivedTurnsMarker,
+  ensureTurnArchiveTable,
+  prepareTurnArchiveStatements,
+  restoreArchivedTurns,
+  syncTurnArchive,
+  turnArchiveTableExists,
+  type TurnArchiveStatements,
+} from "./turn-archive.js";
+import {
+  SessionSearchIndex,
+  forgetSessionSearchRows,
+  searchableSessionSource,
+  type SessionSearchHit,
+  type SessionSearchOptions,
+  type SessionSearchResult,
+} from "./session-search.js";
+import {
+  isIncognitoSession,
+  newIncognitoMark,
+  orphanIncognitoSessionIds,
+  storedSessionIsIncognito,
+  type IncognitoMark,
+} from "./incognito.js";
 
 // `turn_owner` names the process running a turn on the row (see
 // `beginTurn`) and is null otherwise — a shutdown's stand-in keeps it
@@ -86,12 +138,52 @@ SELECT json_extract(t.value, '$.kind') AS kind,
                        AND json_type(s.payload, '$.turns') = 'array'
                       THEN s.payload ELSE '{}' END,
                  '$.turns') AS t
- WHERE s.id = ?
+ WHERE s.id = @id
    AND t.type = 'object'
    AND json_extract(t.value, '$.kind') IN ('user', 'assistant_reply')
    AND json_type(t.value, '$.text') = 'text'
    AND json_extract(t.value, '$.progressNote') IS NOT 1
  ORDER BY t.key ASC`;
+
+/**
+ * {@link CHAT_LINES_SQL} with the turns kept in the archive
+ * (`turn-archive.ts`) read first: only the rows the payload's marker
+ * counts, then the payload's own `turns`. Each arm keeps its guards in
+ * its own `WHERE`, in the order the single-table query has them. An
+ * archived row is always one whole JSON document, so `json_extract` on
+ * it cannot raise; the `CASE` is there for a row written by hand.
+ */
+const CHAT_LINES_WITH_ARCHIVE_SQL = `
+SELECT kind, text FROM (
+  SELECT 0 AS part, a.idx AS ord,
+         json_extract(CASE WHEN json_valid(a.turn) THEN a.turn ELSE '{}' END, '$.kind') AS kind,
+         json_extract(CASE WHEN json_valid(a.turn) THEN a.turn ELSE '{}' END, '$.text') AS text
+    FROM sessions AS s
+    JOIN ${TURN_ARCHIVE_TABLE} AS a ON a.session_id = s.id
+   WHERE s.id = @id
+     AND json_valid(s.payload)
+     AND a.idx < COALESCE(json_extract(s.payload, '$.${ARCHIVED_TURNS_KEY}.count'), 0)
+     AND json_valid(a.turn)
+     AND json_type(a.turn) = 'object'
+     AND json_extract(a.turn, '$.kind') IN ('user', 'assistant_reply')
+     AND json_type(a.turn, '$.text') = 'text'
+     AND json_extract(a.turn, '$.progressNote') IS NOT 1
+  UNION ALL
+  SELECT 1 AS part, t.key AS ord,
+         json_extract(t.value, '$.kind') AS kind,
+         json_extract(t.value, '$.text') AS text
+    FROM sessions AS s,
+         json_each(CASE WHEN json_valid(s.payload)
+                         AND json_type(s.payload, '$.turns') = 'array'
+                        THEN s.payload ELSE '{}' END,
+                   '$.turns') AS t
+   WHERE s.id = @id
+     AND t.type = 'object'
+     AND json_extract(t.value, '$.kind') IN ('user', 'assistant_reply')
+     AND json_type(t.value, '$.text') = 'text'
+     AND json_extract(t.value, '$.progressNote') IS NOT 1
+)
+ ORDER BY part ASC, ord ASC`;
 
 /** One line of `listChatLines`. */
 export interface SessionChatLine {
@@ -140,14 +232,45 @@ function endingParams(ending: TurnEnding): {
   };
 }
 
-/** What a write needs to know about the row it is about to replace. */
-interface StoredRow {
+/** What a write needs to know about the row it is about to replace. ATO-2332: and its Trash flag. */
+interface StoredRow extends StoredTrashed {
   /** The generated title, `null` when there is none. */
   title: string | null;
   /** When the operator set that title, `null` for a generated one. */
   titleSetByUserAt: number | null;
   status: string;
   turnOwner: string | null;
+  /** How many leading turns the row keeps in the archive; 0 for none. */
+  archivedCount: number;
+  /** ATO-1150: whether the operator archived the chat (`session-archived.ts`). */
+  chatArchived: boolean;
+  /** When the operator last archived or unarchived it, `null` when never. */
+  chatArchivedSetAt: number | null;
+  /** ATO-3920: the row's `metadata.llm` as JSON text, `null` when none. */
+  llmJson: string | null;
+}
+
+/**
+ * Whether writing `state` over `stored` would lose archived history
+ * (ATO-1271), in which case the write is skipped:
+ *
+ * - the archive is unavailable and `state` is a whole transcript, while
+ *   the row keeps its prefix in the archive: stored in full, the tail
+ *   would stand for the whole history and the next write that can see
+ *   the archive would find it unrelated and drop it;
+ * - `state` is only a tail (loaded without the archive, so it still
+ *   carries the marker) and the row no longer counts any archived turns:
+ *   another write stored the transcript in full since, and writing the
+ *   tail over it would leave nothing in front of it.
+ */
+function dropsArchivedHistory(
+  state: SessionState,
+  stored: StoredRow | undefined,
+  archive: TurnArchiveStatements | null,
+): boolean {
+  const storedCount = stored?.archivedCount ?? 0;
+  if (carriesArchivedTurnsMarker(state)) return storedCount === 0;
+  return archive === null && storedCount > 0;
 }
 
 /**
@@ -200,7 +323,16 @@ export interface SessionStoreOptions {
    * fails (better-sqlite3's `timeout`, 5 s by default). Tests shorten it.
    */
   busyTimeoutMs?: number;
+  /**
+   * Tests only: behave as if the archive table could not be created or
+   * read (a read-only file, a write lock held past the busy timeout), and
+   * never retry. See `turn-archive.ts`.
+   */
+  turnArchiveUnavailable?: boolean;
 }
+
+/** How long after a failed attempt the store tries the archive table again. */
+const ARCHIVE_RETRY_MS = 30_000;
 
 /** The statements that read and write turn marks (`beginTurn` and on). */
 interface TurnMarkStatements {
@@ -211,11 +343,23 @@ interface TurnMarkStatements {
   recover: Database.Statement;
 }
 
-/** A row as the readers select it: the status column and the payload. */
+/** A write that would replace archived history with a tail; see `write`. */
+function warnArchivedWriteSkipped(id: string): void {
+  process.emitWarning(
+    `session ${id}: not saved, its compacted turns are archived and the archive table is unavailable`,
+    { code: "ATOMIC_SESSION_ARCHIVE_UNAVAILABLE" },
+  );
+}
+
+/** A row as the readers select it: the id and status columns and the payload. */
 interface StoredPayloadRow {
+  id?: unknown;
   status?: unknown;
   payload: string;
 }
+
+/** Thrown inside a write transaction to roll it back; never escapes. */
+const ROLLBACK = Symbol("rollback");
 
 /** Narrow projection returned by `listRecentWorkingDirs`. */
 export interface RecentWorkingDirRow {
@@ -223,10 +367,20 @@ export interface RecentWorkingDirRow {
   updatedAt: number;
 }
 
+/** `metadata.archived` is a literal `true`, as `readSessionArchived` reads it. */
+const IS_ARCHIVED_SQL = `
+SELECT 1 AS hit
+  FROM sessions
+ WHERE id = ?
+   AND json_valid(payload)
+   AND json_type(payload, '$.metadata.archived') = 'true'`;
+
 /**
- * Durable session persistence. We serialise the whole SessionState as JSON
- * because it is small (<10 KB) and we optimise for developer iteration
- * over schema stability. A columnar migration can come later.
+ * Durable session persistence. The SessionState is serialised as JSON,
+ * optimising for developer iteration over schema stability, except for the
+ * turns a context compaction covers: those move to `session_turn_archive`
+ * once, so a long session's every write does not re-serialise its whole
+ * history (`turn-archive.ts`, ATO-1271).
  */
 export class SessionStore {
   private readonly db: Database.Database;
@@ -242,6 +396,8 @@ export class SessionStore {
   private readonly summaryFirstPageStmt: Database.Statement;
   private readonly summaryNextPageStmt: Database.Statement;
   private readonly countUnreadableStmt: Database.Statement;
+  /** ATO-2474: `listTrashed`'s read, prepared on first use. */
+  private trashedListStmt: Database.Statement | null = null;
   private readonly chatLinesStmt: Database.Statement;
   private readonly deleteStmt: Database.Statement;
   private readonly finishTurnStmt: Database.Statement;
@@ -260,6 +416,17 @@ export class SessionStore {
    * did before them.
    */
   private readonly progress: TurnProgressStatements | null;
+  /**
+   * The archive of compacted turns (`turn-archive.ts`, ATO-1271), or
+   * `null` while the table could not be created or read. Retried lazily
+   * (`turnArchive`), never given up on for the store's lifetime: a lock
+   * held at open must not leave this process unable to read archived
+   * history that another process wrote.
+   */
+  private archiveStatements: TurnArchiveStatements | null = null;
+  private archiveChatLinesStmt: Database.Statement | null = null;
+  private archiveRetryAt = 0;
+  private readonly archiveForcedOff: boolean;
   /** The database file's real path, as marks record it; `undefined` in memory. */
   private readonly dbIdentity: string | undefined;
   /**
@@ -276,6 +443,8 @@ export class SessionStore {
    * mark, never one another process put there since.
    */
   private readonly ownTurns = new Map<string, string>();
+  /** Built on the first search (ATO-1149); see `session-search.ts`. */
+  private searchIndex: SessionSearchIndex | null = null;
 
   constructor(options: SessionStoreOptions = {}) {
     const config = getConfig();
@@ -293,6 +462,8 @@ export class SessionStore {
     // Checkpoints are guarded on the turn's mark, so they need both.
     const withProgress =
       withMarks && ensureTurnProgressColumn(this.db) === null;
+    this.archiveForcedOff = options.turnArchiveUnavailable === true;
+    this.turnArchive();
     this.turnOwnerProbe = options.turnOwnerProbe ?? currentTurnOwnerProbe();
     this.dbIdentity = databaseIdentity(file);
     this.insertStmt = this.db.prepare(
@@ -315,7 +486,7 @@ export class SessionStore {
     // Every reader takes `status` from the column, beside the payload:
     // see `readPayload`.
     this.selectStmt = this.db.prepare(
-      `SELECT status, payload FROM sessions WHERE id = ?`,
+      `SELECT id, status, payload FROM sessions WHERE id = ?`,
     );
     // Projected in SQL rather than parsed in JS: `save` runs this on
     // every write, and a transcript payload is the one thing in this
@@ -324,17 +495,24 @@ export class SessionStore {
     this.selectStoredStmt = this.db.prepare(
       `SELECT status, ${turnOwnerColumn} AS turnOwner,
               json_extract(payload, '$.metadata.${SESSION_TITLE_METADATA_KEY}') AS title,
-              json_extract(payload, '$.metadata.${SESSION_TITLE_USER_SET_AT_KEY}') AS titleSetByUserAt
+              json_extract(payload, '$.metadata.${SESSION_TITLE_USER_SET_AT_KEY}') AS titleSetByUserAt,
+              json_extract(payload, '$.${ARCHIVED_TURNS_KEY}.count') AS archivedCount,
+              json_extract(payload, '$.metadata.${SESSION_ARCHIVED_METADATA_KEY}') AS chatArchived,
+              json_extract(payload, '$.metadata.${SESSION_ARCHIVED_SET_AT_KEY}') AS chatArchivedSetAt,
+              json_extract(payload, '$.metadata.${SESSION_TRASHED_METADATA_KEY}') AS chatTrashed,
+              json_extract(payload, '$.metadata.${SESSION_TRASHED_SET_AT_KEY}') AS chatTrashedSetAt,
+              json_extract(payload, '$.metadata.${SESSION_LLM_METADATA_KEY}') AS llmJson,
+              json_extract(payload, '$.metadata.${SESSION_TRASH_PLACE_METADATA_KEY}') AS chatTrashedPlace
        FROM sessions WHERE id = ?`,
     );
     this.selectStoredBareStmt = this.db.prepare(
       `SELECT status, ${turnOwnerColumn} AS turnOwner FROM sessions WHERE id = ?`,
     );
     this.listByWorkingDirStmt = this.db.prepare(
-      `SELECT status, payload FROM sessions WHERE working_dir = ? ORDER BY updated_at DESC LIMIT ?`,
+      `SELECT id, status, payload FROM sessions WHERE working_dir = ? ORDER BY updated_at DESC LIMIT ?`,
     );
     this.listRecentStmt = this.db.prepare(
-      `SELECT status, payload FROM sessions ORDER BY updated_at DESC LIMIT ?`,
+      `SELECT id, status, payload FROM sessions ORDER BY updated_at DESC LIMIT ?`,
     );
     this.listRecentDirsStmt = this.db.prepare(
       `SELECT working_dir AS workingDir, updated_at AS updatedAt
@@ -506,17 +684,31 @@ export class SessionStore {
     // namer's title written since is only in the row, and replacing the
     // payload without it would lose it for good (`finishTurn` reads the
     // row's title to keep it).
-    const row = this.serialize(
-      withStoredTitle(state, this.storedRow(state.id)),
-    );
-    const result = this.progress.checkpoint.run({
-      id: state.id,
-      owner,
-      payload: row.payload,
-      updated_at: row.updated_at,
-      progress: serializeTurnProgress(progress),
-    }) as { changes: number };
-    return result.changes > 0;
+    const progressStatements = this.progress;
+    const archive = this.turnArchive();
+    // One transaction with the archive rows the write adds, rolled back
+    // when the guard finds the row no longer this turn's: archive rows
+    // written for a payload that was never stored would not match the
+    // payload that is.
+    return this.inWriteTransaction(() => {
+      const stored = this.storedRow(state.id);
+      if (dropsArchivedHistory(state, stored, archive)) {
+        warnArchivedWriteSkipped(state.id);
+        throw ROLLBACK;
+      }
+      // ATO-3920: a `/model` stamp saved mid-turn stays (session-llm-carry.ts).
+      const carried = withStoredLlmStamp(state, stored?.llmJson ?? null);
+      const row = this.serialize(withStoredTrashed(withStoredArchive(withStoredTitle(carried, stored), stored), stored), archive);
+      const result = progressStatements.checkpoint.run({
+        id: state.id,
+        owner,
+        payload: row.payload,
+        updated_at: row.updated_at,
+        progress: serializeTurnProgress(progress),
+      }) as { changes: number };
+      if (result.changes === 0) throw ROLLBACK;
+      return true;
+    }, false);
   }
 
   /**
@@ -680,19 +872,73 @@ export class SessionStore {
    * only `save` is held to `statusForSave`.
    */
   private write(state: SessionState, endsTurn: boolean): void {
-    const stored = this.storedRow(state.id);
-    const status = endsTurn
-      ? state.status
-      : statusForSave(state.status, stored);
-    let next: SessionState =
-      status === state.status ? state : { ...state, status };
-    if (stored === undefined) {
-      this.insertStmt.run(this.serialize(next));
-      return;
+    const archive = this.turnArchive();
+    // One transaction: the archive rows the write adds and the payload
+    // that counts them land together or not at all.
+    this.inWriteTransaction(() => {
+      const stored = this.storedRow(state.id);
+      // Without the archive, a state that is a whole transcript cannot
+      // be split, and storing it in full over a row whose prefix lives in
+      // the archive would make that prefix unreachable, and the next
+      // write elsewhere would drop it. Skipped instead (ATO-1271).
+      if (dropsArchivedHistory(state, stored, archive)) {
+        warnArchivedWriteSkipped(state.id);
+        return;
+      }
+      const status = endsTurn
+        ? state.status
+        : statusForSave(state.status, stored);
+      let next: SessionState =
+        status === state.status ? state : { ...state, status };
+      if (stored === undefined) {
+        this.insertStmt.run(this.serialize(next, archive));
+        return;
+      }
+      next = withStoredTrashed(withStoredArchive(withStoredTitle(next, stored), stored), stored);
+      const update = endsTurn ? this.finishTurnStmt : this.updateStmt;
+      update.run(this.serialize(next, archive));
+    }, undefined);
+  }
+
+  /**
+   * Run `fn` in one `BEGIN IMMEDIATE` transaction, so the write lock is
+   * waited for (busy timeout) up front rather than failing on an upgrade
+   * from read to write. `fn` throws {@link ROLLBACK} to undo its writes
+   * and return `onRollback`; any other error rolls back and propagates.
+   */
+  /**
+   * The archive statements, creating the table when it is missing. A
+   * failed attempt is retried after {@link ARCHIVE_RETRY_MS}; a table
+   * another process created is picked up at once, since finding it is a
+   * plain read. Call outside a statement iteration.
+   */
+  private turnArchive(): TurnArchiveStatements | null {
+    if (this.archiveStatements !== null || this.archiveForcedOff) {
+      return this.archiveStatements;
     }
-    next = withStoredTitle(next, stored);
-    const update = endsTurn ? this.finishTurnStmt : this.updateStmt;
-    update.run(this.serialize(next));
+    const now = Date.now();
+    try {
+      const exists = turnArchiveTableExists(this.db);
+      if (!exists && now < this.archiveRetryAt) return null;
+      if (exists || ensureTurnArchiveTable(this.db) === null) {
+        this.archiveStatements = prepareTurnArchiveStatements(this.db);
+        this.archiveChatLinesStmt = this.db.prepare(CHAT_LINES_WITH_ARCHIVE_SQL);
+        return this.archiveStatements;
+      }
+    } catch {
+      // Fall through: retried later.
+    }
+    this.archiveRetryAt = now + ARCHIVE_RETRY_MS;
+    return null;
+  }
+
+  private inWriteTransaction<T>(fn: () => T, onRollback: T): T {
+    try {
+      return this.db.transaction(fn).immediate();
+    } catch (err) {
+      if (err === ROLLBACK) return onRollback;
+      throw err;
+    }
   }
 
   /**
@@ -711,6 +957,13 @@ export class SessionStore {
           turnOwner: string | null;
           title?: unknown;
           titleSetByUserAt?: unknown;
+          archivedCount?: unknown;
+          chatArchived?: unknown;
+          chatArchivedSetAt?: unknown;
+          chatTrashed?: unknown;
+          chatTrashedSetAt?: unknown;
+          llmJson?: unknown;
+          chatTrashedPlace?: unknown;
         }
       | undefined;
     try {
@@ -731,6 +984,29 @@ export class SessionStore {
           : null,
       status: row.status,
       turnOwner: row.turnOwner,
+      archivedCount:
+        typeof row.archivedCount === "number" &&
+        Number.isInteger(row.archivedCount) &&
+        row.archivedCount > 0
+          ? row.archivedCount
+          : 0,
+      // json_extract hands a JSON `true` back as 1.
+      chatArchived: row.chatArchived === 1 || row.chatArchived === true,
+      chatArchivedSetAt:
+        typeof row.chatArchivedSetAt === "number" &&
+        Number.isFinite(row.chatArchivedSetAt)
+          ? row.chatArchivedSetAt
+          : null,
+      // ATO-2332: the same two for the desktop's Trash (session-trashed.ts withStoredTrashed).
+      chatTrashed: row.chatTrashed === 1 || row.chatTrashed === true,
+      chatTrashedSetAt:
+        typeof row.chatTrashedSetAt === "number" &&
+        Number.isFinite(row.chatTrashedSetAt)
+          ? row.chatTrashedSetAt
+          : null,
+      llmJson: typeof row.llmJson === "string" ? row.llmJson : null,
+      // ATO-3925: the place travels with the flag (bare fallback: no payload read).
+      ...("chatTrashedPlace" in row ? { chatTrashedPlace: parseStoredTrashPlace(row.chatTrashedPlace) } : {}),
     };
   }
 
@@ -756,8 +1032,10 @@ export class SessionStore {
       (batch: readonly SessionState[]): string[] => {
         const inserted: string[] = [];
         for (const state of batch) {
+          // Stored in full: archiving here would write rows for a copy
+          // the `OR IGNORE` may then drop. The next write archives it.
           const result = this.insertIfAbsentStmt.run(
-            this.serialize(endLiveTurn(state)),
+            this.serialize(endLiveTurn(state), null),
           ) as { changes: number };
           if (result.changes > 0) inserted.push(state.id);
         }
@@ -786,18 +1064,76 @@ export class SessionStore {
     return next;
   }
 
+  /**
+   * ATO-1150: archive (`archived: true`) or unarchive a stored session,
+   * stamped so a copy read before this cannot put the old flag back (see
+   * `withStoredArchive`). Returns the saved state, or `null` when there is
+   * no such session. `updatedAt` is left as it was, as for a rename:
+   * putting a chat away is not activity in it.
+   */
+  setSessionArchived(
+    id: string,
+    archived: boolean,
+    now: number = Date.now(),
+  ): SessionState | null {
+    const current = this.load(id);
+    if (current === null) return null;
+    const next = withSessionArchived(current, archived, now);
+    this.save(next);
+    return next;
+  }
+
+  /**
+   * ATO-2332: move a stored session to the desktop's Trash (`trashed: true`)
+   * or out of it (`session-trashed.ts`); search leaves a chat in Trash out.
+   * Returns the saved state, or `null` when there is no such session.
+   * `updatedAt` is left as it was, as for archive. ATO-3925: `place` is
+   * where the chat sat, kept on a move to Trash (`session-trash-place.ts`).
+   */
+  setSessionTrashed(
+    id: string,
+    trashed: boolean,
+    now: number = Date.now(),
+    place?: TrashPlace,
+  ): SessionState | null {
+    const current = this.load(id);
+    if (current === null) return null;
+    const next = withSessionTrashed(current, trashed, now, place);
+    this.save(next);
+    return next;
+  }
+
+  /**
+   * ATO-2474: the chats in Trash, newest move first, at most `limit`
+   * (`session-trash-list.ts`). Every summary page leaves them out.
+   */
+  listTrashed(limit = TRASHED_LIST_MAX): TrashedSessionSummary[] {
+    this.trashedListStmt ??= this.db.prepare(TRASHED_LIST_SQL);
+    const bound = Math.max(0, Math.min(TRASHED_LIST_MAX, Math.trunc(limit)));
+    const rows = this.trashedListStmt.all({ limit: bound }) as TrashedRow[];
+    return rows.map(toTrashedSummary);
+  }
+
   load(id: string): SessionState | null {
-    const row = this.selectStmt.get(id) as StoredPayloadRow | undefined;
-    if (!row) return null;
-    return this.readPayload(row);
+    const archive = this.turnArchive();
+    // One read transaction, so the payload and the archived turns it
+    // counts come from the same snapshot of the file.
+    return this.db.transaction((): SessionState | null => {
+      const row = this.selectStmt.get(id) as StoredPayloadRow | undefined;
+      if (!row) return null;
+      return this.readPayload(row, archive);
+    })();
   }
 
   listByWorkingDir(workingDir: string, limit = 25): SessionState[] {
-    const rows = this.listByWorkingDirStmt.all(
-      workingDir,
-      limit,
-    ) as StoredPayloadRow[];
-    return this.readPayloads(rows);
+    const archive = this.turnArchive();
+    return this.db.transaction((): SessionState[] => {
+      const rows = this.listByWorkingDirStmt.all(
+        workingDir,
+        limit,
+      ) as StoredPayloadRow[];
+      return this.readPayloads(rows, archive);
+    })();
   }
 
   /**
@@ -806,8 +1142,11 @@ export class SessionStore {
    * ongoing threads from any project root.
    */
   listRecent(limit = 25): SessionState[] {
-    const rows = this.listRecentStmt.all(limit) as StoredPayloadRow[];
-    return this.readPayloads(rows);
+    const archive = this.turnArchive();
+    return this.db.transaction((): SessionState[] => {
+      const rows = this.listRecentStmt.all(limit) as StoredPayloadRow[];
+      return this.readPayloads(rows, archive);
+    })();
   }
 
   /**
@@ -844,7 +1183,57 @@ export class SessionStore {
    * an unknown id or a payload that will not parse.
    */
   listChatLines(id: string): SessionChatLine[] {
-    return this.chatLinesStmt.all(id) as SessionChatLine[];
+    this.turnArchive();
+    const stmt = this.archiveChatLinesStmt ?? this.chatLinesStmt;
+    return stmt.all({ id }) as SessionChatLine[];
+  }
+
+  /**
+   * Full-text search over the user messages and closing replies of every
+   * stored session (ATO-1149). The index is created on the first call and
+   * brought up to date by each one; see `session-search.ts`. Throws
+   * `SessionSearchUnavailableError` when the index cannot be created.
+   */
+  searchTranscripts(options: SessionSearchOptions): SessionSearchResult {
+    return this.transcriptIndex().search(options);
+  }
+
+  /**
+   * Bring the search index up to date by at most `budget` changed
+   * sessions and say how many are left (ATO-1659). With
+   * {@link matchTranscripts} it lets a caller spread the sync over
+   * several ticks instead of paying it inside one search. Throws
+   * `SessionSearchUnavailableError` when the index cannot be created.
+   */
+  syncTranscriptIndex(budget: number): number {
+    return this.transcriptIndex().sync(budget);
+  }
+
+  /**
+   * {@link searchTranscripts} without the sync first: hits from what is
+   * indexed now. Throws `SessionSearchUnavailableError` when the index
+   * cannot be created.
+   */
+  matchTranscripts(options: SessionSearchOptions): SessionSearchHit[] {
+    return this.transcriptIndex().match(options);
+  }
+
+  private transcriptIndex(): SessionSearchIndex {
+    this.searchIndex ??= new SessionSearchIndex(this.db, (id) =>
+      this.listChatLines(id),
+    );
+    return this.searchIndex;
+  }
+
+  /**
+   * `listChatLines` for a session search may show, and nothing for one it
+   * may not (incognito, a Fusion worker, an internal session; see
+   * `classifySessionForSearch`) or one that is not stored. What the agent's
+   * `memory.sessions.search` reads a hit through.
+   */
+  listSearchableChatLines(id: string): SessionChatLine[] {
+    if (searchableSessionSource(this.db, id) === null) return [];
+    return this.listChatLines(id);
   }
 
   /** Rows whose payload is not valid JSON — the ones every reader skips. */
@@ -869,8 +1258,68 @@ export class SessionStore {
     return this.listRecentDirsStmt.all(limit) as RecentWorkingDirRow[];
   }
 
+  /**
+   * The mark a new incognito chat carries (ATO-586), owned by this
+   * process in this database file — what `sweepOrphanIncognito` judges.
+   */
+  newIncognitoMark(now: number = Date.now()): IncognitoMark {
+    return newIncognitoMark(this.turnOwnerProbe, now, this.dbIdentity);
+  }
+
+  /** Whether the stored row `id` is an incognito chat. */
+  isIncognito(id: string): boolean {
+    return storedSessionIsIncognito(this.db, id);
+  }
+
+  /**
+   * Whether the stored row `id` is archived (`metadata.archived: true`,
+   * ATO-1150), read in SQL so the payload is not parsed. The terminal's
+   * history search uses it to keep archived chats out, as the rail does
+   * (ATO-1510).
+   */
+  isArchived(id: string): boolean {
+    return this.db.prepare(IS_ARCHIVED_SQL).get(id) !== undefined;
+  }
+
+  /**
+   * Delete the incognito chats whose owning process is gone — the app
+   * was killed or crashed before it could close them. Boot only, before
+   * this process opens one of its own (see `orphanIncognitoSessionIds`).
+   * Returns the deleted ids so the caller can remove their trace files.
+   *
+   * `beforeDelete` runs for each chat before its row goes (ATO-1547: the
+   * runtime drops the chat's tasks there). When it throws, that chat is
+   * kept for the next start, so a crash or a locked file between the two
+   * never leaves the tasks behind with no chat left to find them by.
+   */
+  sweepOrphanIncognito(beforeDelete?: (id: string) => void): string[] {
+    const ids = orphanIncognitoSessionIds(
+      this.db,
+      this.turnOwnerProbe,
+      this.dbIdentity,
+    );
+    const deleted: string[] = [];
+    for (const id of ids) {
+      if (beforeDelete) {
+        try {
+          beforeDelete(id);
+        } catch {
+          continue;
+        }
+      }
+      this.delete(id);
+      deleted.push(id);
+    }
+    return deleted;
+  }
+
   delete(id: string): void {
-    this.deleteStmt.run(id);
+    this.db.transaction(() => {
+      this.deleteStmt.run(id);
+      this.archiveStatements?.clear.run(id);
+      // A deleted chat's text leaves the search index with it.
+      forgetSessionSearchRows(this.db, id);
+    })();
   }
 
   /**
@@ -900,10 +1349,32 @@ export class SessionStore {
    * every turn start is not worth it), so the payload's copy can be a
    * turn behind.
    */
-  private readPayload(row: StoredPayloadRow): SessionState | null {
+  private readPayload(
+    row: StoredPayloadRow,
+    archive: TurnArchiveStatements | null,
+  ): SessionState | null {
     let state: SessionState;
     try {
-      state = normalizeSessionState(JSON.parse(row.payload));
+      const raw: unknown = JSON.parse(row.payload);
+      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+        // The archived prefix goes back in front before the checkpoint
+        // is checked against the transcript (ATO-1271).
+        const record = raw as Record<string, unknown>;
+        const id = typeof row.id === "string" ? row.id : record.id;
+        if (typeof id === "string") {
+          restoreArchivedTurns(archive, id, record);
+        }
+        state = normalizeSessionState(raw);
+        if (carriesArchivedTurnsMarker(record)) {
+          // Loaded without the archive: only the tail is here, which no
+          // checkpoint matches. Keep the stored checkpoint and rolling
+          // summary as they are, so a save of this tail does not drop
+          // them; every reader validates them and sees none (ATO-1271).
+          state = keepStoredCheckpoint(state, record);
+        }
+      } else {
+        state = normalizeSessionState(raw);
+      }
     } catch {
       this.unreadableSkips += 1;
       return null;
@@ -913,26 +1384,91 @@ export class SessionStore {
       : state;
   }
 
-  private readPayloads(rows: StoredPayloadRow[]): SessionState[] {
+  private readPayloads(
+    rows: StoredPayloadRow[],
+    archive: TurnArchiveStatements | null,
+  ): SessionState[] {
     const states: SessionState[] = [];
     for (const row of rows) {
-      const state = this.readPayload(row);
-      if (state) states.push(state);
+      const state = this.readPayload(row, archive);
+      // An incognito chat (ATO-586) is never listed; `load` by id still
+      // answers for it.
+      if (state && !isIncognitoSession(state)) states.push(state);
     }
     return states;
   }
 
-  private serialize(state: SessionState): Record<string, unknown> {
-    const persistable = stripEphemeral(state);
+  /**
+   * The row for `state`. With the archive on, the turns a compaction
+   * covers are written to it (once each) and left out of the payload,
+   * which then carries only the rest and a marker counting them
+   * (`turn-archive.ts`, ATO-1271). Writes archive rows, so callers run it
+   * inside the transaction that writes the row. `archive` null stores the
+   * transcript in full.
+   *
+   * A state that still carries a marker was loaded without the archive:
+   * its `turns` are only the tail, so it is written back as it is, marker
+   * and all, and the archive is not touched. Comparing that tail with the
+   * archived rows would find them unrelated and drop them.
+   */
+  private serialize(
+    state: SessionState,
+    archive: TurnArchiveStatements | null,
+  ): Record<string, unknown> {
+    const persistable = stripEphemeral(state) as SessionState & {
+      [ARCHIVED_TURNS_KEY]?: unknown;
+    };
+    if (carriesArchivedTurnsMarker(persistable)) {
+      return {
+        id: persistable.id,
+        working_dir: persistable.workingDir,
+        status: persistable.status,
+        payload: JSON.stringify(persistable),
+        created_at: persistable.createdAt,
+        updated_at: persistable.updatedAt,
+      };
+    }
+    const archived =
+      archive !== null ? syncTurnArchive(archive, persistable) : 0;
+    // Only a malformed marker can be left here (a valid one returned
+    // above); drop it so it cannot miscount.
+    const { [ARCHIVED_TURNS_KEY]: _marker, ...rest } = persistable;
+    const payload =
+      archived === 0
+        ? JSON.stringify(rest)
+        : JSON.stringify({
+            ...rest,
+            turns: persistable.turns.slice(archived),
+            [ARCHIVED_TURNS_KEY]: archivedTurnsMarker(
+              persistable.turns,
+              archived,
+            ),
+          });
     return {
       id: persistable.id,
       working_dir: persistable.workingDir,
       status: persistable.status,
-      payload: JSON.stringify(persistable),
+      payload,
       created_at: persistable.createdAt,
       updated_at: persistable.updatedAt,
     };
   }
+}
+
+/** `state` with the checkpoint fields of the stored payload put back. */
+function keepStoredCheckpoint(
+  state: SessionState,
+  record: Record<string, unknown>,
+): SessionState {
+  const next: SessionState = { ...state };
+  delete next.compactionWarning;
+  if (record.compaction !== undefined) {
+    next.compaction = record.compaction as SessionState["compaction"];
+  }
+  if (record.rollingSummary !== undefined) {
+    next.rollingSummary = record.rollingSummary as SessionState["rollingSummary"];
+  }
+  return next;
 }
 
 /** `state` with a live status ended as an interrupted turn; others as they are. */
@@ -972,6 +1508,29 @@ function ensureTurnOwnerColumn(db: Database.Database): string | null {
     const message = err instanceof Error ? err.message : String(err);
     return /duplicate column/i.test(message) ? null : message;
   }
+}
+
+/**
+ * ATO-1150: `next` with the stored archive flag where `next` should not
+ * replace it: the stored row was archived or unarchived (it has a stamp)
+ * and `next` carries no stamp or an older one, so it is a copy read
+ * before that. Shared by every write that replaces a row's payload.
+ */
+function withStoredArchive(
+  next: SessionState,
+  stored: StoredRow | undefined,
+): SessionState {
+  if (stored === undefined || stored.chatArchivedSetAt === null) return next;
+  const nextAt = readSessionArchivedSetAt(next.metadata);
+  if (nextAt !== null && nextAt >= stored.chatArchivedSetAt) return next;
+  return {
+    ...next,
+    metadata: withArchivedMetadata(
+      next.metadata,
+      stored.chatArchived,
+      stored.chatArchivedSetAt,
+    ),
+  };
 }
 
 /**

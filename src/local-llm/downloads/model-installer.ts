@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -16,6 +16,9 @@ import {
   resolveMmprojFilePath,
 } from "../backend-paths.js";
 import { downloadFile, type DownloadFileOptions } from "./download-file.js";
+import { assertModelsDirUsable } from "../models-dir-guard.js";
+import { fetchGenerationConfigBeside } from "./generation-config-fetch.js";
+import { modelPartTargets, wholeModelProgress } from "./model-parts.js";
 
 /** What a model pull lets its caller steer: progress, retry notices, cancel. */
 export type ModelDownloadOptions = Pick<
@@ -80,8 +83,37 @@ export async function downloadModel(
   const dest = resolveModelFilePath(dataDir, model.id, model.filename);
   if (existsSync(dest)) return;
   refuseFileUrl(model, model.huggingFaceUrl);
+  // ATO-2503: not during a models folder move, not onto an unplugged disk.
+  assertModelsDirUsable(dataDir);
   mkdirSync(dirname(dest), { recursive: true });
-  await downloadFile(model.huggingFaceUrl, dest, opts);
+  if (model.extraParts?.length) await downloadOtherParts(dataDir, model, opts);
+  else await downloadFile(model.huggingFaceUrl, dest, opts);
+  // ATO-2482: the authors' sampling, for a header that names none.
+  // Best-effort; a failure here never fails the download.
+  await fetchGenerationConfigBeside(model, dest, opts?.signal ? { signal: opts.signal } : {}).catch(
+    () => "none",
+  );
+}
+
+/**
+ * ATO-4069: a split GGUF, every part, the first one last (`model-parts.ts`).
+ * A part already on disk is kept; progress covers the whole model.
+ */
+async function downloadOtherParts(
+  dataDir: string,
+  model: LocalModelDef,
+  opts?: ModelDownloadOptions,
+): Promise<void> {
+  const modelBytes = model.fileSizeGb * 1e9;
+  let doneBytes = 0;
+  for (const part of modelPartTargets(dataDir, model)) {
+    if (!existsSync(part.dest)) {
+      refuseFileUrl(model, part.url);
+      const onProgress = wholeModelProgress(opts?.onProgress, doneBytes, modelBytes);
+      await downloadFile(part.url, part.dest, { ...opts, ...(onProgress ? { onProgress } : {}) });
+    }
+    doneBytes += statSync(part.dest).size;
+  }
 }
 
 /**
@@ -102,6 +134,7 @@ export async function downloadMmproj(
   const dest = resolveMmprojFilePath(dataDir, model.id, model.mmprojFilename);
   if (existsSync(dest)) return;
   refuseFileUrl(model, model.mmprojUrl);
+  assertModelsDirUsable(dataDir); // ATO-2503
   mkdirSync(dirname(dest), { recursive: true });
   await downloadFile(model.mmprojUrl, dest, opts);
 }
@@ -154,6 +187,7 @@ export async function downloadEmbeddingModel(
 ): Promise<void> {
   const dest = resolveModelFilePath(dataDir, model.id, model.filename);
   if (existsSync(dest)) return;
+  assertModelsDirUsable(dataDir); // ATO-2503
   mkdirSync(dirname(dest), { recursive: true });
   await downloadFile(model.huggingFaceUrl, dest, opts);
 }

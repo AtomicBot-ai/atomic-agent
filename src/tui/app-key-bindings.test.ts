@@ -87,6 +87,40 @@ describe("handleAppKey", () => {
     expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_armed" });
   });
 
+  it("leaves an Esc vim spends to vim: no compaction cancel, no abort arm (ATO-662)", () => {
+    const idle = createInitialTuiState(stubSession());
+    idle.contextCompactions = { "s-x": { phase: "running", sinceTs: Date.now() } };
+    const running = { ...createInitialTuiState(stubSession()), status: "running" as const };
+    for (const state of [idle, running]) {
+      const dispatch = vi.fn();
+      const onAbort = vi.fn();
+      handleAppKey("", emptyKey({ escape: true }), {
+        state, dispatch,
+        callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit: vi.fn() },
+        ctrlCArmed: false, setCtrlCArmed: vi.fn(), sidebarVisible: false,
+        menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+        activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+        vimClaimsEsc: true,
+      });
+      expect(onAbort).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_armed" });
+    }
+  });
+
+  it("does not take a meta+1 in vim INSERT as the abort confirm (ATO-662)", () => {
+    const state = { ...createInitialTuiState(stubSession()), status: "running" as const };
+    const onAbort = vi.fn();
+    handleAppKey("1", emptyKey({ meta: true }), {
+      state, dispatch: vi.fn(),
+      callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit: vi.fn() },
+      ctrlCArmed: false, setCtrlCArmed: vi.fn(), sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+      vimClaimsEsc: true,
+    });
+    expect(onAbort).not.toHaveBeenCalled();
+  });
+
   it("returns false when no binding matches", () => {
     const state = createInitialTuiState(stubSession());
     const handled = handleAppKey("z", emptyKey(), {
@@ -525,8 +559,9 @@ describe("handleAppKey", () => {
   it("keys never answer a background session's approval — Ctrl+C keeps its normal meaning", () => {
     // A request owned by an off-screen session (the reducer keeps it
     // out of the slot, but the keys must not trust that blind): Ctrl+C
-    // must behave exactly as it does with no prompt up — abort the
-    // visible run — and NOT deny the background session's tool call.
+    // must behave exactly as it does with no prompt up — arm the abort
+    // of the visible run (ATO-4565) — and NOT deny the background
+    // session's tool call.
     const state = createInitialTuiState(stubSession());
     state.pendingApproval = pendingRequest({ sessionId: "s-background" });
     state.status = "running";
@@ -543,8 +578,8 @@ describe("handleAppKey", () => {
     });
     expect(handled).toBe(true);
     expect(onApprovalDecision).not.toHaveBeenCalled();
-    expect(onAbort).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith({ type: "abort_requested" });
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({ type: "abort_armed" });
   });
 
   it("y is not a verdict on a background session's approval", () => {
@@ -605,12 +640,61 @@ describe("handleAppKey", () => {
     });
   });
 
-  it("ctrl+n saves an Allow always rule where one is offered, and says so (ATO-1142)", () => {
+  it("a first ctrl+n only arms Allow always; nothing is saved yet (ATO-2759)", () => {
     const state = createInitialTuiState(stubSession());
     state.pendingApproval = pendingRequest({
       commandArgv: ["git", "status"],
       workdir: "/work/app",
     });
+    const onApprovalDecision = vi.fn();
+    const dispatch = vi.fn();
+    const handled = handleAppKey("n", emptyKey({ ctrl: true }), {
+      state,
+      dispatch,
+      callbacks: { onApprovalDecision, onAbort: vi.fn(), onQuit: vi.fn() },
+      ctrlCArmed: false,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+      menuLeaderArmed: false,
+      setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(),
+      activateComposerSwitch: vi.fn(),
+    });
+    expect(handled).toBe(true);
+    expect(onApprovalDecision).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({ type: "approval_always_armed", approvalId: "ap-1" });
+  });
+
+  it("an arm left on another prompt does not save on this one (ATO-2759)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.pendingApproval = pendingRequest({
+      commandArgv: ["git", "status"],
+      workdir: "/work/app",
+    });
+    state.approvalAlwaysArmed = "some-earlier-prompt";
+    const onApprovalDecision = vi.fn();
+    handleAppKey("n", emptyKey({ ctrl: true }), {
+      state,
+      dispatch: vi.fn(),
+      callbacks: { onApprovalDecision, onAbort: vi.fn(), onQuit: vi.fn() },
+      ctrlCArmed: false,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+      menuLeaderArmed: false,
+      setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(),
+      activateComposerSwitch: vi.fn(),
+    });
+    expect(onApprovalDecision).not.toHaveBeenCalled();
+  });
+
+  it("the second ctrl+n saves an Allow always rule where one is offered, and says so (ATO-1142, ATO-2759)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.pendingApproval = pendingRequest({
+      commandArgv: ["git", "status"],
+      workdir: "/work/app",
+    });
+    state.approvalAlwaysArmed = "ap-1";
     const onApprovalDecision = vi.fn();
     const dispatch = vi.fn();
     const handled = handleAppKey("n", emptyKey({ ctrl: true }), {
@@ -637,6 +721,7 @@ describe("handleAppKey", () => {
     const state = createInitialTuiState(stubSession());
     // No argv: a compound or opaque shell line has nothing a rule can name.
     state.pendingApproval = pendingRequest({ workdir: "/work/app" });
+    state.approvalAlwaysArmed = "ap-1";
     const onApprovalDecision = vi.fn();
     handleAppKey("n", emptyKey({ ctrl: true }), {
       state,
@@ -751,6 +836,8 @@ describe("handleAppKey", () => {
       ctrlCArmed: false,
       setCtrlCArmed: vi.fn(),
       sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
     });
     expect(handled).toBe(true);
     expect(onAbort).not.toHaveBeenCalled();
@@ -772,6 +859,99 @@ describe("handleAppKey", () => {
       sidebarVisible: false,
     });
     expect(handled).toBe(true);
+    expect(onAbort).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith({ type: "abort_requested" });
+  });
+
+  it("Ctrl+C while running arms the abort but does not take it (ATO-4565)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.status = "running";
+    const dispatch = vi.fn();
+    const onAbort = vi.fn();
+    const onQuit = vi.fn();
+    const setCtrlCArmed = vi.fn();
+    const handled = handleAppKey("c", emptyKey({ ctrl: true }), {
+      state,
+      dispatch,
+      callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit },
+      ctrlCArmed: false,
+      setCtrlCArmed,
+      sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+    });
+    expect(handled).toBe(true);
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(onQuit).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({ type: "abort_armed" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_requested" });
+    // The quit chord is armed too: a second Ctrl+C still leaves.
+    expect(setCtrlCArmed).toHaveBeenCalledWith(true);
+  });
+
+  it("a second Ctrl+C while running quits, quitting before the abort (ATO-4565)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.status = "running";
+    state.abortArmed = true;
+    const dispatch = vi.fn();
+    const calls: string[] = [];
+    const handled = handleAppKey("c", emptyKey({ ctrl: true }), {
+      state,
+      dispatch,
+      callbacks: {
+        onApprovalDecision: vi.fn(),
+        onAbort: () => calls.push("abort"),
+        onQuit: () => calls.push("quit"),
+      },
+      ctrlCArmed: true,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+    });
+    expect(handled).toBe(true);
+    // Quit first: the turn it stops reports `cancel_by: app`, not `user`.
+    expect(calls).toEqual(["quit", "abort"]);
+    expect(dispatch).toHaveBeenCalledWith({ type: "quit_requested" });
+  });
+
+  it("Ctrl+C then `1` under the slash palette does not stop the turn (ATO-4565)", () => {
+    const state = createInitialTuiState(stubSession());
+    state.status = "running";
+    state.slashPaletteOpen = true;
+    const dispatch = vi.fn();
+    const onAbort = vi.fn();
+    const ctx = {
+      state,
+      dispatch,
+      callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit: vi.fn() },
+      ctrlCArmed: false,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+      menuLeaderArmed: false, setMenuLeaderArmed: vi.fn(),
+      activateMenuNode: vi.fn(), activateComposerSwitch: vi.fn(),
+    };
+    handleAppKey("c", emptyKey({ ctrl: true }), ctx);
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_armed" });
+    // Even with the abort already armed, a `1` the palette owns is not the confirm.
+    handleAppKey("1", emptyKey(), { ...ctx, state: { ...state, abortArmed: true } });
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "abort_requested" });
+  });
+
+  it("Ctrl+C on a turn waiting for an approval still stops it at once", () => {
+    const state = createInitialTuiState(stubSession());
+    state.status = "awaiting_approval";
+    const dispatch = vi.fn();
+    const onAbort = vi.fn();
+    handleAppKey("c", emptyKey({ ctrl: true }), {
+      state,
+      dispatch,
+      callbacks: { onApprovalDecision: vi.fn(), onAbort, onQuit: vi.fn() },
+      ctrlCArmed: false,
+      setCtrlCArmed: vi.fn(),
+      sidebarVisible: false,
+    });
     expect(onAbort).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith({ type: "abort_requested" });
   });
@@ -956,15 +1136,15 @@ describe("handleAppKey with the ctrl+g leader armed", () => {
     expect(run.handled).toBe(true);
   });
 
-  it("Ctrl+C disarms and aborts the turn instead of jumping to the MCP tab", () => {
+  it("Ctrl+C disarms and arms the abort instead of jumping to the MCP tab", () => {
     const state = createInitialTuiState(stubSession());
     state.status = "running";
     const run = pressWhileArmed("c", emptyKey({ ctrl: true }), state);
     expect(run.activated).toEqual([]);
     expect(run.setMenuLeaderArmed).toHaveBeenCalledWith(false);
     expect(run.setCtrlCArmed).toHaveBeenCalledWith(true);
-    expect(run.onAbort).toHaveBeenCalled();
-    expect(run.dispatch).toHaveBeenCalledWith({ type: "abort_requested" });
+    expect(run.onAbort).not.toHaveBeenCalled();
+    expect(run.dispatch).toHaveBeenCalledWith({ type: "abort_armed" });
     expect(run.handled).toBe(true);
   });
 
@@ -1155,7 +1335,8 @@ describe("handleAppKey during onboarding", () => {
     const handled = handleAppKey("c", emptyKey({ ctrl: true }), c);
     expect(handled).toBe(true);
     expect(c.callbacks.onAbort).toHaveBeenCalled();
-    expect(c.callbacks.onQuit).toHaveBeenCalled();
+    // ATO-4755: `app_closed.how` tells Ctrl+C apart from `/quit`.
+    expect(c.callbacks.onQuit).toHaveBeenCalledWith("ctrl_c");
     expect(c.dispatch).toHaveBeenCalledWith({ type: "quit_requested" });
   });
 

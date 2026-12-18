@@ -174,8 +174,17 @@ function holdsToken(segment: string): boolean {
   return false;
 }
 
+/**
+ * ATO-1741: a ChatGPT sign-in link (`https://auth.openai.com/oauth/authorize?...`).
+ * Its query carries the PKCE challenge, the state and the loopback callback, none
+ * of which a report needs: the whole query goes, the host and path stay.
+ */
+const OPENAI_AUTHORIZE = /^(https?:\/\/auth\.openai\.com\/oauth\/authorize\?)(.+)$/is;
+
 /** One URL: its user:password, its secret query values and its token-holding path segments go; the rest stays. */
 function scrubUrl(url: string): string {
+  const authorize = OPENAI_AUTHORIZE.exec(url);
+  if (authorize) return `${authorize[1]}${gone(authorize[2]!)}`;
   const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)(.*)$/is.exec(url);
   if (!parts) return url;
   const [, scheme, authority, path, rest] = parts as unknown as [string, string, string, string, string];
@@ -217,3 +226,42 @@ export function logTail(text: string, maxChars: number): string {
   const firstBreak = tail.indexOf("\n");
   return firstBreak === -1 ? "" : tail.slice(firstBreak + 1);
 }
+
+/* ------------------------------------------------- bug report (ATO-1466) */
+
+const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+/** Any user's home under the common roots, not just this one's. */
+const OTHER_HOMES = /(?:\/Users|\/home)\/[^/\s"'`]+/g;
+/** `C:\Users\name`, literal or JSON-escaped (`C:\\Users\\name`). */
+const WINDOWS_HOMES = /[A-Za-z]:(?:\\\\|\\)Users(?:\\\\|\\)[^\\\s"'`]+/g;
+
+/** `home` as `~`, only where it ends a path segment (`/Users/v` does not eat `/Users/v2`). */
+function homeToTilde(text: string, home: string): string {
+  if (!home || home.length < 2 || !text.includes(home)) return text;
+  const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`${escaped}(?=[\\/\\\\\\s"'\`:)\\]>,]|$)`, "g"), "~");
+}
+
+/**
+ * What a GitHub issue opened from Help › Report an Issue… may carry from the
+ * log: `scrubText` first (keys, tokens, Bearer and Authorization values,
+ * secret pairs, URL passwords), then who and where the person is, as the TUI
+ * report's `redactPersonal` (src/tui/issue-report/redact.ts) does: emails,
+ * this home folder and any other `/Users/<name>`, `/home/<name>` or
+ * `C:\Users\<name>` become `<email>` and `~`. An issue is public, so this is
+ * stricter than the support report, which stays on the machine.
+ */
+export function scrubForIssue(text: string, home: string): string {
+  let out = scrubText(text);
+  out = homeToTilde(out, home);
+  out = homeToTilde(out, home.replace(/\\/g, "/"));
+  out = out.replace(OTHER_HOMES, "~").replace(WINDOWS_HOMES, "~");
+  return out.replace(EMAIL, "<email>");
+}
+
+/** The last `count` lines of a text (a trailing newline does not count as a line). */
+export function lastLines(text: string, count: number): string {
+  const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+  return lines.slice(-Math.max(0, count)).join("\n");
+}
+

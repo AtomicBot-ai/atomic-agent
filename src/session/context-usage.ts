@@ -1,4 +1,9 @@
 import type { BuiltPrompt } from "../prompt/build-prompt-types.js";
+import {
+  loadedToolsParts,
+  prefixOffersToolSearch,
+  stablePrefixParts,
+} from "../prompt/prompt-breakdown.js";
 
 /**
  * What the last built prompt actually put in the model's context window.
@@ -68,11 +73,42 @@ export interface ContextUsageState {
   pairCosts: readonly number[];
   /** Per-section breakdown, for the detail view. Empty before the first prompt. */
   sections: readonly ContextUsageSection[];
+  /**
+   * What `prompt scaffold`, `loaded tools` and `tool schemas` are made
+   * of: prefix sections, built-in tools, one row per MCP server
+   * (ATO-2355; tool schemas and per-tool rows ATO-2453). The
+   * parts of one parent sum to that parent's tokens. Absent on
+   * snapshots saved before the field existed.
+   */
+  parts?: readonly ContextUsagePart[];
+  /** `tool.search` was in the catalog, so tools already load on demand. */
+  toolSearchActive?: boolean;
+  /**
+   * The reply reserve the prompt budget held back on this window
+   * (`BuiltPrompt.replyReserve`, `effectiveReplyReserve` with its
+   * small-window rule; the cloud prompt's `contextBudget.replyReserve`),
+   * so a client draws the agent's figure instead of recomputing it
+   * (ATO-2495). Absent on snapshots saved before the field existed.
+   */
+  replyReserve?: number;
 }
 
 export interface ContextUsageSection {
   label: string;
   tokens: number;
+}
+
+export interface ContextUsagePart extends ContextUsageSection {
+  /** Label of the section row this part breaks down. */
+  parent: string;
+  /** Set when the part is one MCP server's tool entries. */
+  mcpServer?: string;
+  /**
+   * That server's tools, largest first, summing to `tokens` (ATO-2453):
+   * what `/context detail` and the desktop's expanded row list. Absent on
+   * other parts and on snapshots saved before the field existed.
+   */
+  tools?: readonly ContextUsageSection[];
 }
 
 /** A window nothing has been built against yet. */
@@ -90,6 +126,8 @@ export const EMPTY_CONTEXT_USAGE: ContextUsageState = {
   conversationBoundBy: null,
   pairCosts: [],
   sections: [],
+  parts: [],
+  toolSearchActive: false,
 };
 
 /**
@@ -99,6 +137,15 @@ export const EMPTY_CONTEXT_USAGE: ContextUsageState = {
  * to reword one of them.
  */
 export const CONVERSATION_SECTION_LABEL = "conversation";
+
+/** Rows the panel breaks down into `parts`. */
+export const PROMPT_SCAFFOLD_SECTION_LABEL = "prompt scaffold";
+export const LOADED_TOOLS_SECTION_LABEL = "loaded tools";
+export const PROJECT_INSTRUCTIONS_SECTION_LABEL = "project instructions";
+export const TOOL_SCHEMA_SECTION_LABEL = "tool schemas";
+export const PROJECT_RULES_SECTION_LABEL = "project rules";
+export const LESSONS_SECTION_LABEL = "lessons";
+export const PROCEDURES_SECTION_LABEL = "procedures";
 
 /**
  * Order the sections are shown in: the fixed cost first, then the
@@ -111,13 +158,23 @@ const SECTIONS: readonly {
   key: keyof BuiltPrompt["tokens"];
   label: string;
 }[] = [
-  { key: "stablePrefix", label: "prompt scaffold" },
+  { key: "stablePrefix", label: PROMPT_SCAFFOLD_SECTION_LABEL },
   { key: "conversation", label: CONVERSATION_SECTION_LABEL },
   { key: "compaction", label: "context summary" },
+  // ATO-2452: the chat's project instructions (ATO-42), counted in `total`.
+  { key: "project", label: PROJECT_INSTRUCTIONS_SECTION_LABEL },
+  // ATO-2443: path-scoped rules a file tool attached (`.atomic-agent/rules`, Cursor `globs:`).
+  { key: "projectRules", label: PROJECT_RULES_SECTION_LABEL },
   { key: "recalled", label: "recalled memory" },
   { key: "memoryIndex", label: "memory index" },
+  // ATO-2775: recalled lessons and procedures, counted in `total`.
+  { key: "lessons", label: LESSONS_SECTION_LABEL },
+  { key: "procedures", label: PROCEDURES_SECTION_LABEL },
   { key: "worldSnapshot", label: "world snapshot" },
-  { key: "loadedTools", label: "loaded tools" },
+  { key: "loadedTools", label: LOADED_TOOLS_SECTION_LABEL },
+  // The native `tools` payload: counted in `total`, so it gets a row,
+  // or the rows would not add up to the title.
+  { key: "toolSchema", label: TOOL_SCHEMA_SECTION_LABEL },
   { key: "loadedSkills", label: "loaded skills" },
   { key: "sessionFacts", label: "session facts" },
   { key: "profile", label: "profile" },
@@ -137,6 +194,25 @@ export function contextUsageFromPrompt(prompt: BuiltPrompt): ContextUsageState {
     const tokens = prompt.tokens[key] ?? 0;
     if (tokens > 0) sections.push({ label, tokens });
   }
+  const parts: ContextUsagePart[] = [
+    ...stablePrefixParts(prompt.stablePrefix, prompt.tokens.stablePrefix).map(
+      (part) => ({ ...part, parent: PROMPT_SCAFFOLD_SECTION_LABEL }),
+    ),
+    ...loadedToolsParts(prompt.tail, prompt.tokens.loadedTools).map((part) => ({
+      ...part,
+      parent: LOADED_TOOLS_SECTION_LABEL,
+    })),
+    // The native `tools` array by MCP server (ATO-2453), measured where
+    // the array is built; only while it is counted in `total`.
+    ...((prompt.tokens.toolSchema ?? 0) > 0 ? prompt.toolSchemaParts ?? [] : []).map(
+      (part) => ({ ...part, parent: TOOL_SCHEMA_SECTION_LABEL }),
+    ),
+  ];
+  // A non-finite or negative figure is not a reserve: leave it out so a
+  // reader falls back to its own (ATO-1678).
+  const reserve = prompt.replyReserve ?? prompt.contextBudget?.replyReserve;
+  const replyReserve =
+    reserve !== undefined && Number.isFinite(reserve) && reserve >= 0 ? reserve : undefined;
   return {
     tokens: prompt.tokens.total,
     contextWindow: prompt.contextWindow,
@@ -151,5 +227,8 @@ export function contextUsageFromPrompt(prompt: BuiltPrompt): ContextUsageState {
     conversationBoundBy: prompt.conversationBoundBy,
     pairCosts: prompt.pairCosts,
     sections,
+    parts,
+    toolSearchActive: prefixOffersToolSearch(prompt.stablePrefix),
+    ...(replyReserve !== undefined ? { replyReserve } : {}),
   };
 }

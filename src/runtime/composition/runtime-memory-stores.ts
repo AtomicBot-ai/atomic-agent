@@ -39,8 +39,9 @@ export async function createRuntimeMemoryStores(args: {
   config: Pick<AtomicAgentConfig, "paths" | "memory" | "localModels">;
   metrics: AgentMetrics;
   onProfileEvicted: NonNullable<ProfileStoreOptions["onEvicted"]>;
-  /** Receives the backfill's start and end lines. Without it the backfill runs silently. */
-  logger?: Pick<StructuredLogger, "info">;
+  /** Receives the backfill's start and end lines, and the note that the embedding model is
+   *  unavailable. Without it the backfill runs silently and that note goes to stderr. */
+  logger?: Pick<StructuredLogger, "info" | "warn">;
 }): Promise<RuntimeMemoryStores> {
   const { config, metrics, onProfileEvicted, logger } = args;
 
@@ -80,15 +81,15 @@ export async function createRuntimeMemoryStores(args: {
   // reaches the model the same way). Daemon down ⇒ FTS5-only (logged +
   // counted, not a failure — runtime keeps booting). We never throw.
   const attached = await attachConfiguredEmbeddings({ notesStore, config, metrics, ...(logger ? { logger } : {}) });
-  if (attached.failure?.kind === "wire") {
-    // Construction errors here are pure programmer error
-    // (constructor validation): log + degrade, never throw.
-    process.stderr.write(`memory-v2 phase 1B: failed to wire embedding client: ${attached.failure.message}\n`);
-  } else if (attached.failure?.kind === "unreachable") {
-    process.stderr.write(
-      `memory-v2 phase 1B: ${attached.failure.message}; ` +
-        `hybrid recall disabled, FTS5-only path active.\n`,
-    );
+  // Log + degrade, never throw. It goes to the log, not the terminal: written to stderr it
+  // landed above the TUI on every start while the embedding model was off, and the
+  // metric above already counts it.
+  if (attached.failure) {
+    const note = attached.failure.kind === "wire"
+      ? `memory: could not set up the embedding client (${attached.failure.message}); search falls back to keywords`
+      : `memory: ${attached.failure.message}; search falls back to keywords`;
+    if (logger) logger.warn(note);
+    else process.stderr.write(note + "\n");
   }
   const { health: embeddingHealth, client: embeddingClient, backfill: embeddingBackfill } = attached;
 
@@ -186,7 +187,14 @@ export async function attachConfiguredEmbeddings(args: {
         store: embStore,
         metrics,
       });
+      // Recall stays keyword-only while the backfill below rebuilds this
+      // model's vectors (ATO-342): ranking a half-indexed corpus by
+      // cosine would favour the notes that happen to be done. Ready again
+      // when the run ends, however it ends: a run that stopped early
+      // must not keep vectors off until the next boot.
+      const reindex = { running: false };
       notesStore.attachEmbeddings({
+        vectorRecallReady: () => !reindex.running,
         writer,
         store: embStore,
         // Parsed from config but, before ATO-366, never passed on: recall
@@ -203,6 +211,12 @@ export async function attachConfiguredEmbeddings(args: {
           writer,
           ...(logger ? { logger } : {}),
         });
+        if (backfill) {
+          reindex.running = true;
+          void backfill.done.then(() => {
+            reindex.running = false;
+          });
+        }
       }
     } catch (e) {
       failure = { kind: "wire", message: e instanceof Error ? e.message : String(e) };

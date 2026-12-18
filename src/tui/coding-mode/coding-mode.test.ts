@@ -57,6 +57,12 @@ describe("the coding-mode ring", () => {
     expect(codingModeLook("plan").tone).toBe("accent");
     expect(codingModeLook("bypass").tone).toBe("error");
   });
+
+  it("does not read as \"nothing asks\", and says new sites still ask (ATO-2759, ATO-2728)", () => {
+    const summary = codingModeLook("bypass").summary;
+    expect(summary).not.toContain("nothing asks for the rest");
+    expect(summary).toContain("not known yet");
+  });
 });
 
 describe("what a mode means to the runtime", () => {

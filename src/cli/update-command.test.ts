@@ -15,6 +15,8 @@ function makeResult(
     currentVersion: "0.3.1",
     latestTag: "v0.3.2",
     latestVersion: "0.3.2",
+    updateRequired: false,
+    requiredReason: null,
     ...overrides,
   };
 }
@@ -29,6 +31,7 @@ describe("atomic-agent update", () => {
   const canSelfUpdate = vi.fn();
   const detectInstallSource = vi.fn();
   const detectShadowedPackage = vi.fn();
+  const reportInstalled = vi.fn();
 
   beforeEach(() => {
     stdoutChunks = [];
@@ -46,6 +49,8 @@ describe("atomic-agent update", () => {
     canSelfUpdate.mockReset();
     detectInstallSource.mockReset();
     detectShadowedPackage.mockReset();
+    reportInstalled.mockReset();
+    reportInstalled.mockResolvedValue(undefined);
     deps = {
       checkForAppUpdate: check,
       runAppUpdate: runInstaller,
@@ -55,6 +60,7 @@ describe("atomic-agent update", () => {
       getRepo: () => "AtomicBot-ai/atomic-agent",
       isTTY: () => false,
       confirm: async () => true,
+      reportInstalled,
     };
     check.mockResolvedValue(makeResult());
     canSelfUpdate.mockReturnValue(true);
@@ -112,6 +118,22 @@ describe("atomic-agent update", () => {
     expect(await updateCommand(["--check"], deps)).toBe(0);
     expect(stdout()).toMatch(/up to date \(0\.3\.1\)/);
     expect(runInstaller).not.toHaveBeenCalled();
+  });
+
+  it("--check says when the release policy requires the update (ATO-1125)", async () => {
+    check.mockResolvedValue(
+      makeResult({ updateRequired: true, requiredReason: "broken" }),
+    );
+    expect(await updateCommand(["--check"], deps)).toBe(0);
+    expect(stdout()).toMatch(/update available: 0\.3\.1 → 0\.3\.2/);
+    expect(stdout()).toMatch(/this version has a known problem; please update/);
+    expect(runInstaller).not.toHaveBeenCalled();
+  });
+
+  it("--check prints no policy line for an ordinary update", async () => {
+    check.mockResolvedValue(makeResult());
+    expect(await updateCommand(["--check"], deps)).toBe(0);
+    expect(stdout()).not.toMatch(/please update/);
   });
 
   it("--check reports the newer version and exits 0 without installing", async () => {
@@ -196,6 +218,15 @@ describe("atomic-agent update", () => {
       }),
     );
     expect(stdout()).toMatch(/updated to 0\.3\.2/);
+    expect(reportInstalled).toHaveBeenCalledWith({ version: "0.3.2", via: "cli" });
+  });
+
+  it("does not count an update that failed or was cancelled", async () => {
+    runInstaller.mockRejectedValueOnce(new AppUpdateError("boom"));
+    expect(await updateCommand([], deps)).toBe(1);
+    const confirm = vi.fn().mockResolvedValue(false);
+    expect(await updateCommand([], { ...deps, isTTY: () => true, confirm })).toBe(0);
+    expect(reportInstalled).not.toHaveBeenCalled();
   });
 
   it("streams installer lines prefixed with [update]", async () => {

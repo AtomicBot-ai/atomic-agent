@@ -9,6 +9,7 @@ import type {
   CommandJobOutput,
 } from "../../../sandbox/command-job.js";
 import type { GuardVerdict } from "../shell-command-guard/index.js";
+import type { NewProtectedCheck } from "./shell-sandbox-protected.js";
 import {
   formatShellTimeoutNotice,
   type ResolvedShellTimeout,
@@ -70,6 +71,12 @@ export interface ShellCommandFacts {
   /** `gog` output is kept far longer than any other command's. */
   gog: boolean;
   guard: GuardVerdict;
+  /**
+   * Safe Mode on Linux (ATO-3028): asked at every result of the command
+   * for the protected paths (`.git`, `.envrc`, `.vscode`, a git folder)
+   * it made since it started.
+   */
+  newProtected?: NewProtectedCheck;
 }
 
 export interface ShellResultInput {
@@ -96,7 +103,12 @@ export interface ShellResultInput {
 export function renderShellResult(input: ShellResultInput): CompressedToolResult {
   const { facts } = input;
   const header = `$ ${facts.commandLine}${facts.noArguments ? " (ran with no arguments)" : ""}\n${input.statusLine}`;
-  const output = [...input.notices, header, input.body]
+  // Placed at the end the compressor keeps: last for a command's own
+  // output (cut from the top), first for a status report or `gog`.
+  const left = facts.newProtected?.() ?? null;
+  const warnLast = left !== null && !facts.gog && (input.overflow ?? "tail") === "tail";
+  const warning = left === null ? [] : [left.warning];
+  const output = [...(warnLast ? [] : warning), ...input.notices, header, input.body, ...(warnLast ? warning : [])]
     .filter((part) => part.length > 0)
     .join("\n");
   return compressToolResult(
@@ -111,6 +123,8 @@ export function renderShellResult(input: ShellResultInput): CompressedToolResult
         cwd: facts.cwd,
         shell: facts.shell,
         ...input.details,
+        ...(left === null || left.paths.length === 0 ? {} : { newProtectedPaths: left.paths }),
+        ...(left?.incomplete === true ? { protectedScanIncomplete: true } : {}),
         guardVerdict: facts.guard.action,
         guardRule: facts.guard.rule,
         guardReason: facts.guard.reason,

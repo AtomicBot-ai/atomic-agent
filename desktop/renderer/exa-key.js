@@ -72,11 +72,17 @@ function exaKeyClean(raw) {
 function exaKeyLinkHTML(url, h, cls) {
   return '<button class="' + cls + '" data-url="' + h.esc(url) + '">' + (cls.indexOf('btn') === 0 ? h.ic('globe') : '') + 'Get a free Exa key</button>';
 }
+/* ATO-2745: a Show / Hide eye, as the Telegram token field has (telegram-token.js, U-77); `st.shown`
+   is its position. A failed save's raw answer (`st.errorDetail`) sits behind Details. */
 function exaKeyInputHTML(place, st, h) {
+  const tip = st.shown ? 'Hide the key' : 'Show the key';
   return '<label class="tk-inpwrap exak-inp' + (st.error ? ' is-error' : '') + '">' + h.ic('key')
-    + '<input type="password" data-exa-key="' + place + '" autocomplete="off" spellcheck="false"'
-    + ' placeholder="Paste your Exa API key" aria-label="Exa API key"' + (st.saving ? ' disabled' : '') + '></label>'
-    + (st.error ? '<p class="tk-help tk-help--err">' + h.esc(st.error) + '</p>' : '');
+    + '<input type="' + (st.shown ? 'text' : 'password') + '" data-exa-key="' + place + '" autocomplete="off" spellcheck="false"'
+    + ' placeholder="Paste your Exa API key" aria-label="Exa API key"' + (st.saving ? ' disabled' : '') + '>'
+    + '<button type="button" class="iconbtn sm" data-act="exakey:reveal:' + place + '" aria-pressed="' + (st.shown ? 'true' : 'false') + '"'
+    + ' title="' + tip + '" aria-label="' + tip + '">' + h.ic(st.shown ? 'eyeOff' : 'eye') + '</button></label>'
+    + (st.error ? '<p class="tk-help tk-help--err">' + h.esc(st.error) + '</p>' : '')
+    + (st.error && st.errorDetail ? '<details class="set-errmore"><summary>Details</summary><span>' + h.esc(st.errorDetail) + '</span></details>' : '');
 }
 /* After a save: the agent reads the key when it starts, so a restart is owed
    until a new agent is up. Restarting stops every running reply, so the
@@ -99,7 +105,7 @@ function exaKeyCardHTML(req, st, h) {
       + '</div>';
   }
   return '<div class="tk-card pad exak" data-exa-card="ask" data-exa-reason="' + h.esc(req.reason) + '">'
-    + '<div class="exak-head">' + h.ic('search') + '<b>Web search needs an Exa key</b></div>'
+    + '<div class="exak-head">' + (exaKeyMark(h, 'xs') || h.ic('search')) + '<b>Web search needs an Exa key</b></div>'
     + '<p>' + h.esc(EXA_KEY_REASONS[req.reason] || EXA_KEY_REASONS.missing) + '</p>'
     + (st.has ? '<p class="exak-sub">A key is already saved. A new one replaces it.</p>' : '')
     + exaKeyInputHTML('chat', st, h)
@@ -112,9 +118,14 @@ function exaKeyCardHTML(req, st, h) {
 
 /* Settings › General: the same field. An empty Save keeps the saved key.
    `st`: {has, saving, error, note, restartOwed, busy}. */
+/* ATO-1634: Exa's mark (h.logo, renderer.js logoHTML), '' without the logo dep. */
+function exaKeyMark(h, size) {
+  return typeof h.logo === 'function' ? h.logo('exa', size) || '' : '';
+}
+
 function exaKeySettingsRowHTML(st, h) {
   const status = st.has === true ? 'A key is saved.' : st.has === false ? 'No key saved.' : '';
-  return '<div class="tk-setrow exak-row">'
+  return '<div class="tk-setrow exak-row">' + exaKeyMark(h, 'sm')
     + '<div class="body"><div class="t">Web search key (Exa)</div>'
       + '<div class="d">' + (status ? h.esc(status) + ' ' : '')
         + 'Without a key, web search uses the free Exa searches, which run out quickly. '

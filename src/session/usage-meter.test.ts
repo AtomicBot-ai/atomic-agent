@@ -4,7 +4,9 @@ import {
   SessionUsageLedger,
   STALE_READING_MS,
   activeLimits,
+  forwardWorkerUsage,
   formatLimit,
+  formatDailySpend,
   formatResetTime,
   formatSessionCost,
   formatUsageReport,
@@ -77,6 +79,36 @@ describe("SessionUsageLedger", () => {
     expect(seen.map(([id]) => id)).toEqual(["a", "a", "b"]);
   });
 
+  it("counts a fusion worker's calls on the session that spawned it (ATO-1388)", () => {
+    const seen: string[] = [];
+    const ledger = new SessionUsageLedger({ now: () => NOW, onChange: (id) => seen.push(id) });
+    ledger.record("s-parent", { providerId: "openrouter", modelId: "m", usage, model: priced, local: false });
+    ledger.forward("s-w-1", "s-parent");
+    ledger.record("s-w-1", { providerId: "openrouter", modelId: "m", usage, model: priced, local: false });
+    ledger.record("s-w-1", { providerId: "openrouter", modelId: "x", usage, local: false });
+    ledger.record("s-w-1", { providerId: "llama", modelId: "q", usage, local: true });
+    const parent = ledger.get("s-parent");
+    expect(parent?.costUsd).toBeCloseTo(9);
+    expect(parent?.pricedCalls).toBe(2);
+    expect(parent?.unpricedCalls).toBe(1);
+    expect(parent?.localCalls).toBe(1);
+    expect(formatSessionCost(parent)).toBe("$9.00+");
+    expect(ledger.get("s-w-1")).toBeUndefined();
+    expect(seen.every((id) => id === "s-parent")).toBe(true);
+  });
+
+  it("links every worker the wrapped factory mints to its parent (ATO-1388)", () => {
+    const ledger = new SessionUsageLedger({ now: () => NOW });
+    const create = forwardWorkerUsage(
+      (meta: { parentSessionId: string; taskId: string }, dir?: string) => ({ id: `s-w-${meta.taskId}`, dir }),
+      ledger,
+    );
+    expect(create({ parentSessionId: "s-parent", taskId: "t1" }, "/repo")).toEqual({ id: "s-w-t1", dir: "/repo" });
+    ledger.record("s-w-t1", { providerId: "openrouter", modelId: "m", usage, model: priced, local: false });
+    expect(ledger.get("s-parent")?.costUsd).toBeCloseTo(4.5);
+    expect(ledger.get("s-w-t1")).toBeUndefined();
+  });
+
   it("continues from what a reopened session persisted, once", () => {
     const ledger = new SessionUsageLedger({ now: () => NOW });
     const stored: SessionUsageState = { ...EMPTY_SESSION_USAGE, costUsd: 1, pricedCalls: 1, costSources: ["catalog"] };
@@ -147,6 +179,23 @@ describe("status line", () => {
     expect(usageStatusParts(state, NOW)).toEqual(["$0.31", "17% left, resets 15:00"]);
   });
 
+  it("adds today's spend after the session's when the runtime stamped it (ATO-649)", () => {
+    const today = { day: "2026-11-06", usd: 1.2, pricedCalls: 4, unpricedCalls: 0 };
+    const state: SessionUsageState = { ...EMPTY_SESSION_USAGE, costUsd: 0.31, pricedCalls: 2, today };
+    expect(usageStatusParts(state, NOW)).toEqual(["$0.31", "today $1.20"]);
+    expect(
+      usageStatusParts({ ...state, today: { ...today, limitUsd: 5 } }, NOW),
+    ).toEqual(["$0.31", "today $1.20 of $5.00"]);
+  });
+
+  it("shows no day total it cannot price, but always the ceiling it is held to", () => {
+    const empty = { day: "2026-11-06", usd: 0, pricedCalls: 0, unpricedCalls: 3 };
+    expect(formatDailySpend(undefined)).toBeNull();
+    expect(formatDailySpend(empty)).toBeNull();
+    expect(formatDailySpend({ ...empty, limitUsd: 5 })).toBe("today $0.00+ of $5.00");
+    expect(formatDailySpend({ ...empty, usd: 0.5, pricedCalls: 1 })).toBe("today $0.50+");
+  });
+
   it("is honest about spend it cannot price", () => {
     const base = EMPTY_SESSION_USAGE;
     expect(formatSessionCost({ ...base, unpricedCalls: 2 })).toBe("cost n/a");
@@ -195,6 +244,8 @@ describe("formatUsageReport", () => {
     const text = formatUsageReport(undefined, NOW);
     expect(text).toContain("nothing recorded yet");
     expect(text).toContain("limits: no reading yet");
+    // ATO-2352: points at the per-day history.
+    expect(text).toContain("atomic-agent usage --days 7");
   });
 
   it("lists unpriced models and every live window", () => {

@@ -7,7 +7,7 @@ import { inspectProjectTrust } from "../../runtime/project-trust.js";
 import { ProjectTrustOrchestrator } from "./project-trust-orchestrator.js";
 
 describe("ProjectTrustOrchestrator", () => {
-  let base: string; let repo: string; let actions: Array<{ type: string; [key: string]: unknown }>; let refresh: ReturnType<typeof vi.fn>;
+  let base: string; let repo: string; let actions: Array<{ type: string; [key: string]: unknown }>; let refresh: ReturnType<typeof vi.fn<() => Promise<void>>>;
   beforeEach(() => {
     base = realpathSync(mkdtempSync(join(tmpdir(), "tui-project-trust-"))); repo = join(base, "repo");
     vi.stubEnv("ATOMIC_AGENT_STATE_DIR", join(base, "state")); resetConfigCache();
@@ -31,7 +31,7 @@ describe("ProjectTrustOrchestrator", () => {
     expect(asked?.prompt.question).toBe("This folder has 1 project skill and AGENTS.md. Trust them?");
     await o.answer("trust");
     expect(refresh).toHaveBeenCalledOnce();
-    expect(inspectProjectTrust(getConfig(), repo).trusted).toEqual({ skills: ["alpha"], instructions: ["AGENTS.md"] });
+    expect(inspectProjectTrust(getConfig(), repo).trusted).toEqual({ skills: ["alpha"], instructions: ["AGENTS.md"], commands: [] });
     actions.length = 0; orchestrator().check();
     expect(actions.some(a => a.type === "project_trust_asked")).toBe(false);
   });

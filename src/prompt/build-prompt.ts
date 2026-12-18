@@ -2,6 +2,7 @@ import { projectSessionConversation } from "../session/session-compaction.js";
 import { buildCloudPrompt } from "./build-cloud-prompt.js";
 import {
   buildSkillCatalogSection,
+  cloudSkillCatalogBudget,
   reclipSkillCatalog,
 } from "../skills/skill-catalog.js";
 import { getConfig } from "../config/index.js";
@@ -15,15 +16,13 @@ import {
 } from "../memory/notes-renderer.js";
 import { renderLessonsSection } from "../memory/lessons/lessons-renderer.js";
 import { renderProceduresSection } from "../memory/procedures/procedures-renderer.js";
-import {
-  packConversation,
-  pairTokenCosts,
-} from "../session/conversation-turn.js";
+import { pairTokenCosts } from "../session/conversation-turn.js";
+import { packConversationToFit } from "./fit-pinned-conversation.js";
 import type { PromptMessages } from "../llm/provider/completion-types.js";
 import {
   packedConversationTurns,
   renderPackedConversation,
-  renderWorldSnapshotSection,
+  fitWorldSnapshotSection,
 } from "./build-prompt-world-conversation.js";
 import type {
   BuildPromptInput,
@@ -33,6 +32,8 @@ import type {
 import { resolveFusionMachineFacts } from "./fusion-machine-facts.js";
 import { renderRequestSection, requestInView } from "./request-section.js";
 import { buildStablePrefix } from "./stable-prefix.js";
+import { capabilitiesForServedModel } from "./machine-line.js";
+import { servedProviderOnThisMachine } from "../llm/provider/provider-on-this-machine.js";
 import {
   applyCompactToolForms,
   compactSkillCatalogBudget,
@@ -44,14 +45,23 @@ import { partitionByRole } from "../tools/tool-roles.js";
 import { renderTaskPolicy } from "./render-task-policy.js";
 import {
   checkBudget,
-  computeEffectiveConversationCap,
   CONVERSATION_CAP_AUTO,
   CONVERSATION_CAP_AUTO_FALLBACK,
   defaultBudget,
+  effectiveConversationBudget,
   estimateTokens,
   SESSION_SECTIONS_CAP_AUTO,
   truncateToTokens,
 } from "./token-budget.js";
+import { readSessionProject, renderSessionProjectBody } from "../session/session-project.js";
+import { clipLocalPathRules, localPathRulesBudget, renderLocalPathRules } from "./path-rule-sections.js";
+
+/**
+ * ATO-42: the most the `### project` block takes in the local prompt. The
+ * client caps the text at 16k characters; a small local window gets the
+ * start of it, the cloud prompt (its own `project` section) all of it.
+ */
+export const PROJECT_SECTION_MAX_TOKENS = 1_500;
 
 export type {
   BuildPromptInput,
@@ -131,6 +141,15 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     input.sessionSectionsMaxTokens ?? config.agent.sessionSectionsMaxTokens;
   const completionMaxTokens =
     input.completionMaxTokens ?? config.localModels.completionMaxTokens;
+  // A reasoning model thinks inside the reply reserve before its tool
+  // call; a bounded think block is reserved for on top (ATO-1295). Not
+  // when the profile has no reasoning channel or thinking is off.
+  const reasoningBudgetTokens =
+    input.profile !== undefined &&
+    input.profile.reasoningStyle !== "none" &&
+    (input.thinking ?? config.localModels.thinking) !== "off"
+      ? (input.reasoningBudgetTokens ?? config.localModels.reasoningBudgetTokens)
+      : 0;
 
   // Under auto the conversation share is pinned to the schema default
   // rather than left to `defaultBudget`'s `tokenBudget * 0.35`.
@@ -192,7 +211,8 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
 
   const workspaceCatalog = input.workspace ? buildSkillCatalogSection(
     input.workspace.skills.entries.filter(e => !e.disabledReasons.length).map(e => e.record),
-    input.workspace.cloud ? { maxChars: Infinity } : { tokenBudget: catalogTokenBudget },
+    // A cloud workspace may ship many skills: a larger, window-scaled budget, still capped (ATO-312).
+    { tokenBudget: input.workspace.cloud ? cloudSkillCatalogBudget(catalogTokenBudget, catalogWindow) : catalogTokenBudget },
   ) : undefined;
   // A catalog built upstream used the configured budget; the compact
   // scaffold re-packs it against the window-scaled one.
@@ -203,7 +223,16 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   const effectiveCatalog = workspaceCatalog ?? upstreamCatalog;
   const stablePrefix = buildStablePrefix({
     toolDescriptors: input.toolDescriptors,
-    capabilities: input.workspace ? { ...input.capabilities, workingDir: input.session.workingDir } : input.capabilities,
+    // The session's folder, in every model mode: bootstrap capabilities
+    // carry the folder the runtime started in, and a live folder switch
+    // only moves `session.workingDir`. Local mode prepares no workspace,
+    // so gating on it left the old folder in the prompt (issue #1121).
+    // The prefix still moves only when the folder does.
+    // ATO-1721: the machine line only for a model served on this machine.
+    capabilities: capabilitiesForServedModel(
+      { ...input.capabilities, workingDir: input.session.workingDir },
+      servedProviderOnThisMachine(config, input.modelMode?.providerId),
+    ),
     skillCatalog: effectiveCatalog?.entries ?? input.skillCatalog,
     ...(effectiveCatalog ? { skillCatalogDropped: effectiveCatalog.dropped } : input.skillCatalogDropped !== undefined
       ? { skillCatalogDropped: input.skillCatalogDropped }
@@ -213,6 +242,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       ? undefined
       : input.profile?.reasoningSystemToken,
     maxParallelToolCalls: config.agent.maxParallelToolCalls,
+    // Config, like `fusion` below: moves only when the operator edits the
+    // account list, which also remounts Composio.
+    composioAccounts: config.composio.accounts,
     // Only read when the `### fusion` block actually renders. Config
     // values, so they move only when the operator writes the config
     // file — the same event that already flips the fusion descriptor
@@ -223,6 +255,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     fusion: resolveFusionMachineFacts(config, {
       workerSlots: input.liveWorkerSlots ?? null,
       tokensPerSecond: input.fusionTokensPerSecond ?? null,
+      pastRuns: input.fusionPastRuns ?? null,
     }),
     ...(turnFraming !== undefined
       ? { turnSystemOpen: turnFraming.systemOpen }
@@ -230,6 +263,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     ...(input.systemPersona !== undefined
       ? { systemPersona: input.systemPersona }
       : {}),
+    ...(input.persona !== undefined ? { persona: input.persona } : {}),
     ...(input.toolTransport !== undefined
       ? { toolTransport: input.toolTransport }
       : {}),
@@ -251,6 +285,26 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (input.modelMode?.mode === "cloud") return buildCloudPrompt(input, stablePrefix);
 
   const sessionParts = buildSessionSectionParts(input.session, limits.session);
+  // ATO-42: the client's project instructions, fixed for the turn, so they
+  // sit ahead of the conversation; capped so a small window keeps room.
+  const projectFull = renderSessionProjectBody(input.session);
+  const project =
+    projectFull !== null ? truncateToTokens(projectFull, PROJECT_SECTION_MAX_TOKENS) : null;
+  const projectTokens = project !== null ? estimateTokens(project) : 0;
+  // ATO-2443: path rules a file tool attached; after the conversation, capped for a small window.
+  const projectRulesFull = renderLocalPathRules(input.pathRules ?? input.workspace?.pathRules ?? [], input.session.turns,
+    input.workspace ? [input.session.workingDir, input.workspace.workingDir] : [input.session.workingDir]);
+  const projectRules =
+    projectRulesFull !== null ? clipLocalPathRules(projectRulesFull, localPathRulesBudget(contextWindow)) : null;
+  const projectRulesTokens = projectRules !== null ? estimateTokens(projectRules) : 0;
+  const projectReport =
+    projectFull !== null && project !== null
+      ? {
+          name: readSessionProject(input.session)?.name ?? null,
+          tokens: estimateTokens(projectFull),
+          truncated: project.length < projectFull.length,
+        }
+      : null;
   const loadedForTail = sessionParts.loaded;
   const factsForTail = sessionParts.facts;
   const sessionPartsForBudget = [loadedForTail, factsForTail]
@@ -357,7 +411,10 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       : null;
   const proceduresTokens = procedures !== null ? estimateTokens(procedures) : 0;
 
-  const worldSnapshotFull = renderWorldSnapshotSection(input.session);
+  // The page is cut inside its untrusted fence, so the closing marker
+  // stays (ATO-1378); the plain cut below is a safety net only.
+  const worldFit = fitWorldSnapshotSection(input.session, limits.worldSnapshot);
+  const worldSnapshotFull = worldFit.text;
   const worldSnapshot = truncateToTokens(
     worldSnapshotFull,
     limits.worldSnapshot,
@@ -365,8 +422,15 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
 
   // `contextWindow` was resolved above, before the stable prefix.
   const sessionTokenEstimate =
-    estimateTokens(sessionPartsForBudget) + loadedToolsTokens;
-  const conversationCapEffective = computeEffectiveConversationCap({
+    estimateTokens(sessionPartsForBudget) + loadedToolsTokens + projectTokens + projectRulesTokens;
+  // A `native_tools` link sends the tool schemas beside the text; the
+  // window holds them too (ATO-1678). The cloud prompt always counted
+  // them; a local one (Ollama, LM Studio, a Fusion worker leg) did not,
+  // so the transcript was packed into room the schemas already took.
+  const toolSchemaTokens = Math.max(0, input.toolSchemaTokens ?? 0);
+  // On a window the fixed part crowds, the reply reserve shares what is
+  // left with the transcript (ATO-1678); `replyReserve` reports it.
+  const { cap: conversationCapEffective, replyReserve } = effectiveConversationBudget({
     configuredCap: limits.conversation,
     ...(conversationCapAuto ? { autoFill: true } : {}),
     contextWindow: contextWindow ?? undefined,
@@ -379,7 +443,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     lessonsTokens,
     proceduresTokens,
     loadedToolsTokens,
+    toolSchemaTokens,
     completionMaxTokens,
+    reasoningBudgetTokens,
   });
 
   // One option set for every pack of this build: the `### request`
@@ -401,10 +467,14 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       ? { packStart: projection.packStart }
       : {}),
   };
-  let packed = packConversation(
+  // On a known window the pinned task is packed to really fit the cap
+  // (ATO-1678): the pins alone used to run past it.
+  const windowKnown = contextWindow !== null && contextWindow > 0;
+  let packed = packConversationToFit(
     projection.turns,
     suffixCap,
     packOptions,
+    windowKnown,
   );
   // The operator's request, pinned only once the packer has dropped the
   // turn that carried it. It then takes its room out of the conversation
@@ -419,10 +489,11 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (requestSection !== null) {
     const requestTokens = estimateTokens(requestSection);
     if (requestTokens < suffixCap) {
-      packed = packConversation(
+      packed = packConversationToFit(
         projection.turns,
         suffixCap - requestTokens,
         packOptions,
+        windowKnown,
       );
     }
   }
@@ -447,6 +518,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   // conversation as real chat messages and the two halves as one final
   // user message.
   const tailBefore: string[] = [];
+  if (project !== null) {
+    tailBefore.push("### project", project, ``);
+  }
   if (memoryIndex !== null) {
     tailBefore.push("### memory-index", memoryIndex, ``);
   }
@@ -470,6 +544,12 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (input.routeNote && input.routeNote.length > 0) {
     tailAfter.push(`### route`, input.routeNote, ``);
   }
+  if (input.sessionHookContext && input.sessionHookContext.length > 0) {
+    tailAfter.push(`### hook-session-start`, input.sessionHookContext, ``);
+  }
+  if (input.hookContext && input.hookContext.length > 0) {
+    tailAfter.push(`### hook-context`, input.hookContext, ``);
+  }
   if (profile !== null) {
     tailAfter.push("### profile", profile, ``);
   }
@@ -484,6 +564,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   }
   if (loadedToolsRendered.body !== null) {
     tailAfter.push("### loaded-tools", loadedToolsRendered.body, ``);
+  }
+  if (projectRules !== null) {
+    tailAfter.push(`### project-rules`, projectRules, ``);
   }
   if (taskPolicy !== null) {
     tailAfter.push(`### task-policy`, taskPolicy.body, ``);
@@ -574,7 +657,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     sessionFacts: sessionParts.truncationFacts,
     loadedTools: loadedToolsRendered.truncated,
     profile: profileSection?.clip !== undefined,
-    worldSnapshot: worldSnapshot !== worldSnapshotFull,
+    worldSnapshot: worldFit.truncated || worldSnapshot !== worldSnapshotFull,
     conversation: packed.droppedCount > 0,
     recalled: recalledFull !== null && recalled !== recalledFull,
     memoryIndex: memoryIndexFull !== null && memoryIndex !== memoryIndexFull,
@@ -597,15 +680,25 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       recalled: recalledTokens,
       memoryIndex: memoryIndexTokens,
       taskPolicy: taskPolicyTokens,
+      ...(projectTokens > 0 ? { project: projectTokens } : {}),
+      ...(projectRulesTokens > 0 ? { projectRules: projectRulesTokens } : {}),
+      ...(lessonsTokens > 0 ? { lessons: lessonsTokens } : {}),
+      ...(proceduresTokens > 0 ? { procedures: proceduresTokens } : {}),
       ...(compactionTokens ? { compaction: compactionTokens } : {}),
+      ...(toolSchemaTokens > 0 ? { toolSchema: toolSchemaTokens } : {}),
       total:
         budgetResult.perSection.total +
         loadedToolsTokens +
         profileTokens +
         recalledTokens +
         memoryIndexTokens +
-        taskPolicyTokens + compactionTokens,
+        projectTokens +
+        projectRulesTokens +
+        lessonsTokens +
+        proceduresTokens +
+        taskPolicyTokens + compactionTokens + toolSchemaTokens,
     },
+    replyReserve,
     limits,
     truncated:
       truncation.loadedSkills ||
@@ -620,6 +713,10 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     ...(profileSection?.clip !== undefined
       ? { profileClip: profileSection.clip }
       : {}),
+    ...(projectReport !== null ? { project: projectReport } : {}),
+    ...(toolSchemaTokens > 0 && input.toolSchemaParts
+      ? { toolSchemaParts: input.toolSchemaParts }
+      : {}),
     contextWindow,
     conversationCapEffective,
     conversationCapAuto,
@@ -633,7 +730,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       : null,
     compactionBudget: {
       cap: Math.max(0, conversationCapEffective - taskPolicyTokens - estimateTokens([
-        input.transientNotice, input.routeNote, input.currentDate, requestSection,
+        input.transientNotice, input.routeNote, input.sessionHookContext, input.hookContext, input.currentDate, requestSection,
       ].filter(Boolean).join("\n"))),
       activeTokens: compactionTokens + estimateTokens(renderPackedConversation({ visibleTurns: projection.turns, droppedSummary: null })),
       activePairs: pairTokenCosts(projection.turns, projection.macroTurnStarts).length,

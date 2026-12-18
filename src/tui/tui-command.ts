@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { isSea } from "node:sea";
 import { render } from "ink";
 import React from "react";
@@ -6,6 +7,7 @@ import { resolveBootApprovalLevel } from "../approval/approval-level.js";
 import {
   formatDotenvReadWarning,
   getConfig,
+  getStateSecretPaths,
   setConfigNoticeSink,
   type WhileBusySubmitMode,
 } from "../config/index.js";
@@ -24,11 +26,12 @@ import { registerSession } from "../local-llm/server/session-registry.js";
 import { enterAltScreen } from "./alt-screen.js";
 import { buildInkRenderOptions } from "./ink-render-options.js";
 import { enableSynchronizedOutput } from "./synchronized-output.js";
-import { legacyConhostStartupHint } from "./legacy-conhost.js";
+import { legacyConhostStartupHint, mouseDefaultForHost } from "./legacy-conhost.js";
 import { ChatOrchestrator } from "./chat-orchestrator.js";
 import {
   parseTuiArgs,
   nonInteractiveStdinError,
+  selfUpdateRelaunchArgs,
   TUI_HELP,
 } from "./tui-args.js";
 import {
@@ -38,10 +41,18 @@ import {
 import {
   persistUserTuiMouse,
   persistUserTuiShowSteps,
+  persistUserTuiVimMode,
+  persistUserTuiVerboseSteps,
+  persistUserTuiPet,
   persistUserTuiTheme,
   persistUserWhileBusySubmit,
 } from "./persist-user-tui-config.js";
 import { createMouseStdin } from "./mouse/mouse-stdin.js";
+import {
+  createTerminalPause,
+  defaultExternalEditorDeps,
+  editInExternalEditor,
+} from "./editor/index.js";
 import { makeMouseSource } from "./mouse/mouse-source.js";
 import {
   enableMouseTracking,
@@ -49,11 +60,13 @@ import {
 } from "./mouse/mouse-tracking.js";
 import { createSelectionPassthrough } from "./mouse/selection-passthrough.js";
 import { isLocalBackendConfigured } from "./local-backend-readiness.js";
-import { makeEscalatingSignalHandler } from "./signal-escalation.js";
+import { makeEscalatingSignalHandler, makeSignalQuit } from "./signal-escalation.js";
+import { cancelByForSignal } from "../agent/turn-cancel-reason.js";
 import { restoreTerminalNow } from "./terminal-restore.js";
 import { takeModelSpotlightHint } from "./local-models/model-spotlight-hint.js";
 import { needsOnboarding } from "./onboarding/needs-onboarding.js";
 import { createOnboardingState } from "./onboarding/onboarding-state.js";
+import { decideStarterAutostart, readStarterAutostartInputs } from "./onboarding/starter-autostart.js";
 import {
   ONBOARDING_RERUN_RESET,
   reopenOnboarding,
@@ -63,18 +76,37 @@ import {
   currentTerminalLaunchInput,
   openAgentTerminalWindow,
 } from "./open-terminal-window.js";
-import { openUrlInBrowser } from "./open-url.js";
+import { openLocalHtmlInBrowser, openUrlInBrowser } from "./open-url.js";
+import { createInterviewInviteController } from "./interview-invite/interview-invite-controller.js";
 import { detectKittyKeyboard } from "./detect-kitty-keyboard.js";
 import { setShiftEnterNewline } from "./shift-enter-support.js";
 import { makeTuiEventBus, TuiApp } from "./tui-app.js";
+import { createTuiCouncil } from "./council-runner.js";
+import { INDEXED_SEARCH_LIMIT } from "./session-rail/session-search.js";
+import { createSessionPickerSearchIndex } from "./session-rail/session-search-index.js";
 import { createHerdrReporter } from "./herdr-reporter.js";
 import {
   detectTerminalBackground,
   resolveStartupTheme,
 } from "./theme/detect-terminal-background.js";
 import { resolveThemeName, setActiveTheme, THEMES } from "./theme/theme.js";
+import { resolveUiLanguage, setUiLanguage } from "../i18n/index.js";
 import { formatStartupFusionNotice } from "./fusion-resume-notice.js";
+import {
+  formatRestoredWorkingDirNotice,
+  resolveStartupWorkingDir,
+} from "./startup-working-dir.js";
+import { readRecentWorkingDirs } from "../session/index.js";
+import { startupModelRing } from "./model-ring/model-ring-store.js";
+import { detectLocalServers } from "../llm/provider/presets/detect-local-servers.js";
+import { runLocalServersSlash } from "./local-servers/local-servers-slash.js";
+import { createMentionFileIndex } from "./file-mentions/index.js";
+import { createMentionSender } from "./file-mentions/mention-sender.js";
 import type { InitialTuiLayoutOptions, TuiSessionInfo } from "./tui-state.js";
+import { FUSION_RUNS_EMPTY } from "./run-mode/fusion-intro.js";
+import { runBackgroundJobsCommand } from "./commands/ps-command.js";
+import { createApprovalAnswerReporter, reportApprovalAnswered } from "./report-approval-answered.js";
+import { workspaceChosenToReport } from "./report-workspace-chosen.js";
 import {
   loadUninstallPreview,
   performUninstall,
@@ -114,6 +146,21 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // when the TUI exits.
   const configNotices: string[] = [];
   setConfigNoticeSink((line) => configNotices.push(line));
+  // A bare launch from the home directory reopens the last session's
+  // folder (ATO-5); any other launch keeps the shell's folder. Decided
+  // before the runtime boots, because the runtime is built for one folder.
+  const startupDir = resolveStartupWorkingDir({
+    args,
+    cwd: parsed.workingDir,
+    homeDir: homedir(),
+    stateDir: getConfig().paths.stateDir,
+    recentDirs: () => readRecentWorkingDirs(getConfig().paths.sessionsDbFile),
+  });
+  const workingDir = startupDir.workingDir;
+  // Interface language, before the first render for the same reason as the
+  // theme below (ATO-571): `tui.language`, then ATOMIC_AGENT_LANG, then
+  // the system locale, then English.
+  setUiLanguage(resolveUiLanguage({ setting: getConfig().tui.language }));
   // Theme selection BEFORE any Ink render or stdin listener (the first-run
   // flow and the main render). An explicit
   // `tui.theme` (a registered name) wins; otherwise `"auto"` (or an unknown
@@ -156,11 +203,17 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // before the stamp reset, which itself waits until just before the
   // first render, so a launch that dies while the runtime boots clears
   // nothing.
+  // ATO-4564: nothing to answer on (no model, no key, no own server) means
+  // the starter model downloads by itself and the chat opens at once, as on
+  // the desktop; Esc in the chat opens this picker instead.
+  const starterAutostart = decideStarterAutostart(
+    readStarterAutostartInputs({ onboardingRequested: parsed.onboarding, setupSkipped: skipOnboarding }),
+  );
   const onboarding = parsed.onboarding
     ? createOnboardingState(getConfig().localModels.url, {
         rerun: !needsOnboarding(),
       })
-    : !skipOnboarding && needsOnboarding()
+    : !skipOnboarding && !starterAutostart.fetch && needsOnboarding()
       ? createOnboardingState(getConfig().localModels.url)
       : null;
   // TUI owns its own llama-server health UX (footer indicator +
@@ -180,6 +233,12 @@ export async function tuiCommand(args: string[]): Promise<number> {
     // Finished turns fold into one line unless the operator asked to
     // always see their steps (ATO-963).
     showSteps: config.tui.showSteps,
+    // Vim keys in the composer, off unless `/vim` turned them on (ATO-662).
+    vimMode: config.tui.vimMode,
+    // Step notes under tool cards, off unless `/verbose` turned them on (ATO-34).
+    verboseSteps: config.tui.verboseSteps,
+    // The pet in the top bar, off unless `/pet` turned it on (ATO-2513).
+    pet: config.tui.pet,
     // The composer's route controls read these on the home screen, and
     // the local-models slice only refreshes while the Models tab is
     // open — unseeded, a managed install mislabels itself `custom`
@@ -228,7 +287,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // emits its first transition.
   let orchestratorForChannelStatus: ChatOrchestrator | null = null;
   const runtime = await createAgentRuntime({
-    workingDir: parsed.workingDir,
+    workingDir,
     approvalLevel,
     traceDefault: true,
     // The TUI is the one entry point a person actually launches; the
@@ -266,7 +325,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
 
   const sessionInfo: TuiSessionInfo = {
     sessionId: null,
-    workingDir: parsed.workingDir,
+    workingDir,
     llamaUrl: config.localModels.url,
     browserChannel: config.browser.channel,
     browserHeadless: config.browser.headless,
@@ -286,29 +345,59 @@ export async function tuiCommand(args: string[]): Promise<number> {
     localBackendConfigured: isLocalBackendConfigured(),
   };
 
+  // One file list per working directory for the session (file-mentions/).
+  const mentionFiles = createMentionFileIndex();
+  // ATO-2472: `@diff`, `@git:N`, ranges, folders, links and `@problems`, sent in typing order.
+  const mentionSender = createMentionSender(
+    runtime.mentions, () => runtime.capabilities.workingDir, getStateSecretPaths(config.paths),
+  );
   const orchestrator = new ChatOrchestrator(runtime, bus, {
     maxSteps,
     llamaUrl: config.localModels.url,
   });
   orchestratorForChannelStatus = orchestrator;
+  // ATO-2432: `/council`, the model council beside the chat (council-runner.ts).
+  const council = createTuiCouncil({
+    emit: (action) => bus.emit(action),
+    config: getConfig,
+    ...(runtime.completePlain ? { completePlain: runtime.completePlain.bind(runtime) } : {}),
+  });
 
   // First signal quits gracefully; a repeat (a wedged shutdown being
   // Ctrl-C'd again, a `kill` after a hang) restores the terminal —
   // mouse reporting off, alt screen left — and exits hard, instead of
   // Node's default kill that skips `exit` hooks and leaves the shell
   // printing `[<0;64;21M` on every click. See `signal-escalation.ts`.
+  // The graceful quit also unmounts Ink, which is what ends the TUI:
+  // `orchestrator.quit()` alone only stops the work (ATO-1614).
+  // ATO-4565: which signal asked, for `message_sent`'s `cancel_by`
+  // (SIGHUP is the window closing).
+  let quitSignal: string | undefined;
+  const signalQuit = makeSignalQuit({
+    stopWork: () => {
+      // ATO-4755: SIGHUP is the window closing, any other signal came from outside.
+      runtime.reportAppClosing?.(quitSignal === "SIGHUP" ? "window_closed" : "signal");
+      council.cancel();
+      orchestrator.quit(cancelByForSignal(quitSignal));
+    },
+    announce: () => bus.emit({ type: "quit_requested" }),
+  });
   const onSignal = makeEscalatingSignalHandler({
-    quit: () => orchestrator.quit(),
+    quit: signalQuit.quit,
     restoreTerminal: restoreTerminalNow,
     exit: (code) => process.exit(code),
   });
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  const onNamedSignal = (signal: NodeJS.Signals): void => {
+    quitSignal ??= signal;
+    onSignal();
+  };
+  process.on("SIGINT", onNamedSignal);
+  process.on("SIGTERM", onNamedSignal);
   // SIGHUP fires when the terminal window is closed. Without a handler
   // the default action kills the process before `orchestrator.shutdown()`
   // runs, orphaning the managed llama-server with the model still in
   // RAM/VRAM — the exact complaint in #52.
-  process.on("SIGHUP", onSignal);
+  process.on("SIGHUP", onNamedSignal);
 
   // Mark this process as a live TUI session so `stopOnExit` teardown can
   // tell "last session exits, stop the daemon" from "another window is
@@ -347,7 +436,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // The decoded events reach React through `mouseSource`; the bytes
   // themselves are stripped from the stream Ink reads, because Ink's key
   // parser would otherwise type them into the chat buffer.
-  const mouseEnabled = parsed.mouse ?? config.tui.mouse;
+  // ATO-249: off by default on the classic Windows console, where the
+  // reports do not arrive and the wheel would stop scrolling.
+  const mouseEnabled = parsed.mouse ?? mouseDefaultForHost(config.tui.mouse);
   const mouseSource = makeMouseSource();
   let mouseTracking: MouseTrackingController | null = mouseEnabled
     ? enableMouseTracking({ stdout: process.stdout })
@@ -447,9 +538,49 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // the React tree; null outside a herdr pane.
   const herdrReporter = createHerdrReporter();
 
+  // The interview invite (ATO-1467): `/feedback` always, and a rare quiet
+  // line at session start. A warning shown this launch (a `.env` that
+  // could not be read, any warn line) keeps the rare line away.
+  let sawStartupError = Boolean(config.dotenv.error);
+  bus.subscribe((action) => {
+    if (action.type === "system_message" && action.variant === "warn") sawStartupError = true;
+  });
+  const interviewInvite = createInterviewInviteController({
+    runtime,
+    stateDir: config.paths.stateDir,
+    emitLine: (text) => bus.emit({ type: "system_message", text }),
+    openUrl: (url) => openUrlInBrowser(url),
+    isBusy: () => runtime.turnController.busySessionIds().length > 0,
+    sawError: () => sawStartupError,
+  });
+
   // `--onboarding`'s stamp reset, deferred to here from the decision
   // above: the runtime is up and the next line mounts the flow.
   if (parsed.onboarding) persistOnboardingState(ONBOARDING_RERUN_RESET);
+  // `/edit` (ATO-655) hands the terminal to `$EDITOR`. The getter reads
+  // the live `mouseTracking` binding for the same reason the passthrough
+  // above does: `/mouse on|off` replaces the controller.
+  const externalEditorPause = createTerminalPause({
+    stdin: process.stdin,
+    stdout: process.stdout,
+    kittyKeyboard,
+    mouse: () => mouseTracking,
+  });
+  // ATO-1153: the picker's search reads message text from the store;
+  // ATO-1510: and asks the FTS5 index for sessions not loaded yet;
+  // ATO-1659: built once per list in the background, not per keystroke.
+  const pickerSearch = createSessionPickerSearchIndex({
+    index: {
+      sync: (budget) => runtime.sessionStore.syncTranscriptIndex(budget),
+      match: (query) =>
+        runtime.sessionStore
+          .matchTranscripts({ query, limit: INDEXED_SEARCH_LIMIT })
+          // Archived chats stay out of search, as they stay off the rail.
+          .filter((hit) => !runtime.sessionStore.isArchived(hit.sessionId)),
+    },
+    source: (id) => runtime.sessionStore.listChatLines(id),
+  });
+  const approvalAnswers = createApprovalAnswerReporter(runtime);
   const ink = render(
     React.createElement(TuiApp, {
       session: sessionInfo,
@@ -458,8 +589,15 @@ export async function tuiCommand(args: string[]): Promise<number> {
       ...(herdrReporter ? { herdrReporter } : {}),
       callbacks: {
         onAbort: () => orchestrator.abortCurrentTurn(),
-        onQuit: () => orchestrator.quit(),
+        onQuit: (how) => {
+          // ATO-4755: how the app ends, for `app_closed`; the first word wins.
+          runtime.reportAppClosing?.(how ?? "quit");
+          council.cancel();
+          orchestrator.quit();
+        },
+        onApprovalAborted: (approvalId) => approvalAnswers.aborting(approvalId),
         onApprovalDecision: (approvalId, approved, grant) => {
+          approvalAnswers.decided(approvalId, approved, grant);
           runtime.approvals.resolve({
             approvalId,
             approved,
@@ -470,6 +608,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           });
         },
         onApprovalRetarget: (approvalId, path) => {
+          reportApprovalAnswered(runtime, approvalId, "allow_once");
           runtime.approvals.resolve({
             approvalId,
             approved: true,
@@ -477,21 +616,41 @@ export async function tuiCommand(args: string[]): Promise<number> {
             pathOverride: path,
           });
         },
+        onQuestionAnswer: (approvalId, answer) => {
+          // ATO-489: the answer is the `ask_user` tool's result.
+          runtime.approvals.resolve({ approvalId, approved: true, answer });
+        },
+        onSecretInput: (approvalId, secret) => {
+          // ATO-2486: straight into the job's input; no reason string,
+          // no log line carries the value.
+          runtime.approvals.resolve({ approvalId, approved: true, secret });
+        },
         onApprovalReply: (approvalId, message) => {
           // Order matters: resolve first so the blocked tool call fails
           // fast with the operator's words, then steer. Steering before
           // the resolve would push the note at a turn still parked on
           // `await approvals.request(...)`.
+          reportApprovalAnswered(runtime, approvalId, "deny_with_text");
           runtime.approvals.resolve({
             approvalId,
             approved: false,
             reason: message,
           });
-          orchestrator.steerMessage(message);
+          mentionSender.send(message, (text) => orchestrator.steerMessage(text));
         },
-        onMessageSubmitted: (text) => orchestrator.sendMessage(text),
+        onMessageSubmitted: (text) => mentionSender.send(text, (sent) => orchestrator.sendMessage(sent)),
+        onMessageSubmittedLater: (pending) => mentionSender.send(pending, (sent) => orchestrator.sendMessage(sent)),
+        // The `@` palette and its expansion (ATO-665) read the same folder
+        // the agent's own tools are rooted at.
+        listMentionFiles: () => mentionFiles.list(runtime.capabilities.workingDir),
+        expandFileMentions: (text) => mentionSender.expand(text),
+        onLastTurnRollbackRequested: (expect) => orchestrator.rollbackLastTurn(expect),
+        onMessageVersionsRequested: () => orchestrator.messageVersions(),
+        onMessageVersionSwitchRequested: (request) => orchestrator.switchMessageVersion(request),
+        isMouseReportingOn: () => mouseTracking !== null,
         onQueueClearRequested: () => orchestrator.clearQueue(),
-        onMessageSteered: (text) => orchestrator.steerMessage(text),
+        onQueueMoveRequested: (from, to) => orchestrator.moveQueued(from, to),
+        onMessageSteered: (text) => mentionSender.send(text, (sent) => orchestrator.steerMessage(sent)),
         onWhileBusyModePersistRequested: (mode) =>
           persistWhileBusyMode(mode, bus),
         // The mode is a stance for this session, so it moves the live
@@ -504,30 +663,57 @@ export async function tuiCommand(args: string[]): Promise<number> {
           runtime.setApprovalLevel(resolved.approvalLevel);
           runtime.setPlanMode(resolved.planMode);
         },
+        // ATO-490: `/think`, for this window's next turns; never written to config.json.
+        onReasoningLevelChanged: (level) => orchestrator.setReasoningLevel(level),
         onSessionPickerRequested: () => orchestrator.openSessionPicker(),
+        onSessionsTrashRequested: (request) => orchestrator.sessionsTrash(request),
+        onRewindPickerRequested: () => orchestrator.openRewindPicker(),
+        onChatExportRequested: (request) => { void orchestrator.exportOpenChat(request); },
+        onLocalServersRequested: (args) => { void runLocalServersSlash(args, (text) => bus.emit({ type: "system_message", text })); },
+        onRewindRequested: (turnIndex, expectText) => {
+          void orchestrator.openRewindChoice(turnIndex, expectText);
+        },
+        onRewindScopeChosen: (turnIndex, expectText, scope) => {
+          void orchestrator.rewindTo(turnIndex, expectText, scope);
+        },
         onSessionSwitchRequested: (id) => orchestrator.switchSession(id),
+        searchSessions: pickerSearch.search,
+        sessionSearchStatus: pickerSearch,
         onSessionPinToggled: (id) => orchestrator.togglePinned(id),
         onSessionMoveRequested: (id, toIndex) =>
           orchestrator.moveSession(id, toIndex),
         onSessionsEndReached: () => orchestrator.loadMoreSessions(),
-        onSessionNewRequested: () => orchestrator.newSession(),
-        onCompactionRequested: (verb) => { void orchestrator.compactContext(verb); },
+        onSessionNewRequested: (options) => {
+          if (options?.worktree) void orchestrator.newWorktreeSession();
+          else orchestrator.newSession();
+        },
+        onIncognitoSessionRequested: () => orchestrator.newSession(undefined, { incognito: true }),
+        onCompactionRequested: (verb, instructions) => { void orchestrator.compactContext(verb, instructions); },
         onGoalCommand: (command) => orchestrator.goalCommand(command),
         onPromptEnhanceRequested: (draft) => { void orchestrator.enhancePrompt(draft); },
         onPromptEnhanceCancel: () => orchestrator.cancelPromptEnhance(),
+        onSideQuestionRequested: (question) => { void orchestrator.askSideQuestion(question); },
+        onCouncilCommand: (command) => { void council.handle(command); },
         onSessionDeleteConfirmed: (sessionId) =>
           orchestrator.deleteSession(sessionId),
         onUninstallPlanRequested: () =>
           void loadUninstallPreview(bus, config.paths.stateDir),
         onOnboardingRerunRequested: () =>
           reopenOnboarding((action) => bus.emit(action)),
+        onStarterPickAnother: () =>
+          orchestrator.starter.pickAnother(() => reopenOnboarding((action) => bus.emit(action))),
         onUninstallConfirmed: (choice) => {
           uninstallRequested = true;
           uninstallKeepDesktopData = choice.keepDesktopData;
           orchestrator.quit();
         },
-        onNewWindowRequested: () => openNewAgentWindow(parsed.workingDir, bus),
+        onNewWindowRequested: () => openNewAgentWindow(workingDir, bus),
+        onExternalEditorRequested: (draft) =>
+          editInExternalEditor(draft, defaultExternalEditorDeps(externalEditorPause)),
         onOpenUrlRequested: (url) => openUrlFromChat(url, bus),
+        onOpenLocalFileRequested: (path) => openLocalFileFromChat(path, bus),
+        onUiAction: (action, via) => runtime.reportUiAction?.(action, via),
+        onStarterSuggestionsShown: () => runtime.reportStarterSuggestionShown?.(),
         onMemoryDumpRequested: () => orchestrator.dumpProfile(),
         onSkillCatalogRequested: () => orchestrator.dumpSkillCatalog(),
         onPersistLlamaUrl: (nextUrl) =>
@@ -535,6 +721,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onThemePersistRequested: (themeName) =>
           persistThemeChoice(themeName, bus),
         onShowStepsPersistRequested: (on) => persistShowSteps(on, bus),
+        onVimModePersistRequested: (on) => persistVimMode(on, bus),
+        onVerboseStepsPersistRequested: (on) => persistVerboseSteps(on, bus),
+        onPetPersistRequested: (on) => persistPet(on, bus),
         onTasksAutoRefreshStart: () => orchestrator.tasks.startAutoRefresh(),
         onTasksRefreshRequested: () => orchestrator.tasks.refresh(),
         onTaskDetailRequested: (taskId) =>
@@ -567,8 +756,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onTaskCreateSubmitted: (input) => orchestrator.tasks.createTask(input),
         onSkillsAutoRefreshStart: () => orchestrator.skills.startAutoRefresh(),
         prepareSkillInvocation: (name, input) => orchestrator.skills.prepareInvocation(name, input),
-        preparePluginCommand: (name, args) => orchestrator.skills.preparePluginCommand(name, args),
+        preparePluginCommand: (name, args, sessionId) => orchestrator.skills.preparePluginCommand(name, args, sessionId),
         onSkillsRefreshRequested: () => orchestrator.skills.refresh(),
+        onLearnCommand: (command) => void orchestrator.skills.runLearnCommand(command),
         onSkillDetailRequested: (name) =>
           void orchestrator.skills.openDetail(name),
         onSkillToggleRequested: (name) =>
@@ -630,6 +820,11 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void orchestrator.runMode.setMode(mode, opts),
         onFusionWorkersChangeRequested: (workers) =>
           orchestrator.runMode.setWorkers(workers),
+        onFusionRoleChangeRequested: (role, pin) =>
+          orchestrator.runMode.setRole(role, pin),
+        onFusionRolesListRequested: () => orchestrator.runMode.listRoles(),
+        onFusionAutoPlaceChangeRequested: (on, providerId) =>
+          orchestrator.runMode.setAutoPlace(on, providerId),
         onFusionLegsSwapRequested: () => void orchestrator.runMode.swapLegs(),
         // `/worker stop|escalate <id>` (ATO-66) and `/worker steer <id>
         // <note>` (ATO-568): one running fusion worker, through the
@@ -665,6 +860,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
               say(`worker ${taskId}: escalation failed — ${err instanceof Error ? err.message : String(err)}`),
             );
         },
+        // `/ps`, `/stop [id]` (ATO-2437): this chat's background jobs.
+        onBackgroundJobsCommand: (sessionId, command) =>
+          runBackgroundJobsCommand(command, sessionId, runtime.backgroundJobs),
         // `/fusion` and `/fusion discard [id]` (ATO-617): the runs of this
         // session that a restart cut off, from their checkpoints.
         onFusionRunAction: (sessionId, action, runId) => {
@@ -685,7 +883,7 @@ export async function tuiCommand(args: string[]): Promise<number> {
           const list = runs?.listResumable(sessionId) ?? [];
           say(
             list.length === 0
-              ? "no unfinished fusion run in this session"
+              ? FUSION_RUNS_EMPTY
               : [
                   ...list.map((run) => run.summary),
                   "/fusion resume [id] continues one · /fusion discard [id] drops it",
@@ -694,6 +892,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         },
         prepareFusionResume: (sessionId, runId) =>
           runtime.fusionRuns?.resumeMessage(sessionId, runId) ?? null,
+        // `/resume` (ATO-448): a chat turn a restart cut off.
+        prepareInterruptedTurnResume: (sessionId) =>
+          runtime.interruptedTurns?.resumeMessage(sessionId) ?? null,
         onProvidersSelectChatModel: (providerId, modelId) =>
           void orchestrator.providers.selectChatModel(providerId, modelId),
         onProvidersChatModelPickerRequested: (providerId) =>
@@ -716,6 +917,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
           orchestrator.fallback.remove(providerId),
         onFallbackAppendLocalToggleRequested: () =>
           orchestrator.fallback.toggleAppendLocal(),
+        onFallbackLocalFirstToggleRequested: () =>
+          orchestrator.fallback.toggleLocalFirst(),
+        onFallbackLocalFirstSetRequested: (on) =>
+          orchestrator.fallback.setLocalFirst(on),
         onOnboardingStep: (step, outcome) => {
           runtime.reportOnboardingStep(step, outcome);
         },
@@ -731,10 +936,12 @@ export async function tuiCommand(args: string[]): Promise<number> {
           void orchestrator.providers.completeWizard(wizard),
         onProvidersWizardSubmitCancel: () =>
           orchestrator.providers.cancelWizardVerification(),
+        onDetectLocalServers: () => detectLocalServers(),
         onProvidersRemove: (id) =>
           void orchestrator.providers.removeProviderById(id),
         onImportPreview: (form) => orchestrator.import.preview(form),
         onImportExecute: (form) => orchestrator.import.execute(form),
+        onImportFacts: (cmd) => orchestrator.import.facts.handle(cmd),
         onOnboardingImportRequested: (plan) =>
           void orchestrator.import.runOnboarding(plan),
         onMcpDetailRequested: (serverName) =>
@@ -745,24 +952,37 @@ export async function tuiCommand(args: string[]): Promise<number> {
         onMcpRestartServer: (name) => orchestrator.mcp.restartServer(name),
         onMcpToggleServerEnabled: (name) =>
           orchestrator.mcp.toggleServerEnabled(name),
+        onMcpAuthRequested: (name, action) =>
+          action === "signin"
+            ? orchestrator.mcp.signIn(name)
+            : orchestrator.mcp.signOut(name),
         onDebugBundleExportRequested: (state) =>
           orchestrator.exportDebugBundle(state),
         onIssueReportRequested: () => orchestrator.issueReport.open(),
+        onFeedbackRequested: (verb, origin) => void interviewInvite.runFeedback(verb, origin),
         onIssueReportPickRequested: (level, state) =>
           void orchestrator.issueReport.pick(level, state),
         onIssueReportSendRequested: () => void orchestrator.issueReport.send(),
+        onIssueReportToggleRequested: (option) =>
+          orchestrator.issueReport.toggle(option),
         onIssueReportCloseRequested: () => orchestrator.issueReport.close(),
         onLocalModelsAutoRefreshStart: () =>
           orchestrator.localModels.startAutoRefresh(),
-        onLocalModelsPullRequested: (id, mode) =>
-          void orchestrator.localModels.pullModel(id, mode),
+        onLocalModelsPullRequested: (id, mode, trigger) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.pullModel(id, mode, { trigger: trigger ?? "settings" });
+        },
         onLocalModelsPullCancelRequested: (kind) =>
           void orchestrator.localModels.cancelPull(kind),
+        onLocalModelsPullPauseRequested: (kind) =>
+          void orchestrator.localModels.pausePull(kind),
         onComposerEngineRequested: (engine, leg) => { void orchestrator.chooseComposerEngine(engine, leg); },
         onComposerFusionModelRequested: (leg, model) => { void orchestrator.chooseComposerFusionModel(leg, model); },
         onLocalModelsEngineRequested: (engine) => { void orchestrator.localModels.chooseEngine(engine); },
-        onLocalModelsSetActiveRequested: (id) =>
-          void orchestrator.localModels.setActive(id),
+        onLocalModelsSetActiveRequested: (id, trigger) => {
+          orchestrator.starter.noteUserPick();
+          void orchestrator.localModels.setActive(id, { trigger: trigger ?? "settings" });
+        },
         onLocalModelsUseManagedRequested: () =>
           void orchestrator.localModels.useManagedMode(),
         onLocalModelsBackendPullRequested: () =>
@@ -777,12 +997,19 @@ export async function tuiCommand(args: string[]): Promise<number> {
           orchestrator.localModels.cancelHuggingFaceLookup(),
         onLocalModelsHfAddRequested: (repo, cursor) =>
           void orchestrator.localModels.addHuggingFaceChoice(repo, cursor),
+        onLocalModelsDirLoadRequested: () => void orchestrator.localModels.modelsDir.load(),
+        onLocalModelsDirMoveRequested: (target) => void orchestrator.localModels.modelsDir.move(target),
+        onLocalModelsDirCancelRequested: () => orchestrator.localModels.modelsDir.cancel(),
         onLocalModelsDeviceCycleRequested: () =>
           void orchestrator.localModels.cycleManagedDevice(),
         onLocalModelsAutoUpdateToggleRequested: () =>
           void orchestrator.localModels.toggleBackendAutoUpdate(),
         onLocalModelsRemoveConfirmed: (id) =>
           void orchestrator.localModels.removeLocalModel(id),
+        onLocalModelsUpgradeRequested: (verb) =>
+          void orchestrator.localModels.starterUpgrade.command(verb),
+        onModelUpgradeAnswered: (answer) =>
+          void orchestrator.localModels.starterUpgrade.answer(answer),
         onLocalModelsStatusRequested: () =>
           orchestrator.localModels.emitStatusLine(),
         onLocalModelsDaemonStartRequested: () =>
@@ -849,6 +1076,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
         // Only the `/analytics enable|disable` slash verbs call this.
         onAnalyticsSetEnabledRequested: (enabled) =>
           orchestrator.privacy.setAnalyticsEnabled(enabled, "slash"),
+        onOfflineToggleRequested: () => orchestrator.privacy.toggleOffline(),
+        onPrivacyShieldToggleRequested: () => orchestrator.privacy.toggleShield(),
+        onPrivacyNamesToggleRequested: () => orchestrator.privacy.toggleShieldNames(),
         onPrivacyRefreshRequested: () => orchestrator.privacy.refresh(),
         onIntegrationsRefreshRequested: () =>
           orchestrator.integrations.refresh(),
@@ -892,6 +1122,8 @@ export async function tuiCommand(args: string[]): Promise<number> {
           restartRequested = true;
         },
         onProjectTrustAnswered: (answer) => void orchestrator.projectTrust.answer(answer),
+        onAppendLocalAnswered: (answer) => orchestrator.appendLocalQuestion.answer(answer),
+        onPostReplyOfferAnswered: (answer, cadence, hour) => orchestrator.postReplyOffers.answer(answer, cadence, hour),
         onMouseSupportRequested: setMouseEnabled,
         // A drag that started on dead content (no target claimed the
         // press) — the terminal-agnostic selection trigger. Same
@@ -920,12 +1152,18 @@ export async function tuiCommand(args: string[]): Promise<number> {
       kittyKeyboard,
     }),
   );
+  // A SIGTERM that landed while the app was still being set up unmounts
+  // it now; one from here on unmounts it directly (ATO-1614).
+  signalQuit.attach(ink);
 
   orchestrator.start();
+  if (starterAutostart.fetch) orchestrator.starter.begin(starterAutostart.modelId);
   // `--session` / `--send` (set by `atag handoff`): land on the saved
   // chat, then send the continuation message as if it had been typed.
   if (parsed.sessionId) orchestrator.switchSession(parsed.sessionId);
   if (parsed.send) orchestrator.sendMessage(parsed.send);
+  // ATO-2500: the favorite models for the bar's `fav n/m` (`--models`, else the shared list).
+  bus.emit({ type: "model_ring_loaded", ring: startupModelRing(parsed.models, config.paths.stateDir) });
 
   bus.emit({
     type: "runtime_info",
@@ -933,10 +1171,21 @@ export async function tuiCommand(args: string[]): Promise<number> {
   });
   for (const line of configNotices) bus.emit({ type: "runtime_info", line });
   configNotices.length = 0;
+  if (startupDir.restored) {
+    bus.emit({
+      type: "system_message",
+      text: formatRestoredWorkingDirNotice(workingDir, homedir()),
+    });
+  }
+  const chosenVia = workspaceChosenToReport(args, startupDir, homedir(), config.paths.stateDir);
+  if (chosenVia) runtime.reportProductEvent?.({ name: "workspace_chosen", via: chosenVia });
 
   // Project skills and AGENTS.md/CLAUDE.md files of the opened folder load
   // only after the operator trusted them (ATO-298); ask once if any are new.
   orchestrator.projectTrust.check();
+  // The old "local model as last resort" switch is still on (ATO-1461):
+  // ask once whether to keep it; the answer is remembered.
+  orchestrator.appendLocalQuestion.check();
 
   // A `.env` that exists but could not be read means stored API keys were
   // silently dropped for this run (#59). The loader already wrote to
@@ -977,6 +1226,13 @@ export async function tuiCommand(args: string[]): Promise<number> {
     firstRun: onboarding !== null || needsOnboarding(),
   });
   if (spotlightHint) bus.emit({ type: "system_message", text: spotlightHint });
+  // Last of the startup lines, and only when nothing above it was a
+  // first-run screen or a model hint (one quiet line, not a pile).
+  if (!spotlightHint) {
+    void interviewInvite.maybeShowAtStart({
+      onboarding: onboarding !== null || needsOnboarding(),
+    });
+  }
 
   // If the user is in managed mode and the backend + model are ready
   // on disk, start the daemon immediately so there is no extra
@@ -1014,9 +1270,9 @@ export async function tuiCommand(args: string[]): Promise<number> {
     // Tell herdr the pane label is free again before anything else in
     // the teardown can throw; idempotent with the unmount-time call.
     herdrReporter?.release();
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    process.off("SIGHUP", onSignal);
+    process.off("SIGINT", onNamedSignal);
+    process.off("SIGTERM", onNamedSignal);
+    process.off("SIGHUP", onNamedSignal);
     try {
       // Diagnostics go back to stderr for whatever runs after the TUI.
       setConfigNoticeSink(null);
@@ -1056,14 +1312,10 @@ export async function tuiCommand(args: string[]): Promise<number> {
   // a seamless restart without a detached-process race for the terminal.
   if (restartRequested) {
     process.stdout.write("restarting atomic-agent…\n");
-    // SEA prepends an extra argv slot, so the real user args start at index 2
-    // (see userArgsFromArgv in cli/index.ts). Re-using process.argv.slice(1)
-    // here re-injects the invoke-path slot and the relaunched SEA process reads
-    // it as the command name ("unknown command: atomic-agent"). Plain node keeps
-    // the script path at index 1, so slice(1) stays correct there.
-    const relaunchArgs = isSea()
-      ? process.argv.slice(2)
-      : process.argv.slice(1);
+    // Relaunch as `tui` with this call's own args, never the process argv:
+    // under `atag handoff` that argv would run the handoff a second time.
+    // See selfUpdateRelaunchArgs for the SEA argv slot and `--send`.
+    const relaunchArgs = selfUpdateRelaunchArgs(process.argv, args, isSea());
     const result = spawnSync(process.execPath, relaunchArgs, {
       stdio: "inherit",
     });
@@ -1165,6 +1417,22 @@ function openUrlFromChat(
   })();
 }
 
+/** `openUrlFromChat` for a local `.html` page's chip (ATO-1139). */
+function openLocalFileFromChat(
+  path: string,
+  bus: ReturnType<typeof makeTuiEventBus>,
+): void {
+  void (async () => {
+    const result = await openLocalHtmlInBrowser(path);
+    if (result.ok) return;
+    bus.emit({
+      type: "system_message",
+      variant: "warn",
+      text: `could not open ${path}: ${result.reason}`,
+    });
+  })();
+}
+
 function persistThemeChoice(
   themeName: string,
   bus: ReturnType<typeof makeTuiEventBus>,
@@ -1193,6 +1461,53 @@ function persistShowSteps(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     bus.emit({ type: "runtime_info", line: `steps setting not saved: ${msg}` });
+  }
+}
+
+function persistVimMode(
+  on: boolean,
+  bus: ReturnType<typeof makeTuiEventBus>,
+): void {
+  try {
+    persistUserTuiVimMode(on);
+    bus.emit({
+      type: "runtime_info",
+      line: on
+        ? "vim keys on: esc for NORMAL, i to type again"
+        : "vim keys off",
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    bus.emit({ type: "runtime_info", line: `vim setting not saved: ${msg}` });
+  }
+}
+
+/**
+ * `/verbose` already said in the chat what changed, so only a failed
+ * write is reported: the choice then lasts for this run only.
+ */
+function persistVerboseSteps(
+  on: boolean,
+  bus: ReturnType<typeof makeTuiEventBus>,
+): void {
+  try {
+    persistUserTuiVerboseSteps(on);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    bus.emit({ type: "runtime_info", line: `verbose setting not saved: ${msg}` });
+  }
+}
+
+/** `/pet` said in the chat what changed; only a failed write is reported. */
+function persistPet(
+  on: boolean,
+  bus: ReturnType<typeof makeTuiEventBus>,
+): void {
+  try {
+    persistUserTuiPet(on);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    bus.emit({ type: "runtime_info", line: `pet setting not saved: ${msg}` });
   }
 }
 

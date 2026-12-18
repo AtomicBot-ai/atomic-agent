@@ -18,6 +18,7 @@ import {
 } from "../../session/turn-owner.js";
 import type { MergeTaskSuggestion } from "./branch-merge.js";
 import type { DelegateTask } from "./delegate-args.js";
+import type { FileDiffStat } from "./worker-diffstats.js";
 import type {
   WorkerTaskResult,
   WorkerTaskStatus,
@@ -71,6 +72,7 @@ const REPEAT_SAFE_TOOLS: ReadonlySet<string> = new Set([
   "skill.view",
   "os.web.search",
   "os.web.fetch",
+  "os.web.crawl",
   "os.git.status",
   "os.git.log",
   "os.git.diff",
@@ -82,6 +84,9 @@ const REPEAT_SAFE_TOOLS: ReadonlySet<string> = new Set([
   "memory.notes.recall",
   "memory.lessons.recall",
   "memory.procedures.recall",
+  "memory.sessions.search",
+  "conversation.history",
+  "files.search",
   "memory.profile.list",
   "memory.profile.history",
   "tasks.list",
@@ -92,6 +97,7 @@ const REPEAT_SAFE_TOOLS: ReadonlySet<string> = new Set([
   "mcp.prompt.list",
   "browser.read_aria",
   "browser.screenshot",
+  "browser.extract",
 ]);
 
 /** Whether one call of `tool` may have changed something a re-run would change again. */
@@ -111,6 +117,12 @@ export interface CheckpointTaskResult {
   notes?: string[];
   /** The worker leg's priced spend for this task, `0` when unpriced. */
   costUsd: number;
+  /**
+   * The files the task changed, lines added and removed (ATO-1756), so a
+   * row a resume carries over still lists them. Absent when it changed
+   * none, and in a checkpoint written before the field existed.
+   */
+  diffstats?: FileDiffStat[];
 }
 
 export interface CheckpointTask {
@@ -342,6 +354,8 @@ export class FusionRunStore {
 /** One run's checkpoint as the fan-out writes it. */
 export class FusionRunRecorder {
   private ended = false;
+  /** The task tree's parent links (ATO-1320); absent without a tree. */
+  private parentOf: ((taskId: string) => string | undefined) | undefined;
 
   constructor(
     private readonly store: FusionRunStore,
@@ -358,13 +372,36 @@ export class FusionRunRecorder {
   }
 
   /**
+   * How a subtask of a split finds the top-level task it belongs to
+   * (ATO-1320). Only the orchestrator's own tasks have a row here; a
+   * child's spend and side effects count on its root, found through
+   * the tree's parent links rather than by cutting the id at `/`,
+   * since a root's own id may contain one.
+   */
+  useParents(parentOf: (taskId: string) => string | undefined): void {
+    this.parentOf = parentOf;
+  }
+
+  /** The checkpoint row `taskId` counts on: its own, or its root's. */
+  private rowFor(taskId: string): FusionRunCheckpoint["tasks"][number] | undefined {
+    let id: string | undefined = taskId;
+    for (let hops = 0; id !== undefined && hops < 64; hops += 1) {
+      const current: string = id;
+      const task = this.checkpoint.tasks.find((t) => t.id === current);
+      if (task !== undefined) return task;
+      id = this.parentOf?.(current);
+    }
+    return undefined;
+  }
+
+  /**
    * A worker started `tool`. Written only when it is the task's first
    * side-effecting call: a worker killed right after it is still known
    * not to be safe to repeat.
    */
   noteTool(taskId: string, tool: string): void {
     if (this.ended || !toolHasSideEffects(tool)) return;
-    const task = this.checkpoint.tasks.find((t) => t.id === taskId);
+    const task = this.rowFor(taskId);
     if (task === undefined || task.sideEffectTools.includes(tool)) return;
     const first = !task.sideEffects;
     task.sideEffects = true;
@@ -375,7 +412,8 @@ export class FusionRunRecorder {
   /** A task finished: its row and its spend are written at once. */
   recordTask(result: WorkerTaskResult, costUsd = 0): void {
     if (this.ended) return;
-    const task = this.checkpoint.tasks.find((t) => t.id === result.id);
+    const own = this.checkpoint.tasks.find((t) => t.id === result.id);
+    const task = own ?? this.rowFor(result.id);
     if (task === undefined) return;
     // The finished row's own tool counts also decide, for a worker whose
     // tool events were not seen (a test harness, an embedder).
@@ -386,6 +424,13 @@ export class FusionRunRecorder {
       }
     }
     const spend = Number.isFinite(costUsd) && costUsd > 0 ? costUsd : 0;
+    if (own === undefined) {
+      // A subtask of a split (ATO-1320): its spend and side effects
+      // count on its root, whose own row is written when the split closes.
+      this.checkpoint.spentUsd += spend;
+      this.flush();
+      return;
+    }
     task.result = {
       status: result.status,
       reply: result.reply.slice(0, CHECKPOINT_REPLY_CHARS),
@@ -395,8 +440,26 @@ export class FusionRunRecorder {
       ...(result.error === undefined ? {} : { error: result.error }),
       ...(result.notes === undefined ? {} : { notes: result.notes }),
       costUsd: spend,
+      ...(result.diffstats === undefined || result.diffstats.length === 0
+        ? {}
+        : { diffstats: result.diffstats.map((f) => ({ ...f })) }),
     };
     this.checkpoint.spentUsd += spend;
+    this.flush();
+  }
+
+  /**
+   * A judge-ordered retry closed (ATO-2488): the finished row's changed
+   * files become both attempts' list, as the live result has it. The
+   * retry's own row carried only its files, so a resume dropped the
+   * first attempt's. A row with no result (one the retry left
+   * unsettled) is not touched.
+   */
+  recordFiles(taskId: string, diffstats: readonly FileDiffStat[]): void {
+    if (this.ended || diffstats.length === 0) return;
+    const task = this.checkpoint.tasks.find((t) => t.id === taskId);
+    if (task?.result === undefined) return;
+    task.result = { ...task.result, diffstats: diffstats.map((f) => ({ ...f })) };
     this.flush();
   }
 

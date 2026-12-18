@@ -21,6 +21,7 @@ export const IMPORT_SOURCE_IDS: readonly ImportSourceId[] = [
   "codex",
   "pi",
   "oh-my-pi",
+  "jules",
 ];
 
 /** Per-source option toggles, in the row order the form draws them. */
@@ -58,6 +59,13 @@ const SOURCE_TOGGLES: Record<ImportSourceId, readonly ImportToggleMeta[]> = {
     { id: "skills" },
     { id: "mcp", hint: "servers from mcp.json" },
     { id: "sessions" },
+  ],
+  jules: [
+    { id: "memory", hint: "per-repo memories" },
+    { id: "skills", hint: "setup scripts" },
+    { id: "cron", hint: "scheduled tasks, arrive paused" },
+    { id: "sessions", hint: "prompt + summary" },
+    { id: "secrets", hint: "repo environment variables" },
   ],
 };
 
@@ -100,6 +108,8 @@ export function importSourcePlaceholder(source: ImportSourceId): string {
       return "~/.pi/agent";
     case "oh-my-pi":
       return "~/.omp/agent";
+    case "jules":
+      return "~/jules-export";
   }
 }
 

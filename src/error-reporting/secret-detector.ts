@@ -37,6 +37,7 @@
  */
 
 import { isSecretEnvName } from "../sandbox/command-env.js";
+import { resolvedSecretValues } from "../sandbox/resolved-secret-values.js";
 
 /** A value known to be secret, and the non-secret label shown in its place. */
 export interface KnownSecret {
@@ -323,11 +324,26 @@ function usableKnownValue(value: string): boolean {
   return hasDigit(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)) || /[^A-Za-z0-9_-]/.test(value);
 }
 
-/** Usable known secrets, longest first, so a value containing another is replaced whole. */
+/**
+ * Whether an exact value would be masked by the known-value layer. A
+ * tool secret that would not (too short, a plain word) is refused before
+ * it is substituted into a command (ATO-476), since its echo would reach
+ * the model unmasked.
+ */
+export function isMaskableSecretValue(value: string): boolean {
+  return usableKnownValue(value.trim());
+}
+
+/**
+ * Usable known secrets, longest first, so a value containing another is
+ * replaced whole. The values resolved from secret references in this
+ * process (`resolved-secret-values.ts`, ATO-476/ATO-2339) are always
+ * added, whatever list the caller passed.
+ */
 function usableKnownSecrets(known: readonly KnownSecret[]): KnownSecret[] {
   const seen = new Set<string>();
   const out: KnownSecret[] = [];
-  for (const secret of known) {
+  for (const secret of [...known, ...resolvedSecretValues()]) {
     const value = secret.value.trim();
     if (seen.has(value)) continue;
     if (!usableKnownValue(value)) continue;
@@ -376,4 +392,64 @@ export function knownSecretsFromEnv(
     out.push({ label: name, value });
   }
   return out;
+}
+
+/** Deepest nesting {@link maskSecretsDeep} walks; anything below is left as is. */
+const MAX_MASK_DEPTH = 32;
+
+/**
+ * `value` with {@link maskSecrets} applied to every string inside it:
+ * plain objects and arrays are walked (to {@link MAX_MASK_DEPTH}), other
+ * values pass through. An object reached twice (`{ a: shared, b: shared }`)
+ * gets the same masked copy both times, never the unmasked original; a
+ * reference back into its own ancestors (a cycle) becomes the string
+ * `"[circular]"`, since the original there would carry the unmasked
+ * strings and a trace row cannot hold a cycle anyway. Object keys are not
+ * masked. Returns `value` itself when nothing was masked, and copies only
+ * the containers on the path to a masked string otherwise, so the input
+ * is never mutated (ATO-1176: a tool result's `details` before the trace
+ * writes it to disk).
+ */
+export function maskSecretsDeep<T>(value: T, known: readonly KnownSecret[] = []): T {
+  const usable = usableKnownSecrets(known);
+  // node -> its masked result, so a shared object is masked once and the
+  // same copy is reused; `active` holds the ancestors being walked.
+  const done = new Map<object, unknown>();
+  const active = new Set<object>();
+  const walk = (node: unknown, depth: number): unknown => {
+    if (typeof node === "string") return maskSecrets(node, usable);
+    if (node === null || typeof node !== "object" || depth >= MAX_MASK_DEPTH) return node;
+    if (done.has(node)) return done.get(node);
+    if (active.has(node)) return "[circular]";
+    active.add(node);
+    const result = walkContainer(node, depth);
+    active.delete(node);
+    done.set(node, result);
+    return result;
+  };
+  const walkContainer = (node: object, depth: number): unknown => {
+    if (Array.isArray(node)) {
+      let out: unknown[] | null = null;
+      for (let i = 0; i < node.length; i++) {
+        const next = walk(node[i], depth + 1);
+        if (next !== node[i]) {
+          out ??= node.slice();
+          out[i] = next;
+        }
+      }
+      return out ?? node;
+    }
+    const proto = Object.getPrototypeOf(node) as unknown;
+    if (proto !== Object.prototype && proto !== null) return node;
+    let out: Record<string, unknown> | null = null;
+    for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
+      const next = walk(child, depth + 1);
+      if (next !== child) {
+        out ??= { ...(node as Record<string, unknown>) };
+        out[key] = next;
+      }
+    }
+    return out ?? node;
+  };
+  return walk(value, 0) as T;
 }

@@ -11,7 +11,9 @@ import {
   resolveGithubToken,
   scrubGithubToken,
 } from "../../../github/index.js";
+import { gitPushEgress } from "../../../approval/egress-tool-destinations.js";
 import { requireBranchName } from "./git-checkout.js";
+import { branchUsesLfs, pushLfsObjects } from "./git-push-lfs.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
 export interface OsGitPushOptions extends GitRemoteToolOptions {
@@ -72,7 +74,10 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
       );
       if (refused) return refused;
 
-      const remoteUrl = await readRemoteUrl(repo, ctx, remote);
+      // Every URL the push goes to: `git push origin` writes to each
+      // pushurl, not only the first (review round 1 of ATO-2528).
+      const remoteUrls = await readRemoteUrls(repo, ctx, remote);
+      const remoteUrl = remoteUrls[0] ?? "";
       const invocation = buildPushInvocation({
         remote,
         branch,
@@ -89,18 +94,22 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
           sessionId: ctx.sessionId,
           tool: "os.git.push",
           reason: `push ${branch} to ${remote}`,
-          preview: `git ${invocation.args.join(" ")}\nremote: ${remoteUrl}${invocation.authenticated ? "\nauth: GitHub token from the Integrations tab" : ""}`,
-          affectedResources: [remoteUrl],
+          preview: `git ${invocation.args.join(" ")}\nremote: ${remoteUrls.join(", ")}${invocation.authenticated ? "\nauth: GitHub token from the Integrations tab" : ""}`,
+          affectedResources: remoteUrls,
+          egress: gitPushEgress(remoteUrls, remote),
         },
         ctx.signal,
       );
 
+      // No repository hooks on the push either: a hook would run with the
+      // token in its environment. LFS objects go up first, explicitly.
+      const probe = { repo, workingDir: ctx.workingDir, signal: ctx.signal };
+      const lfs = await branchUsesLfs(probe, branch);
+      if (lfs) await pushLfsObjects(probe, remote, branch, invocation.env);
       const result = await runGit({
-        repo,
-        workingDir: ctx.workingDir,
+        ...probe,
         args: invocation.args,
         env: invocation.env,
-        signal: ctx.signal,
         timeoutMs: 120_000,
       });
       if (result.exitCode !== 0) {
@@ -129,6 +138,7 @@ export function buildOsGitPushTool(options: OsGitPushOptions): ToolDefinition {
           branch,
           setUpstream,
           authenticated: invocation.authenticated,
+          lfs,
           remoteUrl,
           repoRoot: result.repoRoot,
         },
@@ -146,7 +156,8 @@ export interface PushInvocation {
 }
 
 /**
- * The exact git invocation a push runs, as data. The token is attached
+ * The exact git invocation a push runs, as data. Submodules are never
+ * pushed along. The token is attached
  * only for an `https://github.com/` remote, and only through the env
  * (`GIT_CONFIG_*`), never through argv — pinned by the tests.
  */
@@ -159,6 +170,10 @@ export function buildPushInvocation(input: {
 }): PushInvocation {
   const args = [
     "push",
+    // `push.recurseSubmodules=on-demand` (or `submodule.recurse`) would
+    // also push each submodule to its own remote, which the card does not
+    // show (review round 2 of ATO-2528). The flag beats the config.
+    "--recurse-submodules=no",
     ...(input.setUpstream ? ["-u"] : []),
     input.remote,
     `${input.branch}:${input.branch}`,
@@ -206,15 +221,16 @@ async function hasUpstream(
   return res.exitCode === 0 && res.stdout.trim().length > 0;
 }
 
-async function readRemoteUrl(
+/** Every push URL of `remote`, `insteadOf` rewrites applied, in git's order. */
+async function readRemoteUrls(
   repo: string | undefined,
   ctx: { workingDir: string; signal: AbortSignal },
   remote: string,
-): Promise<string> {
+): Promise<string[]> {
   const res = await runGit({
     repo,
     workingDir: ctx.workingDir,
-    args: ["remote", "get-url", "--push", remote],
+    args: ["remote", "get-url", "--push", "--all", remote],
     signal: ctx.signal,
     timeoutMs: 5_000,
   });
@@ -223,5 +239,8 @@ async function readRemoteUrl(
       `os.git.push: remote ${JSON.stringify(remote)} is not configured: ${res.stderr.trim()}`,
     );
   }
-  return res.stdout.trim();
+  return res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }

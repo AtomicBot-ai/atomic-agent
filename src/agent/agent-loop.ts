@@ -11,13 +11,14 @@ import { recoverFromOutOfMemory } from "./turn/out-of-memory-recovery.js";
 import type { AgentLoopDependencies, RunTurnOptions, RunTurnResult } from "./agent-contract.js";
 export type { AgentLoopDependencies, ReflectionSegmentationConfig, ResolvedTurnLlmSlice, MemoryContextProviderInput, MemoryContext, MemoryContextProvider, LessonLifecycleOutcome, LessonLifecycleHook, SteeringChannel, TaskStopCause, RunTurnOptions, AgentLoopReason, AgentLoopEvent, RunTurnResult } from "./agent-contract.js";
 import { prepareAgentTurn, prepareTurnPolicies, prepareTurnBudgets, createTurnLoopTracker } from "./turn/turn-preparation.js";
-import { refreshMemoryContext, createSurfacedMemoryTracker } from "./turn/turn-memory-context.js";
+import { refreshMemoryContext, createSurfacedMemoryTracker, profileFactsForPrompt } from "./turn/turn-memory-context.js";
 export { MAX_SURFACED_NOTE_ALLOWLIST } from "./turn/turn-memory-context.js";
 import { finalizeAgentTurn, finalizeFailedAgentTurn } from "./turn/turn-finalization.js";
-import { costCeilingNotice, costCeilingReached, recordStepSpend } from "./turn/turn-spend.js";
+import { armApprovalDeadline } from "./turn/approval-deadline.js";
+import { budgetStepPlan, costCeilingNotice, recordCompactionSpend, recordStepSpend } from "./turn/turn-spend.js";
 export { formatTaskStoppedReply } from "./turn/turn-finalization.js";
 import { delegationProducedWork, recordDelegation, wouldRefuse as fusionGateWouldRefuse } from "./policies/fusion-orchestrator-mode.js";
-import { observeReviewStep, reviewStallSignal, reviewStallToolSet, takeReviewStallNotice, type ReviewStallSignal } from "./review-stall.js";
+import { isRefusedResult, observeReviewStep, reviewStallSignal, reviewStallToolSet, takeReviewStallNotice, type ReviewStallSignal } from "./review-stall.js";
 import { observeReplanStep, replanToolSet, takeReplanNotice } from "./fusion-replan.js";
 import type { StepToolSet } from "./policies/step-tool-set.js";
 
@@ -29,7 +30,7 @@ import { PLAIN_INSTRUCT_PROFILE } from "../llm/model-profile.js";
 
 import type { SessionState } from "../session/session-state.js";
 import { recordTurn } from "../session/session-state.js";
-import { assistantReplyTurn, steeredUserTurn } from "../session/conversation-turn.js";
+import { steeredUserTurn } from "../session/conversation-turn.js";
 import { formatProgressNoteStepSummary, isProgressNoteResult } from "./progress-note-reply.js";
 
 import type { ProfileFact } from "../memory/profile-store.js";
@@ -41,16 +42,22 @@ import {
 } from "./request-deadline.js";
 
 import { OUTCOME_REPEAT_WARNING_THRESHOLD, READ_REPEAT_WARNING_THRESHOLD, TEST_REPEAT_WARNING_THRESHOLD } from "./progress/loop-constants.js";
-import { formatOutcomeRepeatNotice, formatReadRepeatNotice, formatRepeatNotice, formatTestRepeatNotice, formatWanderingRedirect, formatForcedLoopReply } from "./progress/loop-notices.js";
+import { formatOutcomeRepeatNotice, formatReadRepeatNotice, formatRepeatNotice, formatTestRepeatNotice, formatWanderingRedirect } from "./progress/loop-notices.js";
+import { LOOP_FINAL_STEP_NOTICE, loopFinalStepFrom, recordForcedLoopReply, type LoopFinalStep } from "./progress/loop-final-step.js";
 import type { BatchLoopSignal } from "./dispatch/batch-contract.js";
 import { composeSteerNotice } from "./steer-notice.js";
 import { planReminderNotice } from "./plan/plan-snapshot.js";
+import { countReplanCadenceStep, resetReplanCadence, takeReplanCadenceNotice } from "./plan/replan-cadence.js";
 
 import { getConfig } from "../config/index.js";
 
 import { ProfileClipWarnings, reportProfileClip } from "./profile-clip-warning.js";
 import { HistoryTrimWarnings, reportHistoryTrim } from "./history-trim-warning.js";
+import { toolDisabledEvents } from "./tool-disabled-notice.js";
+import { CliOutdatedWarnings, cliOutdatedEvent } from "./cli-outdated-notice.js";
+import { PrefixDriftTracker, reportPrefixDrift } from "./prefix-drift-warning.js";
 import { CompactPromptLatch } from "../prompt/compact-prompt.js";
+import { PersonaLatch } from "../prompt/persona-latch.js";
 
 /**
  * What the user reads when the step loop ran out before the model
@@ -69,11 +76,16 @@ export class AgentLoop {
   private readonly profileClipWarnings = new ProfileClipWarnings();
   /** Once-per-cut notice that the packer left older history out (ATO-295). */
   private readonly historyTrimWarnings = new HistoryTrimWarnings();
+  /** ATO-2523: sessions told that their subscription CLI is outdated. */
+  private readonly cliOutdatedWarnings = new CliOutdatedWarnings();
+  /** Stable-prefix change between steps of a session, by section (ATO-316). */
+  private readonly prefixDrift = new PrefixDriftTracker();
   /**
    * Compact-prompt decision per session (ATO-1116): keeps the stable
    * prefix from flipping when a step cannot see the model's window.
    */
   private readonly compactPromptLatch = new CompactPromptLatch();
+  private readonly personaLatch = new PersonaLatch();
 
   constructor(private readonly deps: AgentLoopDependencies) {}
 
@@ -112,6 +124,7 @@ export class AgentLoop {
     // Like the fan-out grant: forgotten when a turn starts rather than
     // when it ends, so an aborted turn cannot carry a no into the next.
     this.deps.forgetDeclinedApprovals?.(session.id);
+    this.deps.clearUntrustedContent?.(session.id);
     try {
       return await this.runTurnInner(session, options);
     } finally {
@@ -148,6 +161,9 @@ export class AgentLoop {
     const { fusionOrchestratorTurn, toolRole, claimEvidence, linkEvidence, progressNotes, unknownTools } = policies;
     let { fusionState, reviewStall, replan } = policies;
     const turn = createTurnLoopState();
+    // ATO-1417: tools a provider left out of this turn's requests (the
+    // server refused their schema), each said once per turn.
+    const announcedDroppedTools = new Set<string>();
     // ATO-486: a new message on a session whose plan is still open gets
     // one short reminder on the turn's first step, so the model carries
     // the checklist on or says it is dropped. Never on a plan that is
@@ -169,8 +185,14 @@ export class AgentLoop {
       overflowWindow !== null && (lastPromptWindow === null || lastPromptWindow > overflowWindow)
         ? { ...input, contextWindow: overflowWindow, profileWindowApplies: false }
         : input;
-    const { legSteps, stepCeiling, durationCeilingMs, costCeilingUsd, taskStartedAt } =
-      prepareTurnBudgets(options);
+    const {
+      legSteps, stepCeiling, durationCeilingMs, costCeilingUsd, taskStartedAt, replanEveryNSteps,
+    } = prepareTurnBudgets(options);
+    // ATO-609: a new message starts the re-plan cadence over (the plan
+    // reminder above covers this boundary); a resumed task keeps it.
+    if (options.userMessage !== undefined) {
+      state = resetReplanCadence(state, replanEveryNSteps);
+    }
     // Provider-outage parking. A transport failure means "this link is
     // not answering", which is a state of the world, not a verdict on
     // the turn — so the turn waits for it rather than dying and taking
@@ -221,6 +243,46 @@ export class AgentLoop {
       return !boundaryRuns || turn.legMadeProgress;
     };
     const loopTracker = createTurnLoopTracker();
+    // What the model's own completions have cost (compaction excluded),
+    // and that figure at the previous step's start, so the next step can
+    // tell what one step costs (ATO-1472, the summary step's reserve).
+    let completionSpendUsd = 0;
+    let completionSpendBeforeLastStep = 0;
+    // Once the budget asked for the summary step it stays asked for: a
+    // cheap retry of that step must not read as room for more work.
+    let budgetSummaryDue = false;
+    // The loop breaker tripped (ATO-2004): the next step is the turn's
+    // last, a terminal-only summary; its canned reply is the fallback.
+    let loopFinal: LoopFinalStep | null = null;
+    const closeWithForcedLoopReply = (pending: LoopFinalStep): void => {
+      state = recordForcedLoopReply(state, pending, (text) =>
+        this.deps.onEvent?.({
+          type: "llm_event",
+          event: { type: "assistant_reply", text },
+        }),
+      );
+      turn.reason = "reply";
+    };
+    // Non-terminal tools that ran in this turn (ATO-1476): a turn that
+    // fails after one ran says so in its failure record, so "Try again"
+    // never treats the turn as one that changed nothing.
+    const toolsRan: string[] = [];
+    // Follow-up to #827: once history this turn wrote leaves the model's
+    // view (a compaction summarized it, or the packer cut it), a re-read
+    // of a file is how the model gets the content back, so the tracker
+    // forgets its read state. Rows before `turnFirstRow` were written by
+    // earlier turns and the tracker knows nothing about them: losing
+    // them is no reason to forget the reads still in view. Each point
+    // only moves forward, so a held cut or an unchanged checkpoint
+    // never forgets twice, and a cut moving back and forth cannot keep
+    // a read loop clear of its veto.
+    const turnFirstRow = state.turns.length;
+    let forgottenThrough = turnFirstRow;
+    const forgetReadsBefore = (row: number): void => {
+      if (row <= forgottenThrough) return;
+      forgottenThrough = row;
+      loopTracker.forgetReads();
+    };
 
     const {
       surfacedLessonIds, surfacedProcedureIds, surfacedNoteIds,
@@ -242,7 +304,7 @@ export class AgentLoop {
       }
       // Leg boundary. Everything the task needs to keep running is
       // decided here, once per `legSteps` steps, and never mid-leg.
-      if (i > 0 && i % legSteps === 0 && i !== turn.lastBoundaryIndex) {
+      if (loopFinal === null && i > 0 && i % legSteps === 0 && i !== turn.lastBoundaryIndex) {
         turn.lastBoundaryIndex = i;
         if (!turn.legMadeProgress) {
           // A whole leg with nothing usable coming back is the honest
@@ -280,6 +342,30 @@ export class AgentLoop {
         if (!(await this.deps.localBackend?.ensureProbed())) {
           await this.deps.profileManager.refreshIfStale();
         }
+      }
+      // The spend ceiling's plan for this step (ATO-1472, a hard cap).
+      // When not even the summary fits, the task ends here, before any
+      // event or model call, and closes with a card from its records.
+      const lastStepUsd = completionSpendUsd - completionSpendBeforeLastStep;
+      completionSpendBeforeLastStep = completionSpendUsd;
+      let budgetPlan = budgetStepPlan(turn.spendUsd, lastStepUsd, costCeilingUsd);
+      if (budgetPlan === "work" && budgetSummaryDue) budgetPlan = "summary";
+      if (budgetPlan === "summary") budgetSummaryDue = true;
+      // No time or money left for the breaker's summary step: the
+      // canned stop reply closes the turn, as it did before ATO-2004.
+      if (
+        loopFinal !== null &&
+        (budgetPlan === "stop" ||
+          turn.ceilingFiredMidRequest ||
+          Date.now() - taskStartedAt >= durationCeilingMs)
+      ) {
+        closeWithForcedLoopReply(loopFinal);
+        break;
+      }
+      if (budgetPlan === "stop") {
+        turn.stopCause = "cost_ceiling";
+        turn.reason = "max_steps";
+        break;
       }
       this.deps.onEvent?.({ type: "step_started", stepIndex: i });
       const started = Date.now();
@@ -324,12 +410,34 @@ export class AgentLoop {
       const outOfTime =
         turn.ceilingFiredMidRequest || elapsedMs >= durationCeilingMs;
       // The spend ceiling (ATO-1108) is read here too, after the last
-      // step's completion was priced and before this one starts.
-      const outOfBudget =
-        !outOfTime && costCeilingReached(turn.spendUsd, costCeilingUsd);
+      // step's completion was priced and before this one starts. The
+      // summary step is budgeted for (ATO-1472): it starts while the
+      // spend still has room for it, estimated at the last step's cost,
+      // and a cap already reached makes no further paid call at all.
+      const outOfBudget = !outOfTime && budgetPlan === "summary";
       if (outOfTime) turn.stopCause = "time_ceiling";
       else if (outOfBudget) turn.stopCause = "cost_ceiling";
-      const finalizationStep = i === stepCeiling - 1 || outOfTime || outOfBudget;
+      const ceilingFinal = i === stepCeiling - 1 || outOfTime || outOfBudget;
+      const finalizationStep = ceilingFinal || loopFinal !== null;
+      // Re-plan cadence (ATO-609): every `replanEveryNSteps` completed
+      // steps the model is asked, in this step's `### notice`, to check
+      // its live plan against what it has found and resend it. No extra
+      // inference; off by default. Not on the reserved final step.
+      if (!finalizationStep) {
+        const cadence = takeReplanCadenceNotice(state, replanEveryNSteps);
+        state = cadence.state;
+        if (cadence.notice !== undefined) {
+          noticeForThisStep =
+            noticeForThisStep === undefined
+              ? cadence.notice
+              : `${noticeForThisStep}\n\n${cadence.notice}`;
+          this.deps.logger?.info("re-plan requested", {
+            sessionId: state.id,
+            stepIndex: i,
+            everyNSteps: replanEveryNSteps,
+          });
+        }
+      }
       // The stalled-review phase this step runs under, read before the
       // prompt is built (`review-stall.ts`): the notice joins the step's
       // `### notice` — inside `noticeForThisStep`, so a retry of the
@@ -373,10 +481,16 @@ export class AgentLoop {
       }
       const effectiveTransport: ToolCallTransport =
         pinnedSlice?.toolTransport ?? this.deps.toolTransport ?? "grammar";
-      const finalizationNotice = outOfBudget
+      const ceilingNotice = outOfBudget
         ? costCeilingNotice(turn.spendUsd, costCeilingUsd)
         : "This is the final allowed step. Do not call any non-terminal tool; " +
           "summarize the completed work with reply, or end the session with finish.";
+      const finalizationNotice =
+        loopFinal === null
+          ? ceilingNotice
+          : outOfBudget
+            ? `${LOOP_FINAL_STEP_NOTICE}\n\n${ceilingNotice}`
+            : LOOP_FINAL_STEP_NOTICE;
       // The ceiling holds while waiting on a provider: the step's
       // completion request gets the task's remaining time as a deadline
       // (composed with the user's signal), so a turn parked in a queue
@@ -384,6 +498,9 @@ export class AgentLoop {
       // summary step gets at least its own five minutes — it is
       // reserved whichever ceiling bit, and llama-server keeps decoding
       // the abandoned request until it notices the closed connection.
+      // Reset right before the model call: a slow compaction ahead of it
+      // must not count as a long reply.
+      let requestStartedAt = Date.now();
       const requestDeadline = createRequestDeadline(
         options.signal,
         finalizationStep
@@ -407,7 +524,8 @@ export class AgentLoop {
         // classifies `tool` and fails the turn outright.
         let profileFacts: readonly ProfileFact[] | undefined;
         try {
-          profileFacts = this.deps.profileFactsProvider?.();
+          // None in an incognito chat (ATO-586, decision 8).
+          profileFacts = profileFactsForPrompt(this.deps.profileFactsProvider, state);
         } catch (err) {
           this.deps.logger?.warn("profile facts unavailable for this step", {
             sessionId: state.id,
@@ -464,35 +582,51 @@ export class AgentLoop {
             ...(options.routeNote !== undefined
               ? { routeNote: options.routeNote }
               : {}),
+            ...(options.hookContext !== undefined
+              ? { hookContext: options.hookContext }
+              : {}),
+            ...(options.sessionHookContext !== undefined
+              ? { sessionHookContext: options.sessionHookContext }
+              : {}),
             ...(options.answerChannel !== undefined
               ? { answerChannel: options.answerChannel }
               : {}),
             ...(options.reasoningEffort !== undefined
               ? { reasoningEffort: options.reasoningEffort }
               : {}),
+            ...(options.reasoningOverride !== undefined
+              ? { reasoningOverride: options.reasoningOverride }
+              : {}),
             ...(options.maxOutputTokens !== undefined
               ? { maxOutputTokens: options.maxOutputTokens }
               : {}),
           };
         const contextProviderId = options.providerId ?? this.deps.contextProviderId?.(state.id);
-        const initialMode = options.modelModePolicy ? resolveModelMode(options.modelModePolicy, options.providerId) : undefined;
-        const modelMode = options.modelModePolicy ? resolveModelMode(options.modelModePolicy, contextProviderId) : undefined;
+        // A pinned turn on its own model (ATO-1148/1559) is sized, moded
+        // and given its strict-tools flag for that model, not the entry's.
+        const turnModel = options.providerId !== undefined && contextProviderId === options.providerId
+          ? options.model
+          : undefined;
+        const initialMode = options.modelModePolicy ? resolveModelMode(options.modelModePolicy, options.providerId, turnModel) : undefined;
+        const modelMode = options.modelModePolicy ? resolveModelMode(options.modelModePolicy, contextProviderId, turnModel) : undefined;
         stepModelMode = modelMode?.mode;
         // Cloud transitions must use the sticky link before planning maintenance,
         // not only at send time. All-local preparation retains its existing path.
         const contextSlice = contextProviderId && (initialMode?.mode === "cloud" || modelMode?.mode === "cloud")
-          ? this.deps.resolveLlmSlice?.(contextProviderId) ?? pinnedSlice : pinnedSlice;
+          ? this.deps.resolveLlmSlice?.(contextProviderId, turnModel) ?? pinnedSlice : pinnedSlice;
         const stepDeps: StepDependencies = {
             prepareWorkspace: this.deps.prepareWorkspace,
+            preparePathRules: this.deps.preparePathRules,
             registry: this.deps.registry,
             compactPromptLatch: this.compactPromptLatch,
+            personaLatch: this.personaLatch,
             commitSession: (next) => {
               state = next;
               stepContext.session = next;
               if (!options.ephemeral) this.deps.persistContext?.(next);
             },
             ...(this.deps.isPlanMode
-              ? { isPlanMode: this.deps.isPlanMode }
+              ? { isPlanMode: () => this.deps.isPlanMode?.(state.id) ?? false }
               : {}),
             ...(this.deps.approvalPosture
               ? { approvalPosture: this.deps.approvalPosture }
@@ -530,6 +664,9 @@ export class AgentLoop {
             ...(this.deps.liveWorkerSlots
               ? { liveWorkerSlots: this.deps.liveWorkerSlots }
               : {}),
+            ...(this.deps.fusionPastRuns
+              ? { fusionPastRuns: this.deps.fusionPastRuns }
+              : {}),
             toolTransport: contextSlice?.toolTransport ?? effectiveTransport,
             ...(options.modelModePolicy ? {
               modelModePolicy: options.modelModePolicy,
@@ -550,6 +687,22 @@ export class AgentLoop {
             ...(options.providerId !== undefined
               ? { providerId: options.providerId }
               : {}),
+            ...(options.providerId !== undefined && options.model !== undefined
+              ? { model: options.model }
+              : {}),
+            turnId: `${state.id}#${turnIndex}@${turnStartedAt}`,
+            // A tool that runs paid turns of its own (subagent.run) adds
+            // their spend here, so the ceiling check before the next step
+            // counts it (ATO-1670). Only with a ceiling set.
+            ...(costCeilingUsd > 0
+              ? {
+                  turnSpend: {
+                    ceilingUsd: costCeilingUsd,
+                    spentUsd: () => turn.spendUsd,
+                    add: (usd: number) => recordCompactionSpend(turn, usd),
+                  },
+                }
+              : {}),
             llmComplete: this.deps.llmComplete,
             ...(this.deps.llmCompleteStream
               ? { llmCompleteStream: this.deps.llmCompleteStream }
@@ -566,6 +719,17 @@ export class AgentLoop {
               : {}),
             onEvent: (event) => {
               this.deps.onEvent?.({ type: "llm_event", event });
+              // A tool that ran this turn (ATO-1476), not one the runtime
+              // refused before dispatch: a failure record names it.
+              if (
+                event.type === "tool_call_executed" &&
+                event.durationMs !== undefined &&
+                event.result.tool !== "reply" &&
+                event.result.tool !== "finish" &&
+                !isRefusedResult(event.result)
+              ) {
+                toolsRan.push(event.result.tool);
+              }
               // Every completion the provider bills is priced (ATO-1108),
               // not only the one a step commits: a repair attempt, an
               // answer continuation, and a completion that is then
@@ -573,11 +737,32 @@ export class AgentLoop {
               // all cost money, and they are the runaway cases the
               // spend ceiling exists for.
               if (event.type === "llm_completed") {
+                const spendBefore = turn.spendUsd;
                 recordStepSpend(turn, event.completion, contextProviderId, this.deps.priceCompletion);
+                completionSpendUsd += turn.spendUsd - spendBefore;
+                for (const disabled of toolDisabledEvents(
+                  event.completion.droppedTools,
+                  announcedDroppedTools,
+                  i,
+                )) {
+                  this.deps.onEvent?.(disabled);
+                }
+                // ATO-2523: an outdated subscription CLI, once per session.
+                const outdated = options.ephemeral === true ? null : cliOutdatedEvent(
+                  event.completion.cliOutdated,
+                  this.cliOutdatedWarnings,
+                  state.id,
+                  i,
+                );
+                if (outdated) this.deps.onEvent?.(outdated);
               }
               if (event.type === "prompt_built") {
                 turn.lastPromptTokens = event.prompt.tokens.total;
                 lastPromptWindow = event.prompt.contextWindow;
+                // The packer cut into this turn's history: a read it
+                // dropped renders in full again if the model re-reads the
+                // file, so that re-read is a recovery, not a repeat.
+                forgetReadsBefore(event.prompt.conversationPackStart?.index ?? 0);
                 if (event.prompt.cloudContext && state.cloudContext !== event.prompt.cloudContext) {
                   state = { ...state, cloudContext: event.prompt.cloudContext };
                   stepContext.session = state;
@@ -606,6 +791,24 @@ export class AgentLoop {
                   ...(this.deps.logger ? { logger: this.deps.logger } : {}),
                   emit: (trimmed) => this.deps.onEvent?.(trimmed),
                 });
+                // ATO-316: a prefix that moved between steps throws the
+                // KV cache away; say so now, not only in `trace replay`.
+                const mode = event.prompt.modelMode;
+                reportPrefixDrift({
+                  tracker: this.prefixDrift,
+                  sessionId: state.id,
+                  stepIndex: i,
+                  stablePrefix: event.prompt.stablePrefix,
+                  shapeKey: [
+                    options.providerId ?? mode?.providerId ?? "",
+                    mode?.modelId ?? "",
+                    mode?.mode ?? "",
+                    this.deps.isFusionMode?.() === true ? "fusion" : "",
+                  ].join("|"),
+                  ...(this.deps.prefixInvalidations ? { ledger: this.deps.prefixInvalidations } : {}),
+                  ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+                  emit: (drift) => this.deps.onEvent?.(drift),
+                });
               }
             },
             ...(this.deps.metrics ? { metrics: this.deps.metrics } : {}),
@@ -619,6 +822,7 @@ export class AgentLoop {
             signal: requestDeadline.signal,
             ...(options.providerId ? { providerId: options.providerId } : {}),
             ...(options.ephemeral ? { ephemeral: true } : {}),
+            onSpend: (usd) => recordCompactionSpend(turn, usd),
           });
           while (maintenance) {
             state = await maintenance;
@@ -639,10 +843,28 @@ export class AgentLoop {
               signal: requestDeadline.signal,
               ...(options.providerId ? { providerId: options.providerId } : {}),
               ...(options.ephemeral ? { ephemeral: true } : {}),
+              onSpend: (usd) => recordCompactionSpend(turn, usd),
             });
           }
+          // A compaction summarized away the reads it covered (#827).
+          forgetReadsBefore(state.compaction?.coveredThrough ?? 0);
         }
-        const outcome = await executeStep(stepContext, stepDeps);
+        requestStartedAt = Date.now();
+        // A task's time limit also ends a wait on an approval prompt
+        // nobody is there to answer (ATO-1367).
+        const disposeApprovalDeadline =
+          options.taskMaxDurationMs !== undefined && this.deps.denyPendingApprovals
+            ? armApprovalDeadline({
+                msLeft: durationCeilingMs - (Date.now() - taskStartedAt),
+                deny: (reason) => this.deps.denyPendingApprovals?.(state.id, reason),
+              })
+            : () => undefined;
+        let outcome: Awaited<ReturnType<typeof executeStep>>;
+        try {
+          outcome = await executeStep(stepContext, stepDeps);
+        } finally {
+          disposeApprovalDeadline();
+        }
         requestDeadline.dispose();
         const durationMs = Date.now() - started;
         if (turn.awaitingRecovery) {
@@ -660,8 +882,11 @@ export class AgentLoop {
           turn.awaitingRecovery = false;
           turn.outageWaitedMs = 0;
           turn.outageAttempts = 0;
+          turn.engineWaitVerdicts = null;
+          turn.lockNoProcessSinceWaitedMs = null;
         }
         state = outcome.nextSession;
+        state = countReplanCadenceStep(state, replanEveryNSteps, outcome.toolResults);
         turn.stepsTaken += 1;
         // A step that came back ends a run of out-of-memory restarts.
         turn.oomRestarts = 0;
@@ -757,20 +982,25 @@ export class AgentLoop {
         });
         if (outcome.terminal === "session") {
           turn.reason = "finish";
-          turn.endedOnFinalizationStep = finalizationStep;
+          turn.endedOnFinalizationStep = ceilingFinal;
           state = { ...state, status: "completed" };
           break;
         }
         if (outcome.terminal === "turn") {
           turn.reason = "reply";
-          turn.endedOnFinalizationStep = finalizationStep;
+          turn.endedOnFinalizationStep = ceilingFinal;
           break;
         }
         // The reserved final step ran and the model still did not close
         // the turn: its non-terminal calls were refused at dispatch
         // (`final step: only reply or finish run here`), nothing more
         // may execute, and the ceiling that made the step final is what
-        // ends the turn — `stopCause` already names it.
+        // ends the turn — `stopCause` already names it. On the breaker's
+        // summary step the canned stop reply closes the turn instead.
+        if (loopFinal !== null) {
+          closeWithForcedLoopReply(loopFinal);
+          break;
+        }
         if (finalizationStep) {
           turn.reason = "max_steps";
           break;
@@ -824,22 +1054,15 @@ export class AgentLoop {
         }
 
         // Breaker: the model ignored repeated vetoes of the same call, or
-        // a wandering spread crossed the escalation cap.
-        // Force a graceful synthetic reply (NOT a `loop_failed` — the
-        // turn ends with a best-effort answer, the session stays usable).
+        // a wandering spread crossed the escalation cap. No more work
+        // runs (NOT a `loop_failed`; the session stays usable): the next
+        // step is a terminal-only summary of what the turn gathered, the
+        // wrap-up Claude Code and Codex ask for at a turn cap (ATO-2004).
         const breaker = loopSignals.find((s) => s.kind === "breaker");
         if (breaker) {
-          const replyText = formatForcedLoopReply(
-            breaker.tool,
-            breaker.count,
-            breaker.detector,
-            breaker.blockedCount,
-          );
-          state = recordTurn(state, assistantReplyTurn(replyText));
-          this.deps.onEvent?.({
-            type: "llm_event",
-            event: { type: "assistant_reply", text: replyText },
-          });
+          loopFinal = loopFinalStepFrom(breaker);
+          // A trim notice asks for calls the summary step may not make.
+          turn.pendingNotice = undefined;
           this.deps.onEvent?.({
             type: "loop_detected",
             tool: breaker.tool,
@@ -850,7 +1073,7 @@ export class AgentLoop {
             failure: loopDetectorVerdict(breaker.detector),
           });
           this.deps.logger?.warn(
-            "loop breaker tripped; forcing graceful reply",
+            "loop breaker tripped; asking for a final summary step",
             {
               sessionId: state.id,
               stepIndex: i,
@@ -859,8 +1082,7 @@ export class AgentLoop {
               detector: breaker.detector,
             },
           );
-          turn.reason = "reply";
-          break;
+          continue;
         }
 
         // Critical vetoes: the synthetic veto result already carries the
@@ -996,6 +1218,7 @@ export class AgentLoop {
               signal: requestDeadline.signal, requested: "overflow",
               ...(options.providerId ? { providerId: options.providerId } : {}),
               ...(options.ephemeral ? { ephemeral: true } : {}),
+              onSpend: (usd) => recordCompactionSpend(turn, usd),
             }) ?? Promise.resolve(state));
           } catch (compactionError) {
             this.deps.logger?.warn("overflow compaction failed", { ...logFields,
@@ -1003,6 +1226,7 @@ export class AgentLoop {
           }
           if (state.compaction !== before) {
             overflowCompacted = true;
+            forgetReadsBefore(state.compaction?.coveredThrough ?? 0);
             overflowWindow = overflow.compactionWindow;
             // Learned only once the retry is certain: a learned window
             // would otherwise disarm the native-tools repack below.
@@ -1025,6 +1249,17 @@ export class AgentLoop {
           }
           this.deps.logger?.warn("overflow compaction could not free room", logFields);
         }
+        // The breaker's summary step failed: the canned stop reply closes
+        // the turn, never a retry or a failure. A user stop stays a stop.
+        if (loopFinal !== null && !options.signal.aborted) {
+          requestDeadline.dispose();
+          this.deps.logger?.warn("loop breaker summary step failed; sending the stop reply", {
+            sessionId: state.id, stepIndex: i,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          closeWithForcedLoopReply(loopFinal);
+          break;
+        }
         // Still too large after the turn's one overflow compaction (or none
         // could free room): if the step fails, it fails with plain words, in
         // the one `loop_failed` recovery emits. Not when the turn was
@@ -1037,6 +1272,7 @@ export class AgentLoop {
           state, options, stepIndex: i, finalizationStep, noticeForThisStep,
           effectiveTransport, requestDeadline, resumesStoppedTask, taskStartedAt,
           durationCeilingMs, providerWaitCfg, recoveryStepAvailable,
+          requestElapsedMs: Date.now() - requestStartedAt,
           ...(stepModelMode !== undefined ? { modelMode: stepModelMode } : {}),
           ...(contextExhausted !== undefined ? { contextExhausted } : {}),
         }, this.deps, turn);
@@ -1081,12 +1317,25 @@ export class AgentLoop {
           return finalizeFailedAgentTurn({
             state, options, cancelled: false, category: failed.category,
             runError: failed.runError, creditRefused: false,
-            stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt, surfacedLessonIds,
+            stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt, surfacedLessonIds, toolsRan,
             ...(this.deps.priceCompletion ? { spendUsd: turn.spendUsd } : {}),
           }, this.deps, (sessionId) => this.flushSteering(sessionId));
         }
         if (decision.kind === "retry_same") { i -= 1; continue; }
-        if (decision.kind === "retry_next") continue;
+        if (decision.kind === "retry_next") {
+          // The empty-answer re-ask waits a moment first (ATO-1676), in
+          // case the empty answer was the service and not the model.
+          if (decision.delayMs !== undefined && decision.delayMs > 0) {
+            await abortableSleep(decision.delayMs, options.signal);
+            if (options.signal.aborted) {
+              // Stopped during the wait: closed once below the loop, as
+              // the outage park does.
+              turn.reason = "cancelled";
+              break;
+            }
+          }
+          continue;
+        }
         if (decision.kind === "stop") break;
         if (contextExhausted !== undefined && decision.runError === contextExhausted) {
           this.deps.logger?.warn("conversation does not fit the model's context window after overflow compaction; ending the turn", {
@@ -1096,7 +1345,7 @@ export class AgentLoop {
         return finalizeFailedAgentTurn({
           state, options, cancelled: decision.cancelled, category: decision.category,
           runError: decision.runError, creditRefused: decision.creditRefused,
-          stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt, surfacedLessonIds,
+          stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt, surfacedLessonIds, toolsRan,
           ...(this.deps.priceCompletion ? { spendUsd: turn.spendUsd } : {}),
         }, this.deps, (sessionId) => this.flushSteering(sessionId));
 

@@ -22,8 +22,10 @@
    longest edge, WebP re-encoded). */
 
 const ATT_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
-// Audio is its own task (ATO-403 "not taken"): named, so the chip says so.
-const ATT_AUDIO_EXTENSIONS = new Set(['mp3', 'wav']);
+// Audio is not sent as a file: it can be transcribed on this computer (ATO-1074, transcribe.js;
+// Apple's speech on macOS 26, whisper.cpp on Windows and Linux, ATO-1076). The list is what
+// AVAudioFile opens plus what whisper.cpp hears through ffmpeg; main refuses a type its engine cannot read.
+const ATT_AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'aac', 'aif', 'aiff', 'caf', 'flac', 'ogg', 'oga', 'opus', 'wma']);
 const ATT_DOCUMENT_EXTENSIONS = new Set([
   // Documents
   'pdf', 'docx', 'txt', 'md', 'csv', 'xlsx', 'xls', 'ods', 'pptx', 'html', 'htm',
@@ -131,7 +133,7 @@ const ATT_INBOX_PATH = /[\\/]inbox[\\/][a-z0-9_-]+[\\/]\d{4}-\d{2}-\d{2}[\\/]\d{
  * that does not parse): such a message is drawn as typed.
  */
 function attSplitMessage(text) {
-  const s = String(text || '');
+  const s = attMentionTyped(String(text || ''));
   const at = s.lastIndexOf('\n\n[attachments]\n');
   if (at < 0) return null;
   const lines = s.slice(at + '\n\n[attachments]\n'.length).split('\n');
@@ -154,6 +156,11 @@ function attSplitMessage(text) {
   if (!items.some((i) => !i.failed)) return null;
   const head = s.slice(0, at);
   return {caption: ATT_STANDIN.test(head) ? '' : head, items};
+}
+/* ATO-1597: the text without its `<mentioned-files>` block (file-mentions.js), so the
+   attachments block in front of it still parses and nothing puts the files back twice. */
+function attMentionTyped(text) {
+  return typeof fmTypedText === 'function' ? fmTypedText(text) : text;
 }
 /** The inbox name without its `HHMMSS-` stamp (and `-2` collision suffix stays). */
 function attDisplayName(base) {
@@ -275,10 +282,12 @@ function attAdd(sources, method) {
       break;
     }
     const kind = attClassifyName(name);
+    const transcribe = kind === 'audio' && typeof trxOffer === 'function' && trxOffer();
     const item = {id: 'att' + (++ATT.seq), key, name: name || 'file', size: size || 0, method,
-      kind: kind === 'image' ? 'image' : 'document', status: 'preparing', thumb: null, error: '', warn: '', saved: null};
+      kind: kind === 'image' ? 'image' : transcribe ? 'audio' : 'document', status: 'preparing', thumb: null, error: '', warn: '', saved: null};
     ATT.items.push(item);
     added++;
+    if (transcribe) { trxPrepare(item, path).catch(() => attFail(item, 'The file could not be read')); continue; }
     if (kind === 'unsupported' || kind === 'audio') {
       attFail(item, kind === 'audio' ? 'Audio files are not supported yet' : 'This file type is not supported');
       continue;
@@ -350,6 +359,7 @@ function attRemove(id) {
   const item = ATT.items.find((i) => i.id === id);
   if (!item) return;
   ATT.items = ATT.items.filter((i) => i !== item);
+  if (item.kind === 'audio' && typeof trxForget === 'function') trxForget(item);
   if (item.saved) attMaybeDiscard(item.saved.path);
   attRepaint();
 }
@@ -406,7 +416,8 @@ function attComposeMessage(caption) {
 }
 /** The message went: the chips go (their files stay, the message names them). */
 function attClearSent() {
-  ATT.items = [];
+  // An audio chip was not part of the message (ATO-1074): it stays to be transcribed.
+  ATT.items = ATT.items.filter((i) => i.kind === 'audio' && i.status !== 'error');
   ATT.menu = false;
   attRepaint();
 }
@@ -417,7 +428,7 @@ function attClearSent() {
  */
 function attToEditor(text) {
   const split = attSplitMessage(text);
-  if (!split) return text;
+  if (!split) return attMentionTyped(text);
   for (const it of split.items) {
     if (it.failed || ATT.items.some((i) => i.saved && i.saved.path === it.path)) continue;
     ATT.items.push({id: 'att' + (++ATT.seq), key: it.path, name: it.name, size: 0, method: 'restored',
@@ -435,7 +446,7 @@ function attParseSize(text) {
 /** What a person reads of a message: its caption, or a word for its files when it has none. */
 function attPlainText(text) {
   const split = attSplitMessage(text);
-  if (!split) return text;
+  if (!split) return attMentionTyped(text);
   if (split.caption) return split.caption;
   const n = split.items.filter((i) => !i.failed).length;
   return n === 1 ? '(1 file)' : '(' + n + ' files)';
@@ -443,7 +454,7 @@ function attPlainText(text) {
 /** A queued message's tray line: its caption, and how many files ride with it. */
 function attQueueLabel(text) {
   const split = attSplitMessage(text);
-  if (!split) return text;
+  if (!split) return attMentionTyped(text);
   const n = split.items.filter((i) => !i.failed).length;
   return (split.caption ? split.caption + ' · ' : '') + n + (n === 1 ? ' file' : ' files');
 }
@@ -451,15 +462,20 @@ function attQueueLabel(text) {
 /* ---------- the composer's markup ---------- */
 
 function attButtonHTML() {
-  return '<button class="attbtn' + (ATT.menu ? ' is-open' : '') + '" data-att-menu="1" title="Attach images or files" aria-label="Attach images or files" aria-haspopup="menu" aria-expanded="' + (ATT.menu ? 'true' : 'false') + '">' + ic('plus') + '</button>';
+  return '<button class="attbtn' + (ATT.menu ? ' is-open' : '') + '" data-att-menu="1" title="Attach images, files or a window" aria-label="Attach images, files or a window" aria-haspopup="menu" aria-expanded="' + (ATT.menu ? 'true' : 'false') + '">' + ic('plus') + '</button>';
 }
 /** Hangs off `.composerwrap` (as the slash list does): `.composer` clips. */
 function attMenuHTML() {
   return '<div class="attmenu" id="attmenu" role="menu"' + (ATT.menu ? '' : ' hidden') + '>'
     + '<button class="attmenurow" role="menuitem" data-att-pick="images">' + ic('image') + '<span>Images</span></button>'
     + '<button class="attmenurow" role="menuitem" data-att-pick="files">' + ic('file') + '<span>Files</span></button>'
-    // ATO-1113: a long task with a budget and a time limit (overnight.js owns the dialog).
-    + '<button class="attmenurow" role="menuitem" data-ovn="open">' + ic('moon') + '<span>Run overnight</span></button>'
+    /* W2: attachments only. A snapshot of an app window (window-snapshot.js
+       listens for data-wsnap-open); Run overnight is a mode now, on the mode
+       chip under the input (composer-mode.js). */
+    + '<button class="attmenurow" role="menuitem" data-wsnap-open="1">' + ic('appwin') + '<span>Window</span></button>'
+    // ATO-2333: start recording a meeting (meeting-panel.js listens for data-meeting-open).
+    + (typeof meetingOffer === 'function' && meetingOffer()
+      ? '<button class="attmenurow" role="menuitem" data-meeting-open="1">' + ic('mic') + '<span>Record meeting</span></button>' : '')
     + '</div>';
 }
 /** Always emitted (hidden when empty), so attRepaint can swap it without a render(). */
@@ -471,6 +487,7 @@ function attStripHTML() {
 function attChipHTML(i) {
   const x = '<button class="attx" data-att-remove="' + i.id + '" aria-label="Remove ' + esc(i.name) + '" title="Remove">' + ic('x') + '</button>';
   const sizeText = i.size ? attFormatBytes(i.size) : (i.sizeText || '');
+  if (i.kind === 'audio' && i.status !== 'error' && typeof trxChipHTML === 'function') return trxChipHTML(i, x);
   if (i.kind === 'image' && i.status !== 'error') {
     const src = i.thumb || (i.saved && attImgCache(i.saved.path));
     const tip = i.name + (sizeText ? ' · ' + sizeText : '') + (i.warn ? ' — ' + i.warn : '');
@@ -530,9 +547,14 @@ function attImgCache(path) {
  * alone, exactly as before.
  */
 function attUserBody(text) {
+  // ATO-1597: the @-mentioned files are a line each under the bubble, never the raw block.
+  const fm = typeof fmSplitBlock === 'function' ? fmSplitBlock(text) : null;
+  const files = fm ? fmSentHTML(fm.files) : '';
   const split = attSplitMessage(text);
-  if (!split) return '<div class="prose usr bubble">' + esc(text) + '</div>';
-  return (split.caption ? '<div class="prose usr bubble">' + esc(split.caption) + '</div>' : '')
+  // ATO-4206: "> " quote lines are drawn as quote blocks (quote-bubble.js).
+  const body = (t) => (typeof qrBubbleHTML === 'function' ? qrBubbleHTML(t) : esc(t));
+  if (!split) return '<div class="prose usr bubble">' + body(fm ? fm.typed : text) + '</div>' + files;
+  return (split.caption ? '<div class="prose usr bubble">' + body(split.caption) + '</div>' : '') + files
     + '<div class="attsent">' + split.items.map(attSentChipHTML).join('') + '</div>';
 }
 function attSentChipHTML(it) {

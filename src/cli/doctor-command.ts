@@ -3,7 +3,9 @@ import { join } from "node:path";
 
 import { getUserConfigPath, loadConfig, resolveStateDir, type AtomicAgentConfig } from "../config/index.js";
 import { readRawConfigTree, writeRawUserConfigFileSync } from "../config/config-paths.js";
+import { readSupportId } from "../analytics/index.js";
 import { runEngineChecks, type EngineProbes } from "./doctor-engine-checks.js";
+import { checkScanOcr, type OcrProbes } from "./doctor-ocr-check.js";
 import { findOnPath, runDoctorChecks, type DoctorContext, type DoctorFinding } from "./doctor-checks.js";
 
 /**
@@ -18,8 +20,10 @@ const HELP = [
   "Usage: atomic-agent doctor [--fix] [--undo] [--json]",
   "",
   "Check this install for problems the agent can name, and fix the bounded ones.",
-  "Checks config.json, its file mode, MCP commands, then the local engine",
-  "(installed, model on disk, memory, server, port) or the cloud key (one test token).",
+  "Checks config.json, its file mode, MCP commands, saved keys written as references",
+  "(op://, bw://, vault://, cmd://), then the local engine",
+  "(installed, model on disk, memory, server, port) or the cloud key (one test token),",
+  "and whether offline OCR for scanned PDFs (tesseract.js, optional) is installed.",
   "",
   "Options:",
   "  --fix      Apply the fixes listed (config.json is backed up first)",
@@ -37,6 +41,10 @@ export interface DoctorCommandDeps {
   /** null skips the engine and key checks (tests of the config checks). */
   engine?: EngineProbes | null;
   loadConfig?: () => AtomicAgentConfig;
+  /** Test seam for the `ocr` line; defaults to the real tesseract.js lookup. */
+  ocr?: OcrProbes;
+  /** The support id line (ATO-1466); defaults to `readSupportId` over `stateDir`. */
+  supportId?: () => string | null;
 }
 
 const MARK = { ok: "ok  ", warn: "warn", fail: "FAIL" } as const;
@@ -133,18 +141,25 @@ export async function doctorCommand(args: string[], deps: DoctorCommandDeps = {}
 
   // The engine and the key are read from the loaded config, once, and only while config.json is valid.
   if (deps.engine !== null && !findings.some((f) => f.check === "config" && f.status === "fail")) {
+    let cfg: AtomicAgentConfig | null = null;
     try {
-      const cfg = (deps.loadConfig ?? loadConfig)();
+      cfg = (deps.loadConfig ?? loadConfig)();
       findings = [...findings, ...(await runEngineChecks(cfg, deps.engine ?? undefined))];
     } catch (err) {
       findings = [...findings, { check: "engine", status: "warn", message: `could not read the engine state: ${err instanceof Error ? err.message : String(err)}` }];
     }
+    // The OCR line does not hang on the engine probes (review round 1 of
+    // ATO-2502): an engine check that throws still leaves it in the report.
+    if (cfg !== null) findings = [...findings, checkScanOcr(cfg, deps.ocr ?? undefined)];
   }
 
   if (args.includes("--json")) {
     write(JSON.stringify(findings.map(({ fix, ...f }) => ({ ...f, ...(fix ? { fix: fix.describe } : {}) })), null, 2) + "\n");
   } else {
     print(findings, write);
+    // Not a finding: the id support asks for, so one `atag doctor` paste carries it.
+    const supportId = (deps.supportId ?? (() => readSupportId({ stateDir })))();
+    write(`\nsupport id: ${supportId ?? "none yet"} (\`atag id\` prints it alone)\n`);
     const left = findings.filter((f) => f.fix).length;
     if (left && !args.includes("--fix")) write(`\n${left} fixable; run \`atag doctor --fix\`\n`);
   }

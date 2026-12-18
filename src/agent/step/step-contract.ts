@@ -24,6 +24,12 @@ import type { BatchLoopSignal } from "../dispatch/batch-contract.js";
 
 export interface LlmStreamParams {
   contextBudget?: { window: number | null; replyReserve: number };
+  /**
+   * The window the step's local prompt was built for (`BuiltPrompt.contextWindow`).
+   * A local link whose known window is smaller gets the prompt rebuilt
+   * (and window-checked) through `prepareForLink` (ATO-1678).
+   */
+  promptWindow?: number | null;
   /** Rebuild and commit context for the actual attempted policy/window, including fallback. */
   prepareForLink?: (options: {
     modelMode: import("../../llm/model-mode.js").ResolvedModelMode;
@@ -31,7 +37,7 @@ export interface LlmStreamParams {
     contextWindow: number | null;
     maxTokens?: number;
   }) => Pick<LlmStreamParams, "prompt" | "messages" | "chat" | "contextBudget"> &
-    Partial<Pick<LlmStreamParams, "tools" | "toolChoice" | "parallelToolCalls" | "grammar" | "maxTokens" | "slotId">>;
+    Partial<Pick<LlmStreamParams, "tools" | "toolWireNames" | "toolChoice" | "parallelToolCalls" | "grammar" | "maxTokens" | "slotId">>;
   /** Internal policy metadata; never serialized to the provider API. */
   modelModePolicy?: import("../../llm/model-mode.js").ModelModePolicy;
   prompt: string;
@@ -97,6 +103,8 @@ export interface LlmStreamParams {
   maxOutputTokens?: number;
   /** The turn's reasoning effort (`RunTurnOptions.reasoningEffort`). */
   reasoningEffort?: ReasoningEffort;
+  /** The chat's reasoning level (`RunTurnOptions.reasoningOverride`, ATO-490). */
+  reasoningOverride?: ReasoningEffort;
   /** See `CompletionRequest.disableThinking`. */
   disableThinking?: boolean;
   /**
@@ -107,6 +115,8 @@ export interface LlmStreamParams {
   temperature?: number;
   /** OpenAI tools payload — set when `toolTransport === "native_tools"`. */
   tools?: ReadonlyArray<Record<string, unknown>>;
+  /** See `CompletionRequest.toolWireNames`. */
+  toolWireNames?: ReadonlyMap<string, string>;
   toolChoice?: unknown;
   parallelToolCalls?: boolean;
   /**
@@ -143,6 +153,14 @@ export interface LlmStreamParams {
    * the chain picks the link as before.
    */
   providerId?: string;
+  /**
+   * With `providerId`: the chat model to ask that link for, instead of
+   * the model its config entry names (ATO-1148, a project's own cloud
+   * model). The request goes to a copy of the pinned provider built for
+   * this model; the config and the active provider are not touched, so
+   * other chats keep their model. Ignored without `providerId`.
+   */
+  model?: string;
 }
 
 
@@ -153,6 +171,8 @@ export type LlmCompleteStream = (
 
 export interface StepDependencies {
   prepareWorkspace?: (session: SessionState, cloud: boolean, signal?: AbortSignal, options?: import("../../session/workspace-context.js").WorkspacePrepareOptions) => import("../../session/workspace-context.js").SessionWorkspace;
+  /** Trusted path-scoped project rules of the session folder, for a local step (ATO-2443). */
+  preparePathRules?: (session: SessionState, signal?: AbortSignal) => readonly import("../../session/workspace-context.js").PathRule[];
   /** Publish completed cloud tool pairs even if the batch then cancels. */
   commitSession?: (state: SessionState) => void;
   modelModePolicy?: import("../../llm/model-mode.js").ModelModePolicy;
@@ -164,6 +184,12 @@ export interface StepDependencies {
    * the step's window, with nothing held between steps.
    */
   compactPromptLatch?: import("../../prompt/compact-prompt.js").CompactPromptLatch;
+  /**
+   * Per-session user persona (ATO-54), owned by the loop so the
+   * `### persona` block cannot move mid-session. Absent (tests, one-off
+   * callers): no persona is rendered.
+   */
+  personaLatch?: import("../../prompt/persona-latch.js").PersonaLatch;
   /**
    * Plan mode, read per call rather than captured once — same contract
    * as `BatchExecutionContext.isPlanMode`. Absent ⇒ off.
@@ -255,6 +281,11 @@ export interface StepDependencies {
    */
   fusionTokensPerSecond?: () => number | null;
   /**
+   * The fusion outcome log's summary for the `### fusion` block
+   * (ATO-949). Held per session by the log, so stable per step.
+   */
+  fusionPastRuns?: (sessionId: string) => readonly string[];
+  /**
    * Provider capability: whether the active native-tools provider can
    * generate parallel tool calls in one response. When false (or the
    * configured `agent.maxParallelToolCalls` is 1), the executor asks
@@ -277,6 +308,16 @@ export interface StepDependencies {
    * `LlmStreamParams.providerId`; see that field for the contract.
    */
   providerId?: string;
+  /** The pinned link's model for this turn; `LlmStreamParams.model`. */
+  model?: string;
+  /**
+   * Identity of the agent turn this step belongs to, the same for every
+   * step of one turn and different across turns. Handed to every tool
+   * call as `ToolContext.turnId` (ATO-1670).
+   */
+  turnId?: string;
+  /** The turn's spend ceiling seam, when a ceiling is set (`ToolContext.turnSpend`). */
+  turnSpend?: import("../../tools/tool-registry.js").TurnSpendSeam;
   /**
    * Invoked after every LLM completion (initial call and one-shot parse
    * retry alike). Used by the agent loop to feed the served `modelId`
@@ -309,7 +350,8 @@ export interface StepDependencies {
 
 /** Where the step reads the approval posture from — structurally an `ApprovalGate`. */
 export interface StepApprovalPostureSource {
-  getLevel(): BatchApprovalPosture["level"];
+  /** With a session id, the level that session runs at (its own, ATO-4205). */
+  getLevel(sessionId?: string): BatchApprovalPosture["level"];
   sessionGrants?(sessionId: string): {
     categories: NonNullable<BatchApprovalPosture["grantedCategories"]>;
   };
@@ -318,6 +360,8 @@ export interface StepApprovalPostureSource {
 
 export interface StepContext {
   workspace?: import("../../session/workspace-context.js").SessionWorkspace;
+  /** Path-scoped project rules for a local step (ATO-2443); a cloud step reads `workspace.pathRules`. */
+  localPathRules?: readonly import("../../session/workspace-context.js").PathRule[];
   session: SessionState;
   toolDescriptors: readonly ToolDescriptor[];
   capabilities: CapabilitiesSummary;
@@ -362,10 +406,20 @@ export interface StepContext {
   originalRequest?: string;
   /** `RunTurnOptions.routeNote`, rendered as `### route` (`build-prompt.ts`). */
   routeNote?: string;
+  /** `RunTurnOptions.hookContext`, rendered as `### hook-context` (`build-prompt.ts`). */
+  hookContext?: string;
+  /** `RunTurnOptions.sessionHookContext`, rendered as `### hook-session-start` (`build-prompt.ts`). */
+  sessionHookContext?: string;
   /** `RunTurnOptions.answerChannel`, rendered as `### answer-style` (`answer-style.ts`). */
   answerChannel?: import("../../prompt/answer-style.js").AnswerChannel;
   /** The turn's reasoning effort — see `LlmStreamParams.reasoningEffort`. */
   reasoningEffort?: ReasoningEffort;
+  /**
+   * The chat's reasoning level (ATO-490): a cloud reasoning effort over
+   * the model's `params`, and a local think budget in the grammar
+   * (`resolveStepGrammar`). Absent, the step is built as before.
+   */
+  reasoningOverride?: ReasoningEffort;
   /** The turn's output ceiling — see `LlmStreamParams.maxOutputTokens`. */
   maxOutputTokens?: number;
   /**

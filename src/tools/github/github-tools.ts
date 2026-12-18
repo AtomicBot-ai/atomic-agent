@@ -1,6 +1,7 @@
 import { compressToolResult } from "../../compressor/result-compressor.js";
 import { listingResultCaps } from "../../compressor/listing-caps.js";
 import type { ToolDefinition } from "../tool-registry.js";
+import { isOfflineNetwork } from "../../llm/offline-network.js";
 import {
   requireApproval,
   type DangerousToolOptions,
@@ -21,6 +22,10 @@ import {
   requireString,
   resolveRepo,
 } from "./github-tool-args.js";
+import { getConfig } from "../../config/index.js";
+import { buildPrChecksTool } from "./pr-checks-tool.js";
+import { buildPrAutofixTool } from "./pr-autofix-tool.js";
+import { buildPrReviewReplyTool } from "./pr-review-reply-tool.js";
 
 /**
  * Estimated width of one rendered `pr.list` / `issue.list` line:
@@ -31,11 +36,24 @@ import {
  */
 const RECORD_CHARS = 320;
 
+/** What every `github.*` tool says while offline mode is on (ATO-1088). */
+export const GITHUB_OFFLINE_PAUSED =
+  "GitHub is paused: offline mode is on. Turn offline mode off to use it again.";
+
 export interface GithubToolsOptions extends DangerousToolOptions {
   /** Test seam; production reads `GITHUB_TOKEN` at call time. */
   resolveToken?: () => string | null;
   /** Test seam; production builds a real client per call. */
   apiFactory?: (token: string) => GithubApi;
+  /** Test seam; production reads the network kill switch (ATO-1084). */
+  isOffline?: () => boolean;
+  /**
+   * The `git.remoteSync` switch for `github.pr.autofix` pushes (ATO-2331).
+   * Omitted (embedders, tests): closed, like the other network git tools.
+   */
+  isRemoteSyncEnabled?: () => boolean;
+  /** Where autofix state lives; `getConfig().paths.stateDir` when omitted. */
+  stateDir?: () => string;
 }
 
 /**
@@ -43,7 +61,7 @@ export interface GithubToolsOptions extends DangerousToolOptions {
  * Integrations hub holds a token.
  *
  * Reads (`whoami`, `pr.list`, `issue.list`) are free. Writes
- * (`pr.create`, `issue.create`, `issue.comment`) go through the
+ * (`pr.create`, `issue.create`, `issue.comment`, `pr.review.reply`) go through the
  * approval gate under `publish` — level 4, the same rung as the shell
  * command that pushes the branch, and a category of its own so an
  * `http` grant answered on an unrelated `os.http.request` prompt cannot
@@ -60,7 +78,12 @@ export function buildGithubTools(
   const apiFactory =
     options.apiFactory ?? ((token: string) => new GithubApi({ token }));
 
+  const isOffline = options.isOffline ?? (() => isOfflineNetwork());
+
   const client = (): GithubApi => {
+    // Refuse before any request with one plain reason, instead of the
+    // transport's per-host "api.github.com blocked" error.
+    if (isOffline()) throw new Error(GITHUB_OFFLINE_PAUSED);
     const token = resolveToken();
     if (!token) throw new Error(GITHUB_NOT_CONNECTED);
     return apiFactory(token);
@@ -87,6 +110,8 @@ export function buildGithubTools(
     description:
       "List pull requests. Args: `repo` (owner/name; default: origin of the working dir), `state` (open|closed|all, default open), `limit` (default 20). Read-only.",
     readonly: true,
+    // Titles, branch names and logins are written by other people (ATO-2481).
+    untrustedOutput: "GitHub pull requests",
     async run(rawArgs, ctx) {
       const ref = await resolveRepo(rawArgs.repo, ctx, "github.pr.list");
       const limit = parseLimit(rawArgs.limit);
@@ -130,6 +155,7 @@ export function buildGithubTools(
     description:
       "List issues. Args: `repo` (owner/name; default: origin of the working dir), `state` (open|closed|all, default open), `labels` (string[]), `limit` (default 20). Pull requests are excluded. Read-only.",
     readonly: true,
+    untrustedOutput: "GitHub issues",
     async run(rawArgs, ctx) {
       const ref = await resolveRepo(rawArgs.repo, ctx, "github.issue.list");
       const labels = parseStringArray(
@@ -298,7 +324,21 @@ export function buildGithubTools(
     },
   };
 
-  return [whoami, prList, issueList, prCreate, issueCreate, issueComment];
+  // CI autofix (ATO-2331): read the checks, then the guarded push.
+  const prChecks = buildPrChecksTool(client);
+  const prAutofix = buildPrAutofixTool(client, {
+    approvals: options.approvals,
+    approvalRequired: options.approvalRequired,
+    isRemoteSyncEnabled: options.isRemoteSyncEnabled ?? (() => false),
+    stateDir: options.stateDir ?? (() => getConfig().paths.stateDir),
+    // ATO-2516: the background watch rides on the task scheduler.
+    isWatcherAvailable: () => getConfig().tasks.enabled && getConfig().tasks.schedulerEnabled,
+  });
+
+  // ATO-2516: answer a review comment in its thread (the draft is the approval preview).
+  const prReviewReply = buildPrReviewReplyTool(client, options);
+
+  return [whoami, prList, issueList, prCreate, issueCreate, issueComment, prChecks, prAutofix, prReviewReply];
 }
 
 export function registerGithubTools(

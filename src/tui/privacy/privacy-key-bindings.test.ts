@@ -99,4 +99,62 @@ describe("handlePrivacyTabKey", () => {
     );
     expect(handlePrivacyTabKey("a", emptyKey(), otherTab)).toBe(false);
   });
+
+  it("o toggles offline mode only when the agent has the kill switch", () => {
+    const onOfflineToggleRequested = vi.fn();
+    const base = privacyState();
+    const without = ctx(base, { onOfflineToggleRequested });
+    // Consumed (no editor echo) but nothing is asked of the agent.
+    expect(handlePrivacyTabKey("o", emptyKey(), without)).toBe(true);
+    expect(onOfflineToggleRequested).not.toHaveBeenCalled();
+
+    const supported: TuiState = {
+      ...base,
+      privacyPanel: {
+        ...base.privacyPanel,
+        offline: { supported: true, enabled: false, egress: null },
+      },
+    };
+    const withSwitch = ctx(supported, { onOfflineToggleRequested });
+    expect(handlePrivacyTabKey("o", emptyKey(), withSwitch)).toBe(true);
+    expect(onOfflineToggleRequested).toHaveBeenCalledTimes(1);
+  });
+
+  it("m toggles Privacy Shield only when the agent has it (ATO-1082)", () => {
+    const onPrivacyShieldToggleRequested = vi.fn();
+    const base = privacyState();
+    const without = ctx(base, { onPrivacyShieldToggleRequested });
+    expect(handlePrivacyTabKey("m", emptyKey(), without)).toBe(true);
+    expect(onPrivacyShieldToggleRequested).not.toHaveBeenCalled();
+
+    const supported: TuiState = {
+      ...base,
+      privacyPanel: {
+        ...base.privacyPanel,
+        shield: { supported: true, enabled: false, masked: 0, sessionMasked: null, uncovered: null },
+      },
+    };
+    const withShield = ctx(supported, { onPrivacyShieldToggleRequested });
+    expect(handlePrivacyTabKey("m", emptyKey(), withShield)).toBe(true);
+    expect(onPrivacyShieldToggleRequested).toHaveBeenCalledTimes(1);
+  });
+
+  it("n toggles hiding names only when the agent has that switch (ATO-2527)", () => {
+    const onPrivacyNamesToggleRequested = vi.fn();
+    const base = privacyState();
+    const shield = { supported: true, enabled: true, masked: 0, sessionMasked: null, uncovered: null };
+    const noNames: TuiState = { ...base, privacyPanel: { ...base.privacyPanel, shield } };
+    expect(handlePrivacyTabKey("n", emptyKey(), ctx(noNames, { onPrivacyNamesToggleRequested }))).toBe(true);
+    expect(onPrivacyNamesToggleRequested).not.toHaveBeenCalled();
+
+    const withNames: TuiState = {
+      ...base,
+      privacyPanel: {
+        ...base.privacyPanel,
+        shield: { ...shield, names: { enabled: false, state: "off", model: null } },
+      },
+    };
+    expect(handlePrivacyTabKey("n", emptyKey(), ctx(withNames, { onPrivacyNamesToggleRequested }))).toBe(true);
+    expect(onPrivacyNamesToggleRequested).toHaveBeenCalledTimes(1);
+  });
 });

@@ -23,9 +23,23 @@ import { readJsonBody, sendError, sendJson, type HttpHandler } from "./request-c
  *
  * Until now that pair of setters had exactly one caller, the TUI, so no
  * HTTP client could offer the mode at all.
+ *
+ * Per chat (ATO-4205): with a `sessionId` (POST body, GET query) the mode
+ * is that chat's alone. The desktop sends one, so Bypass picked in one
+ * chat no longer runs every chat in Bypass; a chat that picked nothing
+ * follows the standing stance, which is what a new chat starts in (Claude
+ * Code: a new session starts in the default mode). Without a `sessionId`
+ * the call moves the standing stance, as before.
  */
 function isCodingMode(value: unknown): value is CodingMode {
   return typeof value === "string" && (CODING_MODES as readonly string[]).includes(value);
+}
+
+/** Session ids are opaque to this route; it only refuses what cannot be one. */
+const MAX_SESSION_ID_LENGTH = 256;
+
+function isSessionId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_SESSION_ID_LENGTH;
 }
 
 function baseLevel(): ReturnType<typeof clampApprovalLevel> {
@@ -62,55 +76,80 @@ export interface CodingModeHandlers {
   readonly set: HttpHandler;
 }
 
+/** The stance a chat chose, and the base it was resolved against. */
+interface Chosen {
+  readonly mode: CodingMode;
+  readonly base: number;
+}
+
+/** Key of the standing stance (a call without a `sessionId`) in `chosen`. */
+const STANDING = Symbol("standing");
+
 /**
  * The GET and the POST share one closure, and that is the whole point.
  *
- * The chosen stance is per-process state — one runtime, one approval
- * gate, one plan flag — so it belongs to the pair of handlers, created
- * once in `buildRouteTable`. Two independent factories could not do it,
- * and a module-level `let` would leak between servers inside one vitest
- * worker.
+ * The chosen stances are per-process state, one per chat plus the
+ * standing one, so they belong to the pair of handlers, created once in
+ * `buildRouteTable`. Two independent factories could not do it, and a
+ * module-level `let` would leak between servers inside one vitest worker.
  */
 export function createCodingModeHandlers(): CodingModeHandlers {
-  /** What was last POSTed. `null` until then: fall back to the seed. */
-  let chosen: CodingMode | null = null;
   /**
-   * The base the stance was chosen against.
-   *
-   * `snapshot` recomputes `baseLevel` from `getConfig()` on every read, so
-   * an edit to `agent.approvalLevel` in config.json while `serve` is
-   * running moves the baseline out from under a stance that was resolved
-   * against the old one — e.g. `default` chosen at base 5, base then
-   * lowered to 1, would keep answering mode `default` / baseLevel 1 /
-   * approvalLevel 5, a triple `resolveCodingMode("default", 1)` can never
-   * produce. When the base moves, the remembered stance is no longer an
-   * answer to anything: drop it and fall back to the seed, which reads the
-   * live switches and is at least self-consistent.
+   * What was last POSTed, per chat and for the standing stance. Each entry
+   * remembers the base it was resolved against: `snapshot` recomputes
+   * `baseLevel` from `getConfig()` on every read, so an edit to
+   * `agent.approvalLevel` while `serve` runs moves the baseline out from
+   * under a stance resolved against the old one (`default` chosen at base
+   * 5, base lowered to 1, would answer mode `default` / baseLevel 1 /
+   * approvalLevel 5, a triple `resolveCodingMode` never produces). Such an
+   * entry is no longer an answer to anything: it is dropped and the seed,
+   * read from the live switches, answers instead.
    */
-  let chosenBase: number | null = null;
+  const chosen = new Map<string | typeof STANDING, Chosen>();
 
-  const snapshot = (ctx: {
-    runtime: { getPlanMode(): boolean; getApprovalLevel(): number };
-  }) => {
-    const base = baseLevel();
-    if (chosenBase !== null && chosenBase !== base) {
-      chosen = null;
-      chosenBase = null;
+  /** The entry for `key` if still current; `"stale"` when the base moved under it. */
+  const take = (key: string | typeof STANDING, base: number): CodingMode | "stale" | null => {
+    const entry = chosen.get(key);
+    if (entry === undefined) return null;
+    if (entry.base !== base) {
+      chosen.delete(key);
+      return "stale";
     }
-    const planMode = ctx.runtime.getPlanMode();
-    const approvalLevel = ctx.runtime.getApprovalLevel();
-    const mode = chosen ?? inferMode(planMode, approvalLevel, base);
+    return entry.mode;
+  };
+
+  const snapshot = (
+    ctx: {
+      runtime: {
+        getPlanMode(sessionId?: string): boolean;
+        getApprovalLevel(sessionId?: string): number;
+      };
+    },
+    sessionId: string | undefined,
+  ) => {
+    const base = baseLevel();
+    const planMode = ctx.runtime.getPlanMode(sessionId);
+    const approvalLevel = ctx.runtime.getApprovalLevel(sessionId);
+    // A chat that chose nothing follows the standing stance, and reads it.
+    let picked = sessionId === undefined ? take(STANDING, base) : take(sessionId, base);
+    if (picked === null && sessionId !== undefined) picked = take(STANDING, base);
+    const mode = picked !== null && picked !== "stale" ? picked : inferMode(planMode, approvalLevel, base);
     return { mode, approvalLevel, planMode, baseLevel: base, look: codingModeLook(mode) };
   };
 
-  const get: HttpHandler = async (_req, res, ctx) => {
-    sendJson(res, 200, snapshot(ctx));
+  const get: HttpHandler = async (req, res, ctx) => {
+    const raw = new URL(req.url ?? "/", "http://localhost").searchParams.get("sessionId");
+    if (raw !== null && !isSessionId(raw)) {
+      sendError(res, 400, openaiError("sessionId must be a non-empty string"));
+      return;
+    }
+    sendJson(res, 200, snapshot(ctx, raw ?? undefined));
   };
 
   const set: HttpHandler = async (req, res, ctx) => {
-    let body: { mode?: unknown };
+    let body: { mode?: unknown; sessionId?: unknown };
     try {
-      body = await readJsonBody<{ mode?: unknown }>(req);
+      body = await readJsonBody<{ mode?: unknown; sessionId?: unknown }>(req);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       sendError(res, 400, openaiError(`Invalid JSON: ${message}`));
@@ -120,17 +159,20 @@ export function createCodingModeHandlers(): CodingModeHandlers {
       sendError(res, 400, openaiError(`mode must be one of ${CODING_MODES.join("|")}`));
       return;
     }
+    if (body.sessionId !== undefined && body.sessionId !== null && !isSessionId(body.sessionId)) {
+      sendError(res, 400, openaiError("sessionId must be a non-empty string"));
+      return;
+    }
+    const sessionId = isSessionId(body.sessionId) ? body.sessionId : undefined;
     const base = baseLevel();
     const resolved = resolveCodingMode(body.mode, base);
-    ctx.runtime.setApprovalLevel(resolved.approvalLevel);
-    ctx.runtime.setPlanMode(resolved.planMode);
+    // With a sessionId only that chat moves; without one, the standing stance.
+    ctx.runtime.setApprovalLevel(resolved.approvalLevel, sessionId);
+    ctx.runtime.setPlanMode(resolved.planMode, sessionId);
     // Remember the stance itself, not just its projection onto the two
-    // switches — the projection is lossy (see `inferMode`) — and the base
-    // it was resolved against, so a later edit to `agent.approvalLevel`
-    // invalidates it rather than being reported against the wrong base.
-    chosen = body.mode;
-    chosenBase = base;
-    sendJson(res, 200, snapshot(ctx));
+    // switches (the projection is lossy, see `inferMode`), with its base.
+    chosen.set(sessionId ?? STANDING, { mode: body.mode, base });
+    sendJson(res, 200, snapshot(ctx, sessionId));
   };
 
   return { get, set };

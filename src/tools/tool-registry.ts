@@ -16,7 +16,17 @@ import {
 } from "../error-reporting/secret-detector.js";
 import type { ToolRole } from "./tool-roles.js";
 import type { FileReadVersions } from "./os/fs/fs-read-freshness.js";
-import type { ToolOutputSpill } from "./tool-output-spill.js";
+import { fileStem, type ToolOutputSpill } from "./tool-output-spill.js";
+
+/** See `ToolContext.turnSpend`. */
+export interface TurnSpendSeam {
+  /** The turn's ceiling in USD, always > 0. */
+  readonly ceilingUsd: number;
+  /** What the turn has spent so far, its own completions included. */
+  spentUsd(): number;
+  /** Add `usd` a tool spent on the turn's behalf. Ignores <= 0 and non-finite. */
+  add(usd: number): void;
+}
 
 export interface ToolContext {
   workspaceSkills?: import("../skills/workspace-skills.js").WorkspaceSkills;
@@ -39,6 +49,12 @@ export interface ToolContext {
    */
   toolRole?: ToolRole;
   /**
+   * The turn's `RunTurnOptions.toolFilter`, when one is set (ATO-2440).
+   * A tool that starts worker turns (`subagent.run`, `fusion.delegate`)
+   * hands it on, so a worker never sees a tool the turn itself hides.
+   */
+  toolFilter?: (name: string) => boolean;
+  /**
    * Absolute paths the user named in this session's own messages
    * (`userNamedPaths`, `src/tools/read-scope/`), recomputed by the step
    * from the transcript. Under `agent.readScope: "working-dir"` a read
@@ -56,6 +72,18 @@ export interface ToolContext {
    */
   userGroundingTexts?: readonly string[];
   /**
+   * True when the call runs in an incognito chat (ATO-586): memory write
+   * tools refuse (`tools/memory/incognito-guard.ts`). Absent otherwise.
+   */
+  incognito?: boolean;
+  /**
+   * True when the call runs in a channel guest's session (ATO-2221,
+   * `session/channel-guest-session.ts`): every read is confined to the
+   * working directory, secrets excluded, at every approval level
+   * (`read-scope/guest-reads.ts`). Absent otherwise.
+   */
+  guest?: boolean;
+  /**
    * The provider id this step's completions are pinned to
    * (`StepDependencies.providerId` — a fusion worker runs on the local
    * leg). Absent ⇒ the step runs on the active text provider. Read by
@@ -63,6 +91,29 @@ export interface ToolContext {
    * to the provider serving the step, not the one active at boot.
    */
   providerId?: string;
+  /**
+   * With `providerId`: the chat model this turn asks that link for
+   * (`StepDependencies.model`, e.g. the desktop's per-project model,
+   * ATO-1148). Absent => the link's default model. `subagent.run` runs
+   * its children on it (ATO-1670).
+   */
+  model?: string;
+  /**
+   * Identity of the agent turn this call belongs to
+   * (`StepDependencies.turnId`). Tools that keep a per-turn tally key it
+   * on this instead of guessing turn edges from `stepIndex` (ATO-1670).
+   * Absent => the caller did not run inside an agent turn.
+   */
+  turnId?: string;
+  /**
+   * The agent turn's spend ceiling (`agent.task.maxCostUsd` or the turn's
+   * own `taskMaxCostUsd`, `resolveCostCeilingUsd`), handed only when one
+   * is set. A tool that runs paid model turns of its own reads the spend
+   * so far and adds what it spent, so the loop's ceiling check before
+   * the next step sees it (`subagent.run`, ATO-1670). Absent => no
+   * ceiling: nothing to check or add.
+   */
+  turnSpend?: TurnSpendSeam;
   /**
    * What `os.fs.read` last saw of each file this turn, so `os.fs.write`,
    * `os.fs.edit` and `os.fs.patch` can say when their target changed
@@ -82,6 +133,13 @@ export interface ToolDefinition {
    * data, not instructions (`untrusted-tool-output.ts`).
    */
   untrustedOutput?: string;
+  /**
+   * Set when the result carries outside text the tool already frames
+   * itself (the mail inbox): the source label. The registry does not frame
+   * it again, but reports it like `untrustedOutput` to
+   * `ToolRegistryOptions.onUntrustedOutput` (ATO-618).
+   */
+  externalSource?: string;
   run: (
     args: Record<string, unknown>,
     ctx: ToolContext,
@@ -106,7 +164,8 @@ export interface ToolRegistryOptions {
    * puts the path in the summary (`tool-output-spill.ts`, ATO-663).
    * Absent ⇒ local results stay as the tool returned them.
    */
-  outputSpill?: Pick<ToolOutputSpill, "spill">;
+  outputSpill?: Pick<ToolOutputSpill, "spill"> &
+    Partial<Pick<ToolOutputSpill, "spilledToolStem">>;
   /**
    * Exact secret values to mask in every tool result, read on each call
    * so a key added mid-session is covered (`tool-output-secrets.ts`,
@@ -115,16 +174,41 @@ export interface ToolRegistryOptions {
    * `.env`.
    */
   knownSecrets?: () => readonly KnownSecret[];
+  /**
+   * Told each time a tool returns outside text on a session: the tool's
+   * `untrustedOutput` or `externalSource` label, or the label of the
+   * untrusted tool whose spill file `os.fs.read` read back. The approval
+   * gate uses it to hold risky silent approvals for the rest of the turn
+   * (`approval/untrusted-taint.ts`, ATO-618). Absent ⇒ nobody is told.
+   */
+  onUntrustedOutput?: (sessionId: string, source: string) => void;
+  /**
+   * Runs before every call, with the arguments the tool will get. The
+   * runtime saves what a file tool is about to change here
+   * (`fs-checkpoint-targets.ts`, ATO-1056). It must not throw; a throw
+   * is ignored and the call goes ahead. Absent => nothing runs.
+   */
+  beforeInvoke?: (
+    name: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+  ) => Promise<void>;
 }
 
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
-  private readonly outputSpill: Pick<ToolOutputSpill, "spill"> | undefined;
+  private readonly outputSpill:
+    | (Pick<ToolOutputSpill, "spill"> & Partial<Pick<ToolOutputSpill, "spilledToolStem">>)
+    | undefined;
   private readonly knownSecrets: () => readonly KnownSecret[];
+  private readonly onUntrustedOutput: ToolRegistryOptions["onUntrustedOutput"];
+  private readonly beforeInvoke: ToolRegistryOptions["beforeInvoke"];
 
   constructor(options: ToolRegistryOptions = {}) {
     this.outputSpill = options.outputSpill;
     this.knownSecrets = options.knownSecrets ?? (() => knownSecretsFromEnv());
+    this.onUntrustedOutput = options.onUntrustedOutput;
+    this.beforeInvoke = options.beforeInvoke;
   }
 
   register(definition: ToolDefinition): void {
@@ -175,7 +259,15 @@ export class ToolRegistry {
       // number as "200000", an array as "[\"a.png\"]"). Unwrap those
       // before dispatch; anything that cannot be coerced is passed
       // through untouched so the tool reports its own error.
-      result = await tool.run(coerceToolArgs(name, aliased?.args ?? args), ctx);
+      const callArgs = coerceToolArgs(name, aliased?.args ?? args);
+      if (this.beforeInvoke !== undefined) {
+        try {
+          await this.beforeInvoke(name, callArgs, ctx);
+        } catch {
+          // A hook never stops the call.
+        }
+      }
+      result = await tool.run(callArgs, ctx);
     } catch (err) {
       // Same error object (its class matters to callers), one more line.
       // A message that cannot be set (a getter-only DOMException) is left
@@ -193,15 +285,48 @@ export class ToolRegistry {
     // Secrets are masked first, so the cloud promotion, the spill file
     // and the untrusted framing below all see the marker, never the key.
     if (masks) result = maskResultSecrets(result, this.knownSecrets());
-    const shown =
-      ctx.modelMode === "cloud"
-        ? fullToolResult(result)
-        : this.outputSpill
-          ? await this.outputSpill.spill(name, ctx.sessionId, result)
-          : result;
-    return tool.untrustedOutput === undefined
-      ? shown
-      : markUntrustedResult(shown, tool.untrustedOutput);
+    // Outside text is framed before it is promoted or spilled (ATO-913):
+    // the spill file then holds the framed, marker-neutralised page, not
+    // the raw one, and the cloud promotion reads the framed copy too.
+    const untrusted =
+      tool.untrustedOutput ?? this.spilledUntrustedSource(name, args, ctx);
+    if (untrusted !== undefined) result = markUntrustedResult(result, untrusted);
+    const outside = untrusted ?? tool.externalSource;
+    if (outside !== undefined) this.onUntrustedOutput?.(ctx.sessionId, outside);
+    return ctx.modelMode === "cloud"
+      ? fullToolResult(result)
+      : this.outputSpill
+        ? await this.outputSpill.spill(name, ctx.sessionId, result)
+        : result;
+  }
+
+  /**
+   * The source label of an untrusted tool whose spill file `os.fs.read`
+   * is reading (ATO-913), else `undefined`. A saved web page read back
+   * in slices is still a web page: any slice past the file's framing
+   * line would otherwise reach the model as a trusted file.
+   */
+  private spilledUntrustedSource(
+    name: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+  ): string | undefined {
+    if (name !== "os.fs.read") return undefined;
+    const stemOf = this.outputSpill?.spilledToolStem;
+    if (stemOf === undefined || typeof args.path !== "string") return undefined;
+    let stem: string | null;
+    try {
+      stem = stemOf.call(this.outputSpill, resolveUserPath(args.path, ctx.workingDir));
+    } catch {
+      return undefined;
+    }
+    if (stem === null) return undefined;
+    for (const tool of this.tools.values()) {
+      if (tool.untrustedOutput !== undefined && fileStem(tool.name) === stem) {
+        return tool.untrustedOutput;
+      }
+    }
+    return undefined;
   }
 }
 

@@ -133,7 +133,7 @@ export interface SwitchResult {
   refusal?: string;
   /** Run-mode switches: the effective mode either side of the write, and the TUI's `run mode: …` line. */
   runMode?: { before: string; after: string; line: string; enteredFusion: boolean };
-  /** setFusionWorkers: the TUI's `fusion: N workers …` line. */
+  /** setFusionWorkers: the TUI's `fusion: N workers …` line; entering Fusion: the subscription-CLI worker warning (ATO-1489). */
   notice?: string;
 }
 
@@ -1134,6 +1134,8 @@ async function afterRunModeWrite(res: {
       line: `run mode: ${describeRunMode(now)}`,
       enteredFusion: now.effective === "fusion" && (v?.before.effective ?? now.effective) !== "fusion",
     },
+    // ATO-1489: a warning, not a refusal — the switch above went ahead.
+    ...(v?.notice ? { notice: v.notice } : {}),
   };
 }
 
@@ -1263,6 +1265,9 @@ export async function selectComposerEngine(engine: "atomic-core" | "llama-server
   return { ...entered, restart: selected.restart || entered.restart };
 }
 
+/** ATO-1563: the core's words (chat-orchestrator) for a pick on a foreign llama.cpp server. */
+export const FOREIGN_LLAMA_PICK = "This server runs the model it has loaded. Change the model on the server itself.";
+
 /** Pin a model on its own Fusion role without activating the worker as primary. */
 export async function selectFusionModel(leg: "orchestrator" | "worker", modelId: string): Promise<SwitchResult> {
   const requestedAt = stopsMark();
@@ -1277,6 +1282,10 @@ export async function selectFusionModel(leg: "orchestrator" | "worker", modelId:
   const providerId = leg === "worker" ? rm.workerProviderId : rm.orchestratorProviderId;
   const provider = read.config.llm?.providers?.find(p => p.id === providerId);
   if (!provider) return { ok: false, error: "Choose an inference engine first." };
+  // ATO-1563: a llama.cpp server that is not the built-in one serves the model it
+  // loaded and ignores the one a request names. A pick there would only be a label,
+  // and `models use` would restart the built-in model instead, so none is made.
+  if (provider.kind === "llama-server" && provider.id !== LOCAL_ID) return { ok: false, error: FOREIGN_LLAMA_PICK };
   const local = provider.kind === "llama-server";
   if (!local && !providerIsUsable(provider)) return needsKeyFor(provider, provider.id);
   if (!stillWanted()) return superseded;

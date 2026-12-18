@@ -21,26 +21,51 @@ describe("worker tool policy", () => {
     // a worker must already be unable to fan out again.
     expect(WORKER_EXCLUDED_TOOLS.has("fusion.delegate")).toBe(true);
     expect(isWorkerVisibleTool("fusion.delegate")).toBe(false);
+    expect(isWorkerVisibleTool("subagent.run")).toBe(false);
   });
 
-  it("hides exactly the delegation, session-ending, scheduling, memory-writing and screen tools", () => {
+  it("a worker never reads the logbook: its result goes to the orchestrator unasked (ATO-2363)", () => {
+    expect(isWorkerVisibleTool("logbook.query")).toBe(false);
+  });
+
+  it("hides exactly the delegation, subagent, session-ending, scheduling, memory-writing and screen tools", () => {
     expect([...WORKER_EXCLUDED_TOOLS].sort()).toEqual(
       [
+        // ATO-2459: My apps writes stay with the orchestrator's turn.
+        "app.delete",
+        "app.save",
+        "app.update",
+        "canvas.render",
+        "ask_user",
+        // ATO-2363: screen notes never reach a cloud orchestrator unasked.
+        "logbook.query",
         "finish",
         "fusion.delegate",
+        // ATO-1670: a worker or subagent never starts subagents.
+        "subagent.run",
         "memory.notes.forget",
         "memory.notes.store",
         "memory.profile.remove",
         "memory.profile.set",
         "os.screen.capture",
         "os.screen.click",
+        "os.screen.elements",
         "os.screen.key",
         "os.screen.point",
+        "os.screen.press",
         "os.screen.type",
         "plan.update",
+        // ATO-2133: a research fan-out and a report nobody is shown.
+        "research.deep",
         "tasks.cancel",
         "tasks.cron",
         "tasks.schedule",
+        // ATO-2497: a worker runs no board card.
+        "tasks.request_review",
+        "tasks.block",
+        "tasks.comment",
+        // ATO-2457: a card only the orchestrator's chat could draw.
+        "ui.render",
       ].sort(),
     );
   });
@@ -60,6 +85,7 @@ describe("worker tool policy", () => {
       "memory.profile.history",
       "memory.lessons.recall",
       "mcp.resource.read",
+      "app.list",
     ]) {
       expect(isWorkerVisibleTool(name), name).toBe(true);
     }

@@ -26,6 +26,7 @@ import { REPO_DIR } from '../drive.mjs';
 import { Failure, SCENARIO_NAME, ask, check, main, sleep, waitTurn } from '../harness.mjs';
 import { liveScenario } from './live-harness.mjs';
 import { call, reply } from './scripted-model.mjs';
+import { closeSettings, openPluginsPane, paneSettled } from './settings-plugins.mjs';
 
 const run_ = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -53,13 +54,6 @@ async function until(fn, what, ms = 30000) {
     if (Date.now() > end) throw new Failure(`gave up after ${ms}ms waiting for ${what}`);
     await sleep(150);
   }
-}
-
-async function openPluginsPane(app) {
-  await app.clickSel('.sb-settings');
-  await app.clickSel('button.setrow[data-act="settings:plugins"]');
-  await app.waitFor(`[...document.querySelectorAll('.set-plgrow')].some((r) => r.textContent.includes(${JSON.stringify(NAME)}))`,
-    'the plugin listed in Settings › Plugins', { timeout: 30000 });
 }
 
 /** One write the scripted model asks for, up to the point the app answers. */
@@ -91,12 +85,13 @@ export const run = () => liveScenario(SCENARIO_NAME(import.meta.url), async ({ a
   check(post().length === 0, 'the PostToolUse hook did not run without consent', JSON.stringify(post()));
 
   // ---- consent, by clicking --------------------------------------------------
-  await openPluginsPane(app);
-  await app.clickSel(`[data-act="plugins:expand:${NAME}"]`);
-  await app.clickSel(`[data-act="plugins:code:${NAME}"]`);
-  await app.clickSel('[data-act="plugins:codeConfirm"]');
+  await openPluginsPane(app, NAME);
+  await app.clickSelSteady(`[data-act="plugins:expand:${NAME}"]`);
+  await app.clickSelSteady(`[data-act="plugins:code:${NAME}"]`);
+  await app.clickSelSteady('[data-act="plugins:codeConfirm"]');
   await until(() => pluginRecord(stateDir).runsCodeAccepted === true, 'the consent saved in plugins.json');
-  await app.clickSel('[data-act="settings:close"]');
+  await paneSettled(app, 'after the consent');
+  await closeSettings(app);
 
   // ---- the deny ---------------------------------------------------------------
   const denied = await askForWrite(app, model, 'forbidden-after-consent.txt');
@@ -125,13 +120,14 @@ export const run = () => liveScenario(SCENARIO_NAME(import.meta.url), async ({ a
 
   // ---- switched off, by clicking ----------------------------------------------
   const preRuns = pre().length;
-  await openPluginsPane(app);
+  await openPluginsPane(app, NAME);
   if (!(await app.eval(`!!document.querySelector('[data-act="plugins:part:${NAME}:hook:PreToolUse"]')`))) {
-    await app.clickSel(`[data-act="plugins:expand:${NAME}"]`);
+    await app.clickSelSteady(`[data-act="plugins:expand:${NAME}"]`);
   }
-  await app.clickSel(`[data-act="plugins:part:${NAME}:hook:PreToolUse"]`);
+  await app.clickSelSteady(`[data-act="plugins:part:${NAME}:hook:PreToolUse"]`);
   await until(() => (pluginRecord(stateDir).disabledParts ?? []).includes('hook:PreToolUse'), 'the part saved as off in plugins.json');
-  await app.clickSel('[data-act="settings:close"]');
+  await paneSettled(app, 'after switching the part off');
+  await closeSettings(app);
 
   const off = await askForWrite(app, model, 'forbidden-while-off.txt');
   check(off.turn.pending, 'with the guard off the write reaches the normal approval card');

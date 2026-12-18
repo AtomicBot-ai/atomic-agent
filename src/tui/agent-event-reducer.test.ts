@@ -2,6 +2,9 @@ import { withReportHint } from "./chat/format-agent-error-for-chat.js";
 import { describe, expect, it } from "vitest";
 import { attachFailedAttempts } from "../llm/fallback/failed-attempts.js";
 import { LocalOutOfMemoryError } from "../llm/index.js";
+import { failureVerdict } from "../llm/reliability/failure-catalog.js";
+import { TransportError } from "../llm/reliability/llm-failures.js";
+import { DailySpendLimitError } from "../llm/reliability/spend-limit-error.js";
 import type { BuiltPrompt } from "../prompt/build-prompt-types.js";
 import { reduceTuiState, type TuiAction } from "./agent-event-reducer.js";
 import { providerRow } from "./composer-switch/composer-switch-fixtures.js";
@@ -78,6 +81,34 @@ describe("reduceTuiState fusion worker progress", () => {
     expect(lines).toEqual([
       "» worker Map the routes: started",
       "» worker Map the routes: done — 5 steps, 12 routes, 3 unauthenticated",
+    ]);
+  });
+
+  it("keeps the leg's model on its feed entry for the brand badge (ATO-1635)", () => {
+    const state = apply(createInitialTuiState(fakeSession()), [
+      {
+        type: "agent_event",
+        event: {
+          type: "fusion_worker",
+          taskId: "t1",
+          title: "Map the routes",
+          phase: "started",
+          model: "qwen3.6-35b-a3b",
+        },
+      },
+      {
+        type: "agent_event",
+        event: {
+          type: "fusion_worker",
+          taskId: "t2",
+          title: "No model named",
+          phase: "started",
+        },
+      },
+    ]);
+    expect(state.feed.map((entry) => entry.brandModel)).toEqual([
+      "qwen3.6-35b-a3b",
+      undefined,
     ]);
   });
 
@@ -187,6 +218,56 @@ describe("reduceTuiState fusion worker progress", () => {
     expect(after.fusionLiveWorkers[0]?.contextTokens).toBe(9_000);
   });
 
+  it("keeps one collapsed outcome row per worker after the turn ends, until the next turn", () => {
+    const worker = (taskId: string, extra: Record<string, unknown>) => ({
+      type: "agent_event" as const,
+      event: {
+        type: "fusion_worker" as const,
+        taskId,
+        title: taskId,
+        role: "worker" as const,
+        model: "qwen-3.5-4b",
+        ...extra,
+      } as never,
+    });
+    const ended = apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 0 } },
+      worker("a", { phase: "started", stepBudget: 8 }),
+      worker("a", { phase: "tool", tool: "os.fs.write" }),
+      worker("b", { phase: "started", stepBudget: 8 }),
+      worker("c", { phase: "started", stepBudget: 8 }),
+      worker("a", { phase: "finished", status: "needs_orchestrator", stepCount: 4, stepBudget: 8 }),
+      worker("b", { phase: "finished", status: "timeout", stepCount: 6, stepBudget: 8 }),
+      // `c` never reported an end line: the turn took it down.
+      {
+        type: "agent_event",
+        event: { type: "turn_finished", turnIndex: 0, reason: "reply", stepCount: 2, durationMs: 10 },
+      },
+    ]);
+    expect(ended.status).not.toBe("running");
+    expect(ended.fusionLiveWorkers.map((w) => w.taskId)).toEqual(["a", "b", "c"]);
+    expect(ended.fusionLiveWorkers.every((w) => w.collapsed === true && w.done)).toBe(true);
+    expect(ended.fusionLiveWorkers.map((w) => w.outcome)).toEqual([
+      "needs_orchestrator",
+      "timeout",
+      "cancelled",
+    ]);
+
+    // The next turn starts clean: collapsed rows do not pile up.
+    const next = reduceTuiState(ended, { type: "message_submitted" });
+    expect(next.fusionLiveWorkers).toEqual([]);
+    // A fan-out that arrives without a submit (another origin) replaces
+    // them too, rather than mixing with them.
+    const reused = apply(ended, [worker("d", { phase: "started" })]);
+    expect(reused.fusionLiveWorkers.map((w) => w.taskId)).toEqual(["d"]);
+    expect(reused.fusionLiveWorkers[0]?.collapsed).toBeUndefined();
+    // And a new thread does not inherit them.
+    expect(
+      reduceTuiState(ended, { type: "session_created", sessionId: "s2" }).fusionLiveWorkers,
+    ).toEqual([]);
+  });
+
   it("does not disturb the turn's own status or step counter", () => {
     // These events belong to the parent turn as a whole, not to any one
     // of its steps — they must not read as a step boundary.
@@ -246,6 +327,49 @@ describe("reduceTuiState", () => {
     expect(next.latestResult?.status).toBe("ok");
     expect(next.metrics.toolsOk).toBe(1);
     expect(next.metrics.toolsError).toBe(0);
+  });
+
+  it("keeps an MCP App's page out of the tool card and latestResult (ATO-1135)", () => {
+    const initial = createInitialTuiState(fakeSession());
+    const next = apply(initial, [
+      { type: "agent_event", event: { type: "step_started", stepIndex: 0 } },
+      {
+        type: "agent_event",
+        event: {
+          type: "llm_event",
+          event: {
+            type: "tool_call_parsed",
+            call: { tool: "mcp.weather.get_forecast", args: { city: "Tallinn" } },
+            batchIndex: 0,
+            batchSize: 1,
+          },
+        },
+      },
+      {
+        type: "agent_event",
+        event: {
+          type: "llm_event",
+          event: {
+            type: "tool_call_executed",
+            result: {
+              tool: "mcp.weather.get_forecast",
+              status: "ok",
+              summary: "Sunny, 21C",
+              details: {
+                structuredContent: { temp: 21 },
+                mcpApp: { resourceUri: "ui://weather/view.html", html: "<p>page</p>" },
+              },
+              truncated: false,
+            },
+            batchIndex: 0,
+            batchSize: 1,
+          },
+        },
+      },
+    ]);
+    expect(next.latestResult?.details).toEqual({ structuredContent: { temp: 21 } });
+    const card = next.streamingToolCards.find((c) => c.tool === "mcp.weather.get_forecast");
+    expect(card?.details).toEqual({ structuredContent: { temp: 21 } });
   });
 
   it("should enter awaiting_approval state on approval request", () => {
@@ -337,6 +461,17 @@ describe("reduceTuiState", () => {
       expect(state.approvalPreviewPage).toEqual({ approvalId: "a-1", page: 1 });
       state = reduceTuiState(state, { type: "approval_preview_paged" });
       expect(state.approvalPreviewPage).toBeNull();
+    });
+
+    it("arms Allow always for the prompt on screen and drops the arm on resolve (ATO-2759)", () => {
+      let state = raised();
+      expect(state.approvalAlwaysArmed).toBeNull();
+      state = reduceTuiState(state, { type: "approval_always_armed", approvalId: "other" });
+      expect(state.approvalAlwaysArmed).toBeNull();
+      state = reduceTuiState(state, { type: "approval_always_armed", approvalId: "a-1" });
+      expect(state.approvalAlwaysArmed).toBe("a-1");
+      state = reduceTuiState(state, { type: "approval_resolved", approvalId: "a-1", approved: false });
+      expect(state.approvalAlwaysArmed).toBeNull();
     });
 
     it("has nothing to page when the preview fits", () => {
@@ -486,6 +621,37 @@ describe("reduceTuiState", () => {
         },
       ]);
       expect(next.contextUsage.tokens).toBe(12_000);
+    });
+
+    it("records the step's speed for the composer bar (ATO-631)", () => {
+      const next = apply(createInitialTuiState(fakeSession()), [
+        promptBuilt(),
+        {
+          type: "agent_event",
+          event: {
+            type: "llm_event",
+            event: {
+              type: "llm_completed",
+              completion: {
+                timing: {
+                  promptMs: 41_000,
+                  predictedMs: 2_000,
+                  promptTokens: 32_000,
+                  predictedTokens: 24,
+                  predictedPerSecond: 12,
+                },
+                cacheHitTokens: 2_000,
+              } as never,
+            },
+          },
+        },
+      ]);
+      expect(next.metrics.stepSpeedLast).toMatchObject({
+        decodeTokensPerSecond: 12,
+        promptTokens: 32_000,
+        cachedTokens: 2_000,
+        prefillMs: 41_000,
+      });
     });
 
     /**
@@ -655,6 +821,25 @@ describe("reduceTuiState", () => {
       "Turn failed: couldn't get a reply from the provider.",
       'Details: fetch failed (after "openrouter" failed: openai provider 404: No endpoints found for z-ai/glm-5.3-flash.)',
     ]);
+  });
+
+  it("says the daily cloud limit stopped the turn, not that the provider is unreachable (ATO-649)", () => {
+    const limit = new DailySpendLimitError({ spentUsd: 5.1, limitUsd: 5, providerId: "openrouter" });
+    const error = new TransportError(limit.message, null, "", { cause: limit });
+    const next = apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: { type: "loop_failed", error, category: "transport" },
+      },
+    ]);
+    const errMsg = next.messages.find(
+      (m) => m.role === "system" && m.variant === "warn",
+    );
+    expect(errMsg?.text).toContain(
+      "Daily cloud limit reached: $5.10 of $5.00. Cloud calls are paused until tomorrow.",
+    );
+    expect(errMsg?.text).not.toContain("couldn't get a reply");
   });
 
   it("renders a calm stopped-by-user notice with a retry prompt on a cancelled loop_failed", () => {
@@ -1671,6 +1856,48 @@ describe("truncated completion", () => {
   });
 });
 
+describe("provider time limit on a long reply (ATO-1398)", () => {
+  const retried: TuiAction = {
+    type: "agent_event",
+    event: {
+      type: "reply_time_limit_retried",
+      stepIndex: 1,
+      attempt: 1,
+      budget: 2,
+      reason: "A Timeout Occurred",
+    } as never,
+  };
+
+  it("says what happened without calling it an outage", () => {
+    const next = reduceTuiState(createInitialTuiState(fakeSession()), retried);
+    expect(next.feed.at(-1)?.line).toContain("(1/2)");
+    expect(next.providerOutage).toBeNull();
+  });
+
+  it("drops the lost reply so the retry is not spliced onto it", () => {
+    const streaming = {
+      ...createInitialTuiState(fakeSession()),
+      reasoning: [{ id: "r", timestamp: 1, stepIndex: 1, text: "lost thinking" }],
+      streamingAssistantText: "lost text",
+    };
+    const next = reduceTuiState(streaming, retried);
+    expect(next.reasoning).toEqual([]);
+    expect(next.streamingAssistantText).toBeNull();
+  });
+
+  it("does not report a wait when the turn gives up", () => {
+    const next = reduceTuiState(
+      reduceTuiState(createInitialTuiState(fakeSession()), retried),
+      {
+        type: "agent_event",
+        event: { type: "loop_failed", error: new Error("stopped on a time limit 3 times"), category: "transport" },
+      } as TuiAction,
+    );
+    expect(next.messages.at(-1)?.text).not.toContain("Stopped waiting");
+    expect(next.providerOutage).toBeNull();
+  });
+});
+
 describe("parse-failure recovery", () => {
   const recovered = (over: Record<string, unknown> = {}): TuiAction => ({
     type: "agent_event",
@@ -1760,6 +1987,52 @@ describe("history trimmed (ATO-295)", () => {
       event: { type: "history_trimmed", stepIndex: 2, droppedMessages: 14, droppedTurns: 3, boundBy: "pairs" },
     });
     expect(next.messages).toEqual(initial.messages);
+  });
+});
+
+describe("tool disabled (ATO-1417)", () => {
+  it("tells the chat which tool the model cannot use and why", () => {
+    const initial = createInitialTuiState(fakeSession({ sessionId: "s1" }));
+    const next = reduceTuiState(initial, {
+      type: "agent_event",
+      sessionId: "s1",
+      event: { type: "tool_disabled", stepIndex: 0, tool: "notion.search", reason: "schema_rejected" },
+    });
+    const last = next.messages.at(-1);
+    expect(last?.role).toBe("system");
+    expect(last?.text).toBe(
+      "Tool notion.search is disabled for this turn: the model server did not accept its schema.",
+    );
+  });
+
+  it("does not paint a background session's notice into the chat on screen", () => {
+    const initial = createInitialTuiState(fakeSession({ sessionId: "s1" }));
+    const next = reduceTuiState(initial, {
+      type: "agent_event",
+      sessionId: "s2",
+      event: { type: "tool_disabled", stepIndex: 0, tool: "notion.search", reason: "schema_rejected" },
+    });
+    expect(next.messages).toEqual(initial.messages);
+  });
+
+  it("tells the chat that the subscription CLI is out of date and how to update it (ATO-2523)", () => {
+    const initial = createInitialTuiState(fakeSession({ sessionId: "s1" }));
+    const next = reduceTuiState(initial, {
+      type: "agent_event",
+      sessionId: "s1",
+      event: {
+        type: "cli_outdated",
+        stepIndex: 0,
+        cli: "claude",
+        productName: "Claude Code",
+        version: "2.1.0",
+        minimum: "2.1.22",
+        updateCommands: ["claude update"],
+      },
+    });
+    const last = next.messages.at(-1);
+    expect(last?.role).toBe("system");
+    expect(last?.text).toBe("Claude Code 2.1.0 is out of date: run `claude update` (Atomic Agent needs 2.1.22 or newer).");
   });
 });
 
@@ -2412,7 +2685,7 @@ describe("a parked turn in the chat", () => {
     expect(texts).toHaveLength(2);
     expect(texts[0]).toContain("The model is not answering (no connection)");
     expect(texts[0]).toContain("retries by itself for up to 5 min");
-    expect(texts[0]).toContain("Esc stops it");
+    expect(texts[0]).toContain("esc stops it");
     expect(next.messages.find((m) => m.text === texts[0])?.variant).toBe("warn");
     expect(texts[1]).toBe(
       "The model is answering again after 23 s — the turn continues.",
@@ -2520,6 +2793,15 @@ it("keeps compaction notices scoped to the visible session after switching chats
   expect(reduceTuiState(state, { type: "agent_event", sessionId: "background", event })).toBe(state);
   const visible = reduceTuiState(state, { type: "agent_event", sessionId: "visible", event: { ...event, sessionId: "visible" } });
   expect(JSON.stringify(visible.messages)).toContain("1000 → ~400");
+});
+
+it("shows a completed compaction's note, such as instructions that were not applied (ATO-661)", () => {
+  const state = createInitialTuiState(fakeSession({ sessionId: "visible" }));
+  const note = "Your compaction instructions were not applied: the checkpoint was extracted without a model call.";
+  const next = reduceTuiState(state, { type: "agent_event", sessionId: "visible", event: { type: "compaction_completed", sessionId: "visible",
+    result: { status: "compacted", reason: "manual", tokensBefore: 1000, tokensAfter: 400, message: note },
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, calls: 0 } });
+  expect(JSON.stringify(next.messages)).toContain(note);
 });
 
 describe("context compaction activity", () => {
@@ -2721,5 +3003,333 @@ describe("reduceTuiState session usage (ATO-569)", () => {
     const last = state.messages[state.messages.length - 1];
     expect(last?.role).toBe("system");
     expect(last?.text).toContain("$0.31 over 1 priced call");
+  });
+});
+
+/* ATO-1686: a turn the unknown-tool streak ended says the model is the
+   problem and where to pick another, not "a tool call failed". */
+describe("a model that keeps calling tools that don't exist", () => {
+  it("shows the catalog sentence and points at /model", () => {
+    const next = apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: {
+          type: "loop_failed",
+          error: new Error("tool not registered in this agent: os.grep"),
+          category: "tool",
+          failure: failureVerdict("unknown_tools_repeated"),
+        },
+      },
+    ]);
+    const msg = next.messages.find((m) => m.role === "system" && m.variant === "warn");
+    expect(msg?.text).toContain("This model keeps calling tools that don't exist. Try another model.");
+    expect(msg?.text).toContain("/model");
+    expect(msg?.text).not.toContain("a tool call failed");
+  });
+});
+
+/* ATO-1678: a window too small for the instructions and tool schemas
+   shows the sentence that names the fix, not the generic wording. */
+describe("a context window too small for the turned-on tools", () => {
+  it("shows the error's own sentence", () => {
+    const sentence =
+      "This model's context window (16384 tokens) is too small for the agent's instructions and turned-on tools. Load the model with a bigger context, or turn off some tools or MCP servers, then try again.";
+    const next = apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: {
+          type: "loop_failed",
+          error: new Error(sentence),
+          category: "grammar",
+          failure: failureVerdict("context_window_too_small"),
+        },
+      },
+    ]);
+    const msg = next.messages.find((m) => m.role === "system" && m.variant === "warn");
+    expect(msg?.text).toContain(sentence);
+    expect(msg?.text).not.toContain("this turn could not be completed");
+  });
+});
+
+/* ATO-1457: a turn that failed because the provider refused the API key
+   offers `[check key]`, which opens that provider's key field. */
+describe("a refused API key offers the key field", () => {
+  const refused = (error: Error) =>
+    apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: {
+          type: "loop_failed",
+          error,
+          category: "transport",
+          failure: failureVerdict("auth_rejected"),
+        },
+      },
+    ]);
+
+  it("sets fix-key and names the provider the error was raised for", () => {
+    const error = Object.assign(new Error("openai provider 401: "), {
+      providerLabel: "openrouter",
+    });
+    const msg = refused(error).messages.find(
+      (m) => m.role === "system" && m.variant === "warn",
+    );
+    expect(msg?.action).toBe("fix-key");
+    expect(msg?.fixKeyProviderId).toBe("openrouter");
+  });
+
+  it("finds the provider through a wrapping error", () => {
+    const inner = Object.assign(new Error("401"), { providerLabel: "anthropic" });
+    const outer = new Error("all providers failed", { cause: inner });
+    const msg = refused(outer).messages.find((m) => m.variant === "warn");
+    expect(msg?.action).toBe("fix-key");
+    expect(msg?.fixKeyProviderId).toBe("anthropic");
+  });
+
+  it("still sets fix-key when the error names no provider", () => {
+    const msg = refused(new Error("401 unauthorized")).messages.find(
+      (m) => m.variant === "warn",
+    );
+    expect(msg?.action).toBe("fix-key");
+    expect(msg?.fixKeyProviderId).toBeUndefined();
+  });
+
+  it("leaves other failures without the button", () => {
+    const next = apply(createInitialTuiState(fakeSession()), [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: {
+          type: "loop_failed",
+          error: new Error("boom"),
+          category: "transport",
+          failure: failureVerdict("provider_unreachable"),
+        },
+      },
+    ]);
+    const msg = next.messages.find((m) => m.variant === "warn");
+    expect(msg?.action).toBeUndefined();
+    expect(msg?.fixKeyProviderId).toBeUndefined();
+  });
+
+  it("adds the key button to a fallover away from a refused key, keeping configure-fallback", () => {
+    const next = apply(createInitialTuiState(fakeSession()), [
+      {
+        type: "agent_event",
+        event: {
+          type: "provider_switched",
+          direction: "away",
+          from: "openrouter",
+          to: "local-llama",
+          reason: "provider rejected the request (401).",
+          cause: "auth",
+          failure: "auth_rejected",
+        },
+      },
+    ]);
+    const system = next.messages.filter((m) => m.role === "system");
+    expect(system).toHaveLength(1);
+    expect(system[0]?.action).toBe("configure-fallback");
+    expect(system[0]?.fixKeyProviderId).toBe("openrouter");
+  });
+
+  it("does not add it to a fallover for any other reason", () => {
+    const next = apply(createInitialTuiState(fakeSession()), [
+      {
+        type: "agent_event",
+        event: {
+          type: "provider_switched",
+          direction: "away",
+          from: "openrouter",
+          to: "local-llama",
+          reason: "503",
+          cause: "other",
+        },
+      },
+    ]);
+    expect(next.messages[0]?.fixKeyProviderId).toBeUndefined();
+  });
+});
+
+describe("prompt reading progress (ATO-1001)", () => {
+  const progress = (processed: number, total: number, stepIndex = 0): TuiAction => ({
+    type: "agent_event",
+    event: {
+      type: "llm_event",
+      event: { type: "prompt_progress", stepIndex, processed, total, cached: 0, elapsedMs: 100 },
+    },
+  });
+  const firstToken: TuiAction = {
+    type: "agent_event",
+    event: { type: "llm_event", event: { type: "first_token", stepIndex: 0 } },
+  };
+
+  it("keeps the latest reading until the first token", () => {
+    const reading = apply(createInitialTuiState(fakeSession()), [
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 0 } },
+      { type: "agent_event", event: { type: "step_started", stepIndex: 0 } },
+      progress(2_048, 8_000),
+      progress(4_096, 8_000),
+    ]);
+    expect(reading.promptProgress).toEqual({ processed: 4_096, total: 8_000 });
+    expect(apply(reading, [firstToken]).promptProgress).toBeNull();
+  });
+
+  it("clears at the next step and the next turn", () => {
+    const reading = apply(createInitialTuiState(fakeSession()), [progress(10, 100)]);
+    expect(
+      apply(reading, [{ type: "agent_event", event: { type: "step_started", stepIndex: 1 } }]).promptProgress,
+    ).toBeNull();
+    expect(
+      apply(reading, [{ type: "agent_event", event: { type: "turn_started", turnIndex: 1 } }]).promptProgress,
+    ).toBeNull();
+  });
+
+  it("ignores a reading with no total", () => {
+    const state = createInitialTuiState(fakeSession());
+    expect(apply(state, [progress(0, 0)])).toBe(state);
+  });
+});
+
+describe("reduceTuiState per-step spend for /why (ATO-34)", () => {
+  const usage = (costUsd: number, counts: Partial<{ priced: number; unpriced: number; local: number }> = {}) => ({
+    costUsd,
+    pricedCalls: counts.priced ?? 0,
+    unpricedCalls: counts.unpriced ?? 0,
+    localCalls: counts.local ?? 0,
+    planCalls: 0,
+    costSources: [],
+    unpricedModels: [],
+    limits: [],
+    updatedAt: 1,
+  });
+  const read = (stepIndex: number): TuiAction[] => [
+    {
+      type: "agent_event",
+      event: {
+        type: "llm_event",
+        event: { type: "tool_call_parsed", call: { tool: "os.fs.read", args: { path: "a.ts" } }, batchIndex: 0, batchSize: 1 },
+      },
+    },
+    {
+      type: "agent_event",
+      event: {
+        type: "llm_event",
+        event: {
+          type: "tool_call_executed",
+          result: { tool: "os.fs.read", status: "ok", summary: `step ${stepIndex}`, details: {}, truncated: false },
+          batchIndex: 0,
+          batchSize: 1,
+        },
+      },
+    },
+  ];
+
+  it("puts each priced call on the running step and stamps it on that step's card", () => {
+    const state = apply(createInitialTuiState(fakeSession({ sessionId: "s1" })), [
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 0 } },
+      { type: "agent_event", event: { type: "step_started", stepIndex: 0 } },
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "s1", usage: usage(0.01, { priced: 1 }) } },
+      ...read(0),
+      { type: "agent_event", event: { type: "step_started", stepIndex: 1 } },
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "s1", usage: usage(0.035, { priced: 2 }) } },
+      ...read(1),
+    ]);
+    expect(state.stepSpend[0]?.usd).toBeCloseTo(0.01);
+    expect(state.stepSpend[1]?.usd).toBeCloseTo(0.025);
+    expect(state.streamingToolCards.map((c) => c.stepCostUsd)).toEqual([
+      expect.closeTo(0.01),
+      expect.closeTo(0.025),
+    ]);
+  });
+
+  it("stamps nothing on a local step and ignores another session's spend", () => {
+    const state = apply(createInitialTuiState(fakeSession({ sessionId: "s1" })), [
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 0 } },
+      { type: "agent_event", event: { type: "step_started", stepIndex: 0 } },
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "other", usage: usage(5, { priced: 1 }) } },
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "s1", usage: usage(0, { local: 1 }) } },
+      ...read(0),
+    ]);
+    expect(state.stepSpend[0]).toEqual({ usd: 0, pricedCalls: 0, unpricedCalls: 0, localCalls: 1, planCalls: 0 });
+    expect(state.streamingToolCards[0]?.stepCostUsd).toBeUndefined();
+  });
+
+  it("attributes nothing outside a turn and starts each turn from zero", () => {
+    const idle = apply(createInitialTuiState(fakeSession({ sessionId: "s1" })), [
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "s1", usage: usage(0.02, { priced: 1 }) } },
+    ]);
+    expect(idle.stepSpend).toEqual({});
+    const second = apply(idle, [
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 0 } },
+      { type: "agent_event", event: { type: "step_started", stepIndex: 0 } },
+      { type: "agent_event", event: { type: "usage_updated", sessionId: "s1", usage: usage(0.05, { priced: 2 }) } },
+      { type: "agent_event", event: { type: "turn_started", turnIndex: 1 } },
+    ]);
+    expect(second.stepSpend).toEqual({});
+  });
+});
+
+/* ATO-1673: a cloud provider that refused says which refusal on the first
+   line; its sentence goes under Details. An empty account or a rate
+   limit is not a bug to file. */
+describe("a cloud provider's refusal reads as the refusal it is", () => {
+  const onCloud = (): TuiState => {
+    const base = createInitialTuiState(fakeSession());
+    return {
+      ...base,
+      providersPanel: { ...base.providersPanel, rows: [providerRow({ isActiveText: true })] },
+    };
+  };
+  const failed = (state: TuiState, message: string, cause: Parameters<typeof failureVerdict>[0]): string =>
+    apply(state, [
+      { type: "message_submitted" },
+      {
+        type: "agent_event",
+        event: {
+          type: "loop_failed",
+          error: new TransportError(message, 402, "https://openrouter.ai/api/v1/chat/completions"),
+          category: "transport",
+          failure: failureVerdict(cause),
+        },
+      },
+    ]).messages.find((m) => m.role === "system" && m.variant === "warn")?.text ?? "";
+
+  it("opens with the out-of-credit phrase, keeps the provider's sentence under Details, and offers no /report", () => {
+    const said = failed(onCloud(), '"openrouter" rejected the request (402). This request requires more credits.', "out_of_credit");
+    expect(said.split("\n").slice(0, 2)).toEqual([
+      "Turn failed: Your account with this provider is out of credit.",
+      'Details: "openrouter" rejected the request (402). This request requires more credits.',
+    ]);
+    expect(said).not.toContain("couldn't get a reply");
+    expect(said).not.toContain("/report");
+  });
+
+  it("names a rate limit and a refused key, the key keeping the /report line", () => {
+    expect(failed(onCloud(), '"gemini" is rate-limiting this key (429).', "rate_limited")).toMatch(
+      /^Turn failed: Too many requests right now\. Try again in a moment\.\nDetails: /,
+    );
+    const key = failed(onCloud(), '"openrouter" did not accept your API key.', "auth_rejected");
+    expect(key.startsWith("Turn failed: The provider did not accept your API key.\nDetails: ")).toBe(true);
+    expect(key).toContain("/report");
+  });
+
+  it("says a cloud model can't use tools, not that the provider lacks it", () => {
+    const said = failed(
+      onCloud(),
+      '"openrouter" says this model can\'t use tools (404), and the agent needs them to work. Pick a model that supports tool calling.',
+      "model_not_found",
+    );
+    const first = said.split("\n")[0] ?? "";
+    expect(first).not.toContain("doesn't have this model");
+    expect(first).toBe("Turn failed: This model can't use tools. Pick one that supports tool calling with /model.");
+  });
+
+  it("leaves a local route to its own hints", () => {
+    const said = failed(createInitialTuiState(fakeSession()), "llama-server returned http 404: not found", "model_not_found");
+    expect(said.startsWith("Turn failed: couldn't get a reply from the provider.")).toBe(true);
   });
 });

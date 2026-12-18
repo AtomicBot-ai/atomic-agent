@@ -1,14 +1,22 @@
 import { handleUpdateKey } from "./update/update-key-bindings.js";
 import { handleProjectTrustKey } from "./project-trust/project-trust-key-bindings.js";
+import { handlePostReplyOfferKey } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import type { PostReplyOfferAnswer } from "./post-reply-offer/post-reply-offer-state.js";
+import type { RepeatCadence } from "../runtime/offers/index.js";
+import { handleAppendLocalKey } from "./append-local-question/append-local-question-key-bindings.js";
 import { CODING_MODES, type CodingMode } from "./coding-mode/coding-mode.js";
 import type { IssueReportLevel } from "./issue-report/report-levels.js";
+import type { IssueReportToggle } from "./issue-report/issue-report-state.js";
 import { handleComposerSwitchKey } from "./composer-switch/composer-switch-key-bindings.js";
 import type { ComposerSwitchRow } from "./composer-switch/composer-switch-rows.js";
 import { handleContextPanelKey } from "./context/context-panel-keys.js";
+import { modelRingKeyDirection } from "./model-ring/model-ring-keys.js";
+import type { ModelRingDirection } from "./model-ring/model-ring.js";
 import type { Key } from "ink";
 import {
   canGrantCategory,
   canGrantShape,
+  describeMcpToolGrant,
   type ApprovalGrantScope,
   type ApprovalRequest,
 } from "../approval/approval-gate.js";
@@ -37,6 +45,10 @@ import type { TuiState } from "./tui-state.js";
 import { handleUninstallKey } from "./uninstall/uninstall-key-bindings.js";
 import type { UninstallChoice } from "./uninstall/uninstall-state.js";
 import { handleIssueReportKey } from "./issue-report/issue-report-key-bindings.js";
+import { isShellSecretRequest } from "./secret-input/secret-input-keys.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
+import { handleModelUpgradeKey } from "./local-models/model-upgrade-key-bindings.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * Number of **terminal rows** a single PageUp / PageDown keypress
@@ -49,6 +61,8 @@ const CHAT_PAGE_DELTA = 8;
 const CHAT_WHEEL_ARROW_DELTA = 2;
 
 export interface AppKeyCallbacks {
+  /** Optional: the bigger-model line was answered (ATO-4567). */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
   /**
    * Resolve a pending approval. `grant` records a session-scoped point
    * exception alongside the approval: `"category"` (`s`) silences the
@@ -80,6 +94,8 @@ export interface AppKeyCallbacks {
   onIssueReportPickRequested?(level: IssueReportLevel, state: TuiState): void;
   /** Issue-report popup: the operator confirmed sending. */
   onIssueReportSendRequested?(): void;
+  /** Issue-report popup: `i` / `l` flipped a checkbox on the confirm step. */
+  onIssueReportToggleRequested?(option: IssueReportToggle): void;
   /** Issue-report popup: dismissed on any step. */
   onIssueReportCloseRequested?(): void;
   onApprovalDecision(
@@ -87,12 +103,14 @@ export interface AppKeyCallbacks {
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt: the deny that follows also stops the turn (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   onAbort(): void;
   /** Persist the Enter-while-busy mode after a Ctrl+T flip. */
   onWhileBusyModePersistRequested?(mode: WhileBusySubmitMode): void;
   /** Open a fresh OS terminal window running atomic-agent (Ctrl+N, `/window`). */
   onNewWindowRequested?(): void;
-  onQuit(): void;
+  onQuit(how?: "quit" | "ctrl_c"): void;
   /** Optional — called when Enter is pressed on the focused sidebar row. */
   onSessionSwitchRequested?(sessionId: string): void;
   /** Shift+↑/↓ in the rail: put the selected session on slot `toIndex`. */
@@ -115,6 +133,10 @@ export interface AppKeyCallbacks {
   onUpdateConfirmed?(): void;
   /** Optional — the startup folder trust question was answered: `y` trusts, `n` declines (ATO-298). */
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
+  /** Optional — the startup last-resort fallback question was answered: `y` keeps, `n` turns off (ATO-1461). */
+  onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** Optional: the post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(answer: PostReplyOfferAnswer, cadence?: RepeatCadence, hour?: number): void;
   /**
    * Optional — called when the user presses any key after a self-update
    * settled (`updateStatus === "done"`) to re-exec the freshly-installed
@@ -146,7 +168,8 @@ export interface AppKeyContext {
   menuLeaderArmed: boolean;
   setMenuLeaderArmed: (armed: boolean) => void;
   /** Navigate to a place, or run an action's slash command. */
-  activateMenuNode: (node: MenuNode) => void;
+  /** `via` is `shortcut` for a `ctrl+g` chord, `menu` (the default) from the open menu. */
+  activateMenuNode: (node: MenuNode, via?: "menu" | "shortcut") => void;
   /**
    * Switches the transcript cap to auto, for `a` on the open context
    * panel. Optional: surfaces without a config writer simply do not
@@ -159,6 +182,8 @@ export interface AppKeyContext {
   onStepPairs?: (delta: number) => void;
   /** Run the row picked in one of the composer's route switches. */
   activateComposerSwitch: (row: ComposerSwitchRow) => void;
+  /** Ctrl+P: the next favorite model (ATO-2169); alt+p (Option as Meta on a Mac) / ctrl+shift+p (kitty keyboard protocol) the previous one (ATO-2500). Optional, like the hand-off chords. */
+  onModelRingCycle?: (direction: ModelRingDirection) => void;
   /**
    * Carry out the plan on offer under `mode`, for the plan hand-off
    * chords. Optional: a surface that draws no hand-off binds no keys.
@@ -166,6 +191,13 @@ export interface AppKeyContext {
   onPlanExecute?: (mode: CodingMode) => void;
   /** Decline the plan on offer without leaving plan mode. */
   onPlanDismiss?: () => void;
+  /**
+   * Vim (ATO-662) spends an Esc right now: the composer is live in
+   * INSERT, has a half-typed command, or just spent the Esc being
+   * handled. None of the global Esc meanings may fire on such an Esc
+   * (`components/vim/vim-esc-claim.ts`). Absent means vim is off.
+   */
+  vimClaimsEsc?: boolean;
 }
 
 /**
@@ -286,6 +318,26 @@ export function isPanelModalOpen(state: TuiState): boolean {
 }
 
 /**
+ * Tab would accept the next-step suggestion (ATO-1095): there is one,
+ * the composer is empty and focused, no plan is on offer (its own hint
+ * owns the field then), and nothing else claims Tab — the slash
+ * palette, an approval, a menu or the context panel.
+ */
+export function canAcceptNextStepSuggestion(state: TuiState): boolean {
+  return (
+    state.nextStepSuggestion !== null &&
+    state.inputValue.length === 0 &&
+    !state.planHandoff &&
+    state.uiMode === "chat" &&
+    state.chatFocus === "editor" &&
+    !state.slashPaletteOpen &&
+    !state.pendingApproval &&
+    !state.menuOpen &&
+    !state.contextPanelOpen
+  );
+}
+
+/**
  * True when this Ctrl+C will be seen by the composer as "copy": a live
  * selection AND a focused editor. The conditions after the flag mirror
  * the states of `editorFocus` (tui-app.tsx) a selection can coexist
@@ -301,6 +353,36 @@ function composerOwnsCtrlC(state: TuiState, menuLeaderArmed: boolean): boolean {
     !state.menuOpen &&
     !state.contextPanelOpen &&
     !menuLeaderArmed
+  );
+}
+
+/**
+ * The keys the coding-mode menu acts on while it is up: ↑↓ move its
+ * cursor, Enter applies the row, Esc closes it.
+ *
+ * The menu leaves the composer focused on purpose (any other key closes
+ * it and types through), so the composer's `claimKey` consults this to
+ * stand down for exactly these four. Without it the same ↑ also walked
+ * the input history behind the menu, and the same Enter applied the
+ * mode *and* sent whatever that walk had put in the buffer.
+ */
+export function codingModeMenuOwnsKey(state: TuiState, key: Key): boolean {
+  if (!state.codingModeMenu) return false;
+  return key.upArrow || key.downArrow || key.return || key.escape;
+}
+
+/**
+ * No overlay owns the keys the abort confirm uses (ATO-4565): the slash
+ * palette, the theme / session / rewind pickers and any panel modal. The
+ * same set Esc stands down for before it arms the abort.
+ */
+function abortConfirmFree(state: TuiState): boolean {
+  return (
+    !state.slashPaletteOpen &&
+    !state.themePickerOpen &&
+    !state.sessionPickerOpen &&
+    !state.rewindPicker &&
+    !isPanelModalOpen(state)
   );
 }
 
@@ -380,6 +462,12 @@ export function handleAppKey(
     state.pendingApproval &&
     state.pendingApproval.sessionId === state.session.sessionId
   ) {
+    // A secret's masked field (ATO-2486) owns the keyboard: no key of
+    // it may reach a panel, the rail or a hotkey behind the card.
+    if (isShellSecretRequest(state.pendingApproval)) {
+      handleApprovalKey(input, key, state.pendingApproval, ctx);
+      return true;
+    }
     return handleApprovalKey(input, key, state.pendingApproval, ctx);
   }
   // A settled successful self-update parks the UI on a "press any key to
@@ -395,9 +483,26 @@ export function handleAppKey(
   if (state.projectTrustPrompt && handleProjectTrustKey(input, key, ctx)) {
     return true;
   }
+  // The last-resort fallback question (ATO-1461) waits behind the trust
+  // question and claims only y / k / n / t / Esc the same way.
+  if (!state.projectTrustPrompt && state.appendLocalPrompt && handleAppendLocalKey(input, key, ctx)) {
+    return true;
+  }
+  // The bigger-model line (ATO-4567) claims only its ctrl chords and Esc
+  // on an empty composer, and only when nothing above is asking.
+  if (state.modelUpgradePrompt && handleModelUpgradeKey(input, key, ctx)) {
+    return true;
+  }
   // The update offer claims only y / n / Esc; anything else (Ctrl+C in
   // particular) falls through to the normal handlers below.
   if (state.updatePrompt && handleUpdateKey(input, key, ctx)) {
+    return true;
+  }
+  // The post-reply offer (ATO-4569, ATO-4570) waits behind every startup
+  // question and claims only its chords, Esc and the arrows on an empty
+  // composer, and only on the chat view with no menu, palette, picker or
+  // confirm up (`postReplyOfferVisible`), so it never takes their keys.
+  if (state.postReplyOffer && handlePostReplyOfferKey(input, key, ctx)) {
     return true;
   }
   // The mode menu is a dropdown on the composer's toolbar, so it takes
@@ -465,6 +570,7 @@ export function handleAppKey(
         !state.pendingApproval &&
         !state.themePickerOpen &&
         !state.sessionPickerOpen &&
+        !state.rewindPicker &&
         !isPanelModalOpen(state),
     })
   ) {
@@ -474,7 +580,7 @@ export function handleAppKey(
     ctx.setMenuLeaderArmed(false);
     const node = resolveLeaderChord(input, key);
     if (node) {
-      ctx.activateMenuNode(node);
+      ctx.activateMenuNode(node, "shortcut");
       return true;
     }
     // An unclaimed *bare* key is swallowed rather than passed on: a
@@ -510,13 +616,19 @@ export function handleAppKey(
     // a live selection.
     if (composerOwnsCtrlC(state, ctx.menuLeaderArmed)) return false;
     if (ctrlCArmed) {
+      // Quit first, so the turn it stops reports `cancel_by: app`.
+      callbacks.onQuit("ctrl_c");
       callbacks.onAbort();
-      callbacks.onQuit();
       dispatch({ type: "quit_requested" });
       return true;
     }
     setCtrlCArmed(true);
-    if (state.status === "running" || state.status === "awaiting_approval") {
+    if (state.status === "running") {
+      // ATO-4565: a running reply is stopped only after `1`, as with Esc;
+      // a second Ctrl+C still quits (Claude Code, Codex CLI). Not armed
+      // under the overlays Esc stands down for: a `1` typed there is theirs.
+      if (abortConfirmFree(state)) dispatch({ type: "abort_armed" });
+    } else if (state.status === "awaiting_approval") {
       callbacks.onAbort();
       dispatch({ type: "abort_requested" });
     } else if (state.contextCompactions[state.session.sessionId ?? ""]) {
@@ -545,20 +657,43 @@ export function handleAppKey(
     callbacks.onWhileBusyModePersistRequested?.(next);
     return true;
   }
+  // Ctrl+P switches to the next favorite model (ATO-2169, pi's
+  // app.model.cycleForward); alt+p and ctrl+shift+p to the previous one
+  // (ATO-2500, model-ring-keys.ts), where the terminal can send them:
+  // Option as Meta on a Mac, the kitty keyboard protocol. Free since the menu moved to Esc; the
+  // editor never claims them. Same guards as Ctrl+T.
+  const ringStep = modelRingKeyDirection(input, key, ctx.vimClaimsEsc);
+  if (
+    ringStep !== null &&
+    !state.pendingApproval &&
+    !state.slashPaletteOpen &&
+    !isPanelModalOpen(state) &&
+    ctx.onModelRingCycle
+  ) {
+    ctx.onModelRingCycle(ringStep);
+    return true;
+  }
   // Esc aborts a turn in flight — the binding the hint strip advertises
-  // for the whole time `status === "running"`. It has to be claimed here
-  // rather than in the editor's own Esc handler because the editor is
-  // `disabled` while a turn runs, which switches its `useInput` off and
-  // makes the abort branch over there unreachable. Overlays that own Esc
-  // themselves keep it; a pending approval already returned above.
-  // Between turns Esc can cancel context maintenance without arming an
-  // agent-turn abort: no completed steps are being discarded then.
+  // for the whole time `status === "running"`. It is claimed here, not
+  // in the editor's own Esc handler, because the editor runs its own
+  // `useInput` subscription (it stays live mid-turn so the next message
+  // can be drafted) and its Esc ladder deliberately leaves abort to this
+  // layer, so the key aborts once whichever subscription fires first.
+  // Overlays that own Esc themselves keep it; a pending approval already
+  // returned above. Between turns Esc can cancel context maintenance
+  // without arming an agent-turn abort: no completed steps are being
+  // discarded then. With vim on (ATO-662), the Esc that leaves INSERT or
+  // drops a half-typed command is vim's alone: typing `x`, Esc, `1`
+  // mid-turn must not abort, and leaving INSERT must not stop a
+  // compaction. A bare Esc in NORMAL still arms the abort.
   if (
     key.escape &&
+    !ctx.vimClaimsEsc &&
     (state.status === "running" || Boolean(state.contextCompactions[state.session.sessionId ?? ""])) &&
     !state.slashPaletteOpen &&
     !state.themePickerOpen &&
     !state.sessionPickerOpen &&
+    !state.rewindPicker &&
     // A panel modal / confirm / wizard / focused field owns Esc for its
     // own cancel; aborting the run out from under it would make one
     // keypress do two unrelated things (and some of those surfaces run
@@ -594,12 +729,14 @@ export function handleAppKey(
   // make the chord work or not depending on how fast it was typed. So
   // `meta+1` on a running turn completes it on its own, and a `1` after
   // a reported Esc completes it too. `ctrl` is still excluded: ctrl+1
-  // belongs to tab switching.
+  // belongs to tab switching. In vim INSERT that Alt-prefixed `1` is the
+  // Esc vim takes to leave INSERT, so it does not count (ATO-662).
   if (
     state.status === "running" &&
     input === "1" &&
+    abortConfirmFree(state) &&
     !key.ctrl &&
-    (state.abortArmed || key.meta)
+    (state.abortArmed || (key.meta && !ctx.vimClaimsEsc))
   ) {
     callbacks.onAbort();
     dispatch({ type: "abort_requested" });
@@ -617,6 +754,13 @@ export function handleAppKey(
     !state.slashPaletteOpen &&
     !state.pendingApproval
   ) {
+    // ATO-4566: the empty chat's suggestion list. Ahead of the scroll,
+    // which has nothing to scroll on an empty chat anyway.
+    const starter = starterSuggestionKeyAction(state, input, key);
+    if (starter) {
+      dispatch(starter);
+      return true;
+    }
     if (shouldTreatArrowAsChatScroll(input, key, state)) {
       dispatch({
         type: "chat_scrolled",
@@ -665,6 +809,18 @@ export function handleAppKey(
   ) {
     const next = cycleNavSlot(state, 1);
     applyNavSlot(dispatch, next);
+    return true;
+  }
+  // Tab on an empty composer takes the greyed next-step suggestion
+  // (ATO-1095). Ahead of the routing below, which would otherwise move
+  // focus to the rail; the slash palette keeps its own Tab.
+  if (
+    !debugTabBusy &&
+    key.tab &&
+    !key.shift &&
+    canAcceptNextStepSuggestion(state)
+  ) {
+    dispatch({ type: "next_step_suggestion_accepted" });
     return true;
   }
   // Tab / Shift+Tab routing:
@@ -744,6 +900,7 @@ function shouldTreatArrowAsChatScroll(
   if (input.length > 0) return false;
   if (state.chatFocus !== "editor") return false;
   if (state.sessionPickerOpen) return false;
+  if (state.rewindPicker) return false;
   if (state.themePickerOpen) return false;
   if (state.inputValue.length > 0) return false;
   if (state.inputHistoryCursor !== null) return false;
@@ -894,6 +1051,11 @@ function grantConfirmation(
   if (scope === "shape" && request.commandShape) {
     return `granted: ${request.commandShape} commands for this session`;
   }
+  const mcpTool = describeMcpToolGrant(request);
+  if (mcpTool !== null) return `granted: ${mcpTool} for this session`;
+  if (request.grantKey !== undefined) {
+    return `granted: ${formatApprovalCategory(request.category)} to ${request.grantKey} for this session`;
+  }
   return `granted: ${formatApprovalCategory(request.category)} for this session`;
 }
 
@@ -977,11 +1139,15 @@ export type ApprovalHotkey =
  *
  * That leaves `ctrl+y`, `ctrl+d`, `ctrl+f` and `ctrl+b`.
  *
- * **`ctrl+n` saves an "Allow always" rule (ATO-1142).** Global, but the
- * new-window chord stands down while an approval is pending (see
- * `handleAppKey`), so a press there did nothing before; it is offered
- * only where `canGrantAlways` holds and the button names the rule it
- * saves.
+ * **`ctrl+n` saves an "Allow always" rule (ATO-1142), on the second
+ * press (ATO-2759).** Global, but the new-window chord stands down while
+ * an approval is pending (see `handleAppKey`), so a press there did
+ * nothing before; it is offered only where `canGrantAlways` holds and
+ * the button names the rule it saves. The rule is the one verb that
+ * outlives the app, and `n` reads as "no" in this program's y/n dialogs,
+ * so the first press only arms it and relabels the button; the second
+ * saves. Same shape as the "press Ctrl+C again to exit" chord in Claude
+ * Code and Codex. A click on the button is deliberate and saves at once.
  *
  * **`ctrl+z` pages the full command (ATO-876).** It is not a verdict,
  * so it may be the odd one out: it is offered only while the preview
@@ -1023,6 +1189,7 @@ export function approvalHotkey(
   state: TuiState,
   input: string,
   key: Key,
+  vimClaimsEsc = false,
 ): ApprovalHotkey | null {
   const request = state.pendingApproval;
   if (!request) return null;
@@ -1032,16 +1199,29 @@ export function approvalHotkey(
   if (request.sessionId !== state.session.sessionId) return null;
   // The target field owns every key while it is open.
   if (state.approvalPathDraft !== null) return null;
+  // A secret the person types (ATO-2486): the masked field takes the
+  // typing; Esc and the deny chord skip it, nothing approves it.
+  if (isShellSecretRequest(request)) {
+    if (key.escape) return "deny";
+    return key.ctrl && !key.meta && input.toLowerCase() === APPROVAL_CHORDS.deny ? "deny" : null;
+  }
   // Esc keeps the old rule, and keeps it for the old reason: it is the
   // editor's "clear the draft" key too, so only an empty buffer lets it
   // abort the run. Unlike the letters it was never a *decision* — the
   // worst a misread Esc does is throw away a half-typed message.
-  if (key.escape) return state.inputValue.length > 0 ? null : "abort";
+  // With vim on, an Esc that only leaves INSERT (or drops a half-typed
+  // command) is never the answer either (ATO-662).
+  if (key.escape) {
+    return vimClaimsEsc || state.inputValue.length > 0 ? null : "abort";
+  }
   // Everything else is a chord. `meta` is excluded rather than ignored:
   // alt+y on a Mac terminal is a character, not a verdict.
   if (!key.ctrl || key.meta) return null;
   const lower = input.toLowerCase();
-  if (lower === APPROVAL_CHORDS.approve) return "approve";
+  // A question (ATO-489) is answered from the composer, never approved.
+  if (lower === APPROVAL_CHORDS.approve) {
+    return request.category === "user_question" ? null : "approve";
+  }
   if (lower === APPROVAL_CHORDS.deny) return "deny";
   if (lower === APPROVAL_CHORDS.grantCategory && canGrantCategory(request)) {
     return "grant_category";
@@ -1153,12 +1333,13 @@ function handleApprovalKey(
   // Ctrl+C keeps aborting even with a draft in the buffer: it is the
   // "stop everything" key, not a prompt answer.
   if (key.ctrl && input === "c") {
+    ctx.callbacks.onApprovalAborted?.(request.approvalId);
     decideApproval(request, false, ctx);
     ctx.callbacks.onAbort();
     ctx.dispatch({ type: "abort_requested" });
     return true;
   }
-  switch (approvalHotkey(ctx.state, input, key)) {
+  switch (approvalHotkey(ctx.state, input, key, ctx.vimClaimsEsc)) {
     case "approve":
       decideApproval(request, true, ctx);
       return true;
@@ -1169,6 +1350,13 @@ function handleApprovalKey(
       decideApproval(request, true, ctx, "shape");
       return true;
     case "grant_always":
+      // The rule is saved for the project and outlives the app, and
+      // ctrl+n means "new window" everywhere else, so the first press
+      // only arms it; the second one saves (ATO-2759).
+      if (ctx.state.approvalAlwaysArmed !== request.approvalId) {
+        ctx.dispatch({ type: "approval_always_armed", approvalId: request.approvalId });
+        return true;
+      }
       decideApproval(request, true, ctx, "always");
       return true;
     case "edit_path":

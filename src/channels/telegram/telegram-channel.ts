@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
 import type { ChannelStatus } from "../../runtime/channel-status.js";
+import type { Channel } from "../channel.js";
 import { getUserConfigPath } from "../../config/index.js";
 import type { TurnStatusTracker } from "../../agent/status-snapshot.js";
 import {
@@ -22,7 +23,7 @@ import {
   type TelegramBotIdentity,
   type TelegramTarget,
 } from "./inbound-handler.js";
-import { ApprovalBridge } from "./approval-bridge.js";
+import { ApprovalBridge, type ApprovalOrigin } from "./approval-bridge.js";
 import { TelegramSessionPointer } from "./telegram-session-pointer.js";
 import { TelegramLockfile, type ChannelLock } from "./telegram-lockfile.js";
 import { defaultGrammyBotFactory } from "./telegram-bot-factory.js";
@@ -45,6 +46,7 @@ import { sendWelcomeMessage } from "./welcome-message.js";
 import { formatTaskLiveStatus } from "./task-status-message.js";
 import { TASK_MESSAGE_MAX_CHARS } from "./task-report-format.js";
 import { TelegramProgressIndicator } from "./telegram-progress-indicator.js";
+import { resolveTelegramStreamReplies } from "./telegram-stream-mode.js";
 import {
   POLL_STALL_MS,
   TelegramReconnect,
@@ -159,7 +161,9 @@ export class OwnerAlreadyPairedError extends Error {
  * delegates to `telegram-settings.ts`; pairing logic to
  * `pairing-mode.ts`.
  */
-export class TelegramChannel {
+export class TelegramChannel implements Channel {
+  /** `Channel.id` (ATO-1169); also the `ChannelStatus.channel` it emits. */
+  readonly id = "telegram";
   private readonly deps: TelegramChannelDeps;
   private readonly sessionPointer: TelegramSessionPointer;
   private readonly lock: ChannelLock;
@@ -223,7 +227,12 @@ export class TelegramChannel {
    */
   private readonly approvalSubscriptions = new Map<
     string,
-    { target: TelegramTarget; unsubscribe: () => void }
+    {
+      target: TelegramTarget;
+      unsubscribe: () => void;
+      shared?: boolean;
+      origin?: ApprovalOrigin;
+    }
   >();
   private currentState: ChannelStatus["state"] = "disabled";
   private currentError: string | null = null;
@@ -424,6 +433,10 @@ export class TelegramChannel {
         // flipping `telegram.progressIndicator` takes effect on the
         // next channel (re)start.
         progressIndicator: this.deps.config.telegram.progressIndicator,
+        // Env override wins; resolved once per (re)start like the above.
+        streamReplies: resolveTelegramStreamReplies(
+          this.deps.config.telegram.streamReplies,
+        ),
         inflight: this.inflight,
         liveTurns: this.liveTurns,
         statusSnapshot: this.deps.config.statusSnapshot ?? null,
@@ -434,8 +447,10 @@ export class TelegramChannel {
         }),
         mediaGroups: this.mediaGroups,
         botIdentity: this.currentBotIdentity,
-        ensureApprovalSession: (sessionId, target) =>
-          this.ensureApprovalSession(sessionId, target),
+        ensureApprovalSession: (sessionId, target, opts) =>
+          this.ensureApprovalSession(sessionId, target, opts),
+        // Guests (ATO-2221); captured at (re)start like the owner id.
+        allowedUsers: this.deps.config.telegram.allowedUsers ?? [],
         releaseApprovalSession: (sessionId) =>
           this.releaseApprovalSession(sessionId),
         tryClaimForPairing: (u) => this.handlePairingClaim(u),
@@ -457,10 +472,12 @@ export class TelegramChannel {
             command: "new",
             description: "Start a fresh session for this chat",
           },
+          { command: "fork", description: "Copy this chat's session into a new branch" },
           {
             command: "model",
             description: "Show or switch the provider and model",
           },
+          { command: "cron", description: "List, add, pause or delete scheduled tasks" },
           { command: "cancel", description: "Cancel this chat's current turn" },
         ]);
       } catch (err) {
@@ -1146,6 +1163,15 @@ export class TelegramChannel {
     };
   }
 
+  /**
+   * Whether a report for `taskId` is still waiting for the channel to
+   * come up. A short-lived process (`overnight`) reads it before it
+   * exits, since the in-memory queue goes with it (ATO-1358).
+   */
+  hasPendingTaskReport(taskId: string): boolean {
+    return this.pendingTaskReports.some((report) => report.taskId === taskId);
+  }
+
   /** FIFO-append with oldest-first eviction at `TASK_REPORT_QUEUE_LIMIT`. */
   private queueTaskReport(report: TaskReport): void {
     this.pendingTaskReports.push(report);
@@ -1208,12 +1234,17 @@ export class TelegramChannel {
   private ensureApprovalSession(
     sessionId: string,
     target: TelegramTarget,
+    opts: { shared?: boolean; origin?: ApprovalOrigin } = {},
   ): void {
+    const shared = opts.shared === true;
+    const origin = opts.origin;
     const existing = this.approvalSubscriptions.get(sessionId);
     if (
       existing &&
       existing.target.chatId === target.chatId &&
-      existing.target.threadId === target.threadId
+      existing.target.threadId === target.threadId &&
+      existing.origin?.label === origin?.label &&
+      existing.origin?.guest === origin?.guest
     ) {
       return;
     }
@@ -1221,9 +1252,14 @@ export class TelegramChannel {
     this.approvalSubscriptions.delete(sessionId);
     // A chat has exactly one current session, so any other session still
     // bound to this same chat/topic is stale (hand-edited pointer, a
-    // pointer to a pruned session) and would leak.
+    // pointer to a pruned session) and would leak. A `shared` binding
+    // (a group session whose approvals go to the owner's DM, ATO-2221)
+    // is not the target chat's own session: it neither sweeps nor is
+    // swept.
     for (const [otherId, sub] of this.approvalSubscriptions) {
       if (
+        !shared &&
+        sub.shared !== true &&
         sub.target.chatId === target.chatId &&
         sub.target.threadId === target.threadId
       ) {
@@ -1236,10 +1272,15 @@ export class TelegramChannel {
     const unsubscribe = this.deps.runtime.setApprovalHandlerForSession(
       sessionId,
       (request) => {
-        void bridge.dispatch(request, target.chatId, target.threadId);
+        void bridge.dispatch(request, target.chatId, target.threadId, origin);
       },
     );
-    this.approvalSubscriptions.set(sessionId, { target, unsubscribe });
+    this.approvalSubscriptions.set(sessionId, {
+      target,
+      unsubscribe,
+      ...(shared ? { shared: true } : {}),
+      ...(origin ? { origin } : {}),
+    });
   }
 
   /** Drop the approval binding for a session no chat talks to anymore. */

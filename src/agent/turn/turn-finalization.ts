@@ -14,6 +14,7 @@ import { assistantReplyTurn, findCurrentMacroTurnStart, isFinalReplyTurn, isStop
 import type { ProfileFact } from "../../memory/profile-store.js";
 import { formatTurnFailedRecord } from "./parse-failure-recovery.js";
 import { MAX_SURFACED_NOTE_ALLOWLIST } from "./turn-memory-context.js";
+import { isIncognitoSession } from "../../session/incognito.js";
 import { formatPauseDigest } from "./pause-digest.js";
 import { costCeilingHeadline } from "./turn-spend.js";
 
@@ -54,6 +55,35 @@ export interface FailedTurnFinalizationContext extends TurnCompletionState {
   category: LlmFailureCategory;
   runError: Error;
   creditRefused: boolean;
+  /**
+   * Non-terminal tools that ran in this turn before it failed (ATO-1476),
+   * recorded in the transcript or not. Named in the failure record so a
+   * retry does not take them for undone.
+   */
+  toolsRan?: readonly string[];
+}
+
+/** The default spend-ceiling setting a `cost_ceiling` stop names. */
+const TASK_COST_SETTING = "agent.task.maxCostUsd";
+const LOCAL_FIRST_DAY_SETTING = "llm.fallback.localFirstMaxDayUsd";
+
+/**
+ * What a `cost_ceiling` stop tells the person to do, naming the setting
+ * that actually stopped the turn (ATO-2802). Only the task budget has a
+ * per-task flag. A spent local-first day budget is not fresh on the next
+ * turn. Nor is the local model promised: a turn routed `too-long` or
+ * `cooling-down` runs in the cloud without the day cap.
+ */
+function costCeilingAdvice(setting: string | undefined): string {
+  const kept = "Here is where I got to. The work so far is kept in this session.";
+  if (setting === LOCAL_FIRST_DAY_SETTING) {
+    return `${kept} Say \`continue\` to pick up from here (the next turn stays local where it fits), or raise \`${setting}\` to keep using the cloud today.`;
+  }
+  const raise =
+    setting === undefined || setting === TASK_COST_SETTING
+      ? `raise \`${TASK_COST_SETTING}\` (or the task's \`--max-cost-usd\`)`
+      : `raise \`${setting}\``;
+  return `${kept} Say \`continue\` to pick up from here with a fresh budget, or ${raise} for longer runs.`;
 }
 
 export function formatTaskStoppedReply(input: {
@@ -63,8 +93,11 @@ export function formatTaskStoppedReply(input: {
   elapsedMs: number;
   /** For `credit_exhausted`: who said so, and what they said. */
   credit?: { provider: string; detail: string };
-  /** For `cost_ceiling`: what the turn spent, and the budget it had. */
-  budget?: { spentUsd: number; ceilingUsd: number };
+  /**
+   * For `cost_ceiling`: what the turn spent, the budget it had, and the
+   * setting that set it (ATO-2802; absent: `agent.task.maxCostUsd`).
+   */
+  budget?: { spentUsd: number; ceilingUsd: number; setting?: string };
 }): string {
   const minutes = Math.max(1, Math.round(input.elapsedMs / 60_000));
   const spent = `${input.stepsTaken} steps over ~${minutes} min`;
@@ -73,10 +106,7 @@ export function formatTaskStoppedReply(input: {
       input.budget?.spentUsd ?? 0,
       input.budget?.ceilingUsd ?? 0,
     );
-    return (
-      `(${headline}, after ${spent}.) ` +
-      "Here is where I got to. The work so far is kept in this session. Say `continue` to pick up from here with a fresh budget, or raise `agent.task.maxCostUsd` (or the task's `--max-cost-usd`) for longer runs."
-    );
+    return `(${headline}, after ${spent}.) ${costCeilingAdvice(input.budget?.setting)}`;
   }
   if (input.cause === "credit_exhausted") {
     const who = input.credit?.provider ?? "the provider";
@@ -127,7 +157,15 @@ export function finalizeAgentTurn(
       elapsedMs: Date.now() - taskStartedAt,
       ...(creditStop !== null ? { credit: creditStop } : {}),
       ...(stopCause === "cost_ceiling"
-        ? { budget: { spentUsd: spendUsd ?? 0, ceilingUsd: context.costCeilingUsd ?? 0 } }
+        ? {
+            budget: {
+              spentUsd: spendUsd ?? 0,
+              ceilingUsd: context.costCeilingUsd ?? 0,
+              ...(options.taskMaxCostSetting !== undefined
+                ? { setting: options.taskMaxCostSetting }
+                : {}),
+            },
+          }
         : {}),
     });
     // A `max_steps` close means the model's own summary never arrived:
@@ -184,7 +222,10 @@ export function finalizeAgentTurn(
   // `max_steps` are filtered out (neither a success nor failure
   // signal). The `failed` branch already fired the hook above
   // before its early `return`.
-  if (!options.ephemeral && (reason === "reply" || reason === "finish")) {
+  // An incognito chat (ATO-586) writes nothing to memory: no lesson
+  // counters, no reflection below.
+  const writesMemoryHere = writesMemory(options) && !isIncognitoSession(state);
+  if (writesMemoryHere && (reason === "reply" || reason === "finish")) {
     invokeLessonLifecycle(deps, state.id, surfacedLessonIds, "success");
   }
 
@@ -208,10 +249,11 @@ export function finalizeAgentTurn(
   //
   // Never for an ephemeral turn: a fusion worker's transcript is the
   // orchestrator's scratch space, and reflecting on it would write
-  // half-context into the operator's long-term memory.
+  // half-context into the operator's long-term memory. Nor for an
+  // incognito chat: the user asked for it not to be remembered.
   if (
     deps.reflectionRunner &&
-    !options.ephemeral &&
+    writesMemoryHere &&
     (reason === "reply" || reason === "finish")
   ) {
     const segmentation = deps.reflectionSegmentation;
@@ -394,11 +436,15 @@ export function finalizeFailedAgentTurn(
   // surface already renders its own line from `loop_failed`, so
   // emitting an `assistant_reply` event here would post the text
   // twice.
+  const toolsRan = context.toolsRan ?? [];
+  const failedRecord = assistantReplyTurn(
+    formatTurnFailedRecord(category, runError.message, toolsRan),
+  );
   state = recordTurn(
     state,
-    assistantReplyTurn(
-      formatTurnFailedRecord(category, runError.message),
-    ),
+    failedRecord.kind === "assistant_reply" && toolsRan.length > 0
+      ? { ...failedRecord, toolsRan: true }
+      : failedRecord,
   );
   state = { ...state, status: "failed", lastError: runError.message };
   deps.onEvent?.({ type: "loop_completed", reason: "failed" });
@@ -417,7 +463,7 @@ export function finalizeFailedAgentTurn(
   // carries neither success nor failure signal). Nor is an account
   // that cannot pay (item 40): it says nothing about the lessons
   // recalled at turn start, as the paused path for it says nothing.
-  if (!options.ephemeral && !creditRefused) {
+  if (writesMemory(options) && !isIncognitoSession(state) && !creditRefused) {
     invokeLessonLifecycle(
       deps,
       state.id,
@@ -434,6 +480,14 @@ export function finalizeFailedAgentTurn(
   };
 }
 
+
+/**
+ * Whether the turn may write to long-term memory: not a fusion worker
+ * (`ephemeral`) and not a `memoryReadOnly` turn (a `skill eval` run).
+ */
+function writesMemory(options: Pick<RunTurnOptions, "ephemeral" | "memoryReadOnly">): boolean {
+  return options.ephemeral !== true && options.memoryReadOnly !== true;
+}
 
 /**
  * Phase 6 — fire the lesson lifecycle hook exactly once with the

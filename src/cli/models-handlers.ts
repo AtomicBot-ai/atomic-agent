@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { getConfig, resetConfigCache } from "../config/index.js";
 import {
   ensureUserConfigFileSync,
@@ -6,6 +5,8 @@ import {
 } from "../config/config-file.js";
 import { removeCustomModel } from "../config/custom-models-store.js";
 import type { UserConfigFile } from "../config/config-schema.js";
+import type { LocalModelDef, LocalModelId } from "../local-llm/catalog/models-catalog.js";
+import { draftToPullAfter } from "./models-pull-draft.js";
 import {
   checkForBackendUpdate,
   describeServerFault,
@@ -33,6 +34,12 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  isOfferedOnEngine,
+  engineRunsModel,
+  engineTooOldMessage,
+  quantWarningForModelFile,
+  resolveChatModelWeightsPath,
+  engineRequirementNote,
   isWindowsArm64,
   listLocalModels,
   AUTO_UPDATE_RECHECK_MS,
@@ -44,6 +51,7 @@ import {
   readBackendVersion,
   readDownloadJob,
   readLaunchRecord,
+  loraAdapterForModel,
   DEFAULT_HF_ENDPOINT,
   huggingFaceEndpointHost,
   readPartialDownload,
@@ -70,18 +78,24 @@ import {
   LOW_MEMORY_EMBEDDING_NOTE,
   startChatAndEmbeddingDaemons,
   startEmbeddingDaemon,
+  withChatStartPending,
   stopChatAndEmbeddingDaemons,
   stopDaemon,
   WINDOWS_ARM64_NO_BACKEND_MESSAGE,
+  wantedAssetForInstalled,
   type DownloadJobKind,
   type DownloadJobMode,
   type DownloadNotifyChannel,
+  modelsDirUnreachableMessage,
+  unreachableModelsDir,
 } from "../local-llm/index.js";
 import { CORE_FALLBACK_LINE, CoreUnavailableError, shouldFallBackFromCore, type CoreFailureInfo } from "../local-llm/core/core-errors.js";
 import { retireIdleCore } from "../local-llm/core/core-sessions.js";
+import { isCoreOperationBusy } from "../local-llm/core/core-operation.js";
 import { activeCoreVersion, CORE_VERSION } from "../local-llm/core/core-state.js";
 import { selectManagedEngine } from "../local-llm/engine-selection.js";
 import { persistManagedEngine } from "./models-engine.js";
+import { clearChatPortForStart, clearEmbeddingPortForStart } from "./models-start-port-clearance.js";
 import { reportLocalEngineFailed } from "../analytics/index.js";
 import { getAppVersion } from "../version.js";
 
@@ -181,21 +195,32 @@ import {
 export async function runLocalModelsList(write: (text: string) => void = (t) => { process.stdout.write(t); }): Promise<number> {
   const cfg = getConfig();
   const dataDir = cfg.paths.localModelsDataDir;
+  // ATO-2503: models on an unplugged disk are not "not downloaded".
+  const offDisk = unreachableModelsDir();
+  if (offDisk !== null) process.stderr.write(`note: ${modelsDirUnreachableMessage(offDisk)}\n`);
   write(
     "ID                   | FAMILY   | SIZE   | CONTEXT | DL  | ACTIVE\n",
   );
   // Curated catalog plus the operator's own Hugging Face additions —
   // a model added on first run must show up (and be markable active)
   // in the same list as the curated ones.
+  const engineTag = readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag;
   for (const m of listLocalModels()) {
-    const dl = isModelDownloaded(dataDir, m) ? "yes" : "no";
+    const downloaded = isModelDownloaded(dataDir, m);
+    const dl = downloaded ? "yes" : offDisk !== null && !m.localPath ? "?" : "no";
     const active =
       cfg.localModels.managed.modelId === m.id &&
       cfg.localModels.mode === "managed"
         ? "*"
         : " ";
+    // ATO-4069: a model this engine cannot load is left out until it can.
+    // External mode runs the person's own server, whose build is unknown:
+    // the model is listed with what engine it needs.
+    const external = cfg.localModels.mode === "external";
+    if (!external && !isOfferedOnEngine(m, engineTag, downloaded || active === "*")) continue;
+    const note = external ? engineRequirementNote(m) : undefined;
     write(
-      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}\n`,
+      `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}${note ? ` (${note})` : ""}\n`,
     );
   }
   return 0;
@@ -229,6 +254,17 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
     process.stderr.write(`${m.id}: local file not found: ${m.localPath}\n`);
     return 1;
   }
+  // ATO-4069: no download of a model the installed engine cannot load.
+  const engineTag = readBackendVersion(dataDir, getConfig().localModels.managed.engine)?.tag;
+  if (!engineRunsModel(m, engineTag) && !isModelDownloaded(dataDir, m)) {
+    // External mode: the person's own server decides; say what it needs.
+    if (getConfig().localModels.mode === "external") {
+      process.stderr.write(`note: ${m.name} ${engineRequirementNote(m)}; check your server's build\n`);
+    } else {
+      process.stderr.write(`${engineTooOldMessage(m, engineTag)}\n`);
+      return 1;
+    }
+  }
   const mode: DownloadJobMode =
     flags.has("--mmproj") && m.supportsVision ? "with-mmproj" : "gguf-only";
   if (flags.has("--mmproj") && !m.supportsVision) {
@@ -253,6 +289,10 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
     return followDownloadJob(dataDir, live.id);
   }
   if (flags.has("--background")) {
+    const draftId = pullDraftFor(m, flags, dataDir);
+    if (draftId) {
+      process.stderr.write(`its draft model downloads separately: atomic-agent models pull ${draftId} --background\n`);
+    }
     return startBackgroundPull({ kind: "chat", modelId: m.id, mode, notify });
   }
 
@@ -299,7 +339,7 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
     });
     if (tty) process.stderr.write(`\n`);
     else if (lastLine) process.stderr.write(`done: ${lastLine}\n`);
-    const savedPath = join(dataDir, "models", m.id, m.filename);
+    const savedPath = resolveModelFilePath(dataDir, m.id, m.filename);
     process.stdout.write(`done. model saved to ${savedPath}\n`);
     if (
       mode === "with-mmproj" &&
@@ -331,6 +371,12 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
         );
       }
     }
+    // ATO-2424: the draft model speculative decoding uses, next to it.
+    const draftId = pullDraftFor(m, flags, dataDir);
+    if (draftId) {
+      process.stderr.write(`downloading draft model ${draftId} for speculative decoding (localModels.managed.draftModel)\n`);
+      return await runLocalModelsPull([draftId]);
+    }
     return 0;
   } catch (e) {
     if (tty) process.stderr.write(`\n`);
@@ -342,6 +388,15 @@ export async function runLocalModelsPull(args: string[]): Promise<number> {
     }
     return 1;
   }
+}
+
+/** `draftToPullAfter` for one pull, from the config's `draftModel`. */
+function pullDraftFor(m: LocalModelDef, flags: ReadonlySet<string>, dataDir: string): LocalModelId | null {
+  return draftToPullAfter(m, {
+    draftFlag: flags.has("--draft"),
+    preference: getConfig().localModels.managed.draftModel ?? "off",
+    isDownloaded: (id) => isModelDownloaded(dataDir, getLocalModelDef(id)),
+  });
 }
 
 /**
@@ -363,7 +418,7 @@ export function positionalArgs(args: readonly string[]): string[] {
 }
 
 /**
- * `--notify telegram|discord|email` (or `--notify=…`): where the worker
+ * `--notify telegram|discord|email|push` (or `--notify=…`): where the worker
  * reports when the job ends. Absent leaves whatever is already armed.
  */
 function parseNotifyFlag(
@@ -374,9 +429,16 @@ function parseNotifyFlag(
   if (!joined && i < 0) return undefined;
   const raw = joined ? joined.slice("--notify=".length) : args[i + 1];
   if (raw === "off" || raw === "none") return null;
-  if (raw === "telegram" || raw === "discord" || raw === "email") return raw;
+  if (
+    raw === "telegram" ||
+    raw === "discord" ||
+    raw === "email" ||
+    raw === "push"
+  ) {
+    return raw;
+  }
   throw new Error(
-    `--notify expects telegram, discord, email or off; got ${raw === undefined ? "nothing" : JSON.stringify(raw)}`,
+    `--notify expects telegram, discord, email, push or off; got ${raw === undefined ? "nothing" : JSON.stringify(raw)}`,
   );
 }
 
@@ -417,7 +479,8 @@ function startBackgroundPull(input: {
       ping +
       `  progress: atomic-agent models downloads\n` +
       `  follow:   atomic-agent models pull${input.kind === "embedding" ? "-embedding" : ""} ${input.modelId}\n` +
-      `  stop:     atomic-agent models downloads cancel ${input.modelId}\n` +
+      `  pause:    atomic-agent models downloads pause ${input.modelId}\n` +
+      `  cancel:   atomic-agent models downloads cancel ${input.modelId}\n` +
       `  log:      ${logPath}\n` +
       `the download keeps running after this terminal closes.\n`,
   );
@@ -479,7 +542,7 @@ function describeComputeBackend(installed: string | undefined): string {
   }
   let want: string;
   try {
-    want = resolveDownloadAsset().assetName;
+    want = wantedAssetForInstalled(resolveDownloadAsset(), installed);
   } catch {
     return installed;
   }
@@ -503,7 +566,8 @@ export async function runLocalModelsStatus(write: (text: string) => void = (t) =
   if (mid && isKnownLocalModelId(mid)) {
     const m = getLocalModelDef(mid);
     const ok = isModelDownloaded(dataDir, m);
-    modelLine = `${mid}  ${ok ? "✓ downloaded" : "✗ not downloaded"}`;
+    const offDisk = ok || m.localPath ? null : unreachableModelsDir();
+    modelLine = `${mid}  ${ok ? "✓ downloaded" : offDisk !== null ? "✗ models folder not connected" : "✗ not downloaded"}`;
   }
   const st = await getDaemonStatus(dataDir, cfg.localModels.managed.port);
   const health = st.healthy ? "ok" : st.authMismatch ? "key rejected" : st.loading ? "loading" : "down";
@@ -553,7 +617,21 @@ export async function runLocalModelsStatus(write: (text: string) => void = (t) =
   return 0;
 }
 
+/**
+ * `models start`, the desktop's start and restart. Its backend check and
+ * the probes before the load run before the daemon start inside it, so the
+ * marker is held from here (ATO-421): a turn waiting on the refused port
+ * reads the start as on its way for the command's whole length.
+ */
 export async function runLocalModelsStart(
+  opts: Parameters<typeof runLocalModelsStartNow>[0] = {},
+): Promise<number> {
+  const cfg = getConfig();
+  if (cfg.localModels.mode !== "managed") return runLocalModelsStartNow(opts);
+  return withChatStartPending(cfg.paths.localModelsDataDir, () => runLocalModelsStartNow(opts));
+}
+
+async function runLocalModelsStartNow(
   opts: {
     interactive?: boolean;
     signal?: AbortSignal;
@@ -658,7 +736,27 @@ export async function runLocalModelsStart(
     return 1;
   }
 
+  // ATO-2458: our own stale or wedged server on the port is adopted or stopped; the port is never moved.
+  // A one-start `--ctx-size` (the desktop's restart after running out of memory) must launch, never adopt.
+  const adoptedChatPid = opts.contextSize === undefined ? await clearChatPortForStart(cfg, mid) : null;
+  if (adoptedChatPid !== null) {
+    // Same shape as a fresh start: the desktop reads its ready line from it (backend-switch readyLine).
+    process.stdout.write(
+      `chat: started pid ${adoptedChatPid}, healthy on port ${cfg.localModels.managed.port} (our server was already running)\n`,
+    );
+    await runLocalModelsStartEmbedding(signal);
+    return 0;
+  }
+
   const m = getLocalModelDef(mid);
+  // ATO-4601: weights this engine runs wrong (or a quant type it does not know) are said
+  // before the load; the start still goes ahead. The desktop reads this line.
+  const quantNote = quantWarningForModelFile(
+    m.name,
+    resolveChatModelWeightsPath(dataDir, m),
+    readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag,
+  );
+  if (quantNote) process.stderr.write(`warning: ${quantNote}\n`);
   const tpl = resolveChatTemplatePath(m) ?? undefined;
   const mmprojFile =
     cfg.vision.enabled &&
@@ -691,6 +789,7 @@ export async function runLocalModelsStart(
     } else {
       const emb = await getEmbeddingDaemonStatus(dataDir, embCfg.port);
       if (emb.running) embRunningPid = emb.pid;
+      else embRunningPid = await clearEmbeddingPortForStart(cfg, embCfg.modelId as string);
     }
   }
 
@@ -758,6 +857,11 @@ export async function runLocalModelsStart(
         parallel: cfg.localModels.managed.parallel,
         localLegRole,
         swaFull: cfg.localModels.managed.swaFull,
+        ...(cfg.localModels.managed.cpuMoe === undefined ? {} : { cpuMoe: cfg.localModels.managed.cpuMoe }),
+        ...(cfg.localModels.managed.rpcServers?.length ? { rpcServers: cfg.localModels.managed.rpcServers } : {}),
+        ...(loraAdapterForModel(cfg.localModels.managed.loraAdapters, mid)
+          ? { loraAdapter: loraAdapterForModel(cfg.localModels.managed.loraAdapters, mid) }
+          : {}),
         ...(tpl ? { chatTemplateFile: tpl } : {}),
         ...(mmprojFile ? { mmprojFile } : {}),
         ...(dev ? { device: dev } : {}),
@@ -879,8 +983,14 @@ export async function runLocalModelsStart(
       result.chat.tokensPerSecond === null
         ? ""
         : `, ~${roundTokensPerSecond(result.chat.tokensPerSecond)} tok/s single stream`;
+    const moeLine = result.chat.cpuMoeLayers
+      ? `, experts of ${result.chat.cpuMoeLayers} layers in system RAM (localModels.managed.cpuMoe)`
+      : "";
+    const draftLine = result.chat.draftModel
+      ? `, drafting with ${result.chat.draftModel} (localModels.managed.draftModel)`
+      : "";
     process.stdout.write(
-      `chat: started pid ${result.chat.pid}, healthy on port ${cfg.localModels.managed.port}${visionLine}${speedLine}\n`,
+      `chat: started pid ${result.chat.pid}, healthy on port ${cfg.localModels.managed.port}${visionLine}${moeLine}${draftLine}${speedLine}\n`,
     );
     if (embRunningPid !== null) {
       process.stdout.write(
@@ -955,6 +1065,11 @@ export async function runLocalModelsStartEmbedding(signal?: AbortSignal): Promis
     // Core's module may be starting or restarting, with no process yet.
     const what = now.pid !== null ? `running pid ${now.pid}` : now.loading ? "starting" : "running";
     process.stdout.write(`embedding: already ${what} on port ${now.port} (${modelId})\n`);
+    return 0;
+  }
+  const adoptedPid = await clearEmbeddingPortForStart(cfg, modelId);
+  if (adoptedPid !== null) {
+    process.stdout.write(`embedding: already running pid ${adoptedPid} on port ${emb.port} (${modelId})\n`);
     return 0;
   }
   // ATO-379: the desktop reaches this on its own, so it is an automatic start too.
@@ -1045,7 +1160,7 @@ function persistBackendVariantCpu(path: string): void {
         managed: { ...user.localModels.managed, backendVariant: "cpu" },
       },
     };
-    writeUserConfigFileSync(path, next);
+    writeUserConfigFileSync(path, next, { chosen: ["localModels.managed.backendVariant"] });
     resetConfigCache();
     process.stderr.write(
       'recorded backendVariant "cpu" in config.json — set it to "auto" or "vulkan" to try the GPU build again (e.g. after a driver update)\n',
@@ -1340,7 +1455,7 @@ export async function runLocalModelsPullEmbedding(
     await downloadEmbeddingModel(dataDir, m, { onProgress, onRetry });
     if (tty) process.stderr.write(`\n`);
     else if (lastLine) process.stderr.write(`done: ${lastLine}\n`);
-    const savedPath = join(dataDir, "models", m.id, m.filename);
+    const savedPath = resolveModelFilePath(dataDir, m.id, m.filename);
     process.stdout.write(`done. embedding model saved to ${savedPath}\n`);
     return 0;
   } catch (e) {
@@ -1417,10 +1532,10 @@ export async function runLocalModelsUseEmbedding(
  * download / enabled / active status. Mirrors `runLocalModelsList`
  * with the embedding-specific columns.
  */
-export async function runLocalModelsListEmbeddings(): Promise<number> {
+export async function runLocalModelsListEmbeddings(write: (text: string) => void = (t) => { process.stdout.write(t); }): Promise<number> {
   const cfg = getConfig();
   const dataDir = cfg.paths.localModelsDataDir;
-  process.stdout.write(
+  write(
     "ID                       | SIZE   | DIM | POOLING | DL  | ACTIVE\n",
   );
   for (const m of EMBEDDING_MODELS_CATALOG) {
@@ -1430,7 +1545,7 @@ export async function runLocalModelsListEmbeddings(): Promise<number> {
       cfg.localModels.embeddings.enabled
         ? "*"
         : " ";
-    process.stdout.write(
+    write(
       `${m.id.padEnd(24)} | ${m.sizeLabel.padEnd(6)} | ${String(m.dim).padEnd(3)} | ${m.pooling.padEnd(7)} | ${dl.padEnd(3)} | ${active}\n`,
     );
   }
@@ -1438,7 +1553,7 @@ export async function runLocalModelsListEmbeddings(): Promise<number> {
   // confirm "is the embedding daemon up?" without an extra round-trip.
   const embPort = cfg.localModels.embeddings.port;
   const st = await getEmbeddingDaemonStatus(dataDir, embPort);
-  process.stdout.write(
+  write(
     `\nembedding daemon: ${st.running ? `running (pid ${st.pid})` : "stopped"} on port ${st.port}, health: ${
       st.healthy ? "ok" : st.authMismatch ? "key rejected" : st.loading ? "loading" : "down"
     }\n`,
@@ -1519,6 +1634,15 @@ export async function runLocalModelsUpdate(signal?: AbortSignal): Promise<number
     );
     return 0;
   } catch (e) {
+    /* ATO-1348: refused because another process holds the engine lock.
+       Nothing was installed or started here, and the holder (Studio putting
+       Core in place, a model load) may have just started a Core it is about
+       to use: retiring an "idle" Core now would pull it out from under that
+       caller. Say so and leave Core alone. */
+    if (isCoreOperationBusy(e)) {
+      process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
+      return 1;
+    }
     const failure = coreFailureOf(e);
     await reportCoreFailure(failure);
     // No Core build for this computer: install llama.cpp instead, so the

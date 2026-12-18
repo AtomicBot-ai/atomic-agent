@@ -63,3 +63,52 @@ describe("parseRunModeCommand", () => {
     });
   });
 });
+
+describe("parseRunModeCommand: fusion roles", () => {
+  it("parses a role on a shared provider with its own model, keeping case", () => {
+    expect(parseRunModeCommand("role review openrouter deepseek/DeepSeek-v4.1")).toEqual({
+      openSwitch: false,
+      role: { role: "review", pin: { providerId: "openrouter", model: "deepseek/DeepSeek-v4.1" } },
+    });
+    expect(parseRunModeCommand("ROLE Build or-coder")).toEqual({
+      openSwitch: false,
+      role: { role: "build", pin: { providerId: "or-coder" } },
+    });
+  });
+
+  it("clears a role and lists the roles", () => {
+    expect(parseRunModeCommand("role plan off")).toEqual({
+      openSwitch: false,
+      role: { role: "plan", pin: null },
+    });
+    expect(parseRunModeCommand("roles")).toEqual({ openSwitch: false, listRoles: true });
+  });
+
+  it("answers an unknown role or a missing provider with the role usage", () => {
+    expect(parseRunModeCommand("role coder openrouter").error).toMatch(/^usage: \/runmode role/);
+    expect(parseRunModeCommand("role review").error).toMatch(/^usage: \/runmode role/);
+  });
+});
+
+describe("parseRunModeCommand: autoplace (ATO-2817)", () => {
+  it("parses on, on with a provider (case kept) and off", () => {
+    expect(parseRunModeCommand("autoplace on")).toEqual({ openSwitch: false, autoPlace: { on: true } });
+    expect(parseRunModeCommand("AutoPlace ON OpenRouter-Pro")).toEqual({
+      openSwitch: false,
+      autoPlace: { on: true, providerId: "OpenRouter-Pro" },
+    });
+    expect(parseRunModeCommand("autoplace off")).toEqual({ openSwitch: false, autoPlace: { on: false } });
+  });
+
+  it("anything else is a clear usage error, not a mode", () => {
+    for (const bad of ["autoplace", "autoplace foo", "autoplace off openrouter", "autoplace on a b"]) {
+      const cmd = parseRunModeCommand(bad);
+      expect(cmd.autoPlace).toBeUndefined();
+      expect(cmd.error).toMatch(/^usage: \/runmode autoplace on \[provider\], or \/runmode autoplace off/);
+    }
+  });
+
+  it("is in the command's usage line", () => {
+    expect(RUN_MODE_USAGE).toContain("/runmode autoplace on [provider] | off");
+  });
+});

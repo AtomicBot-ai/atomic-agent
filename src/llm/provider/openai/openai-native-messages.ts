@@ -1,5 +1,10 @@
 import { estimateTokens } from "../../../prompt/token-budget.js";
 import type { PromptMessages, PromptTurn } from "../completion-types.js";
+import {
+  SKIP_THOUGHT_SIGNATURE,
+  thoughtSignatureExtraContent,
+} from "../gemini/gemini-thought-signature.js";
+import { neutralizeThinkTagsInMessage } from "./think-tag-safe.js";
 
 /**
  * The prompt as real chat messages for a native-tools provider.
@@ -26,7 +31,12 @@ import type { PromptMessages, PromptTurn } from "../completion-types.js";
  *    it is carried as the text line the flat form would show, in a
  *    `user` message;
  *  - the packer's dropped-turns recap opens the history as a `user`
- *    message, since it is what stood in for those turns.
+ *    message, since it is what stood in for those turns;
+ *  - the request never ends on an assistant message. A cloud request
+ *    has no tail, and a step after a progress note ends on that note
+ *    (ATO-1681). Anthropic's newer models refuse that as prefill and
+ *    DeepSeek's thinking mode refuses it outright, both with a 400, so
+ *    {@link CONTINUE_AFTER_ASSISTANT} goes out after it as `user`.
  */
 
 export type OpenAiChatMessage = Record<string, unknown>;
@@ -47,6 +57,39 @@ export interface NativeMessageOptions {
    * unknown fields with a 400, so it is off by default.
    */
   preserveReasoning?: boolean;
+  /**
+   * The service itself requires the reasoning back (DeepSeek's thinking
+   * mode answers a tool-call history without it with a 400, ATO-1397).
+   * Implies `preserveReasoning`, without the local token cap (the body
+   * builder passes the room the window has left as `reasoningBudget`).
+   * Every assistant tool-call message carries the field: the call's own
+   * reasoning, else an empty string (answered turns, later calls of a
+   * batch, reasoning the budget left out), so no tool-call message lacks
+   * it — not even on the first step of a follow-up turn, when only
+   * answered calls are in the history.
+   */
+  reasoningRequired?: boolean;
+  /**
+   * Most reasoning, in estimated tokens, handed back under
+   * `reasoningRequired`; newest calls first, as `capPreservedReasoning`
+   * does. Absent, no cap.
+   */
+  reasoningBudget?: number;
+  /**
+   * Google's Gemini endpoint: every assistant tool-call message hands the
+   * step's thought signature back on its first call as
+   * `extra_content.google.thought_signature`, or the documented skip
+   * value when the history has none (ATO-1680). Gemini 3 refuses a tool
+   * history without it; every other service gets no such field.
+   */
+  thoughtSignatures?: boolean;
+  /**
+   * Ollama Cloud (issue #283): rewrite literal `<think>` / `</think>` /
+   * `<thinking>` / `</thinking>` in every message's content and tool-call
+   * arguments to visible brackets (`think-tag-safe.ts`). Reasoning fields
+   * are kept. Absent, the messages are exactly as before.
+   */
+  thinkTagSafe?: boolean;
 }
 
 /**
@@ -104,6 +147,14 @@ function keepTailWithin(text: string, tokens: number): string {
 
 export const NO_RESULT_RECORDED = "(no result recorded)";
 
+/**
+ * The `user` message after a history that would otherwise end on the
+ * assistant's own text (ATO-1681). Request-only: never recorded, so the
+ * transcript and the cached prefix are unchanged, and the next step's
+ * request, which has the step's calls after the note, does not carry it.
+ */
+export const CONTINUE_AFTER_ASSISTANT = "Continue.";
+
 export function buildNativeMessages(
   prompt: PromptMessages,
   options: NativeMessageOptions,
@@ -120,7 +171,34 @@ export function buildNativeMessages(
   // Consecutive orphan result lines, folded into one user message.
   let orphanLines: string[] = [];
   const reasoningByTurn =
-    options.preserveReasoning === true ? capPreservedReasoning(prompt.turns) : new Map<number, string>();
+    options.reasoningRequired === true
+      ? capPreservedReasoning(prompt.turns, options.reasoningBudget ?? Number.POSITIVE_INFINITY)
+      : options.preserveReasoning === true
+        ? capPreservedReasoning(prompt.turns)
+        : new Map<number, string>();
+  // What a tool-call message without reasoning of its own carries:
+  // nothing, unless the service requires the field.
+  const missingReasoning = options.reasoningRequired === true ? "" : undefined;
+  // DeepSeek's thinking mode reads every assistant message after the
+  // last user message as part of the current tool turn, a progress note
+  // included, and refuses one without the field (ATO-1681). Replies of
+  // earlier turns keep their old shape.
+  let lastUser = -1;
+  prompt.turns.forEach((turn, index) => {
+    if (turn.kind === "user") lastUser = index;
+  });
+
+  // A call's own signature always goes back; the first call of a
+  // message without one gets the skip value, the rest of a parallel set
+  // go bare, as Gemini sent them.
+  const signatureField = (
+    turn: Extract<PromptTurn, { kind: "assistant_tool_call" }>,
+    first: boolean,
+  ): { extra_content?: ReturnType<typeof thoughtSignatureExtraContent> } => {
+    if (options.thoughtSignatures !== true) return {};
+    const signature = turn.thoughtSignature ?? (first ? SKIP_THOUGHT_SIGNATURE : undefined);
+    return signature !== undefined ? { extra_content: thoughtSignatureExtraContent(signature) } : {};
+  };
 
   const flushOrphans = (): void => {
     if (orphanLines.length === 0) return;
@@ -144,13 +222,27 @@ export function buildNativeMessages(
       case "assistant_reply":
         answerPending();
         flushOrphans();
-        out.push({ role: "assistant", content: turn.text });
+        // ATO-1575: a reply with no text (a reasoning-only reply, as an
+        // imported Claude Code session records held thinking) would go out
+        // as an assistant message with empty content and no tool calls.
+        // Anthropic refuses that, and through OpenRouter it can come back
+        // as an empty completion instead of an error. Nothing was said, so
+        // nothing is sent.
+        if (turn.text.trim().length === 0) break;
+        out.push({
+          role: "assistant",
+          content: turn.text,
+          ...(missingReasoning !== undefined && index > lastUser
+            ? { reasoning_content: missingReasoning }
+            : {}),
+        });
         break;
       case "assistant_tool_call": {
         if (turn.callId && pending.length > 0 && out[out.length - 1]?.role === "assistant") {
           const previous = out[out.length - 1]!;
           (previous.tool_calls as unknown[]).push({ id: turn.callId, type: "function",
-            function: { name: options.nameEscape(turn.tool), arguments: JSON.stringify(turn.args) } });
+            function: { name: options.nameEscape(turn.tool), arguments: JSON.stringify(turn.args) },
+            ...signatureField(turn, false) });
           pending.push(turn.callId);
           break;
         }
@@ -162,7 +254,9 @@ export function buildNativeMessages(
           content: null,
           ...(reasoningByTurn.has(index)
             ? { reasoning_content: reasoningByTurn.get(index) }
-            : {}),
+            : missingReasoning !== undefined
+              ? { reasoning_content: missingReasoning }
+              : {}),
           tool_calls: [
             {
               id,
@@ -171,6 +265,7 @@ export function buildNativeMessages(
                 name: options.nameEscape(turn.tool),
                 arguments: JSON.stringify(turn.args),
               },
+              ...signatureField(turn, true),
             },
           ],
         });
@@ -197,7 +292,15 @@ export function buildNativeMessages(
   answerPending();
   flushOrphans();
   if (prompt.tail.length > 0) out.push({ role: "user", content: prompt.tail });
-  return out;
+  else if (out[out.length - 1]?.role === "assistant") {
+    // Every tool call has its `tool` answer by now, so an assistant
+    // message here is text: a progress note, or a reply with no user
+    // message after it.
+    out.push({ role: "user", content: CONTINUE_AFTER_ASSISTANT });
+  }
+  return options.thinkTagSafe === true
+    ? out.map(neutralizeThinkTagsInMessage)
+    : out;
 }
 
 /**

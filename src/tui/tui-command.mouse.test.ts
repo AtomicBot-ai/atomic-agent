@@ -39,6 +39,8 @@ const trackingCalls = vi.hoisted(() => ({
 }));
 const orchestratorCalls = vi.hoisted(() => ({
   quits: 0,
+  /** What each `quit(by)` was told (ATO-4565: `message_sent`'s `cancel_by`). */
+  quitBy: [] as Array<string | undefined>,
   /** The options object each `new ChatOrchestrator(...)` received. */
   options: [] as Array<Record<string, unknown>>,
 }));
@@ -84,6 +86,8 @@ vi.mock("../runtime/bootstrap.js", () => ({
     skillCatalog: [],
     approvals: { resolve: () => {} },
     config: { telegram: { enabled: false } },
+    // The interview invite (ATO-1467) asks at startup whether a turn runs.
+    turnController: { busySessionIds: () => [] },
   }),
 }));
 
@@ -99,13 +103,15 @@ vi.mock("./chat-orchestrator.js", () => ({
     exitCode = 0;
     telegram = { forwardStatus: () => {} };
     projectTrust = { check: () => {}, answer: async () => {} };
+    appendLocalQuestion = { check: () => {}, answer: () => {} };
     localModels = {
       autoStartIfReady: async () => {},
       adoptBackgroundDownloads: () => {},
     };
     start(): void {}
-    quit(): void {
+    quit(by?: string): void {
       orchestratorCalls.quits += 1;
+      orchestratorCalls.quitBy.push(by);
     }
     async checkForUpdate(): Promise<void> {}
     async shutdown(): Promise<void> {}
@@ -180,7 +186,8 @@ async function bootTui(args: string[] = []): Promise<Booted> {
     ) => {
       props = element.props;
       renderOptions = options;
-      return { waitUntilExit: () => exited, clear: () => {} };
+      // A real Ink app also unmounts; the signal quit calls it (ATO-1614).
+      return { waitUntilExit: () => exited, clear: () => {}, unmount: () => {} };
     },
   );
 
@@ -235,6 +242,9 @@ describe("tuiCommand mouse wiring", () => {
   beforeEach(() => {
     stateDir = mkdtempSync(join(tmpdir(), "tui-mouse-"));
     process.env.ATOMIC_AGENT_STATE_DIR = stateDir;
+    // A Windows CI runner looks like the classic console, where the mouse
+    // now starts off (ATO-249). These cases are about the wiring.
+    process.env.ATOMIC_AGENT_CONHOST_GUARD = "0";
     resetConfigCache();
     trackingCalls.enabled = 0;
     trackingCalls.disabled = 0;
@@ -252,6 +262,7 @@ describe("tuiCommand mouse wiring", () => {
     if (realStdin) Object.defineProperty(process, "stdin", realStdin);
     rmSync(stateDir, { recursive: true, force: true });
     delete process.env.ATOMIC_AGENT_STATE_DIR;
+    delete process.env.ATOMIC_AGENT_CONHOST_GUARD;
     resetConfigCache();
     vi.resetModules();
   });
@@ -313,6 +324,18 @@ describe("tuiCommand mouse wiring", () => {
     // The source the tree subscribed to at mount is the one receiving
     // them — that is the whole point.
     expect(app.mouse).toBeDefined();
+    await app.stop();
+  });
+
+  it("starts with mouse reporting off on the classic Windows console (ATO-249)", async () => {
+    process.env.ATOMIC_AGENT_CONHOST_GUARD = "1";
+    writeMouseConfig(true);
+    const app = await bootTui();
+    expect(trackingCalls.enabled).toBe(0);
+    app.setMouseEnabled(true);
+    expect(trackingCalls.enabled).toBe(1);
+    stdin.emit("data", sgrPress(4, 4));
+    expect(app.seen).toHaveLength(1);
     await app.stop();
   });
 
@@ -400,6 +423,33 @@ describe("tuiCommand mouse wiring", () => {
     stdin.emit("data", sgrPress(5, 3));
     expect(app.seen).toHaveLength(0);
     await app.stop();
+  });
+
+  it("a quit by signal tells the orchestrator which one: SIGHUP is the window closing (ATO-4565)", async () => {
+    writeMouseConfig(true);
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation(() => undefined as never);
+    try {
+      for (const [signal, by] of [
+        ["SIGHUP", "window_closed"],
+        ["SIGTERM", "signal"],
+      ] as const) {
+        const before = process.listeners(signal);
+        const app = await bootTui();
+        const added = process
+          .listeners(signal)
+          .filter((listener) => !before.includes(listener));
+        expect(added).toHaveLength(1);
+        orchestratorCalls.quitBy.length = 0;
+        // Node calls a signal listener with the signal's name.
+        (added[0] as (name: string) => void)(signal);
+        expect(orchestratorCalls.quitBy).toEqual([by]);
+        await app.stop();
+      }
+    } finally {
+      exitSpy.mockRestore();
+    }
   });
 
   it("a second signal restores the terminal and exits instead of hanging", async () => {

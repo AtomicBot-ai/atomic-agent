@@ -19,6 +19,10 @@ import {
 } from "../llm/provider/openrouter/fetch-openrouter-chat-catalog.js";
 import { resolveLlmConfig } from "../llm/provider/registry/provider-types.js";
 import type { LlmProviderConfigEntry } from "../llm/provider/registry/provider-types.js";
+import { isNonChatModelId } from "../llm/provider/non-chat-model-id.js";
+
+// Moved to src/llm/provider/non-chat-model-id.ts (ATO-3678); kept here for existing importers.
+export { isNonChatModelId };
 
 /**
  * `atomic-agent models search <query>` — the cloud half of `models`.
@@ -120,7 +124,11 @@ export async function collectHits(
     // only ever adds ids — after `--refresh` it is the fresh catalog.
     for (const pick of livePicks(entry)) add(pick.id, pick.entry);
     for (const model of entry.userModels ?? []) add(model.id);
-    if (refresh) for (const id of await liveModels(entry, failures)) add(id);
+    if (refresh) {
+      for (const id of await liveModels(entry, failures)) {
+        if (!isNonChatModelId(id)) add(id);
+      }
+    }
   }
   return hits;
 }

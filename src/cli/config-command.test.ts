@@ -798,6 +798,83 @@ describe("configCommand", () => {
       ).toContain("= 3000");
     });
 
+    // ATO-41: the settings reference.
+    it("list --describe adds type and description and filters by words", async () => {
+      seedSparseConfig({ agent: { maxSteps: 42 } });
+      expect(await configCommand(["list", "--describe", "maxSteps"])).toBe(0);
+      expect(stdout).toContain("agent.maxSteps = 42  (default 25)  [number]");
+      expect(stdout).toContain("Steps in one leg of a task");
+      expect(stdout).not.toContain("log.level");
+    });
+
+    it("list --describe says so when nothing matches", async () => {
+      expect(await configCommand(["list", "--describe", "no-such-setting-anywhere"])).toBe(0);
+      expect(stdout).toContain('no setting matches "no-such-setting-anywhere"');
+    });
+
+    it("list --json gives key, type, default, value, description, envVar and settable", async () => {
+      seedSparseConfig({ agent: { maxSteps: 42 } });
+      expect(await configCommand(["list", "--json"])).toBe(0);
+      const rows = JSON.parse(stdout) as Array<Record<string, unknown>>;
+      const maxSteps = rows.find((row) => row.key === "agent.maxSteps");
+      expect(maxSteps).toMatchObject({ type: "number", default: 25, value: 42, envVar: null, settable: true });
+      expect(String(maxSteps?.description)).toContain("Steps in one leg");
+      const cap = rows.find((row) => row.key === "localModels.completionMaxTokens");
+      expect(cap?.envVar).toBe("ATOMIC_AGENT_LLAMA_MAX_TOKENS");
+      expect(rows.find((row) => row.key === "projects.roots")?.settable).toBe(false);
+      // Credential-shaped values are masked here too.
+      expect(rows.find((row) => row.key === "web.search.exa.apiKeyEnv")?.value).toBe("***");
+    });
+
+    // Review F09-8: nested values are masked too; the desktop's All settings list renders them.
+    it("list --json and list --describe mask mcp.servers[].env and headers at any depth", async () => {
+      seedSparseConfig({
+        mcp: {
+          servers: [
+            { name: "gh", env: { GITHUB_TOKEN: "ghp_abc" }, transport: { kind: "stdio", command: "x" } },
+            {
+              name: "remote",
+              transport: {
+                kind: "streamable_http",
+                url: "https://example.invalid/mcp",
+                headers: { Authorization: "Bearer sk-live-xyz" },
+              },
+            },
+          ],
+        },
+      });
+      expect(await configCommand(["list", "--json"])).toBe(0);
+      expect(stdout).not.toContain("ghp_abc");
+      expect(stdout).not.toContain("sk-live-xyz");
+      const rows = JSON.parse(stdout) as Array<Record<string, unknown>>;
+      const servers = rows.find((row) => row.key === "mcp.servers")?.value as Array<Record<string, unknown>>;
+      // Names and the shape stay readable; only the values are hidden.
+      expect(servers[0]).toMatchObject({ name: "gh", env: { GITHUB_TOKEN: "***" } });
+      expect(servers[1]).toMatchObject({
+        name: "remote",
+        transport: { url: "https://example.invalid/mcp", headers: { Authorization: "***" } },
+      });
+
+      stdout = "";
+      expect(await configCommand(["list", "--describe", "mcp"])).toBe(0);
+      expect(stdout).not.toContain("ghp_abc");
+      expect(stdout).not.toContain("sk-live-xyz");
+    });
+
+    it("env lists the env-only settings without printing values", async () => {
+      process.env.ATOMIC_AGENT_LLAMA_API_KEY = "sk-secret-value";
+      try {
+        expect(await configCommand(["env"])).toBe(0);
+      } finally {
+        delete process.env.ATOMIC_AGENT_LLAMA_API_KEY;
+      }
+      expect(stdout).toContain("ATOMIC_AGENT_STATE_DIR");
+      expect(stdout).toContain("overrides config localModels.completionMaxTokens");
+      const setLine = stdout.split("\n").find((line) => line.startsWith("set in this environment: "));
+      expect(setLine).toContain("ATOMIC_AGENT_LLAMA_API_KEY");
+      expect(stdout).not.toContain("sk-secret-value");
+    });
+
     it("path prints the config file location", async () => {
       expect(await configCommand(["path"])).toBe(0);
       expect(stdout.trim()).toBe(join(stateDir, "config.json"));
@@ -815,5 +892,20 @@ describe("configCommand", () => {
       expect(code).toBe(0);
       expect(stdout.trim()).toBe(`${match![1]} = ${match![2]}`);
     });
+  });
+
+  it("sets, gets and unsets localModels.managed.modelsDirOverride, moving nothing (ATO-2503)", async () => {
+    const folder = join(stateDir, "USB", "models");
+    expect(await configCommand(["get", "localModels.managed.modelsDirOverride"])).toBe(0);
+    expect(stdout.trim()).toBe("null");
+    stdout = "";
+    expect(await configCommand(["set", "localModels.managed.modelsDirOverride", folder])).toBe(0);
+    expect(stdout.trim()).toBe(`localModels.managed.modelsDirOverride = ${JSON.stringify(folder)}`);
+    expect(stderr).toContain("no model was moved");
+    const file = JSON.parse(readFileSync(join(stateDir, "config.json"), "utf8"));
+    expect(file.localModels.managed.modelsDirOverride).toBe(folder);
+    expect(await configCommand(["unset", "localModels.managed.modelsDirOverride"])).toBe(0);
+    const after = JSON.parse(readFileSync(join(stateDir, "config.json"), "utf8"));
+    expect(after.localModels?.managed?.modelsDirOverride).toBeUndefined();
   });
 });

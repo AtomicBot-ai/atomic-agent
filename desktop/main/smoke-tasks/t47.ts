@@ -352,10 +352,20 @@ async function run(js: Js, check: Check): Promise<void> {
 
   // Д28
   const g = await safe<Switches>(js, SWITCHES);
-  const named = ["Notify when a turn ends", "Anonymous usage analytics", "Name chats automatically"];
+  const named = ["Notify when a turn ends", "Share anonymous usage data", "Name chats automatically"];
   check(
     "T47 Д28: the General switches stand alone — no On / Off word beside them — and still say their state",
-    !g.err && named.every((n) => g.labels.includes(n)) && g.words.every((x) => x === "") && g.states.every((n) => n === 0)
+    /* ATO-523 (#1447): the Quick entry shortcut row also shows its chord and a Change… button beside its
+       switch: that is the shortcut, not an On / Off word, so it is held to that exact shape. ATO-1064:
+       "Dictate into any app" carries how a take starts (Use a key combination…, Hold … instead,
+       a chord · Change…), its buttons, never an On / Off word either. ATO-2736: "Use selected text"
+       carries an Open Accessibility settings button while macOS has not let the app read the selection. */
+    !g.err && named.every((n) => g.labels.includes(n))
+      && g.words.every((x, i) => x === "" || (!/\b(On|Off)\b/.test(x)
+        && ((g.labels[i] === "Quick entry shortcut" && /^\S.* · Change…$/.test(x))
+          || (g.labels[i] === "Dictate into any app" && /(Use a key combination…|Change…)$/.test(x))
+          || (g.labels[i] === "Use selected text" && x === "Open Accessibility settings"))))
+      && g.states.every((n) => n === 0)
       && g.checked.every((c) => c === "true" || c === "false"),
     g.err ?? JSON.stringify({ labels: g.labels, words: g.words, states: g.states, checked: g.checked }),
   );

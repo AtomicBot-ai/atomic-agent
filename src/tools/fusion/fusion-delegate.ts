@@ -1,20 +1,23 @@
-import type { ApprovalGate } from "../../approval/approval-gate.js";
+import type { ApprovalCategory } from "../../approval/approval-level.js";
 import {
-  ApprovalDeniedError,
-  requireApproval,
-} from "../../approval/dangerous-tool.js";
-import { resolveFanoutScope } from "./fanout-paths.js";
+  FUSION_WORKER_APPROVAL_REFUSED,
+  FUSION_WORKER_COMMAND_NOT_ASKED_REFUSED,
+  workerRefusalFor,
+} from "./worker-tool-policy.js";
+import { askFanoutWrite } from "./fanout-approval.js";
+import { coreWorkerOptions, legWorkerWidth } from "./worker-leg-options.js";
 import { compressToolResult } from "../../compressor/result-compressor.js";
 import type { CompressedToolResult } from "../../compressor/result-compressor.js";
 import type { ResolvedRunMode } from "../../llm/run-mode/index.js";
 import type { SlotManager } from "../../llm/slot-manager.js";
 import type { StructuredLogger } from "../../tracing/index.js";
-import { isFusionWorkerSessionId } from "../../session/fusion-worker-session.js";
+import { callerDepth } from "../../session/fusion-worker-session.js";
 import { DEFAULT_FUSION_CLOUD_WORKERS } from "../../config/llm-run-mode-config.js";
 import { getConfig } from "../../config/index.js";
 import { workerReplyAllowance } from "../../local-llm/server/worker-slots.js";
 import type { ToolDefinition } from "../tool-registry.js";
 import { parseDelegateArgs } from "./delegate-args.js";
+import { FusionBudgetStopError } from "./fusion-stop-errors.js";
 import {
   applyCheckOutcomes,
   applyContractFindings,
@@ -25,6 +28,7 @@ import {
   type ContractCheckRunner,
   type ContractReport,
 } from "./contract-checks.js";
+import { checksWithExamples } from "./contract-example.js";
 import {
   completedWaveNotes,
   contractForWave,
@@ -33,12 +37,21 @@ import {
   UNDELIVERED_STATUSES,
 } from "./contract-waves.js";
 import {
+  clampTaskBudget,
+  localTaskBudgetFloorMs,
   notStartedResult,
   runWorkerTasks,
+  WORKER_BUDGET_CEILING_FACTOR,
   type WorkerRunnerDeps,
 } from "./worker-runner.js";
+import {
+  checkWorkerFit,
+  estimateRows,
+  renderEstimateBlock,
+} from "./worker-fit.js";
 import { describeReplan, renderReplanBlock } from "./replan.js";
 import { LocalLegHealth } from "./local-leg-health.js";
+import { applyAutoPlace } from "./auto-place-dispatch.js";
 import {
   renderMergeBlock,
   runIsolatedWave,
@@ -51,6 +64,15 @@ import {
   renderSplitInstructions,
 } from "./task-tree.js";
 import type { FusionRunRecorder, FusionRunStore } from "./run-checkpoint.js";
+import {
+  cleanModelLabel,
+  outcomeRowFor,
+  type FusionOutcomeLog,
+} from "./outcome-log.js";
+import { renderLegSpeedLine, workerSpeedSample } from "./leg-speed.js";
+import { fanoutPathReport, renderPathLine } from "./critical-path.js";
+import { sumDiffStats } from "./worker-diffstats.js";
+import { workerInheritsWorkspace } from "./worker-workspace.js";
 import {
   planResume,
   readResumeRequest,
@@ -66,23 +88,46 @@ import {
   type JudgeVerdict,
 } from "./judge.js";
 import type { DelegateTask } from "./delegate-args.js";
-import { resolveTaskLegs, unknownModels, type TaskLeg } from "./role-models.js";
+import {
+  allowedModels,
+  legKey,
+  resolveTaskLegs,
+  unknownModels,
+  type TaskLeg,
+} from "./role-models.js";
+import {
+  loadAndApplyTaskProfiles,
+  type AppliedProfileReport,
+} from "./task-profiles.js";
+import type { AgentProfileSet } from "../../agent-profiles/index.js";
 import type { DelegateContract } from "./contract.js";
 import { estimateUsageCostUsd } from "../../llm/provider/usage-cost.js";
 import {
   FusionTurnBudget,
   TURN_BUDGET_INSTRUCTION,
+  TURN_COUNT_INSTRUCTION,
   formatUsd,
   type TurnBudgetLimits,
   type TurnBudgetStop,
+  type TurnCountLimits,
 } from "./turn-budget.js";
+import {
+  FAILURE_BREAKER_INSTRUCTION,
+  FanoutFailureBreaker,
+  describeTrip,
+  refusalFromTrips,
+  type BreakerTrip,
+} from "./failure-breaker.js";
 import {
   delegateOutcome,
   fanoutSpend,
   formatDelegateOutput,
+  taskSpendUsd,
   type WorkerPricing,
   type WorkerTaskResult,
 } from "./worker-result.js";
+import { reconcileWorkerLabel, SaidOnce } from "./served-model-label.js";
+import { describeCostEstimate, estimateTaskCostUsd } from "./cost-estimate.js";
 
 export const FUSION_DELEGATE_TOOL = "fusion.delegate";
 
@@ -96,6 +141,12 @@ export interface FusionDelegateDeps extends WorkerRunnerDeps {
   slotManager: Pick<SlotManager, "poolSize">;
   /** Live read — the operator can leave fusion mid-turn. */
   resolveRunMode: () => ResolvedRunMode;
+  /**
+   * The model a llama.cpp server that is not this agent's own serves
+   * (`GET /props`, ATO-1562), or null for any other leg and when the
+   * server does not say. Absent (tests, embedders): labels as before.
+   */
+  servedModelOf?: (providerId: string) => Promise<string | null>;
   /** Does the worker leg keep KV-cache affinity per slot? */
   workerSupportsSlotAffinity: (providerId: string) => boolean;
   /** The fallback seam's `prepareLink`: warm the local backend once. */
@@ -148,7 +199,49 @@ export interface FusionDelegateDeps extends WorkerRunnerDeps {
    * written and `resume` is refused.
    */
   runCheckpoints?: FusionRunStore;
+  /**
+   * Where every finished worker task leaves one line of counts and
+   * labels (ATO-949), the planner's memory of what works on this
+   * machine. Absent: nothing is logged.
+   */
+  outcomeLog?: Pick<FusionOutcomeLog, "append">;
+  /**
+   * The agent's own state directory (`config.paths.stateDir`, usually
+   * `~/.atomic-agent`). A fan-out whose write scope lies inside it is
+   * refused before the operator is asked (ATO-1267): workers have no
+   * business there, and one yes would cover every file the agent keeps
+   * for itself. Absent (tests, embedders), no such check.
+   */
+  agentStateDir?: string;
+  /**
+   * The subagent profiles a task may name (ATO-566), loaded for the
+   * folder the fan-out runs in: built-ins, the user's, plugins' and the
+   * project's trusted ones. Absent (tests, embedders), the built-ins.
+   */
+  resolveAgentProfiles?: (workingDir: string) => AgentProfileSet;
+  /**
+   * The calling session's metadata, where its depth stamp lives
+   * (ATO-1740), as `subagent.run` takes it. Absent, or no answer for the
+   * id: depth 0, except that a worker id is always at least depth 1
+   * (`callerDepth`).
+   */
+  readSessionMetadata?: (sessionId: string) => Record<string, unknown> | undefined;
+  /**
+   * Whether a person can be asked on `sessionId` now (ATO-2816): with
+   * auto-place on and no cloud target set, a task that will not fit is
+   * then handed to the orchestrator as a question for them. Absent, or
+   * false: nobody to ask, the task stays local with a warning.
+   */
+  canAskOperator?: (sessionId: string) => boolean;
 }
+
+// Moved to `fanout-approval.ts` (ATO-2446), shared with `subagent.run`;
+// re-exported for the old imports.
+export {
+  describeFanoutPreview,
+  fanoutQuietUnderLevel,
+  scopeInsideStateDir,
+} from "./fanout-approval.js";
 
 function error(
   output: string,
@@ -174,9 +267,12 @@ function error(
  * Three refusals, in order, all before any work starts:
  *
  *  1. **Not from inside a worker.** One level of fan-out keeps the cost
- *     model legible and the process bounded. `worker-tool-policy.ts`
- *     already hides the descriptor from a worker's catalog; this is the
- *     hard stop for a model that emits the name anyway.
+ *     model legible and the process bounded. The caller's depth comes
+ *     from its session data (`callerDepth`, ATO-1740): any session at
+ *     depth 1 or more is refused, and a worker id counts as depth 1 even
+ *     with a broken stamp. `worker-tool-policy.ts` already hides the
+ *     descriptor from a worker's catalog; this is the hard stop for a
+ *     model that emits the name anyway.
  *  2. **Only while fusion is effective.** The mode is re-read live, not
  *     captured at boot: an operator who switches the active provider in
  *     Manage → LLM leaves fusion on the next read (§"Run modes"), and a
@@ -202,32 +298,6 @@ function error(
  * the wrong place to decide. The bounds that remain are physical: the
  * task count, and the server's request slots on a slot-affine leg.
  */
-/**
- * What the operator reads before authorising a fan-out.
- *
- * The task titles, not a count: one prompt stands in for every write
- * these workers make, so the thing being approved has to be legible as
- * work, not as a number. The scope is stated last because it is the part
- * the answer actually grants.
- */
-export function describeFanoutPreview(
-  tasks: readonly { title: string }[],
-  writeScope: readonly string[],
-): string {
-  const lines = tasks.map((task) => `  • ${task.title}`);
-  const scope =
-    writeScope.length > 0
-      ? [
-          `may write files and run commands in:`,
-          ...writeScope.map((dir) => `  ${dir}`),
-        ]
-      : [
-          `no writable directory could be derived from the briefs, so the`,
-          `workers will still have to hand every write back up.`,
-        ];
-  return [...lines, "", ...scope].join("\n");
-}
-
 export function buildFusionDelegateTool(
   input: FusionDelegateDeps,
 ): ToolDefinition {
@@ -238,13 +308,17 @@ export function buildFusionDelegateTool(
     localLegHealth: input.localLegHealth ?? new LocalLegHealth(),
   };
   const turnBudget = deps.turnBudget ?? new FusionTurnBudget();
+  const mismatchesSaid = new SaidOnce();
   return {
     name: FUSION_DELEGATE_TOOL,
     description:
-      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs? }], maxWorkers?, contract? }. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
+      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
-      if (isFusionWorkerSessionId(ctx.sessionId)) {
+      // By depth, not by the id's prefix (ATO-1740): a subagent's session
+      // is a worker one level down whatever its id, and a worker id still
+      // counts as depth 1 when its stamp is missing or broken.
+      if (callerDepth(ctx.sessionId, deps.readSessionMetadata?.(ctx.sessionId)) >= 1) {
         return error(
           "fusion.delegate is not available to a worker: do the task you were given and report back in your reply.",
           { reason: "recursive-delegation" },
@@ -291,27 +365,74 @@ export function buildFusionDelegateTool(
         turnBudget.addWorkerSpend(ctx.sessionId, resume.carriedSpendUsd);
       }
 
-      // Labels, never guesses: the resolver's pin when it has one, the
-      // provider id when it does not. Both legs are read from the same
-      // live `mode` the fan-out is about to run on.
-      const workerModel = mode.workerModel ?? workerProviderId;
+      // Labels, never guesses: what a foreign llama.cpp server says it
+      // serves (ATO-1562), else the resolver's pin when it has one, else
+      // the provider id. Both legs are read from the same live `mode` the
+      // fan-out is about to run on.
+      const servedModel =
+        deps.servedModelOf === undefined
+          ? null
+          : await deps.servedModelOf(workerProviderId).catch(() => null);
+      const workerLabel = reconcileWorkerLabel(
+        mode.workerModelPinned === true ? mode.workerModel : null,
+        servedModel,
+      );
+      const workerModel = workerLabel.label ?? mode.workerModel ?? workerProviderId;
+      // Said in the fan-out's result once per session and pair, not on
+      // every fan-out; marked said only when a result carries it.
+      const sayModelMismatch = (): string => {
+        if (workerLabel.mismatch === undefined) return "";
+        if (!mismatchesSaid.add(ctx.sessionId, workerLabel.mismatch)) return "";
+        deps.logger.warn("fusion: the worker server serves another model than the one selected", {
+          providerId: workerProviderId,
+          selected: mode.workerModel,
+          served: servedModel,
+        });
+        return `\n\n${workerLabel.mismatch}`;
+      };
       // Models by role and node (ATO-943): where each task runs, decided
       // before anything starts. A model name outside the allowed list
       // refuses the call; without `roles` every task is on the worker
       // leg, as before.
-      const workerLegRef = { providerId: workerProviderId, model: workerModel };
+      const workerLegRef = {
+        providerId: workerProviderId,
+        model: workerModel,
+        ...(mode.workerTurnModel === undefined ? {} : { turnModel: mode.workerTurnModel }),
+      };
+      // Subagent profiles (ATO-566): applied before the legs are picked,
+      // since a profile's model can set the task's role.
+      const profiled = loadAndApplyTaskProfiles({
+        tasks: parsed.tasks,
+        workingDir: ctx.workingDir,
+        resolveAgentProfiles: deps.resolveAgentProfiles,
+        allowedModels: allowedModels(workerLegRef, mode.roles),
+        logger: deps.logger,
+        logPrefix: "fusion",
+      });
+      if (!profiled.ok) {
+        return error(profiled.error, { field: "tasks", reason: "unknown-profile" });
+      }
+      if (profiled.tasks !== parsed.tasks) {
+        parsed.tasks.splice(0, parsed.tasks.length, ...profiled.tasks);
+      }
+      const profileReports: AppliedProfileReport[] = profiled.applied;
       const modelProblem = unknownModels(parsed.tasks, workerLegRef, mode.roles);
       if (modelProblem !== undefined) {
         return error(modelProblem, { field: "tasks", reason: "unknown-model" });
       }
       const taskLegs = resolveTaskLegs(parsed.tasks, workerLegRef, mode.roles);
-      // The legs other than the worker leg, one per provider.
+      // The legs other than the worker leg, one per provider and model
+      // (one entry can serve two roles with a model each, roleModels).
       const roleLegs = new Map<string, TaskLeg>();
       for (const leg of taskLegs.values()) {
-        if (!leg.isWorkerLeg && !roleLegs.has(leg.providerId)) {
-          roleLegs.set(leg.providerId, leg);
+        if (!leg.isWorkerLeg && !roleLegs.has(legKey(leg))) {
+          roleLegs.set(legKey(leg), leg);
         }
       }
+      // Their providers, each once: two models on one entry share it.
+      const roleProviderIds = [
+        ...new Set([...roleLegs.values()].map((leg) => leg.providerId)),
+      ];
 
       // The turn's caps (ATO-947). Unset — the default — and nothing
       // below changes: no check, no extra signal, no timer.
@@ -343,6 +464,46 @@ export function buildFusionDelegateTool(
           },
         );
       }
+      // The turn's memory of earlier rounds (ATO-1406). Only with the
+      // runtime's per-turn state: the tool's own fallback has no turn
+      // boundary, and counts carried across turns would refuse forever.
+      const tracksTurn = deps.turnBudget !== undefined;
+      if (tracksTurn) {
+        const priorTrip = refusalFromTrips(
+          turnBudget.trips(ctx.sessionId),
+          workerProviderId,
+          roleProviderIds,
+        );
+        if (priorTrip !== undefined) {
+          return error(
+            `fusion.delegate did not run: earlier this turn ${describeTrip(priorTrip)}. Running the workers again would fail the same way. ${FAILURE_BREAKER_INSTRUCTION}`,
+            {
+              reason: "failure-breaker",
+              blocker: priorTrip.blocker,
+              signature: priorTrip.signature,
+            },
+          );
+        }
+        const countLimits: TurnCountLimits = {
+          ...(mode.maxRoundsPerTurn === undefined
+            ? {}
+            : { rounds: mode.maxRoundsPerTurn }),
+          ...(mode.maxTasksPerTurn === undefined
+            ? {}
+            : { tasks: mode.maxTasksPerTurn }),
+        };
+        const countStop = turnBudget.checkCounts(
+          ctx.sessionId,
+          countLimits,
+          parsed.tasks.length,
+        );
+        if (countStop !== undefined) {
+          return error(
+            `fusion.delegate did not run: ${countStop.message}. ${TURN_COUNT_INSTRUCTION}`,
+            { reason: "turn-count", kind: countStop.kind },
+          );
+        }
+      }
 
       // Before the pool is measured: warming replays the probes a cloud
       // boot deferred, and it is the `/props` round trip inside it that
@@ -361,7 +522,7 @@ export function buildFusionDelegateTool(
         });
       }
 
-      for (const providerId of roleLegs.keys()) {
+      for (const providerId of roleProviderIds) {
         try {
           await deps.warmWorkerBackend(providerId);
         } catch (err) {
@@ -440,84 +601,156 @@ export function buildFusionDelegateTool(
         tool: FUSION_DELEGATE_TOOL,
       });
 
+      // A local worker's time limit is sized from the machine's measured
+      // speed (F19); a cloud leg has no such measurement and keeps the
+      // configured ceiling.
+      const localTokensPerSecond = Number.isFinite(poolSize)
+        ? (deps.localTokensPerSecond?.() ?? null)
+        : null;
+      const localBudgetMsFor = (t: Pick<DelegateTask, "timeoutMs">): number =>
+        Math.max(
+          clampTaskBudget(t.timeoutMs, mode.workerTimeoutMs).value,
+          localTaskBudgetFloorMs(mode.workerTimeoutMs),
+        );
+      // Local or cloud (ATO-2816): with `autoPlace` on, a task that will
+      // not fit its local limit moves to the configured target, within
+      // what is left of the turn's spend cap. Off: returns at once.
+      const placed = applyAutoPlace({
+        autoPlace: mode.autoPlace,
+        tasks: parsed.tasks,
+        taskLegs,
+        tokensPerSecond: localTokensPerSecond,
+        concurrency: maxWorkers,
+        budgetMsFor: localBudgetMsFor,
+        budgetLeftUsd:
+          limits.usd === undefined
+            ? null
+            : Math.max(
+                0,
+                limits.usd -
+                  turnBudget.spentUsd(
+                    ctx.sessionId,
+                    deps.orchestratorTurnSpendUsd?.(ctx.sessionId) ?? 0,
+                  ),
+              ),
+        localLegStuck:
+          slotAffine && deps.localLegHealth?.isSuspect(workerProviderId) === true,
+        canAsk: deps.canAskOperator?.(ctx.sessionId) ?? false,
+        pricingFor: (providerId, model) =>
+          deps.resolveWorkerPricing?.(providerId, model),
+      });
+      if (placed.movedTo !== null && !roleLegs.has(legKey(placed.movedTo))) {
+        roleLegs.set(legKey(placed.movedTo), placed.movedTo);
+        if (!roleProviderIds.includes(placed.movedTo.providerId)) {
+          roleProviderIds.push(placed.movedTo.providerId);
+          try {
+            await deps.warmWorkerBackend(placed.movedTo.providerId);
+          } catch (err) {
+            deps.logger.warn("fusion: warming the auto-place target's backend failed", {
+              providerId: placed.movedTo.providerId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }
+      // Will each task's stated output fit its time limit at that speed
+      // (ATO-1363)? Advisory only: every task is dispatched. One over its
+      // limit gets a warning on its row; one no allowed limit could hold
+      // also gets a note to the planner in the result. Without a measured
+      // speed, or without estimates, nothing happens.
+      const fit = checkWorkerFit({
+        tasks: parsed.tasks.filter(
+          (t) => taskLegs.get(t.id)?.isWorkerLeg !== false,
+        ),
+        tokensPerSecond: localTokensPerSecond,
+        concurrency: maxWorkers,
+        budgetMsFor: localBudgetMsFor,
+        maxBudgetMs: mode.workerTimeoutMs * WORKER_BUDGET_CEILING_FACTOR,
+      });
       // One question for the whole fan-out, asked before a single worker
-      // starts. A worker has no operator to ask — that is what made the
-      // mode unusable below full trust, with every write refused and the
-      // orchestrator left as the only party able to act — so the
-      // operator is asked here instead, once, with the task list and the
-      // directory in front of them.
-      const writeScope = resolveFanoutScope(parsed.tasks, ctx.workingDir);
-      // A turn is one job. An orchestrator that reviews and re-delegates
-      // runs five fan-outs to build one library, and asking the same
-      // question five times is attrition, not consent. The operator's
-      // answer stands for the rest of the turn as long as later fan-outs
-      // stay inside the directories it named; one reaching somewhere new
-      // asks again.
+      // starts (`askFanoutWrite`, shared with `subagent.run`, ATO-2446). A
+      // worker has no operator to ask: that is what made the mode unusable
+      // below full trust, with every write refused and the orchestrator
+      // left as the only party able to act. So the operator is asked here,
+      // once, with the task list and the directories in front of them; the
+      // answer stands for the turn while later fan-outs stay inside them.
+      // Never into the agent's own state directory (ATO-1267).
       //
-      // Except after the user declined a file in those directories this
-      // turn: the workers would write it unasked under the standing yes,
-      // so re-delegating a declined write is asked about again.
-      const declinedInScope =
-        deps.approvals.hasDeclinedUnder?.(ctx.sessionId, writeScope) ?? false;
-      const alreadyApproved =
-        !declinedInScope &&
-        (deps.approvals.fanoutScopes?.turnGrantCovers(
-          ctx.sessionId,
-          writeScope,
-        ) ??
-          false);
-      try {
-        if (!alreadyApproved) {
-          // A yes from a person who was shown this fan-out is their newer
-          // answer for the files they declined in its directories; one
-          // the level gave is not, and those files stay declined.
-          const asksPerson =
-            declinedInScope &&
-            deps.approvalRequired &&
-            (deps.approvals.wouldPrompt?.(ctx.sessionId, "fusion_fanout") ??
-              false);
-          await requireApproval(
-            {
-              approvals: deps.approvals as ApprovalGate,
-              approvalRequired: deps.approvalRequired,
-            },
-            {
-              sessionId: ctx.sessionId,
-              tool: FUSION_DELEGATE_TOOL,
-              category: "fusion_fanout",
-              reason: `${parsed.tasks.length} task${parsed.tasks.length === 1 ? "" : "s"} to ${maxWorkers} worker${maxWorkers === 1 ? "" : "s"} on ${workerModel}${
+      // The quiet branch (ATO-1689) is not taken when the question covers
+      // more than writes: a contract's checks and provide examples run
+      // commands with no gate of their own.
+      const asked = await askFanoutWrite({
+        tool: FUSION_DELEGATE_TOOL,
+        sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
+        tasks: parsed.tasks,
+        workingDir: ctx.workingDir,
+        agentStateDir: deps.agentStateDir,
+        approvals: deps.approvals,
+        approvalRequired: deps.approvalRequired,
+        signal: ctx.signal,
+        renewDeclinedOnYes: true,
+        allowQuiet:
+          parsed.contract === undefined ||
+          checksWithExamples(parsed.contract).length === 0,
+        reason: (scope, quiet) =>
+          quiet
+            ? `${parsed.tasks.length} task${parsed.tasks.length === 1 ? "" : "s"} to ${maxWorkers} worker${maxWorkers === 1 ? "" : "s"} writing in ${scope.join(", ")}`
+            : `${parsed.tasks.length} task${parsed.tasks.length === 1 ? "" : "s"} to ${maxWorkers} worker${maxWorkers === 1 ? "" : "s"} on ${workerModel}${
                 roleLegs.size === 0
                   ? ""
                   : ` and ${[...roleLegs.values()].map((l) => l.model).join(", ")}`
-              }`,
-              preview: describeFanoutPreview(parsed.tasks, writeScope),
-              affectedResources: [...writeScope],
-            },
-            ctx.signal,
+              }${tracksTurn ? describeTurnCounts(turnBudget.counts(ctx.sessionId), parsed.tasks.length, mode) : ""}`,
+      });
+      if (!asked.ok) {
+        if (asked.kind === "agent-state-dir") {
+          return error(
+            `fusion.delegate did not run: the tasks would write in the agent's own state directory (${asked.intoState.join(", ")}). ` +
+              "Workers cannot write there. Name a project directory for the work instead; " +
+              "if the user really wants a change to the agent's own files, tell them, since only they can make it.",
+            { reason: "agent-state-dir", scope: asked.intoState },
           );
-          if (asksPerson) {
-            deps.approvals.forgetDeclinedUnder?.(ctx.sessionId, writeScope);
-          }
         }
-        deps.approvals.fanoutScopes?.grantForTurn(ctx.sessionId, writeScope);
-
-      } catch (err) {
         // The user's own no already says what happened and what to do,
         // and so does a repeat of one they declined earlier in the turn.
-        if (
-          err instanceof ApprovalDeniedError &&
-          (err.byUser || err.declinedEarlier)
-        ) {
-          return error(err.message, {
+        if (asked.byUser) {
+          return error(asked.message, {
             reason: "fan-out-denied",
             deniedByUser: true,
           });
         }
-        return error(
-          `the fan-out was not approved: ${err instanceof Error ? err.message : String(err)}`,
-          { reason: "fan-out-denied" },
-        );
+        return error(`the fan-out was not approved: ${asked.message}`, {
+          reason: "fan-out-denied",
+        });
       }
+      const writeScope = asked.writeScope;
+      const workersHoldScope = asked.workersHoldScope;
+      // A quiet fan-out's workers hold no scope; a command they are
+      // refused is noted, so the next fan-out of the turn asks.
+      const quietWorkerOptions = workersHoldScope
+        ? {}
+        : {
+            scopeApproved: false,
+            approvalRefusal: {
+              general: FUSION_WORKER_APPROVAL_REFUSED,
+              reasonFor: (request: { category: ApprovalCategory }) => {
+                const operatorOnly = workerRefusalFor(request);
+                if (operatorOnly !== undefined) return operatorOnly;
+                // What the fan-out's yes would have covered in the folder
+                // and a level 2 or 3 chat asks about: commands, and moving
+                // a file to the Trash.
+                if (
+                  request.category === "shell" ||
+                  request.category === "script" ||
+                  request.category === "fs_trash"
+                ) {
+                  deps.approvals.fanoutScopes?.noteCommandRefused(ctx.sessionId);
+                  return FUSION_WORKER_COMMAND_NOT_ASKED_REFUSED;
+                }
+                return undefined;
+              },
+            },
+          };
 
       // The orchestrator's brief is a summary, and summaries were thin
       // enough that workers built the wrong thing or scavenged the disk
@@ -527,12 +760,6 @@ export function buildFusionDelegateTool(
       const originalRequest =
         resumedFrom?.originalRequest ??
         deps.resolveOriginalRequest?.(ctx.sessionId);
-      // A local worker's time limit is sized from the machine's measured
-      // speed (F19); a cloud leg has no such measurement and keeps the
-      // configured ceiling.
-      const localTokensPerSecond = Number.isFinite(poolSize)
-        ? (deps.localTokensPerSecond?.() ?? null)
-        : null;
       // The reply cap the local pool was divided by (`workerSlotFootprint`
       // sizes each worker's reply at `workerReplyAllowance`, not at the raw
       // `completionMaxTokens`). A cap above that allowance is sent as the
@@ -576,7 +803,7 @@ export function buildFusionDelegateTool(
       const stopForBudget = (stop: TurnBudgetStop): void => {
         if (stoppedBy !== undefined) return;
         stoppedBy = stop;
-        budgetAbort.abort(new Error(stop.message));
+        budgetAbort.abort(new FusionBudgetStopError(stop));
       };
       const timeLeft = capped
         ? turnBudget.timeLeftMs(ctx.sessionId, limits)
@@ -616,7 +843,6 @@ export function buildFusionDelegateTool(
               },
             }
           : {};
-      const budgetOptions = budgetOptionsFor(workerPricing);
       // Escalation (ATO-942): only to the configured target, priced with
       // the same resolver as the workers, and counted in the turn's cap.
       const escalationTarget = mode.escalation ?? null;
@@ -649,6 +875,14 @@ export function buildFusionDelegateTool(
       const runSignal = capped
         ? AbortSignal.any([ctx.signal, budgetAbort.signal])
         : ctx.signal;
+      // Escalation and judge calls name the delegating session, so they
+      // count in its spend readout like the workers' own calls (ATO-1388).
+      const sideComplete: FusionDelegateDeps["escalationComplete"] =
+        deps.escalationComplete === undefined
+          ? undefined
+          : (call) => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId });
+      const workerDeps: FusionDelegateDeps =
+        sideComplete === undefined ? deps : { ...deps, escalationComplete: sideComplete };
 
       // The judge's acceptance lists (ATO-944), built before any work so
       // every brief carries its own, read-only. Off: no list, no suffix.
@@ -711,7 +945,95 @@ export function buildFusionDelegateTool(
                 }
               },
             };
-      const checkpointOptions = checkpointOptionsFor(workerPricing);
+      // One failure breaker per leg (ATO-1406): a run of identical
+      // failures, or one blocker, stops new starts on that leg; workers
+      // already running finish. Fed by every finished row, consulted
+      // with the turn's caps before each task starts. A leg is the
+      // provider entry AND the model it runs (legKey): two roles on one
+      // shared entry with a model each are two legs, so one role's
+      // broken model does not stop the other role's tasks.
+      const breakers = new Map<string, FanoutFailureBreaker>();
+      const breakerFor = (
+        providerId: string,
+        turnModel: string | undefined,
+      ): FanoutFailureBreaker => {
+        const key = legKey({
+          providerId,
+          ...(turnModel === undefined ? {} : { turnModel }),
+        });
+        let breaker = breakers.get(key);
+        if (breaker === undefined) {
+          breaker = new FanoutFailureBreaker(providerId);
+          breakers.set(key, breaker);
+        }
+        return breaker;
+      };
+      const guardOptionsFor = (
+        providerId: string,
+        turnModel: string | undefined,
+        pricing: WorkerPricing | undefined,
+        model: string,
+        tasks: readonly DelegateTask[],
+      ): Pick<
+        Parameters<typeof runWorkerTasks>[1],
+        | "shouldStart"
+        | "shouldStartTask"
+        | "onWorkerUsage"
+        | "onWorkerTool"
+        | "onTaskFinished"
+      > => {
+        const budget: Pick<
+          Parameters<typeof runWorkerTasks>[1],
+          "shouldStart" | "onWorkerUsage"
+        > = budgetOptionsFor(pricing);
+        const checkpoint = checkpointOptionsFor(pricing);
+        const breaker = breakerFor(providerId, turnModel);
+        // The outcome log (ATO-949): one row per finished task, counts
+        // and labels only. A split's proposal is not an outcome.
+        const briefs = new Map(tasks.map((t) => [t.id, t]));
+        const leg = deps.workerSupportsSlotAffinity(providerId)
+          ? "local"
+          : "cloud";
+        const logOutcome = (result: WorkerTaskResult): void => {
+          if (deps.outcomeLog === undefined || awaitsExpansion(result)) return;
+          deps.outcomeLog.append(
+            outcomeRowFor({
+              result,
+              task: briefs.get(result.id),
+              leg,
+              model,
+              costUsd:
+                pricing !== undefined && result.usage !== undefined
+                  ? estimateUsageCostUsd(result.usage, pricing)
+                  : null,
+              at: Date.now(),
+            }),
+          );
+        };
+        return {
+          ...budget,
+          ...checkpoint,
+          // The breaker only gates new tasks; the budget's own check
+          // still governs escalations and cuts (ATO-1406).
+          shouldStartTask: () => breaker.stopReason(),
+          onTaskFinished: (result: WorkerTaskResult): void => {
+            breaker.observe(result);
+            checkpoint.onTaskFinished?.(result);
+            logOutcome(result);
+            // What this leg really did, for the next plan (ATO-1583).
+            const sample = awaitsExpansion(result)
+              ? null
+              : workerSpeedSample(result);
+            if (sample !== null) {
+              turnBudget.noteSpeed(
+                ctx.sessionId,
+                `${leg} ${cleanModelLabel(result.model ?? model)}`,
+                sample,
+              );
+            }
+          },
+        };
+      };
       // The task tree (ATO-940): off unless configured, and then the wave
       // runs and a judge's retry read proposals.
       const tree =
@@ -719,6 +1041,8 @@ export function buildFusionDelegateTool(
           ? undefined
           : new TaskTreeState(mode.taskTree, workerModel);
       tree?.addRoots(parsed.tasks, parsed.contract);
+      // A split's subtasks count on their root in the checkpoint (ATO-1320).
+      if (tree !== undefined) run?.useParents((id) => tree.parentOf(id));
       // One of the orchestrator's own tasks whose worker proposed a split.
       const awaitsExpansion = (row: WorkerTaskResult): boolean =>
         tree !== undefined &&
@@ -782,30 +1106,57 @@ export function buildFusionDelegateTool(
         allowSplit: boolean,
       ): Promise<WorkerTaskResult[]> =>
         runWorkerTasks(
-          ctx.modelMode === "cloud"
-            ? { ...deps, workingDir: ctx.workingDir, inheritWorkspace: true }
-            : deps,
+          // Workers run in the parent's folder in every model mode, so a
+          // live folder switch reaches them too (#1121). Only cloud
+          // workers inherit the parent's workspace.
           {
-            ...(originalRequest === undefined ? {} : { originalRequest }),
+            ...workerDeps,
+            workingDir: ctx.workingDir,
+            // A cloud worker inherits the parent's workspace; a local one
+            // gets its own folder's skills once the session left the
+            // startup folder (ATO-1601).
+            ...(workerInheritsWorkspace({
+              modelMode: ctx.modelMode,
+              sessionDir: ctx.workingDir,
+              startupDir: deps.workingDir,
+            })
+              ? { inheritWorkspace: true }
+              : {}),
+          },
+          {
+            // The options every leg gets (ATO-2446, `worker-leg-options.ts`).
+            ...coreWorkerOptions({
+              parentSessionId: ctx.sessionId,
+              tasks,
+              maxWorkers,
+              // ATO-1560: the workers run on the model they are shown with.
+              leg: {
+                providerId: workerProviderId,
+                workerModel,
+                turnModel: mode.workerTurnModel,
+              },
+              localLeg: Number.isFinite(poolSize),
+              mode,
+              workerMaxOutputTokens,
+              originalRequest,
+              writeScope,
+              signal: runSignal,
+            }),
             ...(contract === undefined ? {} : { contract }),
-            parentSessionId: ctx.sessionId,
-            tasks,
-            maxWorkers,
-            providerId: workerProviderId,
-            workerModel,
-            workerMaxSteps: mode.workerMaxSteps,
-            workerTimeoutMs: mode.workerTimeoutMs,
+            // ATO-2440: the run's tool filter reaches every worker.
+            ...(ctx.toolFilter === undefined ? {} : { parentToolFilter: ctx.toolFilter }),
+            // ATO-1754: a task that asked for a role or model and landed
+            // here says why on its `started` line.
+            taskModelNote: (id) => taskLegs.get(id)?.note,
             localTokensPerSecond,
-            localLeg: Number.isFinite(poolSize),
-            ...(mode.workerReasoning === undefined
-              ? {}
-              : { workerReasoning: mode.workerReasoning }),
-            ...(workerMaxOutputTokens === undefined
-              ? {}
-              : { workerMaxOutputTokens }),
-            writeScope,
-            signal: runSignal,
-            ...budgetOptions,
+            ...quietWorkerOptions,
+            ...guardOptionsFor(
+              workerProviderId,
+              mode.workerTurnModel,
+              workerPricing,
+              workerModel,
+              tasks,
+            ),
             ...escalationOptions,
             ...(briefSuffix === undefined ? {} : { briefSuffix }),
             ...(workerPricing === undefined ? {} : { workerPricing }),
@@ -813,16 +1164,15 @@ export function buildFusionDelegateTool(
             ...(allowSplit && canProposeSplit !== undefined
               ? { canProposeSplit }
               : {}),
-            ...checkpointOptions,
           },
         );
       // A role model's leg (ATO-943): its own provider, label, price and
       // width. A cloud leg takes the cloud cap; a second local server is
       // one at a time, since its slots are nobody's measurement. The
-      // escalation target is dropped where it is this very provider.
+      // escalation target is dropped where it is this very model.
       const rolePricing = new Map(
         [...roleLegs.values()].map((leg) => [
-          leg.providerId,
+          legKey(leg),
           deps.resolveWorkerPricing?.(leg.providerId, leg.model),
         ]),
       );
@@ -839,46 +1189,61 @@ export function buildFusionDelegateTool(
         allowSplit: boolean,
       ): Promise<WorkerTaskResult[]> => {
         const local = deps.workerSupportsSlotAffinity(leg.providerId);
-        const pricing = rolePricing.get(leg.providerId);
+        const pricing = rolePricing.get(legKey(leg));
         const roles = new Set(
           tasks.map((t) => taskLegs.get(t.id)?.role ?? "-"),
         );
         const onlyRole = roles.size === 1 ? [...roles][0] : "-";
         return runWorkerTasks(
-          ctx.modelMode === "cloud"
-            ? { ...deps, workingDir: ctx.workingDir, inheritWorkspace: true }
-            : deps,
           {
-            ...(originalRequest === undefined ? {} : { originalRequest }),
+            ...workerDeps,
+            workingDir: ctx.workingDir,
+            // A cloud worker inherits the parent's workspace; a local one
+            // gets its own folder's skills once the session left the
+            // startup folder (ATO-1601).
+            ...(workerInheritsWorkspace({
+              modelMode: ctx.modelMode,
+              sessionDir: ctx.workingDir,
+              startupDir: deps.workingDir,
+            })
+              ? { inheritWorkspace: true }
+              : {}),
+          },
+          {
+            ...coreWorkerOptions({
+              parentSessionId: ctx.sessionId,
+              tasks,
+              maxWorkers: legWorkerWidth(local, tasks.length, mode.cloudWorkers),
+              leg: {
+                providerId: leg.providerId,
+                workerModel:
+                  onlyRole === "-" ? leg.model : `${leg.model} (${onlyRole})`,
+                turnModel: leg.turnModel,
+              },
+              localLeg: local,
+              mode,
+              workerMaxOutputTokens: mode.workerMaxOutputTokens,
+              originalRequest,
+              writeScope,
+              signal: runSignal,
+            }),
             ...(contract === undefined ? {} : { contract }),
-            parentSessionId: ctx.sessionId,
-            tasks,
-            maxWorkers: local
-              ? 1
-              : Math.max(
-                  1,
-                  Math.min(
-                    tasks.length,
-                    mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS,
-                  ),
-                ),
-            providerId: leg.providerId,
-            workerModel:
-              onlyRole === "-" ? leg.model : `${leg.model} (${onlyRole})`,
-            workerMaxSteps: mode.workerMaxSteps,
-            workerTimeoutMs: mode.workerTimeoutMs,
+            // ATO-2440: the run's tool filter reaches every worker.
+            ...(ctx.toolFilter === undefined ? {} : { parentToolFilter: ctx.toolFilter }),
+            taskModelNote: (id) => taskLegs.get(id)?.note,
             localTokensPerSecond: null,
-            localLeg: local,
-            ...(mode.workerReasoning === undefined
-              ? {}
-              : { workerReasoning: mode.workerReasoning }),
-            ...(mode.workerMaxOutputTokens === undefined
-              ? {}
-              : { workerMaxOutputTokens: mode.workerMaxOutputTokens }),
-            writeScope,
-            signal: runSignal,
-            ...budgetOptionsFor(pricing),
-            ...(escalationTarget?.providerId === leg.providerId
+            ...quietWorkerOptions,
+            ...guardOptionsFor(
+              leg.providerId,
+              leg.turnModel,
+              pricing,
+              leg.model,
+              tasks,
+            ),
+            // Dropped only where the target is this leg's own model: a
+            // second model on the same provider still escalates (ATO-1561).
+            ...(escalationTarget?.providerId === leg.providerId &&
+            (escalationTarget.model ?? escalationTarget.providerId) === leg.model
               ? {}
               : escalationOptions),
             ...(briefSuffix === undefined ? {} : { briefSuffix }),
@@ -887,7 +1252,6 @@ export function buildFusionDelegateTool(
             ...(allowSplit && canProposeSplit !== undefined
               ? { canProposeSplit }
               : {}),
-            ...checkpointOptionsFor(pricing),
           },
         );
       };
@@ -917,7 +1281,7 @@ export function buildFusionDelegateTool(
           ...[...roleLegs.values()].map((leg) => {
             const mine = tasks.filter((t) => {
               const own = taskLegs.get(t.id);
-              return own?.isWorkerLeg === false && own.providerId === leg.providerId;
+              return own?.isWorkerLeg === false && legKey(own) === legKey(leg);
             });
             return mine.length === 0
               ? Promise.resolve<WorkerTaskResult[]>([])
@@ -964,9 +1328,12 @@ export function buildFusionDelegateTool(
                   ctx.workingDir,
                   { results: rows, signal: ctx.signal },
                 );
+                // A split's checks are the worker's own; under a quiet
+                // fan-out nobody approved commands, so they are reported
+                // as not run (ATO-1689).
                 const checks = await runContractChecks(
-                  childContract.checks ?? [],
-                  deps.runChecks,
+                  checksWithExamples(childContract),
+                  workersHoldScope ? deps.runChecks : undefined,
                   { workingDir: ctx.workingDir, signal: ctx.signal },
                 );
                 const failedChecks = checks.outcomes
@@ -995,6 +1362,8 @@ export function buildFusionDelegateTool(
         return expanded;
       };
 
+      // The fan-out's wall clock, for the critical-path line (ATO-1586).
+      const fanoutStartedAt = Date.now();
       let results: WorkerTaskResult[];
       try {
         // A resume starts with what finished before the restart, and with
@@ -1007,6 +1376,15 @@ export function buildFusionDelegateTool(
                 r,
               ]),
         );
+        // Workers are about to start: this round counts toward the
+        // turn's caps (ATO-1406), with only the tasks it will run — a
+        // resume's finished ones are not counted twice.
+        if (tracksTurn) {
+          turnBudget.noteRound(
+            ctx.sessionId,
+            parsed.tasks.filter((t) => !finished.has(t.id)).length,
+          );
+        }
         for (const [waveIndex, wave] of plan.waves.entries()) {
           waveWarnings.push(
             ...dependencyWarnings(wave, plan.dependencies, finished),
@@ -1092,6 +1470,19 @@ export function buildFusionDelegateTool(
           }
         }
       }
+      // What the failure breakers saw (ATO-1406): remembered for the
+      // rest of the turn, so the next round on a broken leg is refused.
+      const trips: BreakerTrip[] = [...breakers.values()]
+        .map((b) => b.tripped())
+        .filter((t): t is BreakerTrip => t !== undefined);
+      // One trip per error per round: two legs stopping on the same
+      // repeat are one round's evidence, not two.
+      const seen = new Set<string>();
+      for (const trip of trips) {
+        if (seen.has(trip.signature)) continue;
+        seen.add(trip.signature);
+        turnBudget.noteTrip(ctx.sessionId, trip);
+      }
       // Rows a cap cut short say so, so a cancelled worker is not read
       // as the operator's doing.
       const budgetStopped = stoppedBy as TurnBudgetStop | undefined;
@@ -1134,15 +1525,19 @@ export function buildFusionDelegateTool(
           { results: allRows, signal: ctx.signal },
         );
         let out = applyContractFindings(rows, provides.findings);
+        // The declared checks, then one call per provide `example`
+        // (ATO-1362). Examples come last so the judge's indices into
+        // `contract.checks` still land on the declared ones.
+        const allChecks = checksWithExamples(parsed.contract);
         const checks = await runContractChecks(
-          parsed.contract.checks ?? [],
+          allChecks,
           deps.runChecks,
           { workingDir: ctx.workingDir, signal: ctx.signal },
         );
         out = applyCheckOutcomes(out, checks.outcomes);
         checkOutcomes =
-          checks.outcomes.length === (parsed.contract.checks ?? []).length
-            ? checks.outcomes
+          checks.outcomes.length === allChecks.length
+            ? checks.outcomes.slice(0, (parsed.contract.checks ?? []).length)
             : [];
         // What the call was run with despite the contract — a require
         // nobody provides, a provide nothing can check, a cycle in the
@@ -1211,7 +1606,7 @@ export function buildFusionDelegateTool(
               workingDir: ctx.workingDir,
               target: judgeTarget,
               pricing: judgePricing,
-              complete: deps.escalationComplete!,
+              complete: sideComplete!,
               signal: ctx.signal,
             });
             if (verdict.costUsd !== null && verdict.costUsd > 0) {
@@ -1255,9 +1650,19 @@ export function buildFusionDelegateTool(
               true,
             ),
           );
-          const merged = results.map(
-            (r) => retried.find((x) => x.id === r.id) ?? r,
-          );
+          const merged = results.map((r) => {
+            const again = retried.find((x) => x.id === r.id);
+            if (again === undefined) return r;
+            // The first attempt's files stay changed in the folder: the
+            // retry starts from them, so the card lists both (ATO-1700).
+            const diffstats = sumDiffStats([r, again]);
+            return diffstats.length === 0 ? again : { ...again, diffstats };
+          });
+          // The checkpoint keeps the same list (ATO-2488), or a resume
+          // would report the retry's files alone.
+          for (const r of merged) {
+            if (retryIds.has(r.id)) run?.recordFiles(r.id, r.diffstats ?? []);
+          }
           const evaluated = await evaluateContract(
             merged.filter((r) => retryIds.has(r.id)),
             merged,
@@ -1298,7 +1703,10 @@ export function buildFusionDelegateTool(
         resume?.needsConfirmation.map((r) => r.id) ?? [],
       );
       const replan =
-        autoReplan > 0 && stoppedBy === undefined && !ctx.signal.aborted
+        autoReplan > 0 &&
+        stoppedBy === undefined &&
+        trips.length === 0 &&
+        !ctx.signal.aborted
           ? describeReplan(
               results.filter((r) => !awaitingYes.has(r.id)),
               (id) => turnBudget.attempts(ctx.sessionId, id),
@@ -1325,10 +1733,82 @@ export function buildFusionDelegateTool(
                 : `, ${resume.needsConfirmation.length} not run again until the person agrees (${resume.needsConfirmation.map((r) => r.id).join(", ")})`
             }.`;
 
+      // The fit warnings ride their task's row (ATO-1363).
+      if (fit.warnings.size > 0) {
+        results = results.map((r) => {
+          const warning = fit.warnings.get(r.id);
+          return warning === undefined
+            ? r
+            : { ...r, notes: [...(r.notes ?? []), warning] };
+        });
+      }
+      // The cost forecast beside the actual spend (ATO-1585), for every
+      // task with an output estimate on a priced leg. Advisory only.
+      const pricingFor = (taskId: string): WorkerPricing | undefined => {
+        const leg = taskLegs.get(taskId);
+        if (leg === undefined || leg.isWorkerLeg) return workerPricing;
+        return rolePricing.get(legKey(leg));
+      };
+      const costEstimates: {
+        id: string;
+        estimateUsd: number;
+        actualUsd: number | null;
+      }[] = [];
+      const taskById = new Map(parsed.tasks.map((t) => [t.id, t]));
+      results = results.map((r) => {
+        const task = taskById.get(r.id);
+        const pricing = pricingFor(r.id);
+        if (task === undefined || pricing === undefined) return r;
+        const estimateUsd = estimateTaskCostUsd(
+          {
+            ...task,
+            briefChars:
+              task.instructions.length + (task.deliverable?.length ?? 0),
+          },
+          pricing,
+        );
+        if (estimateUsd === null) return r;
+        const actualUsd =
+          r.usage === undefined ? null : taskSpendUsd(r, pricing);
+        costEstimates.push({ id: r.id, estimateUsd, actualUsd });
+        return {
+          ...r,
+          notes: [
+            ...(r.notes ?? []),
+            describeCostEstimate(estimateUsd, actualUsd),
+          ],
+        };
+      });
+      const estimates = estimateRows(
+        parsed.tasks,
+        results,
+        localTokensPerSecond,
+        maxWorkers,
+      );
+      const estimateNote = renderEstimateBlock(estimates);
+      // Critical path, total work and idle local slot time (ATO-1586).
+      // Report only; tasks carried over from before a restart did not run
+      // in this fan-out's clock.
+      const carriedIds = new Set(resume?.carried.map((r) => r.id) ?? []);
+      const pathReport = fanoutPathReport({
+        tasks: results.filter((r) => !carriedIds.has(r.id)),
+        dependencies: plan.dependencies,
+        wallMs: Date.now() - fanoutStartedAt,
+        localSlots: Number.isFinite(poolSize)
+          ? Math.min(maxWorkers, poolSize)
+          : null,
+        isLocal: (id) => taskLegs.get(id)?.isWorkerLeg !== false,
+      });
+      const pathNote = renderPathLine(pathReport);
+
       // Where each task ran (ATO-943): the model and role on the row, and
       // a note when it is not the worker leg or not where it asked to be.
       // Without roles and without a task naming a model, rows are as before.
-      if (mode.roles !== undefined || roleLegs.size > 0) {
+      if (
+        mode.roles !== undefined ||
+        roleLegs.size > 0 ||
+        mode.autoPlace !== undefined
+      ) {
         results = results.map((r) => {
           const leg = taskLegs.get(r.id);
           if (leg === undefined) return r;
@@ -1349,16 +1829,16 @@ export function buildFusionDelegateTool(
         });
       }
       let roleSpendUsd = 0;
-      for (const [providerId, pricing] of rolePricing) {
+      for (const [key, leg] of roleLegs) {
+        const pricing = rolePricing.get(key);
         if (pricing === undefined) continue;
         roleSpendUsd += fanoutSpend(
-          results.filter(
-            (r) =>
-              taskLegs.get(r.id)?.providerId === providerId &&
-              taskLegs.get(r.id)?.isWorkerLeg === false,
-          ),
+          results.filter((r) => {
+            const own = taskLegs.get(r.id);
+            return own !== undefined && own.isWorkerLeg === false && legKey(own) === key;
+          }),
           pricing,
-          providerId,
+          leg.providerId,
         ).usd;
       }
 
@@ -1392,6 +1872,7 @@ export function buildFusionDelegateTool(
       // Workers that were never served or timed out before a single step
       // count as nothing delivered too (ATO-234).
       const outcome = delegateOutcome(results);
+      const changedFiles = sumDiffStats(results);
       // What the fan-out cost on the worker leg, when its model is priced
       // (a cloud leg with a catalogue entry); a local leg resolves to no
       // pricing and the header says nothing.
@@ -1419,6 +1900,10 @@ export function buildFusionDelegateTool(
         budgetStopped === undefined
           ? ""
           : `\n\nStopped: ${budgetStopped.message}. ${TURN_BUDGET_INSTRUCTION}`;
+      const breakerNote =
+        trips.length === 0
+          ? ""
+          : `\n\nStopped: ${trips.map(describeTrip).join("; ")}. ${FAILURE_BREAKER_INSTRUCTION}`;
       return compressToolResult(
         {
           tool: FUSION_DELEGATE_TOOL,
@@ -1427,7 +1912,7 @@ export function buildFusionDelegateTool(
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
-          })}${hint}${
+          })}${hint}${fit.plannerNote ?? ""}${placed.plannerNote}${estimateNote}${
             escalationSpendUsd > 0
               ? `\n\nEscalations to ${escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
               : ""
@@ -1439,7 +1924,7 @@ export function buildFusionDelegateTool(
             roleSpendUsd > 0
               ? `\n\nRole models cost ${formatUsd(roleSpendUsd)} this fan-out.`
               : ""
-          }${treeNote}${replan === undefined ? "" : renderReplanBlock(replan)}${renderMergeBlock(merges)}${resumeNote}${budgetNote}`,
+          }${sayModelMismatch()}${renderLegSpeedLine(turnBudget.speeds(ctx.sessionId))}${pathNote}${treeNote}${replan === undefined ? "" : renderReplanBlock(replan)}${renderMergeBlock(merges)}${resumeNote}${budgetNote}${breakerNote}`,
           details: {
             tasks: results,
             outcome,
@@ -1454,7 +1939,37 @@ export function buildFusionDelegateTool(
             ...(escalationSpendUsd > 0 ? { escalationSpendUsd } : {}),
             ...(judgeSpendUsd > 0 ? { judgeSpendUsd } : {}),
             ...(roleSpendUsd > 0 ? { roleSpendUsd } : {}),
+            ...(estimates.length === 0 ? {} : { estimates }),
+            ...(costEstimates.length === 0 ? {} : { costEstimates }),
+            ...(pathReport.critical.path.length === 0
+              ? {}
+              : {
+                  criticalPath: {
+                    tasks: pathReport.critical.path,
+                    ms: pathReport.critical.ms,
+                    totalWorkMs: pathReport.totalWorkMs,
+                    ...(pathReport.idleLocalSlotMs === null
+                      ? {}
+                      : { idleLocalSlotMs: pathReport.idleLocalSlotMs }),
+                  },
+                }),
+            ...(fit.oversized.length === 0
+              ? {}
+              : { oversizedTasks: fit.oversized }),
+            ...(mode.autoPlace === undefined
+              ? {}
+              : {
+                  autoPlace: {
+                    cloud: placed.cloudIds,
+                    ask: placed.askIds,
+                    keptWithWarning: placed.keptWithWarning,
+                  },
+                }),
+            ...(profileReports.length === 0 ? {} : { profiles: profileReports }),
             ...(merges.length === 0 ? {} : { merges }),
+            // The files the workers changed, summed per path (ATO-1700),
+            // for the chat's "Changed files" card (`diffstats` on the frame).
+            ...(changedFiles.length === 0 ? {} : { diffstats: changedFiles }),
             ...(replan === undefined ||
             (replan.pending.length === 0 && replan.exhausted.length === 0)
               ? {}
@@ -1489,6 +2004,26 @@ export function buildFusionDelegateTool(
       );
     },
   };
+}
+
+/**
+ * What this round adds to the turn, for the fan-out's approval line
+ * (ATO-1406): the round number and the tasks so far, each against its
+ * cap when one is on. A subscription leg has no price to show, so the
+ * count is what the person weighs before saying yes.
+ */
+export function describeTurnCounts(
+  before: { rounds: number; tasks: number },
+  taskCount: number,
+  mode: Pick<ResolvedRunMode, "maxRoundsPerTurn" | "maxTasksPerTurn">,
+): string {
+  const round = before.rounds + 1;
+  const tasks = before.tasks + taskCount;
+  const roundCap =
+    mode.maxRoundsPerTurn === undefined ? "" : ` of at most ${mode.maxRoundsPerTurn}`;
+  const taskCap =
+    mode.maxTasksPerTurn === undefined ? "" : ` of at most ${mode.maxTasksPerTurn}`;
+  return ` (round ${round}${roundCap} this turn, ${tasks} task${tasks === 1 ? "" : "s"}${taskCap} in all)`;
 }
 
 /**

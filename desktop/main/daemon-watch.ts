@@ -1,7 +1,7 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 
-import { backendInstalled, localDaemonRunning, managedEngineNow, modelsStop, onDaemonLifecycle, portAnswer, startsInFlight } from "./agent-cli.js";
+import { backendInstalled, localDaemonRunning, managedEngineNow, modelsStopChatOnly, onDaemonLifecycle, portAnswer, startsInFlight } from "./agent-cli.js";
 import type { AgentLogLevel } from "./agent-output.js";
 import { localBackendCrashed, readServerFaultWith } from "./analytics/index.js";
 import {
@@ -14,6 +14,7 @@ import {
   stopsMark,
   supersedeBringUp,
 } from "./backend-switch.js";
+import { markChatStartPending } from "./chat-start-pending.js";
 import { cpuOnlyLogLine, cpuOnlyWorthSaying, type CpuOnlyNotice } from "./cpu-only.js";
 import {
   DaemonSupervisor,
@@ -23,6 +24,7 @@ import {
   type SupervisorState,
 } from "./daemon-supervisor.js";
 import { isLoopbackOnPort, managedDataDir } from "./local-llama-key.js";
+import { modelsDirOf } from "./disk-space.js";
 import { resolveRunMode, type RunModeConfig, type RunModeProvider } from "./run-mode.js";
 import { describeFaultIn } from "./server-fault-line.js";
 import { DESKTOP_STATE_DIR } from "./state-dir.js";
@@ -133,8 +135,8 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** One line from the end of the server's log that says what failed, or null. */
-function describeFault(): string | null {
+/** One line from the end of the server's log that says what failed, or null. Also read by main's engine card (ATO-1745). */
+export function describeFault(): string | null {
   try {
     const cfg = readConfig();
     const dir = managedDataDir(cfg?.localModels?.managed?.dataDirOverride ?? null);
@@ -186,11 +188,19 @@ async function probe(): Promise<"up" | "down"> {
 
 /** The background bring-up a launch makes (backend-switch): in the daemon's turn, and ended at once by a stop or a switch. */
 async function restart(): Promise<{ ok: boolean; superseded?: boolean; error?: string }> {
-  const modelId = readConfig()?.localModels?.managed?.modelId ?? "";
-  const r = await bringUpAtLaunch(modelId);
-  if (r.daemon === "started" || r.daemon === "untouched") return { ok: true };
-  if (r.daemon === "superseded") return { ok: false, superseded: true };
-  return { ok: false, error: r.error ?? (r.daemon === "skipped" ? "the model is not on disk" : `the start ended as ${r.daemon}`) };
+  const cfg = readConfig();
+  const modelId = cfg?.localModels?.managed?.modelId ?? "";
+  // ATO-421: from here until the start ends, a turn waiting on the refused
+  // port reads the restart as on its way instead of ending after its grace.
+  const done = markChatStartPending(managedDataDir(cfg?.localModels?.managed?.dataDirOverride ?? null));
+  try {
+    const r = await bringUpAtLaunch(modelId);
+    if (r.daemon === "started" || r.daemon === "untouched") return { ok: true };
+    if (r.daemon === "superseded") return { ok: false, superseded: true };
+    return { ok: false, error: r.error ?? (r.daemon === "skipped" ? "the model is not on disk" : `the start ended as ${r.daemon}`) };
+  } finally {
+    done();
+  }
 }
 
 /**
@@ -215,11 +225,12 @@ export interface UpdateHold {
  * supervisor on — in every real run, and never in a smoke run, whose checks
  * (T18) count each `models start` an update is followed by.
  */
-export function updateBegins(): UpdateHold {
+export function updateBegins(line?: string): UpdateHold {
   const st = daemonWatch.state();
   const wasOwned = st.armed && st.owned;
   daemonWatch.noteStopped();
-  if (wasOwned) host.say("[desktop] local-llm: the llama.cpp update may stop the model server to replace its binary — it is started again after a successful update");
+  // ATO-1091: the model fit-test holds the server the same way, and says so in its own words.
+  if (wasOwned) host.say(line ?? "[desktop] local-llm: the llama.cpp update may stop the model server to replace its binary — it is started again after a successful update");
   return { wasOwned, mark: stopsMark() };
 }
 
@@ -468,7 +479,7 @@ function chatModelFileBytes(cfg: WatchConfig | null): number | null {
       }
     }
   };
-  walk(join(managedDataDir(cfg?.localModels?.managed?.dataDirOverride ?? null), "models", id), 0);
+  walk(join(modelsDirOf(managedDataDir(cfg?.localModels?.managed?.dataDirOverride ?? null)), id), 0);
   return total > 0 ? total : null;
 }
 
@@ -477,6 +488,11 @@ function chatModelFileBytes(cfg: WatchConfig | null): number | null {
  * way is ended first (it would bring the model back mid-generation); the stop
  * runs in the daemon's turn like every other, so it queues behind a start or
  * an update. Never a stop on purpose: the server stays the app's.
+ * ATO-2461: only the chat model goes (`models stop --chat-only`, the Cloud
+ * switch's and the TUI's stopChatForCloudSelection): the small embedding model
+ * stays, so memory search keeps working, and the resume's `models start`
+ * finds it already running and starts only the chat model. An agent without
+ * the flag stops both, and the resume starts both, as before.
  */
 export async function yieldChatToStudio(): Promise<StudioYield> {
   const owned = daemonWatch.state().owned;
@@ -486,10 +502,10 @@ export async function yieldChatToStudio(): Promise<StudioYield> {
   const stopped = await inDaemonTurn(async () => {
     if (stopsMark() !== mark) return false;
     if (!(await localDaemonRunning({ reapWedged: false }))) return false;
-    const res = await modelsStop({ repair: true });
+    const res = await modelsStopChatOnly({ repair: true });
     host.say(
       res.ok
-        ? "[desktop] local-llm: the chat model is paused while Studio generates locally (memory) — it starts again when Studio is done"
+        ? `[desktop] local-llm: the chat model is paused while Studio generates locally (memory)${res.embeddingKept ? ", memory search stays on" : ""}, it starts again when Studio is done`
         : `[desktop] local-llm: could not pause the chat model for Studio: ${res.error ?? "unknown error"}`,
     );
     return res.ok;

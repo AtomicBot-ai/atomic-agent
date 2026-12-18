@@ -4,6 +4,10 @@
  * missing, the CLI is signed out, or the invocation itself failed.
  */
 
+import { ChatgptSignInRequiredError } from "../subscription-oauth/oauth-errors.js";
+
+import { exitHint } from "./cli-exit-hint.js";
+
 export class SubscriptionCliNotInstalledError extends Error {
   /**
    * `productName` words it for someone who picked a subscription in a
@@ -69,12 +73,95 @@ export class SubscriptionCliAuthError extends Error {
   }
 }
 
+/**
+ * Why a CLI invocation failed, as a fixed word (ATO-1446). It is what an
+ * error report says about the failure: the message carries the CLI's own
+ * text and never leaves the machine, so without this field a report
+ * read only "SubscriptionCliInvocationError". Mirrored by name in
+ * `src/error-reporting/subscription-cli-failure-tag.ts`.
+ */
+export type SubscriptionCliFailureKind =
+  | "timeout"
+  | "output_too_large"
+  | "input_truncated"
+  | "exited"
+  | "limit_reached"
+  | "plan_required"
+  | "not_json"
+  | "reported_error"
+  | "turn_failed"
+  // A streamed run that exited 0 without its final result line (ATO-2522).
+  | "no_result_envelope";
+
+/** Kinds whose message carries the CLI's own words, so a limit can show. */
+const KINDS_WITH_CLI_TEXT: ReadonlySet<SubscriptionCliFailureKind> = new Set([
+  "exited",
+  "reported_error",
+  "turn_failed",
+]);
+
+/**
+ * A subscription usage or rate limit, as Claude Code and Codex word it
+ * ("Claude AI usage limit reached", "You've hit your usage limit",
+ * "api status 429"). Narrow on purpose: it only picks the report's
+ * word, it never changes what the user is told.
+ */
+const LIMIT_PATTERNS = [
+  /\busage limit\b/i,
+  /\brate[ _-]?limit/i,
+  /\blimit reached\b/i,
+  // "hit your limit", "hit your usage limit", Claude Code's "hit your
+  // weekly limit" (ATO-2417).
+  /\bhit your (?:\w+ )?limit\b/i,
+  /\bquota\b/i,
+  /\bstatus 429\b/i,
+  /\b429 too many requests\b/i,
+  // Codex: "You hit your spend cap set in your workspace", "Your API key
+  // has reached its spend limit"; Claude Code: "Credit balance is too
+  // low" (ATO-2417).
+  /\bhit your spend cap\b/i,
+  /\breached its spend limit\b/i,
+  /\bcredit balance is too low\b/i,
+];
+
+/**
+ * The account's plan does not include the CLI at all, as Codex says it
+ * to a free ChatGPT account: "To use Codex with your ChatGPT plan,
+ * upgrade to Plus" (ATO-2417). Waiting does not lift it, upgrading does.
+ */
+const PLAN_REQUIRED_PATTERNS = [
+  /\bto use codex with your chatgpt plan\b/i,
+  /\bupgrade to plus\b/i,
+];
+
+export function looksLikePlanRequired(text: string): boolean {
+  return PLAN_REQUIRED_PATTERNS.some((re) => re.test(text));
+}
+
+export function looksLikeUsageLimit(text: string): boolean {
+  return LIMIT_PATTERNS.some((re) => re.test(text));
+}
+
 export class SubscriptionCliInvocationError extends Error {
   readonly exitCode: number | null;
-  constructor(message: string, exitCode: number | null = null) {
+  readonly failureKind: SubscriptionCliFailureKind;
+  constructor(
+    message: string,
+    exitCode: number | null = null,
+    failureKind: SubscriptionCliFailureKind = "exited",
+  ) {
     super(message);
     this.name = "SubscriptionCliInvocationError";
     this.exitCode = exitCode;
+    this.failureKind = !KINDS_WITH_CLI_TEXT.has(failureKind)
+      ? failureKind
+      : // A limit first: Codex words a free plan's spent allowance as
+        // "You've hit your usage limit. Upgrade to Plus ...".
+        looksLikeUsageLimit(message)
+        ? "limit_reached"
+        : looksLikePlanRequired(message)
+          ? "plan_required"
+          : failureKind;
   }
 }
 
@@ -97,6 +184,15 @@ const AUTH_PATTERNS = [
   /\bauthentication_failed\b/i,
   /\bfailed to authenticate\b/i,
   /\boauth (?:session|token) (?:has )?expired\b/i,
+  // The API's own error type inside Claude Code's "API Error: 401 {...}".
+  /\bauthentication_error\b/i,
+  // Codex's expired, revoked or reused refresh token (ATO-2417), for
+  // example "Your access token could not be refreshed because your
+  // refresh token has expired. Please log out and sign in again." Several
+  // `codex exec` processes refreshing at once (Fusion workers) also land
+  // here, with "was already used".
+  /\baccess token could not be refreshed\b/i,
+  /\bplease (?:log out and )?sign in again\b/i,
 ];
 
 export function looksLikeAuthFailure(text: string): boolean {
@@ -112,13 +208,17 @@ export function looksLikeAuthFailure(text: string): boolean {
  *
  * Walks `cause`: the step executor hands the agent loop a
  * `TransportError` wrapping the original.
+ *
+ * The experimental ChatGPT sign-in (ATO-1453) counts too: an expired or
+ * missing sign-in is the same "sign in again" as a signed-out CLI.
  */
 export function isSubscriptionCliSetupError(err: unknown): boolean {
   let current: unknown = err;
   for (let depth = 0; depth < 5; depth += 1) {
     if (
       current instanceof SubscriptionCliNotInstalledError ||
-      current instanceof SubscriptionCliAuthError
+      current instanceof SubscriptionCliAuthError ||
+      current instanceof ChatgptSignInRequiredError
     ) {
       return true;
     }
@@ -181,12 +281,14 @@ export function mapCliFailure(input: CliFailureInput): Error {
     return new SubscriptionCliInvocationError(
       `"${input.binary}" timed out after ${input.timeoutMs}ms`,
       input.exitCode,
+      "timeout",
     );
   }
   if (input.truncated) {
     return new SubscriptionCliInvocationError(
       `"${input.binary}" produced more than ${input.maxOutputBytes} bytes; refusing to parse a truncated response`,
       input.exitCode,
+      "output_too_large",
     );
   }
   // When the CLI wrote its failure into its own JSON output, that text
@@ -207,21 +309,27 @@ export function mapCliFailure(input: CliFailureInput): Error {
   if (looksLikeAuthFailure(combined)) {
     return new SubscriptionCliAuthError(input.binary, input.authHint, detail);
   }
-  // Checked after the auth patterns: a signed-out CLI is what usually
-  // drops the pipe, and "run /login" is the more actionable message.
+  // The hint below reads `detail`, the same text the message carries, so
+  // it agrees with the `cli_reason` the error report reads off the
+  // message (ATO-1679). Checked after the auth patterns: a signed-out
+  // CLI is what usually drops the pipe, and "run /login" is the more
+  // actionable message. An old CLI or a missing git-bash also exits
+  // before reading stdin, so a long prompt lands here too.
   if (input.inputTruncated) {
     return new SubscriptionCliInvocationError(
       `"${input.binary}" stopped reading the prompt before it was fully written (exit ${
         input.exitCode ?? "null"
-      }): ${detail || "no output"}`,
+      }): ${detail || "no output"}${exitHint(input.binary, detail, input.exitCode)}`,
       input.exitCode,
+      "input_truncated",
     );
   }
   return new SubscriptionCliInvocationError(
     `"${input.binary}" exited with code ${input.exitCode ?? "null"}: ${
       detail || "no output"
-    }`,
+    }${exitHint(input.binary, detail, input.exitCode)}`,
     input.exitCode,
+    "exited",
   );
 }
 

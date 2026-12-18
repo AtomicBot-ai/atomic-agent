@@ -9,16 +9,37 @@ import {
 } from "../../../sandbox/command-job.js";
 import { buildCommandEnv } from "../../../sandbox/command-env.js";
 import { withToolchainEnv } from "../../../sandbox/command-toolchain-env.js";
+import {
+  buildOsSandboxPolicy,
+  formatSandboxUnavailable,
+  readOsSandboxSettings,
+  wrapWithOsSandbox,
+  type OsSandboxSettings,
+} from "../../../sandbox/os-sandbox.js";
+import {
+  ensureSandboxCacheRoot,
+  withSandboxCacheEnv,
+} from "../../../sandbox/sandbox-cache-env.js";
+import { withoutLocalSocketEnv } from "../../../sandbox/os-sandbox-sockets.js";
+import { watchNewProtected } from "./shell-sandbox-protected.js";
 import { quoteCmdArg } from "../../../sandbox/shell-invocation.js";
 import {
   requireApproval,
+  requireGuardOnShortcut,
+  savedRuleDenies,
   savedRuleOverridesScope,
   type DangerousToolOptions,
 } from "../../../approval/dangerous-tool.js";
 import { resolveUserPath } from "../expand-home.js";
 import { expandShellGlobArgs } from "./expand-shell-glob-args.js";
+import { withoutMultiLineAllow } from "./multi-line-allow.js";
 import { nodeCheckMultiFileNotice } from "./node-check-notice.js";
-import { shellCommandArgv, shellRuleSegments } from "./shell-command-argv.js";
+import {
+  shellCommandArgv,
+  shellRuleSegments,
+  shellRunsUnreadableScript,
+  shellHeredocScripts,
+} from "./shell-command-argv.js";
 import {
   checkBrowserBypassArgv,
   checkBrowserBypassLine,
@@ -43,7 +64,20 @@ import {
   runShellKill,
   runShellWait,
 } from "./shell-job-calls.js";
+import {
+  hasUntil,
+  runShellWaitUntil,
+  runShellWaitUntilById,
+} from "./shell-job-until.js";
+import { compileWatchPattern } from "./shell-job-watch.js";
+import { runShellWrite } from "./shell-job-write.js";
+import { runShellMonitor } from "./shell-job-monitor-call.js";
+import { hideTypedSecrets } from "./shell-job-secret.js";
+import { ttyEnv } from "./tty-wrap.js";
+import { startInteractiveJob, type TtyBackend } from "./tty-spawn.js";
+import type { NodePtyModule } from "../../../native/load-node-pty.js";
 import { ShellJobRegistry } from "./shell-jobs.js";
+import { shellEgress } from "./shell-egress.js";
 import {
   markRecoveredResult,
   missingCmdMessage,
@@ -59,6 +93,7 @@ import {
 import {
   describeShellTimeoutDefault,
   formatShellBackgroundNotice,
+  formatShellInteractiveNotice,
   resolveShellTimeout,
 } from "./shell-timeout.js";
 import {
@@ -66,6 +101,16 @@ import {
   formatInteractiveHandoff,
 } from "./interactive-prompt.js";
 import { waitWatchingForPrompt } from "./wait-watching-for-prompt.js";
+import type { ToolSecretSource } from "../../../config/tool-secrets.js";
+import {
+  checkShellSecrets,
+  describeShellSecretUse,
+  fillShellSecrets,
+} from "./shell-secrets.js";
+import { ghReadOnlyRule } from "../shell-command-guard/rules-trusted/gh.js";
+import { execShellScript, shellSecurityCheck } from "./shell-security-check.js";
+import { gogReadOnlyRule } from "../shell-command-guard/rules-trusted/gog.js";
+import { icalBuddyReadOnlyRule } from "../shell-command-guard/rules-trusted/ical-buddy.js";
 
 export {
   isOpaqueInterpreterShape,
@@ -79,6 +124,23 @@ export {
  */
 export function isDangerousGuardRule(rule: string): boolean {
   return rule.startsWith("dangerous.");
+}
+
+/**
+ * The trusted read-only tools the guard runs unasked (`rules-trusted/`):
+ * `gh` reads, `gog`, `icalBuddy`. They read private data (a calendar,
+ * private repositories), so the person's security rules (ATO-2111)
+ * still review them when a guard file covers `os.shell.run`. Matched by
+ * the rule's id prefix, since one rule returns several verdict names
+ * (`gh.read_only`, `gh.api_read`, `gog.auth_read`).
+ */
+const TRUSTED_RULE_PREFIXES: readonly string[] = [ghReadOnlyRule, gogReadOnlyRule, icalBuddyReadOnlyRule].map(
+  (rule) => `${rule.id.split(".")[0]}.`,
+);
+
+/** True for an allow verdict of a trusted read-only rule. */
+export function isTrustedReadOnlyVerdict(verdict: { action: string; rule: string }): boolean {
+  return verdict.action === "allow" && TRUSTED_RULE_PREFIXES.some((prefix) => verdict.rule.startsWith(prefix));
 }
 
 export interface OsShellToolOptions extends DangerousToolOptions {
@@ -108,10 +170,29 @@ export interface OsShellToolOptions extends DangerousToolOptions {
    * none, so embedders and tests get the filtered environment too.
    */
   envPassthrough?: readonly string[];
+  /**
+   * Safe Mode's OS sandbox switch (ATO-469), read per call so a switch
+   * flipped mid-session applies to the next command. Omitted ⇒ read
+   * from `ATOMIC_AGENT_SANDBOX` / `ATOMIC_AGENT_SANDBOX_NETWORK`.
+   */
+  sandbox?: () => OsSandboxSettings;
+  /**
+   * `config.paths.stateDir`: hidden from a sandboxed command (its
+   * `.env`, config and tokens). Omitted ⇒ only the home credential
+   * folders are hidden.
+   */
+  stateDir?: string;
   /** Test seam: the prompt watch's poll and quiet intervals. */
   promptWatch?: { pollMs?: number; quietMs?: number };
   /** Test seam: how long a `background: true` command is watched. */
   backgroundSettleMs?: number;
+  /**
+   * Tool secrets a command may name as `{{secret:NAME}}` (ATO-476),
+   * filled in only after approval. Omitted ⇒ none: a placeholder fails.
+   */
+  secrets?: ToolSecretSource;
+  /** Test seam: the pty binding for `tty: true` jobs (ATO-2484). */
+  loadPty?: () => NodePtyModule | null;
 }
 
 /**
@@ -120,6 +201,8 @@ export interface OsShellToolOptions extends DangerousToolOptions {
  * on a busy port, short enough not to hold the step.
  */
 export const SHELL_BACKGROUND_SETTLE_MS = 3_000;
+/** The same for a `tty: true` job, which usually just waits for input. */
+export const SHELL_TTY_SETTLE_MS = 1_000;
 
 export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
   const defaultTimeoutMs = options.defaultTimeoutMs ?? 0;
@@ -171,6 +254,40 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // wanted stopped. The turn's abort signal stays the safety valve.
     // A zero `timeoutMs` reads as omitted (zero-filling models, ATO-1175).
     const timeout = resolveShellTimeout(rawArgs.timeoutMs, defaultTimeoutMs);
+    // `until` (ATO-2358): start in the background and come back at the
+    // first output line matching it. A bad pattern is refused before
+    // anything is asked or run.
+    const until = hasUntil(rawArgs.until) ? rawArgs.until : undefined;
+    if (until !== undefined) {
+      const compiled = compileWatchPattern(until);
+      if (!compiled.ok) {
+        return compressToolResult({
+          tool: "os.shell.run",
+          status: "error",
+          output: `os.shell.run: ${compiled.message}`,
+          details: { cmd, invalidCall: true },
+        });
+      }
+    }
+    // `tty: true` (ATO-2277): an interactive kept job on a pty that
+    // `{"write": id, "text": …}` types into.
+    const interactive = rawArgs.tty === true;
+    // Safe Mode keeps its sandbox as it is: on macOS it does not allow
+    // the pty device, and widening it for this is not worth the risk.
+    if (
+      interactive &&
+      (options.sandbox ?? (() => readOsSandboxSettings()))().mode === "workspace"
+    ) {
+      return compressToolResult({
+        tool: "os.shell.run",
+        status: "error",
+        output:
+          "os.shell.run: terminal mode (`tty: true`) is off in Safe Mode; run the command without `tty`, or hand the interactive step to the user.",
+        details: { cmd, tty: true, safeMode: true },
+      });
+    }
+    const background =
+      rawArgs.background === true || until !== undefined || interactive;
 
     // Two execution modes. Direct-exec (`spawn(cmd, args)`) keeps argv
     // semantics and shell-glob expansion. Subshell (`sh -c <line>`) is
@@ -196,11 +313,15 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // Chrome <url>`, DevTools) skips the browser tool's own asks, at any
     // approval level (ATO-1260). Read from the real line or argv: the
     // guard's whitespace split loses quotes and heredocs.
-    const guardVerdict =
+    // A line break hides a second command from the guard's word split.
+    const guardVerdict = withoutMultiLineAllow(
       (useShell
         ? checkBrowserBypassLine(commandLine, cwd)
         : checkBrowserBypassArgv(cmd, execArgs, cwd)) ??
-      checkShellCommandGuard(guardInput, options.shellPolicy);
+        checkShellCommandGuard(guardInput, options.shellPolicy),
+      useShell,
+      commandLine,
+    );
     if (guardVerdict.action === "block") {
       return compressToolResult({
         tool: "os.shell.run",
@@ -217,6 +338,20 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
         },
       });
     }
+
+    // `{{secret:NAME}}` (ATO-476): every name must be a configured tool
+    // secret before anything is asked. Such a command always goes to the
+    // gate, and the approval names the secrets it uses.
+    const secretCheck = checkShellSecrets(cmd, execArgs, useShell, options.secrets);
+    if (!secretCheck.ok) {
+      return compressToolResult({
+        tool: "os.shell.run",
+        status: "error",
+        output: `os.shell.run: ${secretCheck.message}`,
+        details: { cmd, rawArgs: rawArgList, cwd, shell: useShell },
+      });
+    }
+    const secretNames = secretCheck.names;
 
     // For the subshell path we hand a single command line to the OS
     // shell (`sh -c` / `cmd.exe /c`). When the model supplied separate
@@ -250,8 +385,34 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // reset --hard`, `sudo`): the operator approved a directory of work,
     // not those, so it goes to the gate too, where a worker's refuse
     // policy hands it back as a step for the operator (ATO-1223).
-    const dangerous = isDangerousGuardRule(guardVerdict.rule);
+    // A write into a startup, SSH or credential file in home asks at
+    // every level, like a credential read (ATO-2505).
+    const security = shellSecurityCheck(
+      guardVerdict,
+      targetPaths,
+      cwd,
+      useShell ? subshellCommandLine : execShellScript(cmd, execArgs),
+      useShell && process.platform === "win32" ? "cmd" : "posix",
+      useShell ? undefined : { cmd, args: execArgs },
+    );
+    const dangerous = isDangerousGuardRule(guardVerdict.rule) || security.forcesGate;
     const commandSegments = shellRuleSegments(cmd, execArgs, useShell);
+    const commandUnreadable = shellRunsUnreadableScript(cmd, execArgs, useShell);
+    // Where the command sends data (ATO-2116): shown on the card, and a
+    // host nobody approved keeps a fan-out scope from settling the call.
+    // A script fed to a shell counts as data to an unknown host.
+    const heredocScripts = shellHeredocScripts(cmd, execArgs, useShell);
+    const egress = shellEgress(commandSegments, cwd, { commandUnreadable, targetPaths, heredocScripts });
+    const ruleCheck = {
+      sessionId: ctx.sessionId,
+      tool: "os.shell.run",
+      category: "shell" as const,
+      commandSegments,
+      ...(commandUnreadable ? { commandUnreadable } : {}),
+      affectedResources: [cwd],
+      targetPaths,
+      workdir: ctx.workingDir,
+    };
     const scopedByFanout =
       !dangerous &&
       (options.approvals.fanoutScopes?.allows(ctx.sessionId, [cwd]) ??
@@ -264,16 +425,22 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
           targetPaths,
         }) ?? false
       ) &&
-      !savedRuleOverridesScope(options.approvals, {
-        sessionId: ctx.sessionId,
-        tool: "os.shell.run",
-        category: "shell",
-        commandSegments,
-        affectedResources: [cwd],
-        targetPaths,
-        workdir: ctx.workingDir,
-      });
-    if (guardVerdict.action === "approval_required" && !scopedByFanout) {
+      (options.approvals.unapprovedEgress?.(ctx.sessionId, egress) ?? []).length === 0 &&
+      !savedRuleOverridesScope(options.approvals, ruleCheck);
+    // A command the guard deems safe (`echo`, `ls`) runs without asking,
+    // but a saved deny rule still stops it: it goes to the gate, which
+    // refuses it on the rule before any level, grant or prompt
+    // (ATO-1332). Ask and allow rules keep to the gated path.
+    const deniedBySavedRule =
+      guardVerdict.action === "allow" &&
+      options.approvalRequired &&
+      savedRuleDenies(options.approvals, ruleCheck);
+    if (
+      (guardVerdict.action === "approval_required" && !scopedByFanout) ||
+      deniedBySavedRule ||
+      secretNames.length > 0 ||
+      security.forcesGate
+    ) {
       // Shape grant unit: the bare binary name (lowercased), so `[a]`
       // and "Allow in this chat" cover exactly the argv[0] that would
       // run: `git`, not `./git` or a compound line that starts with
@@ -285,7 +452,11 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       // --hard`, `sudo`) asks as `shell_dangerous` with no shape: no
       // `shell` grant, no `[a]` on `git` and no level below full trust
       // runs it unasked, and no prompt offers to remember it (ATO-1220).
-      const commandShape = dangerous
+      // A command that uses a tool secret (ATO-476) asks the same way,
+      // as `shell_secret` (ATO-2530): the human sees each one, and no
+      // earlier grant lets one through. Dangerous wins the label.
+      const strict = dangerous || secretNames.length > 0;
+      const commandShape = strict
         ? undefined
         : shellGrantShape(guardInput.cmd, commandLine, useShell);
       // Saved approval rules match on argv and on the session's folder.
@@ -295,17 +466,21 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
         {
           sessionId: ctx.sessionId,
           tool: "os.shell.run",
-          category: dangerous ? "shell_dangerous" : "shell",
+          category: dangerous ? "shell_dangerous" : secretNames.length > 0 ? "shell_secret" : "shell",
           reason:
-            `${guardVerdict.reason} in ${cwd}` +
+            `${security.forcesGate ? security.finding!.reason : guardVerdict.reason} in ${cwd}` +
             // The user approves the lifetime too: a background command
             // outlives the turn (ATO-1252).
-            (rawArgs.background === true
+            (background
               ? " (starts in the background and keeps running until the session ends or it is stopped)"
+              : "") +
+            (interactive
+              ? " (interactive: the agent can type into it, and each input asks like a command)"
               : "") +
             (recovered === null
               ? ""
-              : " (command reconstructed from args: the call had no cmd)"),
+              : " (command reconstructed from args: the call had no cmd)") +
+            describeShellSecretUse(secretNames),
           // Quoted like the shell would need it, so the human approves
           // the argv that runs, not a re-joined look-alike (ATO-433).
           preview: formatShellPreview(cmd, execArgs, useShell),
@@ -313,6 +488,31 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
           ...(commandShape !== undefined ? { commandShape } : {}),
           ...(commandArgv !== undefined ? { commandArgv } : {}),
           commandSegments,
+          ...(commandUnreadable ? { commandUnreadable } : {}),
+          ...(egress.length > 0 ? { egress } : {}),
+          workdir: ctx.workingDir,
+          targetPaths,
+          ...(security.askEveryLevel ? { askEveryLevel: true as const } : {}),
+          ...(security.finding !== undefined ? { securityFinding: security.finding } : {}),
+        },
+        ctx.signal,
+      );
+    } else {
+      // The fan-out's yes does not cover the person's security rules
+      // (ATO-2111), nor does the guard's trust in a read-only tool, nor
+      // its "safe" verdict (`echo`, `cat`, `cp`: ATO-2529): every call
+      // that skips the gate still meets guard.md when one covers the
+      // shell. Without a guard file this is a no-op.
+      await requireGuardOnShortcut(
+        options,
+        {
+          sessionId: ctx.sessionId,
+          tool: "os.shell.run",
+          category: "shell",
+          reason: `${guardVerdict.reason} in ${cwd}`,
+          preview: formatShellPreview(cmd, execArgs, useShell),
+          affectedResources: [cwd],
+          ...(egress.length > 0 ? { egress } : {}),
           workdir: ctx.workingDir,
           targetPaths,
         },
@@ -320,7 +520,46 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       );
     }
 
-    const spawnSpec = resolveShellSpawn(cmd, execArgs, useShell);
+    // After approval, and only into what is spawned: `facts`, the
+    // result and every record keep the placeholders.
+    let runCmd = cmd;
+    let runArgs: readonly string[] = execArgs;
+    if (secretNames.length > 0 && options.secrets !== undefined) {
+      const filled = await fillShellSecrets(
+        cmd,
+        execArgs,
+        useShell,
+        secretNames,
+        options.secrets,
+        (c, a) => {
+          const line = [c, ...a].join(" ");
+          const tokens = line.split(/\s+/).filter((t) => t.length > 0);
+          const verdict =
+            (useShell
+              ? checkBrowserBypassLine(line, cwd)
+              : checkBrowserBypassArgv(c, [...a], cwd)) ??
+            checkShellCommandGuard(
+              useShell && tokens.length > 0
+                ? { cmd: tokens[0]!, rawArgs: tokens.slice(1), cwd }
+                : { cmd: c, rawArgs: [...a], cwd },
+              options.shellPolicy,
+            );
+          return verdict.action === guardVerdict.action && verdict.rule === guardVerdict.rule;
+        },
+      );
+      if (!filled.ok) {
+        return compressToolResult({
+          tool: "os.shell.run",
+          status: "error",
+          output: `os.shell.run: ${filled.message}`,
+          details: { cmd, rawArgs: rawArgList, cwd, shell: useShell },
+        });
+      }
+      runCmd = filled.cmd;
+      runArgs = filled.args;
+    }
+    const plainSpawn = resolveShellSpawn(runCmd, runArgs, useShell);
+    const spawnSpec = plainSpawn;
     const facts: ShellCommandFacts = {
       cmd,
       args: execArgs,
@@ -336,6 +575,60 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       gog: isGogCommand(gogProbe),
       guard: guardVerdict,
     };
+    // Safe Mode (ATO-469/472): the same spawn, wrapped so the kernel
+    // keeps writes in the work folders, hides credential folders and the
+    // agent's state, and (unless allowed) blocks the network. Without a
+    // sandbox on this machine the command is refused, never run bare.
+    const sandbox = (options.sandbox ?? (() => readOsSandboxSettings()))();
+    let spawnCommand = spawnSpec.command;
+    let spawnArgs = spawnSpec.args;
+    let sandboxNotice: string | null = null;
+    let sandboxCacheRoot: string | null = null;
+    let sandboxFd3: Buffer | undefined;
+    if (sandbox.mode === "workspace") {
+      // Roots from the session's working directory only: `cwd` is a
+      // model-supplied argument, so it may start the command anywhere
+      // but never widens what the sandbox allows.
+      const policy = buildOsSandboxPolicy({
+        workspaceRoots: [ctx.workingDir],
+        ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+        network: sandbox.network,
+      });
+      const wrapped = wrapWithOsSandbox(spawnSpec.command, spawnSpec.args, policy);
+      if (!wrapped.ok) {
+        return compressToolResult({
+          tool: "os.shell.run",
+          status: "error",
+          output: formatSandboxUnavailable(wrapped.reason),
+        });
+      }
+      spawnCommand = wrapped.command;
+      spawnArgs = wrapped.args;
+      // Linux (ATO-3028): the protected paths noted now, so each result
+      // can say which ones the command made (bwrap cannot refuse them).
+      const newProtected = watchNewProtected(policy.workRoots ?? []);
+      if (newProtected !== undefined) facts.newProtected = newProtected;
+      // Linux without network: the seccomp program bwrap reads on fd 3 (ATO-2469).
+      sandboxFd3 = wrapped.fd3Input;
+      // Package caches go to a private folder under temp, never the
+      // shared ones in the home folder (ATO-1651).
+      sandboxCacheRoot = ensureSandboxCacheRoot();
+      sandboxNotice = sandbox.network
+        ? "Safe Mode sandbox: writes outside the working folder and temp, and reads of credential folders, are blocked. An `Operation not permitted` error comes from that, not from the command."
+        : "Safe Mode sandbox: writes outside the working folder and temp, reads of credential folders, internet and local-socket connections, DNS and opening URLs are blocked; loopback (127.0.0.1) stays open. An `Operation not permitted` or name-resolution error comes from that, not from the command.";
+      sandboxNotice +=
+        " Package caches (npm, npx, pip, Go, cargo, Maven, Gradle and similar) use a private sandbox cache under temp, not the shared ones in the home folder.";
+      // ATO-2471: these run code later, outside the sandbox.
+      const gitPart =
+        process.platform === "linux"
+          ? "`.git` and any other git folder (git commands that write the repo fail here; use the os.git.* tools)"
+          : "`.git` and any other git folder apart from its objects, and no new git folder may be made (`git add`, `git commit`, `git branch`, `git checkout -b`, `git stash`, `git init`, `git clone`, `git config`, `git rebase`, `git cherry-pick` and `git revert` fail here; use the os.git.* tools)";
+      sandboxNotice += ` Even in the working folder these are read-only: ${gitPart}, hook folders (\`.husky\`, \`.githooks\`, the \`core.hooksPath\` folder), shell rc files, \`.envrc\`, git's and fish's config and editor settings (\`.vscode\`, \`.idea\`).`;
+      if (policy.narrowedRoots !== undefined) {
+        sandboxNotice +=
+          " The working folder is the home folder or above it, so it is not writable inside the sandbox; only temp is. Start the session in a project folder to write files there.";
+      }
+    }
     // Its own process group, so a stop reaches what the command
     // started too (`sleep 30 &` behind a subshell used to outlive the
     // shell and hold the result until it ended).
@@ -343,37 +636,94 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     // mid-session is filtered the same way. The toolchain additions
     // (non-interactive switches, PATH folders) are fixed values applied
     // after the filter, never read from the call.
-    const job = startCommandJob(spawnSpec.command, spawnSpec.args, {
-      cwd,
-      env: withToolchainEnv(
-        buildCommandEnv(process.env, options.envPassthrough ?? []),
-      ),
-      ...(facts.gog ? { maxOutputBytes: GOG_MAX_OUTPUT_BYTES } : {}),
-      ...(spawnSpec.windowsVerbatimArguments
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
+    const commandEnv = withToolchainEnv(
+      buildCommandEnv(process.env, options.envPassthrough ?? []),
+    );
+    const cachedEnv =
+      sandboxCacheRoot === null
+        ? commandEnv
+        : withSandboxCacheEnv(commandEnv, sandboxCacheRoot);
+    const dropSocketEnv = sandbox.mode === "workspace" && !sandbox.network;
+    // Package caches go to the private sandbox cache (ATO-1651); without
+    // network the socket variables (`SSH_AUTH_SOCK`, `DOCKER_HOST`,
+    // D-Bus) are dropped too (ATO-1652); a tty job adds its terminal
+    // variables last (ATO-2277).
+    const jobEnv = (interactive ? ttyEnv : (env: NodeJS.ProcessEnv) => env)(
+      dropSocketEnv ? withoutLocalSocketEnv(cachedEnv) : cachedEnv,
+    );
+    // A `tty: true` job runs on node-pty, else `script(1)`, else pipes
+    // (tty-spawn.ts, ATO-2484). Safe Mode refused it above, so its
+    // spawn is never the sandbox wrapper.
+    const interactiveJob = interactive
+      ? startInteractiveJob(
+          {
+            command: spawnCommand,
+            args: spawnArgs,
+            ...(spawnSpec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+          },
+          {
+            cwd,
+            env: jobEnv,
+            ...(facts.gog ? { maxOutputBytes: GOG_MAX_OUTPUT_BYTES } : {}),
+          },
+          options.loadPty ? { loadPty: options.loadPty } : {},
+        )
+      : null;
+    const ttyBackend: TtyBackend | null = interactiveJob?.backend ?? null;
+    const job =
+      interactiveJob?.job ??
+      startCommandJob(spawnCommand, spawnArgs, {
+        cwd,
+        env: jobEnv,
+        // The Safe Mode wrapper's seccomp program (never on a tty job).
+        ...(sandboxFd3 === undefined ? {} : { fd3Input: sandboxFd3 }),
+        ...(facts.gog ? { maxOutputBytes: GOG_MAX_OUTPUT_BYTES } : {}),
+        ...(spawnSpec.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
     // `node --check a b c` exits 0 having read only `a`. Said first,
     // because nothing in node's own output says it — and a reply built
     // on that exit code claims a check that never ran.
     const checkNotice = nodeCheckMultiFileNotice(commandLine, cwd);
     const notices = checkNotice === null ? [] : [checkNotice];
+    if (sandboxNotice !== null) notices.push(sandboxNotice);
 
     // `background: true` (a dev server, a watcher): watched briefly for
     // an early failure, then handed back as a kept job. It went through
     // the same guard and approval above; only the wait differs.
-    if (rawArgs.background === true) {
-      const early = await job.waitFor(backgroundSettleMs, ctx.signal);
+    if (background && until !== undefined) {
+      // A spawn failure rejects here, as on the plain background path.
+      await job.waitFor(1, ctx.signal);
+      const { record, evicted } = jobs.register(ctx.sessionId, job, facts, true);
+      const jobCtx = { jobs, sessionId: ctx.sessionId, defaultTimeoutMs, signal: ctx.signal };
+      const result = await runShellWaitUntil(jobCtx, record, until, timeout.timeoutMs, {
+        notices,
+        evicted,
+        maxJobs: jobs.maxJobs,
+      });
+      // A cancelled turn does not leave behind what it was starting.
+      if (ctx.signal.aborted && record.state === "running") jobs.stop(record, "kill");
+      return result;
+    }
+    if (background) {
+      // An interactive program waits for input: no point watching it long.
+      const settleMs = interactive
+        ? Math.min(backgroundSettleMs, SHELL_TTY_SETTLE_MS)
+        : backgroundSettleMs;
+      const early = await job.waitFor(settleMs, ctx.signal);
       if (early === "elapsed") {
         const { record, evicted } = jobs.register(ctx.sessionId, job, facts, true);
         return renderShellDetached(record, {
-          waitedMs: backgroundSettleMs,
+          waitedMs: settleMs,
           again: false,
           defaultTimeoutMs,
           evicted,
           maxJobs: jobs.maxJobs,
           notices,
-          detachNotice: formatShellBackgroundNotice(record.id),
+          detachNotice: interactive
+            ? formatShellInteractiveNotice(record.id, ttyBackend !== null && ttyBackend !== "pipes")
+            : formatShellBackgroundNotice(record.id),
         });
       }
       if (early === "aborted") job.kill();
@@ -463,7 +813,7 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
   return {
     name: "os.shell.run",
     description:
-      "Run an OS command in the session working directory. Prefer the structured form `{cmd, args:[...]}` (argv globs `*`/`?` are expanded). Shell metacharacters (`|`, `&&`, `;`, `>`, `<`, `$`, backticks) are interpreted via the OS subshell (`sh -c` on macOS/Linux, `cmd.exe /c` on Windows) — a full command line passed as `cmd` (e.g. `\"ffprobe -v quiet … f.mp3\"` or `\"pip3 list | grep foo\"`) runs as written. Do not use for deleting user files — use `os.fs.trash` unless the user explicitly requests permanent shell deletion. Not for controlling web browsers (`osascript` scripts that read or set tabs and URLs, `open -a <browser> <url>`): those are refused; use the browser tools. Runs through a pre-exec guard: safe commands run directly, risky commands require approval, catastrophic commands are blocked without execution. Run the steps of a task yourself (installs such as `brew install`, `npm i -g`, `pip install`, `git clone`, builds, `make`, `docker run`) instead of printing them for the user to type: the approval prompt is how the user keeps control. The command has no terminal and no stdin; a command that stops at a sign-in, a password, sudo or a terminal question comes back with \"this step needs the user: …\" — hand over only that step. Pass `background: true` for a command that keeps running (a dev server, a watcher): it is started, watched for 3 s, and returned as a kept job. " +
+      "Run an OS command in the session working directory. Prefer the structured form `{cmd, args:[...]}` (argv globs `*`/`?` are expanded). Shell metacharacters (`|`, `&&`, `;`, `>`, `<`, `$`, backticks) are interpreted via the OS subshell (`sh -c` on macOS/Linux, `cmd.exe /c` on Windows) — a full command line passed as `cmd` (e.g. `\"ffprobe -v quiet … f.mp3\"` or `\"pip3 list | grep foo\"`) runs as written. Do not use for deleting user files — use `os.fs.trash` unless the user explicitly requests permanent shell deletion. Not for controlling web browsers (`osascript` scripts that read or set tabs and URLs, `open -a <browser> <url>`): those are refused; use the browser tools. Runs through a pre-exec guard: safe commands run directly, risky commands require approval, catastrophic commands are blocked without execution. Run the steps of a task yourself (installs such as `brew install`, `npm i -g`, `pip install`, `git clone`, builds, `make`, `docker run`) instead of printing them for the user to type: the approval prompt is how the user keeps control. The command has no terminal and no stdin unless started with `tty: true` (an interactive kept job on a terminal: a REPL, `npm init`, an installer's questions), which `{\"write\": id, \"text\": \"y\\n\"}` types into (end with \\n to press Enter; each input asks like a command; never type a password: `{\"write\": id, \"secret\": \"sudo password\"}` asks the user to type it into the job, and you never see the value); otherwise a command that stops at a sign-in, a password, sudo or a terminal question comes back with \"this step needs the user: …\" — hand over only that step. Pass `background: true` for a command that keeps running (a dev server, a watcher): it is started, watched for 3 s, and returned as a kept job. Pass `until` (a case-insensitive regular expression, e.g. \"ready|error\") to come back as soon as the command or job prints a matching line instead of polling: `{cmd, until}` starts it as a kept background job, `{wait: id, until}` watches a job; each match is reported once, so the next `until` waits for the next one. `{\"monitor\": id, \"until\": \"ready|error\"}` returns at once and keeps listening: each later matching line arrives as a notice in this conversation, also after the turn ends, so do not poll; `{\"monitor\": id}` turns it off. " +
       describeShellTimeoutDefault(defaultTimeoutMs),
     readonly: false,
     async run(rawArgs, ctx) {
@@ -484,11 +834,27 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
           details: { invalidCall: true },
         });
       }
-      if (form.kind === "jobs") return listShellJobs(jobCtx);
+      // A value the person typed into a job (ATO-2486) is hidden in every
+      // later result of the session's jobs, however weak it looks.
+      const hideTyped = (result: CompressedToolResult) => hideTypedSecrets(ctx.sessionId, result);
+      if (form.kind === "jobs") return hideTyped(await listShellJobs(jobCtx));
       if (form.kind === "wait") {
-        return runShellWait(jobCtx, form.id, rawArgs.timeoutMs, rawArgs.keep === true);
+        if (hasUntil(rawArgs.until)) {
+          return hideTyped(
+            await runShellWaitUntilById(
+              jobCtx,
+              form.id,
+              rawArgs.until,
+              rawArgs.timeoutMs,
+              rawArgs.keep === true,
+            ),
+          );
+        }
+        return hideTyped(await runShellWait(jobCtx, form.id, rawArgs.timeoutMs, rawArgs.keep === true));
       }
-      if (form.kind === "kill") return runShellKill(jobCtx, form.id);
+      if (form.kind === "kill") return hideTyped(await runShellKill(jobCtx, form.id));
+      if (form.kind === "write") return hideTyped(await runShellWrite(jobCtx, options, form.id, rawArgs));
+      if (form.kind === "monitor") return hideTyped(await runShellMonitor(jobCtx, form.id, rawArgs.until));
 
       // `{"cmd": ["git", "status"]}`: an argv in `cmd` is the program and
       // its arguments (ATO-1259), when `args` does not also say them.
@@ -505,14 +871,17 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
       // A call that put the whole command in `args` and named no `cmd`
       // is read back from its argv when that is unambiguous (#901); the
       // recovered call goes through the same guard and approval.
-      const recovered = recoverMissingShellCmd(rawArgs);
-      if (recovered === null) return runCommand(rawArgs, ctx, null);
+      const platform = process.platform;
+      const recovered = recoverMissingShellCmd(rawArgs, platform);
+      // A started command can print a value typed into a job (ATO-2486):
+      // its tail, its `until` match or its whole output.
+      if (recovered === null) return hideTyped(await runCommand(rawArgs, ctx, null));
       const result = await runCommand(
         { ...rawArgs, cmd: recovered.cmd, args: recovered.args },
         ctx,
         recovered,
       );
-      return markRecoveredResult(result, recovered);
+      return hideTyped(markRecoveredResult(result, recovered, platform));
     },
   };
 }

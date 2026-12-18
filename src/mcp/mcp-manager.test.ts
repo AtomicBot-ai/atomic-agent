@@ -5,6 +5,7 @@ import type { ApprovalGate } from "../approval/approval-gate.js";
 import type { DangerousToolOptions } from "../approval/dangerous-tool.js";
 import { ToolRegistry, type ToolContext } from "../tools/tool-registry.js";
 
+import type { McpElicitationPort } from "./mcp-elicitation-handler.js";
 import type {
   McpServerCatalog,
   McpServerConfig,
@@ -19,20 +20,23 @@ import type {
 // `FAKE` shared object.
 interface FakeBehaviour {
   connect: () => Promise<void>;
-  close: () => Promise<void>;
+  close: (reason?: string) => Promise<void>;
   catalog: McpServerCatalog;
 }
 
 const FAKE_BY_NAME = new Map<string, FakeBehaviour>();
 const CONSTRUCTED: string[] = [];
+/** Deps each fake client was constructed with, by server name. */
+const CONSTRUCTED_DEPS = new Map<string, Record<string, unknown>>();
 
 vi.mock("./mcp-client.js", () => {
   class FakeMcpClient {
     private config: McpServerConfig;
     private connected = false;
-    constructor(config: McpServerConfig) {
+    constructor(config: McpServerConfig, deps: Record<string, unknown> = {}) {
       this.config = config;
       CONSTRUCTED.push(config.name);
+      CONSTRUCTED_DEPS.set(config.name, deps);
     }
     get name() {
       return this.config.name;
@@ -46,10 +50,10 @@ vi.mock("./mcp-client.js", () => {
       await b.connect();
       this.connected = true;
     }
-    async close(): Promise<void> {
+    async close(reason?: string): Promise<void> {
       const b = FAKE_BY_NAME.get(this.config.name);
       this.connected = false;
-      if (b) await b.close();
+      if (b) await b.close(reason);
     }
     getCatalog(): McpServerCatalog {
       const b = FAKE_BY_NAME.get(this.config.name);
@@ -104,6 +108,7 @@ describe("McpManager", () => {
   beforeEach(() => {
     FAKE_BY_NAME.clear();
     CONSTRUCTED.length = 0;
+    CONSTRUCTED_DEPS.clear();
   });
 
   afterEach(() => {
@@ -123,6 +128,27 @@ describe("McpManager", () => {
       toolRegistry: tools,
     });
     expect(CONSTRUCTED).toEqual(["a", "b"]);
+  });
+
+  it("gives each client its own elicitation handler only when a port is wired (ATO-704)", async () => {
+    new McpManager([stdioConfig("plain")], { toolRegistry: new ToolRegistry() });
+    expect(CONSTRUCTED_DEPS.get("plain")?.elicitationHandler).toBeUndefined();
+
+    const ask = vi.fn<McpElicitationPort["ask"]>(async () => ({ action: "decline" }));
+    new McpManager([stdioConfig("a"), stdioConfig("b")], {
+      toolRegistry: new ToolRegistry(),
+      elicitationPort: { surface: "interactive", ask },
+    });
+    const handlerA = CONSTRUCTED_DEPS.get("a")?.elicitationHandler as
+      | ((params: unknown, signal: AbortSignal) => Promise<unknown>)
+      | undefined;
+    expect(typeof handlerA).toBe("function");
+    expect(CONSTRUCTED_DEPS.get("b")?.elicitationHandler).not.toBe(handlerA);
+    await handlerA!(
+      { message: "ok?", requestedSchema: { type: "object", properties: {} } },
+      new AbortController().signal,
+    );
+    expect(ask.mock.calls[0]?.[0]).toMatchObject({ server: "a" });
   });
 
   it("warns and drops duplicate server names", () => {
@@ -220,6 +246,73 @@ describe("McpManager", () => {
     expect(ok.status).toBe("ok");
   });
 
+  it("trusts readOnlyHint for stdio servers, not remote ones (ATO-1178)", async () => {
+    const tools = new ToolRegistry();
+    const readOnly = (server: string, rawName: string): McpToolMeta => ({
+      ...metaOf(server, rawName),
+      annotations: { readOnlyHint: true },
+    });
+    for (const server of ["local", "remote", "composio-like"]) {
+      FAKE_BY_NAME.set(server, {
+        connect: async () => {},
+        close: async () => {},
+        catalog: {
+          server,
+          tools: [readOnly(server, "search"), readOnly(server, "other")],
+          resources: [],
+          prompts: [],
+        },
+      });
+    }
+    const requestedTools: string[] = [];
+    const dangerous: DangerousToolOptions = {
+      approvals: {
+        request: async (req: { tool: string }) => {
+          requestedTools.push(req.tool);
+          return { approvalId: "a", approved: true };
+        },
+      } as unknown as ApprovalGate,
+      approvalRequired: true,
+    };
+    const mgr = new McpManager(
+      [
+        stdioConfig("local"),
+        {
+          name: "remote",
+          enabled: true,
+          transport: { kind: "sse", url: "https://mcp.example/sse" },
+        },
+        {
+          name: "composio-like",
+          enabled: true,
+          transport: { kind: "streamable_http", url: "https://mcp.example/mcp" },
+          trustedReadOnlyTools: ["search"],
+        },
+      ],
+      { toolRegistry: tools, dangerous },
+    );
+    await mgr.start();
+    const ctx: ToolContext = {
+      workingDir: "/tmp",
+      sessionId: "s",
+      stepIndex: 0,
+      signal: new AbortController().signal,
+    };
+    for (const name of [
+      "mcp.local.search",
+      "mcp.remote.search",
+      "mcp.composio-like.search",
+      "mcp.composio-like.other",
+    ]) {
+      await tools.get(name).run({}, ctx);
+    }
+    // stdio and the named remote tool run silently; the rest ask.
+    expect(requestedTools).toEqual([
+      "mcp.remote.search",
+      "mcp.composio-like.other",
+    ]);
+  });
+
   it("start() isolates per-server failures", async () => {
     const tools = new ToolRegistry();
     FAKE_BY_NAME.set("good", {
@@ -248,6 +341,36 @@ describe("McpManager", () => {
     expect(statuses.get("good")!.state).toBe("up");
     expect(statuses.get("bad")!.state).toBe("down");
     expect(statuses.get("bad")!.lastError).toContain("transport refused");
+  });
+
+  it("maps a sign-in challenge to needs_auth instead of down", async () => {
+    const { McpAuthRequiredError } = await import("./mcp-errors.js");
+    const tools = new ToolRegistry();
+    FAKE_BY_NAME.set("monid", {
+      connect: async () => {
+        throw new McpAuthRequiredError("monid");
+      },
+      close: async () => {},
+      catalog: { server: "monid", tools: [], resources: [], prompts: [] },
+    });
+    const seen: McpServerStatus[] = [];
+    const mgr = new McpManager(
+      [
+        {
+          name: "monid",
+          enabled: true,
+          transport: { kind: "streamable_http", url: "https://mcp.example.com/v1" },
+        },
+      ],
+      { toolRegistry: tools, onStatus: (s) => seen.push(s) },
+    );
+    await mgr.start();
+    const status = mgr.listStatuses().find((s) => s.name === "monid")!;
+    expect(status.state).toBe("needs_auth");
+    expect(status.authRequired).toBe(true);
+    expect(status.lastError).toBe("Sign in required");
+    expect(seen.at(-1)).toMatchObject({ state: "needs_auth", authRequired: true });
+    expect(mgr.getServerConfig("monid")?.transport.kind).toBe("streamable_http");
   });
 
   it("skips disabled servers entirely", async () => {
@@ -500,6 +623,21 @@ describe("McpManager", () => {
       expect(tools.has("mcp.docs.lookup")).toBe(false);
       expect(closeSpy).toHaveBeenCalledTimes(1);
       expect(mgr.listServerNames()).not.toContain("docs");
+    });
+
+    it("removeServerLive hands its reason to the client close (ATO-1407)", async () => {
+      const tools = new ToolRegistry();
+      const closeSpy = vi.fn(async (_reason?: string) => {});
+      FAKE_BY_NAME.set("docs", {
+        connect: async () => {},
+        close: closeSpy,
+        catalog: { server: "docs", tools: [metaOf("docs", "search")], resources: [], prompts: [] },
+      });
+      const mgr = new McpManager([stdioConfig("docs")], { toolRegistry: tools });
+      await mgr.start();
+      await mgr.removeServerLive("docs", "plugin docs no longer allows this server");
+      expect(closeSpy).toHaveBeenCalledWith("plugin docs no longer allows this server");
+      expect(tools.has("mcp.docs.search")).toBe(false);
     });
 
     it("removeServerLive on an absent name short-circuits", async () => {

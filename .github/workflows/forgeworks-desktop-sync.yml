@@ -1,0 +1,21 @@
+name: Forgeworks desktop upstream sync
+on:
+  schedule:
+    - cron: '27 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: forgeworks-upstream-desktop-sync
+jobs:
+  mirror:
+    if: github.repository == 'szentigrad3/forgeworks-ai'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: desktop-develop
+          fetch-depth: 0
+      - name: Fast-forward only the pristine mirror and report merge conflicts
+        shell: bash
+        run: bash packaging/forgeworks/sync-desktop.sh --update-mirror

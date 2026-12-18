@@ -12,9 +12,10 @@
  * names and references it from `tool-name`, so the LLM can only emit
  * names that resolve to a registered `ToolDefinition`.
  *
- * Touching this rule **invalidates the main agent slot's KV cache
- * for one inference** (the grammar bytes change). The same cost
- * applies to skill install / uninstall. Acceptable because the
+ * Touching this rule changes the grammar bytes, not the prompt: the
+ * grammar is sent with each request, outside the KV-cached prompt
+ * prefix, so the slot's cache survives it. What it does cost is a fresh
+ * per-request grammar cache entry (`buildGrammarForTools`); the
  * operation is rare (server connect / disconnect, never per turn).
  */
 
@@ -28,17 +29,39 @@ const TOOL_NAME_RULE_RE = /^tool-name ::= .*$/m;
 
 const MCP_SERVER_TOOL = "mcp-server-tool";
 const MCP_NATIVE_TOOL = "mcp-native-tool";
+/** A named rule in the alternation (`os-tool`), not a literal (`"\"finish\""`). */
+const GROUP_RE = /^[a-z][a-z0-9-]*$/;
+/** Built-in groups `mcp-native-tool` follows in the static grammar. */
+const NATIVE_ANCHORS: readonly string[] = ["verify-tool", "plan-tool", "canvas-tool"];
+
 /**
- * What each reference goes back after, so the rule reads as the static
- * grammar writes it: `mcp-native-tool` closes the built-in groups. The
- * last anchor present wins. A rule that went out and came back must be
- * byte-identical to one that never left, or the profile manager's
- * grammar drifts from the catalog's (ATO-1029).
+ * Where a reference goes back, so the rule reads as the static grammar
+ * writes it. `mcp-server-tool` follows `mcp-native-tool`. With none of
+ * {@link NATIVE_ANCHORS} on the line, `mcp-native-tool` goes at the end,
+ * as before. With one, it closes the built-in groups: before
+ * `mcp-server-tool` when that is in, else after the last named group
+ * past the last anchor, so a group added after `canvas-tool` later
+ * (ATO-2261, ATO-2133) cannot end up behind it. A rule that went out and
+ * came back must be byte-identical to one that never left, or the
+ * profile manager's grammar drifts from the catalog's (ATO-1029).
  */
-const REFERENCE_ANCHORS: Readonly<Record<string, readonly string[]>> = {
-  [MCP_SERVER_TOOL]: [MCP_NATIVE_TOOL],
-  [MCP_NATIVE_TOOL]: ["verify-tool", "plan-tool"],
-};
+function insertionIndex(alternatives: readonly string[], ref: string): number {
+  if (ref === MCP_SERVER_TOOL) {
+    const native = alternatives.indexOf(MCP_NATIVE_TOOL);
+    return native === -1 ? alternatives.length : native + 1;
+  }
+  const anchor = Math.max(-1, ...NATIVE_ANCHORS.map((name) => alternatives.indexOf(name)));
+  if (anchor === -1) return alternatives.length;
+  const server = alternatives.indexOf(MCP_SERVER_TOOL);
+  if (server > anchor) return server;
+  let lastGroup = anchor;
+  for (let i = anchor + 1; i < alternatives.length; i++) {
+    const alt = alternatives[i]!;
+    if (alt === MCP_SERVER_TOOL) break;
+    if (GROUP_RE.test(alt)) lastGroup = i;
+  }
+  return lastGroup + 1;
+}
 
 /**
  * Build the dynamic `mcp-server-tool` rule body as a GBNF
@@ -47,7 +70,8 @@ const REFERENCE_ANCHORS: Readonly<Record<string, readonly string[]>> = {
  * that admits no `mcp.<server>.<tool>` name.
  *
  * The names are deduplicated and sorted so the same input always
- * produces the same bytes — load-bearing for KV-cache stability.
+ * produces the same bytes, so the per-request grammar caches keyed on
+ * the grammar text keep hitting.
  */
 export function buildMcpToolNameRule(
   metas: readonly McpToolMeta[],
@@ -108,8 +132,7 @@ function setToolNameReference(grammar: string, ref: string, referenced: boolean)
     if (!referenced) {
       return `tool-name ::= ${alternatives.filter((alt) => alt !== ref).join(" | ")}`;
     }
-    const at = Math.max(-1, ...(REFERENCE_ANCHORS[ref] ?? []).map((anchor) => alternatives.indexOf(anchor)));
-    alternatives.splice(at === -1 ? alternatives.length : at + 1, 0, ref);
+    alternatives.splice(insertionIndex(alternatives, ref), 0, ref);
     return `tool-name ::= ${alternatives.join(" | ")}`;
   });
 }

@@ -13,7 +13,11 @@ import {
   type LlmPanelMode,
 } from "./llm-panel-state.js";
 import { isLocalModelsHfOpen } from "../local-models/local-models-hf-keys.js";
+import { isModelsDirOpen } from "../local-models/models-dir-keys.js";
+import { ModelsDirScreen } from "../local-models/models-dir-screen.js";
 import { LlmModeRows } from "./llm-mode-rows.js";
+import { BrandBadge } from "../brand/brand-badge.js";
+import { providerRowBrand } from "../brand/brand-badges.js";
 import { LocalModelsHuggingFaceBranch } from "../local-models/local-models-hf-branch.js";
 import { LocalModelDetail } from "../local-models/local-models-panel.js";
 import { hasLlmModal, LlmPanelModals } from "./llm-panel-modals.js";
@@ -81,6 +85,14 @@ export function LlmPanel({
       </Box>
     );
   }
+  // ATO-2504: the models folder screen takes the whole pane, as the branch above does.
+  if (isModelsDirOpen(state)) {
+    return (
+      <Box flexDirection="column" width="100%">
+        <ModelsDirScreen state={state.localModelsPanel.modelsDir} />
+      </Box>
+    );
+  }
   // `i` on a Local text-model row: the detail view replaces the list
   // and owns the keys until Esc (`handleLlmLocalPaneKey`).
   if (
@@ -93,7 +105,7 @@ export function LlmPanel({
         {row?.kind === "localTextModel" ? (
           <LocalModelDetail row={row.model} panel={state.localModelsPanel} />
         ) : (
-          <Text color={theme.colors.muted}>(no row) · Esc back</Text>
+          <Text color={theme.colors.muted}>(no row) · esc back</Text>
         )}
       </Box>
     );
@@ -142,6 +154,7 @@ function CompactHeader({
   return (
     <Box flexDirection="column">
       <Text>
+        <ProviderBadge summary={summary} />
         <Text bold color={theme.colors.accentSoft}>
           {summary.providerLabel}
         </Text>
@@ -153,6 +166,21 @@ function CompactHeader({
       <StatusLines state={state} compact />
     </Box>
   );
+}
+
+/**
+ * The active provider's brand badge in front of its name (ATO-1635).
+ * A header line is not a column, so a provider with no brand (a custom
+ * endpoint, llama.cpp) simply has no badge rather than a blank one.
+ */
+function ProviderBadge({
+  summary,
+}: {
+  summary: ReturnType<typeof selectLlmActiveRouteSummary>;
+}): ReactElement | null {
+  const provider = summary.activeTextProvider;
+  const brand = provider ? providerRowBrand(provider) : null;
+  return brand ? <BrandBadge brand={brand} /> : null;
 }
 
 function RouteCard({
@@ -169,6 +197,7 @@ function RouteCard({
       </Text>
       <Text>
         current:{" "}
+        <ProviderBadge summary={summary} />
         <Text bold color={theme.colors.accentSoft}>
           {summary.providerLabel}
         </Text>
@@ -211,7 +240,7 @@ const MODE_LABELS: Record<LlmPanelMode, string> = {
 function footerHint(mode: LlmPanelMode, useFull: boolean): string {
   if (mode === "fallback") {
     return useFull
-      ? "j/k move · < > reorder · a add link · d remove · l toggle local · ←/→ switch pane · r refresh"
+      ? "j/k move · < > reorder · a add link · d remove · l toggle local · o start on local · ←/→ switch pane · r refresh"
       : "j/k · < > reorder · a add · d remove · l local · ←/→ pane";
   }
   if (mode === "local") {

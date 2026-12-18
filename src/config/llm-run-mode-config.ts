@@ -1,3 +1,4 @@
+import { parseAgentProfilesConfig, type UserAgentProfilesConfig } from "./agent-profiles-schema.js";
 import { emitConfigNoticeOnce, isSetAsideString } from "./config-primitives.js";
 import { ConfigValidationError } from "./config-validation-error.js";
 
@@ -33,10 +34,11 @@ export type UserLlmFusionConfig = {
    */
   orchestratorProvider?: string;
   /**
-   * Informational pin for the orchestrator model. The wire request
-   * carries no model field — the provider entry's `defaultChatModel` is
-   * what actually serves — so this only overrides what is *displayed*
-   * and priced. Left unset by the TUI.
+   * The orchestrator model. On a provider that serves several models (a
+   * cloud API, LM Studio, Ollama) the orchestrator's requests ask for it
+   * instead of the entry's `defaultChatModel` (ATO-1560); it is also
+   * what is displayed and priced. A `llama-server` entry serves the
+   * model it loaded, so there it is only the label.
    */
   orchestratorModel?: string;
   /**
@@ -45,9 +47,11 @@ export type UserLlmFusionConfig = {
    */
   workerProvider?: string;
   /**
-   * Informational pin for the worker model. The managed daemon serves
-   * whatever `localModels.managed.modelId` names; this only overrides
-   * the label. Left unset by the TUI.
+   * The worker model. On a provider that serves several models (a cloud
+   * API, LM Studio, Ollama) every worker turn asks for it instead of the
+   * entry's `defaultChatModel` (ATO-1560). On a `llama-server` leg the
+   * server serves whatever it loaded (the managed daemon:
+   * `localModels.managed.modelId`), so there it only overrides the label.
    */
   workerModel?: string;
   /**
@@ -112,6 +116,18 @@ export type UserLlmFusionConfig = {
    */
   turnTimeBudgetMs?: number;
   /**
+   * Most delegations (`fusion.delegate` calls, "rounds") one fusion turn
+   * may start (ATO-1406). Counted rather than priced, because a
+   * subscription leg's limit is requests, not dollars. Unset: the
+   * default (`DEFAULT_FUSION_MAX_ROUNDS_PER_TURN`); `0`: no cap.
+   */
+  maxRoundsPerTurn?: number;
+  /**
+   * Most worker tasks one fusion turn may start across its delegations
+   * (ATO-1406). Unset: `DEFAULT_FUSION_MAX_TASKS_PER_TURN`; `0`: no cap.
+   */
+  maxTasksPerTurn?: number;
+  /**
    * Automatic escalation of a stuck worker (ATO-942). `"advisor"`: when a
    * worker stalls (same result 3x, read-only for 6 steps) or its first
    * answer is cut by its time limit, the escalation model reads a
@@ -169,6 +185,19 @@ export type UserLlmFusionConfig = {
    */
   roles?: FusionRoleProviders;
   /**
+   * The model each role asks its provider for, beside `roles` the way
+   * `orchestratorModel` sits beside `orchestratorProvider`. One provider
+   * entry (an OpenRouter key, a cloud API, LM Studio) can then serve
+   * several roles with a different model each, instead of one entry per
+   * model. A role without one here runs the model its entry would give
+   * it, as before; a name here for a role with no `roles` pin is unused.
+   * A `llama-server` entry serves the model it loaded, so there the name
+   * is not used at all. A separate key, not an object inside `roles`, so
+   * an older build that reads this file still starts: it does not know
+   * the key and runs each role on its entry's model.
+   */
+  roleModels?: FusionRoleModelPins;
+  /**
    * This machine can serve a second local model next to the session's
    * own (ATO-943). Without it, a role whose provider is another
    * llama-server entry is not used while the session already holds a
@@ -176,6 +205,28 @@ export type UserLlmFusionConfig = {
    * Default `false`. Cloud role models never need it.
    */
   mixLocalModels?: boolean;
+  /**
+   * Send a task that will not fit its time limit on this machine to the
+   * cloud (ATO-1589). Behind a flag, default `false` until the bench has
+   * measured it. Only a task on the local worker leg with an output
+   * estimate and a measured speed is considered; the planner's explicit
+   * `model` or `role` always wins.
+   */
+  autoPlace?: boolean;
+  /**
+   * The one model such a task may go to (ATO-2813, decision C): a
+   * configured provider, never guessed from the other legs. Unset with
+   * `autoPlace` on: the person is asked, or, with nobody to ask, the task
+   * stays local with a warning. Only within the turn's spend cap.
+   */
+  autoPlaceProvider?: string;
+  /**
+   * The outcome journal (ATO-949): every finished worker task leaves a
+   * row of counts and labels in `<stateDir>/fusion-outcomes.jsonl`, and
+   * the planner's `### fusion` block states what past runs showed.
+   * Default `true`; `false` writes no rows and states no summary.
+   */
+  outcomeJournal?: boolean;
   /**
    * Branch isolation (ATO-946). `"worktree"`: every task of a fan-out
    * works in a workspace of its own (a detached git worktree inside a
@@ -210,6 +261,8 @@ export const FUSION_ROLES: readonly FusionRole[] = [
 ];
 /** `llm.runMode.fusion.roles`: role → configured provider id. */
 export type FusionRoleProviders = Partial<Record<FusionRole, string>>;
+/** `llm.runMode.fusion.roleModels`: role → model name on that role's provider. */
+export type FusionRoleModelPins = Partial<Record<FusionRole, string>>;
 
 export type FusionIsolationMode = "off" | "worktree";
 export const FUSION_ISOLATION_MODES: readonly FusionIsolationMode[] = [
@@ -248,6 +301,21 @@ export const FUSION_JUDGE_MODES: readonly NonNullable<UserLlmFusionConfig["judge
 export type UserLlmRunModeConfig = {
   mode?: RunModeName;
   fusion?: UserLlmFusionConfig;
+  /**
+   * Subagent profiles written in the settings (ATO-1667), keyed by name:
+   * the same roles as `agents/*.md` files, with `description`, `prompt`
+   * (the file's body), `model` and `tools`. A name follows the file rule
+   * (letters, digits, `-`, `_`; lower-cased). The profile loader reads
+   * them after the user's files and before plugins (ATO-1668).
+   *
+   * A sibling of `fusion`, not inside it: a profile is a role a task is
+   * handed to, wider than the Fusion legs, and a map keyed by name like
+   * Codex `[agents.<name>]` and OpenCode `agent`. It stays under
+   * `llm.runMode` rather than at the top level so the change keeps to
+   * the run-mode owner and the `llm` key lists. See
+   * `agent-profiles-schema.ts`.
+   */
+  agentProfiles?: UserAgentProfilesConfig;
 };
 
 export const RUN_MODE_NAMES: readonly RunModeName[] = [
@@ -296,6 +364,17 @@ export const DEFAULT_FUSION_REVIEW_STALL_STEPS = 6;
 export const FUSION_REVIEW_STALL_STEPS_MAX = 1000;
 /** Upper bound on `autoReplan`: replans per task in one turn. */
 export const FUSION_AUTO_REPLAN_MAX = 5;
+/**
+ * Default count caps for one fusion turn (ATO-1406). Generous on
+ * purpose: an orchestrator that reviews and re-delegates runs four or
+ * five fan-outs for one honest job, and the failure breaker is what
+ * stops a loop on one error. These stop the rest: a plan that keeps
+ * growing without converging.
+ */
+export const DEFAULT_FUSION_MAX_ROUNDS_PER_TURN = 6;
+export const DEFAULT_FUSION_MAX_TASKS_PER_TURN = 48;
+export const FUSION_MAX_ROUNDS_PER_TURN_MAX = 100;
+export const FUSION_MAX_TASKS_PER_TURN_MAX = 1000;
 /** Upper bound on `turnBudgetUsd`; anything larger is a typo. */
 export const FUSION_TURN_BUDGET_USD_MAX = 10_000;
 
@@ -554,6 +633,22 @@ function parseFusion(
     }
     out.isolation = obj.isolation;
   }
+  if (obj.maxRoundsPerTurn !== undefined) {
+    out.maxRoundsPerTurn = parseBoundedInt(
+      obj.maxRoundsPerTurn,
+      `${field}.maxRoundsPerTurn`,
+      0,
+      FUSION_MAX_ROUNDS_PER_TURN_MAX,
+    );
+  }
+  if (obj.maxTasksPerTurn !== undefined) {
+    out.maxTasksPerTurn = parseBoundedInt(
+      obj.maxTasksPerTurn,
+      `${field}.maxTasksPerTurn`,
+      0,
+      FUSION_MAX_TASKS_PER_TURN_MAX,
+    );
+  }
   if (obj.turnTimeBudgetMs !== undefined) {
     out.turnTimeBudgetMs = parseBoundedInt(
       obj.turnTimeBudgetMs,
@@ -565,6 +660,9 @@ function parseFusion(
   if (obj.roles !== undefined) {
     out.roles = parseRoles(obj.roles, providers, `${field}.roles`);
   }
+  if (obj.roleModels !== undefined) {
+    out.roleModels = parseRoleModels(obj.roleModels, `${field}.roleModels`);
+  }
   if (obj.mixLocalModels !== undefined) {
     if (typeof obj.mixLocalModels !== "boolean") {
       throw new ConfigValidationError(
@@ -573,6 +671,28 @@ function parseFusion(
       );
     }
     out.mixLocalModels = obj.mixLocalModels;
+  }
+  if (obj.autoPlace !== undefined) {
+    if (typeof obj.autoPlace !== "boolean") {
+      throw new ConfigValidationError(`${field}.autoPlace`, "expected boolean");
+    }
+    out.autoPlace = obj.autoPlace;
+  }
+  if (obj.autoPlaceProvider !== undefined) {
+    out.autoPlaceProvider = parseLegProviderId(
+      obj.autoPlaceProvider,
+      providers,
+      `${field}.autoPlaceProvider`,
+    );
+  }
+  if (obj.outcomeJournal !== undefined) {
+    if (typeof obj.outcomeJournal !== "boolean") {
+      throw new ConfigValidationError(
+        `${field}.outcomeJournal`,
+        "expected boolean",
+      );
+    }
+    out.outcomeJournal = obj.outcomeJournal;
   }
   if (obj.taskTree !== undefined) {
     out.taskTree = parseTaskTree(obj.taskTree, `${field}.taskTree`);
@@ -602,6 +722,24 @@ function parseRoles(
       providers,
       `${field}.${key}`,
     );
+  }
+  return out;
+}
+
+function parseRoleModels(raw: unknown, field: string): FusionRoleModelPins {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigValidationError(field, "expected object");
+  }
+  const out: FusionRoleModelPins = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!FUSION_ROLES.includes(key as FusionRole)) {
+      // Same as an unknown key in `roles` (ATO-1241): skipped, kept on a write.
+      emitConfigNoticeOnce(
+        `[atomic-agent] ${field}.${key} is a role this build does not know (a newer app may have written it); it is not used here. Update atomic-agent to use it.`,
+      );
+      continue;
+    }
+    out[key as FusionRole] = parseOptionalLabel(value, `${field}.${key}`);
   }
   return out;
 }
@@ -670,6 +808,8 @@ export function parseLlmRunModeConfig(
   if (obj.fusion !== undefined) {
     out.fusion = parseFusion(obj.fusion, providers, `${field}.fusion`);
   }
+  const agentProfiles = parseAgentProfilesConfig(obj.agentProfiles, `${field}.agentProfiles`);
+  if (agentProfiles !== undefined) out.agentProfiles = agentProfiles;
   return out;
 }
 
@@ -695,8 +835,10 @@ export function scrubRunModeProviderPins(
     workerProvider,
     workerModel,
     roles,
+    roleModels,
     escalationProvider,
     judgeProvider,
+    autoPlaceProvider,
     ...rest
   } = runMode.fusion;
   const keepOrchestrator = orchestratorProvider !== removedId;
@@ -712,14 +854,27 @@ export function scrubRunModeProviderPins(
   const rolesChanged =
     roles !== undefined &&
     Object.keys(keptRoles ?? {}).length !== Object.keys(roles).length;
+  // A role's model goes with its provider pin, as a leg's model does.
+  const keptRoleModels =
+    roleModels === undefined
+      ? undefined
+      : (Object.fromEntries(
+          Object.entries(roleModels).filter(
+            ([role]) => roles?.[role as FusionRole] !== removedId,
+          ),
+        ) as FusionRoleModelPins);
   const keepEscalation = escalationProvider !== removedId;
   const keepJudge = judgeProvider !== removedId;
+  // The auto-place target goes too (ATO-2813): unset, a task that does not
+  // fit asks the person, which is what removing the only target means.
+  const keepAutoPlace = autoPlaceProvider !== removedId;
   if (
     keepOrchestrator &&
     keepWorker &&
     !rolesChanged &&
     keepEscalation &&
-    keepJudge
+    keepJudge &&
+    keepAutoPlace
   ) {
     return runMode;
   }
@@ -730,8 +885,12 @@ export function scrubRunModeProviderPins(
       ...(keptRoles !== undefined && Object.keys(keptRoles).length > 0
         ? { roles: keptRoles }
         : {}),
+      ...(keptRoleModels !== undefined && Object.keys(keptRoleModels).length > 0
+        ? { roleModels: keptRoleModels }
+        : {}),
       ...(escalationProvider && keepEscalation ? { escalationProvider } : {}),
       ...(judgeProvider && keepJudge ? { judgeProvider } : {}),
+      ...(autoPlaceProvider && keepAutoPlace ? { autoPlaceProvider } : {}),
       ...(orchestratorProvider && keepOrchestrator
         ? { orchestratorProvider }
         : {}),

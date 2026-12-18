@@ -26,7 +26,18 @@ export interface ResolvedLinkSlice {
  * path without either knowing about the other.
  */
 export interface LinkAttemptDeps {
-  resolveSlice: (providerId: string) => ResolvedLinkSlice;
+  /**
+   * `model`: the pinned link's per-turn chat model (ATO-1148,
+   * `LlmStreamParams.model`); the slice then carries that model's copy
+   * of the provider, which may have to be built first. `sessionId`: the
+   * request's partition, so a link can serve the model the session's
+   * running turn started on (ATO-3920, `TurnPrimaryPins`).
+   */
+  resolveSlice: (
+    providerId: string,
+    model?: string,
+    sessionId?: string,
+  ) => ResolvedLinkSlice | Promise<ResolvedLinkSlice>;
   prepareLink?: (providerId: string) => Promise<void>;
 }
 
@@ -56,6 +67,7 @@ function nativeRequestFields(params: LlmStreamParams) {
     // renders the flat text through its own template and GBNF prelude.
     ...(params.messages ? { messages: params.messages } : {}),
     ...(params.tools ? { tools: params.tools } : {}),
+    ...(params.toolWireNames ? { toolWireNames: params.toolWireNames } : {}),
     ...(params.toolChoice !== undefined
       ? { toolChoice: params.toolChoice }
       : {}),
@@ -112,6 +124,9 @@ function turnRequestFields(params: LlmStreamParams) {
     ...(params.reasoningEffort !== undefined
       ? { reasoningEffort: params.reasoningEffort }
       : {}),
+    ...(params.reasoningOverride !== undefined
+      ? { reasoningOverride: params.reasoningOverride }
+      : {}),
     ...(params.requestTimeoutMs !== undefined
       ? { requestTimeoutMs: params.requestTimeoutMs }
       : {}),
@@ -134,7 +149,7 @@ export async function completeOnLink(
   providerId: string,
 ): Promise<{ result: CompletionResult; transport: ToolCallTransport }> {
   await deps.prepareLink?.(providerId);
-  const { provider, transport, contextWindow } = deps.resolveSlice(providerId);
+  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId), params.sessionId);
   params = prepareParams(params, providerId, transport, contextWindow);
   const base = {
     prompt: promptFor(params, transport),
@@ -176,7 +191,7 @@ export async function openStreamOnLink(
   transport: ToolCallTransport;
 }> {
   await deps.prepareLink?.(providerId);
-  const { provider, transport, contextWindow } = deps.resolveSlice(providerId);
+  const { provider, transport, contextWindow } = await deps.resolveSlice(providerId, linkModel(params, providerId), params.sessionId);
   params = prepareParams(params, providerId, transport, contextWindow);
   const base = {
     prompt: promptFor(params, transport),
@@ -198,14 +213,37 @@ export async function openStreamOnLink(
   return { primed: await primeStream(stream), transport };
 }
 
+/**
+ * The per-turn model, for the pinned link only: a pinned request never
+ * reaches another link, and a chain-picked one carries no model.
+ */
+function linkModel(params: LlmStreamParams, providerId: string): string | undefined {
+  return params.model !== undefined && params.providerId === providerId ? params.model : undefined;
+}
+
 function prepareParams(params: LlmStreamParams, providerId: string, transport: ToolCallTransport, contextWindow?: number | null): LlmStreamParams {
   if (!params.modelModePolicy || !params.prepareForLink) return params;
   const modelMode = resolveModelMode(params.modelModePolicy, providerId);
-  if (modelMode.mode !== "cloud" && !params.contextBudget) return params;
+  if (modelMode.mode !== "cloud" && !params.contextBudget && !smallerLocalWindow(params, contextWindow)) return params;
   const rebuilt = params.prepareForLink({ modelMode, transport,
     contextWindow: contextWindow === undefined ? params.contextBudget?.window ?? null : contextWindow,
     ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
   });
   // The rebuilt flat prompt already has the attempted transport's framing.
   return { ...params, ...rebuilt, grammarPrompt: () => rebuilt.prompt };
+}
+
+/**
+ * A local link whose known window is smaller than the one the step's
+ * prompt was built for (ATO-1678): the prompt is rebuilt for that window,
+ * and `prepareForLink`'s window check refuses a link the tools alone
+ * fill, instead of sending a request that overflows. A same or larger
+ * window keeps the prompt as it is, so nothing is rebuilt needlessly.
+ */
+function smallerLocalWindow(params: LlmStreamParams, contextWindow: number | null | undefined): boolean {
+  return (
+    typeof contextWindow === "number" && contextWindow > 0 &&
+    typeof params.promptWindow === "number" && params.promptWindow > 0 &&
+    contextWindow < params.promptWindow
+  );
 }

@@ -193,6 +193,34 @@ describe("llm-config", () => {
     });
   });
 
+  it("parses localFirst (ATO-2208)", () => {
+    const parsed = parseUserConfigFile(baseLlm({ localFirst: true }));
+    expect(parsed.llm?.fallback).toMatchObject({ localFirst: true });
+  });
+
+  it("rejects a non-boolean localFirst", () => {
+    expect(() => parseUserConfigFile(baseLlm({ localFirst: "yes" }))).toThrow(
+      /localFirst/,
+    );
+  });
+
+  it("parses the local-first escalation switch and ceilings (ATO-2434)", () => {
+    const parsed = parseUserConfigFile(
+      baseLlm({ localFirst: true, localFirstEscalate: false, localFirstMaxTurnUsd: 0.5, localFirstMaxDayUsd: 3 }),
+    );
+    expect(parsed.llm?.fallback).toMatchObject({
+      localFirstEscalate: false,
+      localFirstMaxTurnUsd: 0.5,
+      localFirstMaxDayUsd: 3,
+    });
+  });
+
+  it("rejects a bad local-first escalation switch or ceiling", () => {
+    expect(() => parseUserConfigFile(baseLlm({ localFirstEscalate: "no" }))).toThrow(/localFirstEscalate/);
+    expect(() => parseUserConfigFile(baseLlm({ localFirstMaxTurnUsd: 0 }))).toThrow(/localFirstMaxTurnUsd/);
+    expect(() => parseUserConfigFile(baseLlm({ localFirstMaxDayUsd: "5" }))).toThrow(/localFirstMaxDayUsd/);
+  });
+
   it("rejects a non-boolean appendLocal", () => {
     expect(() =>
       parseUserConfigFile(
@@ -829,5 +857,124 @@ describe("llm.activeEmbeddingProvider default", () => {
         },
       }),
     ).toThrow(/llm\.activeEmbeddingProvider: unknown provider id "local-llama"/);
+  });
+  describe("llm.costTracking (ATO-649)", () => {
+    const withCostTracking = (costTracking: unknown) => ({
+      version: USER_CONFIG_VERSION,
+      llm: {
+        activeTextProvider: "openrouter",
+        activeEmbeddingProvider: "local-llama",
+        toolTransport: "auto" as const,
+        providers: [
+          { id: "local-llama", kind: "llama-server", url: "http://127.0.0.1:19091" },
+          { id: "openrouter", kind: "openrouter", defaultChatModel: "gpt" },
+        ],
+        costTracking,
+      },
+    });
+
+    it("reads the block from the file, onDailyLimit included", () => {
+      const parsed = parseUserConfigFile(
+        withCostTracking({ showInStatusBar: true, dailyLimitUsd: 5, onDailyLimit: "local" }),
+      );
+      expect(parsed.llm?.costTracking).toEqual({
+        showInStatusBar: true,
+        dailyLimitUsd: 5,
+        onDailyLimit: "local",
+      });
+      expect(
+        parseUserConfigFile(withCostTracking({ dailyLimitUsd: 2, onDailyLimit: "stop" })).llm
+          ?.costTracking?.onDailyLimit,
+      ).toBe("stop");
+    });
+
+    it("leaves onDailyLimit unset (stop) when absent or written by a newer build", () => {
+      expect(
+        parseUserConfigFile(withCostTracking({ dailyLimitUsd: 2 })).llm?.costTracking?.onDailyLimit,
+      ).toBeUndefined();
+      expect(
+        parseUserConfigFile(withCostTracking({ dailyLimitUsd: 2, onDailyLimit: "ask-first" })).llm
+          ?.costTracking?.onDailyLimit,
+      ).toBeUndefined();
+    });
+
+    it("rejects a wrong onDailyLimit type, a non-positive limit and a bad reset hour", () => {
+      expect(() => parseUserConfigFile(withCostTracking({ onDailyLimit: 1 }))).toThrow(
+        /llm\.costTracking\.onDailyLimit/,
+      );
+      expect(() => parseUserConfigFile(withCostTracking({ dailyLimitUsd: 0 }))).toThrow(
+        /llm\.costTracking\.dailyLimitUsd/,
+      );
+      expect(() => parseUserConfigFile(withCostTracking({ dailyLimitUsd: "5" }))).toThrow(
+        /llm\.costTracking\.dailyLimitUsd/,
+      );
+      expect(() => parseUserConfigFile(withCostTracking({ dailyResetHourUtc: 24 }))).toThrow(
+        /llm\.costTracking\.dailyResetHourUtc/,
+      );
+      expect(() => parseUserConfigFile(withCostTracking({ enabled: "yes" }))).toThrow(
+        /llm\.costTracking\.enabled/,
+      );
+    });
+  });
+});
+
+describe("provider extraApiKeyEnvVars (ATO-471)", () => {
+  const withEntry = (extraApiKeyEnvVars: unknown) => ({
+    version: USER_CONFIG_VERSION,
+    llm: {
+      activeTextProvider: "groq",
+      activeEmbeddingProvider: "local-llama",
+      toolTransport: "auto" as const,
+      providers: [
+        {
+          id: "local-llama",
+          kind: "llama-server",
+          url: "http://127.0.0.1:19091",
+        },
+        {
+          id: "groq",
+          kind: "openai-compatible",
+          baseUrl: "https://api.groq.com/openai/v1",
+          defaultChatModel: "llama-3.3-70b-versatile",
+          apiKeyEnvVar: "GROQ_API_KEY",
+          ...(extraApiKeyEnvVars === undefined ? {} : { extraApiKeyEnvVars }),
+        },
+      ],
+    },
+  });
+
+  const entry = (parsed: ReturnType<typeof parseUserConfigFile>) =>
+    parsed.llm?.providers.find((p) => p.id === "groq");
+
+  it("round-trips the env var names in order", () => {
+    expect(
+      entry(parseUserConfigFile(withEntry(["GROQ_KEY_2", "GROQ_KEY_3"])))?.extraApiKeyEnvVars,
+    ).toEqual(["GROQ_KEY_2", "GROQ_KEY_3"]);
+  });
+
+  it("drops blank lines and repeated names, and reads an empty list as absent", () => {
+    expect(
+      entry(parseUserConfigFile(withEntry([" GROQ_KEY_2 ", "", "GROQ_KEY_2"])))
+        ?.extraApiKeyEnvVars,
+    ).toEqual(["GROQ_KEY_2"]);
+    expect(entry(parseUserConfigFile(withEntry(["", "  "])))?.extraApiKeyEnvVars).toBeUndefined();
+  });
+
+  it("is absent by default", () => {
+    expect(entry(parseUserConfigFile(withEntry(undefined)))?.extraApiKeyEnvVars).toBeUndefined();
+  });
+
+  it("refuses a key value where a name belongs, and anything not a list of strings, without echoing it", () => {
+    for (const bad of ["GROQ_KEY_2", [1], {}, ["gsk-live-abc123"], ["sk_lower_case"]]) {
+      let message = "";
+      try {
+        parseUserConfigFile(withEntry(bad));
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err);
+      }
+      expect(message).toMatch(/extraApiKeyEnvVars/);
+      expect(message).not.toContain("gsk-live-abc123");
+      expect(message).not.toContain("sk_lower_case");
+    }
   });
 });

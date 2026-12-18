@@ -4,6 +4,9 @@ import {
   SubscriptionCliAuthError,
   SubscriptionCliNotInstalledError,
 } from "../provider/subscription-cli/subscription-cli-errors.js";
+import { ChatgptSignInRequiredError } from "../provider/subscription-oauth/oauth-errors.js";
+import { OpenAiHttpError } from "../provider/openai/openai-http.js";
+import { isCloudToolsUnsupported } from "../provider/openai/cloud-tools-unsupported.js";
 import { classifyFailure } from "./classify-failure.js";
 import {
   failureVerdict,
@@ -13,12 +16,18 @@ import {
 import type { LlmFailureCategory } from "./failure-category.js";
 import { GrammarError, ModelError, ToolExecutionError } from "./llm-failures.js";
 import { isLocalEngineDown } from "./local-engine-down.js";
+import { isAtomicChatNotRunning } from "./atomic-chat-not-running.js";
+import { isContextWindowTooSmall } from "./context-window-too-small.js";
 import { RequestTooLargeError } from "./request-too-large.js";
+import { DailySpendLimitError } from "./spend-limit-error.js";
 import {
+  ATOMIC_CHAT_KEY_REQUIRED_CODE,
   LOCAL_CONTEXT_EXCEEDED_CODE,
   LOCAL_REQUEST_INVALID_CODE,
+  LOCAL_TOOLS_UNSUPPORTED_CODE,
   classifyLocalServerError,
 } from "./local-server-error.js";
+import { LOCAL_PORT_TAKEN_CODE } from "./local-port-taken.js";
 import {
   classifyProviderWaitCause,
   type ProviderWaitCause,
@@ -71,6 +80,8 @@ const WEB_SEARCH_ERROR_NAMES = new Set([
 function pickCause(err: unknown, category: LlmFailureCategory): FailureCauseId {
   if (category === "cancelled") return "cancelled";
   if (isLocalEngineDown(err)) return "local_engine_down";
+  if (isAtomicChatNotRunning(err)) return "atomic_chat_not_running";
+  if (causeChain(err).some(isContextWindowTooSmall)) return "context_window_too_small";
 
   const chain = causeChain(err);
   const webSearch = chain.find(isWebSearchError);
@@ -96,6 +107,11 @@ function pickCause(err: unknown, category: LlmFailureCategory): FailureCauseId {
   if (local !== null) {
     if (local.code === LOCAL_CONTEXT_EXCEEDED_CODE) return "context_too_long";
     if (local.code === LOCAL_REQUEST_INVALID_CODE) return "request_rejected";
+    // ATO-1209: the server will not take tools; a request it refused, like any other.
+    if (local.code === LOCAL_TOOLS_UNSUPPORTED_CODE) return "request_rejected";
+    // ATO-1274: a key to paste, the same button as any refused key.
+    if (local.code === ATOMIC_CHAT_KEY_REQUIRED_CODE) return "auth_rejected";
+    if (local.code === LOCAL_PORT_TAKEN_CODE) return "local_port_taken";
     return "local_server_not_found";
   }
 
@@ -134,14 +150,41 @@ function pickCause(err: unknown, category: LlmFailureCategory): FailureCauseId {
     chain.some(
       (l) =>
         l instanceof SubscriptionCliNotInstalledError ||
-        l instanceof SubscriptionCliAuthError,
+        l instanceof SubscriptionCliAuthError ||
+        l instanceof ChatgptSignInRequiredError,
     )
   ) {
     return "provider_setup";
   }
 
+  // ATO-649: our daily ceiling refused the paid link before sending.
+  if (chain.some((l) => l instanceof DailySpendLimitError)) {
+    return "daily_limit_reached";
+  }
+
+  // ATO-1673: a cloud model the person picked takes no tools. OpenRouter
+  // says it with a 404, which the status alone files as a model the
+  // provider does not have; the id is fine, the request was refused.
+  if (chain.some(isCloudToolsRefusal)) return "request_rejected";
+
   if (category === "transport") {
     return waitCauseToId(classifyProviderWaitCause(err));
+  }
+  // ATO-1686: the model kept calling tools that do not exist until the
+  // step's streak limit stopped the turn. Not a tool that broke. But
+  // when the name was one we showed it ourselves or one of a missing MCP
+  // server's tools (ATO-2423 `knownElsewhere`), the fix is ours or the
+  // setup's, so "try another model" would be the wrong advice
+  // (ATO-2492): that falls through to the plain tool failure.
+  if (
+    chain.some(
+      (l) =>
+        l instanceof ToolExecutionError &&
+        l.kind === "unregistered" &&
+        !isKnownOnOurSide(l),
+    )
+  ) {
+    return "unknown_tools_repeated";
   }
   if (chain.some((l) => l instanceof ToolExecutionError)) return "tool_crashed";
   if (category === "grammar") return "unreadable_reply";
@@ -150,11 +193,32 @@ function pickCause(err: unknown, category: LlmFailureCategory): FailureCauseId {
   return "unknown";
 }
 
+/**
+ * `knownElsewhere` values that put an unknown-tool streak on our side or
+ * the setup's rather than the model's. Read by shape: the field comes
+ * with ATO-2423 (#1806) and is absent on errors built without it.
+ */
+const KNOWN_ON_OUR_SIDE: ReadonlySet<string> = new Set([
+  "prompt_advertised",
+  "mcp_server_missing",
+  "mcp_tool_missing",
+]);
+
+function isKnownOnOurSide(err: ToolExecutionError): boolean {
+  const known = (err as { knownElsewhere?: unknown }).knownElsewhere;
+  return typeof known === "string" && KNOWN_ON_OUR_SIDE.has(known);
+}
+
 function modelCause(err: ModelError): FailureCauseId {
-  if (err.reason === "empty") return "empty_response";
+  if (err.reason === "empty") {
+    return err.repeatedOnCloud === true ? "empty_response_repeated" : "empty_response";
+  }
   if (err.reason === "no_stop") return "unfinished_reply";
   if (err.truncation?.repetitive === true) return "repeating_output";
   if (err.truncation?.cause === "context_window") return "context_too_long";
+  // ATO-1678: cut again after the agent's own retry; "Retry" would ask
+  // the same model the same thing a third time.
+  if (err.repeatedCut === "cut") return "reply_cut_off_repeated";
   return "reply_cut_off";
 }
 
@@ -201,6 +265,15 @@ function isWebSearchError(
   link: unknown,
 ): link is Error & { keyRequired?: unknown } {
   return link instanceof Error && WEB_SEARCH_ERROR_NAMES.has(link.name);
+}
+
+function isCloudToolsRefusal(link: unknown): boolean {
+  return (
+    link instanceof OpenAiHttpError &&
+    link.status !== null &&
+    link.streamError === undefined &&
+    isCloudToolsUnsupported(link.status, link.url, `${link.body?.text ?? ""}\n${link.message}`)
+  );
 }
 
 function causeChain(err: unknown): unknown[] {

@@ -2,6 +2,7 @@ import {
   CLAUDE_CODE_IMPORT_OPTIONS,
   CODEX_IMPORT_OPTIONS,
   IMPORT_OPTIONS,
+  JULES_IMPORT_OPTIONS,
   OH_MY_PI_IMPORT_OPTIONS,
   OPENCLAW_IMPORT_OPTIONS,
   PI_IMPORT_OPTIONS,
@@ -162,6 +163,8 @@ function optionRegistryFor(id: ImportAgentId): readonly OptionMetaLike[] {
       return PI_IMPORT_OPTIONS;
     case "oh-my-pi":
       return OH_MY_PI_IMPORT_OPTIONS;
+    case "jules":
+      return JULES_IMPORT_OPTIONS;
   }
 }
 

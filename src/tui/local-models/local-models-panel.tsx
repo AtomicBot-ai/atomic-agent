@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import { MouseListRow, pressEnter } from "../mouse/mouse-list-row.js";
 import { LocalModelsHuggingFaceBranch } from "./local-models-hf-branch.js";
+import { ModelsDirScreen } from "./models-dir-screen.js";
 import { handleLocalModelsTabKey } from "./local-models-key-bindings.js";
 import { theme } from "../theme/theme.js";
 import { computeRowWindow } from "../row-window.js";
@@ -20,8 +21,14 @@ import {
 import { describePullWaiting } from "./describe-pull-waiting.js";
 import { NotifyPromptBox } from "./notify-prompt-box.js";
 import { CORE_FAILURE_NOTICE_ROWS, CoreFailureNotice } from "./core-failure-notice.js";
-import type { LocalModelDef } from "../../local-llm/index.js";
+import {
+  modelDisplayName,
+  modelMemoryNeedWords,
+  type LocalModelDef,
+} from "../../local-llm/index.js";
 import { renderProgressBar } from "../components/render-progress-bar.js";
+import { getConfig } from "../../config/index.js";
+import { modelSamplingLine } from "./model-sampling-line.js";
 
 /**
  * Render the per-row availability badge that combines GGUF + mmproj
@@ -185,14 +192,19 @@ function ramFitColor(fit: RamFit): string {
   }
 }
 
+/**
+ * ATO-1410: the same figure and the same words as the desktop. "needs N GB"
+ * is always `recommendedRamGb` (`modelMemoryNeedWords`); `minRamGb` only
+ * says where a tight fit ends.
+ */
 function ramFitLabel(fit: RamFit, def: LocalModelDef): string {
   switch (fit) {
     case "ok":
-      return `RAM ok (${def.recommendedRamGb}+ GB)`;
+      return `fits (${modelMemoryNeedWords(def)})`;
     case "tight":
-      return `RAM tight (need ${def.recommendedRamGb} GB)`;
+      return `tight fit, runs slowly (${modelMemoryNeedWords(def)})`;
     case "insufficient":
-      return `RAM low (need ${def.minRamGb} GB min)`;
+      return `will not run (${modelMemoryNeedWords(def)}, does not start under ${def.minRamGb} GB)`;
   }
 }
 
@@ -276,8 +288,8 @@ export function LocalModelDetail({
       : null;
   const enterHint = rowPull
     ? rowPull.totalBytes > 0
-      ? `downloading… ${rowPull.percent}% · x cancel`
-      : "downloading… · x cancel"
+      ? `downloading… ${rowPull.percent}% · p pause · x cancel`
+      : "downloading… · p pause · x cancel"
     : !row.downloaded
       ? row.def.localPath
         ? "local file missing — add it again by its path"
@@ -294,7 +306,7 @@ export function LocalModelDetail({
   return (
     <Box flexDirection="column">
       <Text bold color={theme.colors.accentSoft}>
-        {m.name}
+        {modelDisplayName(m)}
         {m.tag ? <Text color={theme.colors.accent}> [{m.tag}]</Text> : null}
       </Text>
       <Text color={theme.colors.muted}>{m.id}</Text>
@@ -308,6 +320,11 @@ export function LocalModelDetail({
             : "not downloaded"}
         {row.active ? " · active" : ""}
       </Text>
+      {row.engineNote ? (
+        <Text color={theme.colors.warnStrong}>
+          {row.engineNote}; check your server's build
+        </Text>
+      ) : null}
       {row.def.supportsVision ? (
         <Text
           color={
@@ -322,7 +339,7 @@ export function LocalModelDetail({
         </Text>
       ) : null}
       <Text color={theme.colors.muted}>
-        RAM {m.minRamGb}–{m.recommendedRamGb} GB · ctx {m.contextLabel} ·{" "}
+        {modelMemoryNeedWords(m)} RAM · ctx {m.contextLabel} ·{" "}
         {m.sizeLabel}
       </Text>
       {fit && panel.totalRamGb !== null ? (
@@ -336,7 +353,10 @@ export function LocalModelDetail({
           GPU ~{panel.gpuBudgetGb.toFixed(1)} GB — may fail to load / crash
         </Text>
       ) : null}
-      <Text color={theme.colors.muted}>{enterHint} · Esc back</Text>
+      <Text color={theme.colors.muted}>
+        {modelSamplingLine(m, getConfig().localModels)}
+      </Text>
+      <Text color={theme.colors.muted}>{enterHint} · esc back</Text>
     </Box>
   );
 }
@@ -355,6 +375,7 @@ export function LocalModelsPanel({
   if (panel.mode === "hfRef" || panel.mode === "hfPick") {
     return <LocalModelsHuggingFaceBranch panel={panel} />;
   }
+  if (panel.mode === "modelsDir") return <ModelsDirScreen state={panel.modelsDir} />; // ATO-2504
   if (panel.mode === "detail") {
     const ref = resolveRowAt(panel);
     // Detail view is chat-only — embedding rows are intentionally
@@ -411,7 +432,7 @@ export function LocalModelsPanel({
             <Text bold color="green">
               (y)
             </Text>{" "}
-            download + enable · <Text bold>(n)</Text>/Esc skip for now
+            download + enable · <Text bold>(n)</Text>/esc skip for now
           </Text>
         </Box>
       ) : null}
@@ -439,7 +460,7 @@ export function LocalModelsPanel({
             <Text bold color="red">
               (y)
             </Text>{" "}
-            confirm · <Text bold>(n)</Text>/Esc cancel
+            confirm · <Text bold>(n)</Text>/esc cancel
           </Text>
         </Box>
       ) : null}
@@ -462,7 +483,7 @@ export function LocalModelsPanel({
             <Text bold color="red">
               (y)
             </Text>{" "}
-            confirm · <Text bold>(n)</Text>/Esc cancel
+            confirm · <Text bold>(n)</Text>/esc cancel
           </Text>
         </Box>
       ) : null}
@@ -498,7 +519,7 @@ export function LocalModelsPanel({
           ) : null}
           <Text color={theme.colors.muted}>
             j/k move · Enter pull/activate (embedding: *row + Enter starts
-            server) · a add from hugging face · g gguf · x cancel download · i
+            server) · a add from hugging face · F models folder · g gguf · p pause / x cancel download · i
             info · d remove · s chat+embedding · E embeddings on/off · G gpu · U
             auto-update · B · r · L
           </Text>
@@ -667,7 +688,7 @@ function renderChatRow(
         >
           {isCursor ? "> " : "  "}
           {r.active ? "* " : ""}
-          {r.id} {r.def.sizeLabel}
+          {modelDisplayName(r.def)} {r.def.sizeLabel}
         </Text>
         <Text
           color={r.downloaded ? "green" : theme.colors.muted}

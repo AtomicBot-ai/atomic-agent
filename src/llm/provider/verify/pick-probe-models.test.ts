@@ -105,4 +105,32 @@ describe("pickProbeModels", () => {
       }),
     ).toEqual(["typed-id", "local-a"]);
   });
+
+  it("never falls back to a speech or classifier model from the raw list (ATO-3678)", async () => {
+    const { pickProbeModels } = await importFresh();
+    expect(
+      pickProbeModels({
+        kind: "openai-compatible",
+        selectedModelId: "gone-model",
+        listedModelIds: ["canopylabs/orpheus-v1", "whisper-large-v3", "playai-tts", "llama-3.3-70b-versatile"],
+      }),
+    ).toEqual(["gone-model", "llama-3.3-70b-versatile"]);
+    expect(
+      pickProbeModels({
+        kind: "openai-compatible",
+        listedModelIds: ["canopylabs/orpheus-v1", "distil-whisper-large-v3-en"],
+      }),
+    ).toEqual([]);
+  });
+
+  it("still probes the operator's own pick even when it looks like a non-chat id", async () => {
+    const { pickProbeModels } = await importFresh();
+    expect(
+      pickProbeModels({
+        kind: "openai-compatible",
+        selectedModelId: "my-guard",
+        listedModelIds: ["llama-3.3-70b-versatile"],
+      }),
+    ).toEqual(["my-guard", "llama-3.3-70b-versatile"]);
+  });
 });

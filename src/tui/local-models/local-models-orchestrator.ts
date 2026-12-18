@@ -2,9 +2,12 @@ import { selectManagedEngine } from "../../local-llm/engine-selection.js";
 import { retireIdleCore } from "../../local-llm/core/core-sessions.js";
 import { CORE_FALLBACK_LINE, CoreUnavailableError, shouldFallBackFromCore, type CoreFailureInfo } from "../../local-llm/core/core-errors.js";
 import { ModelOperationQueue } from "./model-operation-queue.js";
+import { ModelsDirOrchestrator } from "./models-dir-orchestrator.js";
+import { hostRamGb } from "../../local-llm/backend/host-ram.js";
 import { totalmem } from "node:os";
 
 import { getConfig, resetConfigCache } from "../../config/index.js";
+import { readSetAsideEnumValueOnDiskSync } from "../../config/config-file.js";
 import {
   addCustomModel,
   removeCustomModel,
@@ -14,7 +17,9 @@ import { apiKeyForUrl } from "../../local-llm/server/managed-api-key.js";
 import {
   DEFAULT_EMBEDDING_MODEL_ID,
   DEFAULT_LLAMACPP_MODEL_ID,
+  cancelDownloadJob,
   downloadBackend,
+  pauseDownloadJob,
   downloadJobId,
   listDownloadJobs,
   isDownloadJobStale,
@@ -53,6 +58,11 @@ import {
   isKnownLocalModelId,
   isMmprojDownloaded,
   isModelDownloaded,
+  withEngineTooOldHintFor,
+  quantWarningForModelFile,
+  resolveChatModelWeightsPath,
+  isOfferedOnEngine,
+  engineRequirementNote,
   buildCustomModelDef,
   buildLocalGgufModelDef,
   describeMissingLocalGguf,
@@ -66,6 +76,7 @@ import {
   checkForBackendUpdateForPanel,
   maybeAutoUpdateBackend,
   probeNvidiaVramMiB,
+  probeConfiguredMachine,
   readBackendVersion,
   readLogTail,
   removeEmbeddingModel as removeEmbeddingModelFiles,
@@ -98,6 +109,8 @@ import {
   fetchServedModelIds,
   describeServerFault,
   readRunningPid,
+  loraAdapterForModel,
+  withChatStartPending,
 } from "../../local-llm/index.js";
 import {
   classifyVramFit,
@@ -111,7 +124,11 @@ import {
   persistMemoryEmbeddingsEnabled,
 } from "../persist-embedding-hybrid-recall.js";
 import { persistUserLocalModelsConfig } from "../persist-user-local-models-config.js";
-import { isDownloadNotifyChannelReady } from "../../notifications/index.js";
+import {
+  enablePushNotifications,
+  isDownloadNotifyChannelReady,
+  pushPrivacyNote,
+} from "../../notifications/index.js";
 import { persistDownloadNotifyChannel } from "./persist-download-notify.js";
 import type { LocalModelsNotifyChoice } from "./local-models-panel-state.js";
 import { restartLocalDaemon } from "./local-models-daemon-restart.js";
@@ -131,9 +148,11 @@ import {
 import { resolveLlmConfig } from "../../llm/provider/registry/provider-types.js";
 import { activeTextProviderIsLlamaServer } from "../../llm/provider/registry/active-text-provider.js";
 import { ChatPullMirror, downloadProgressFor } from "../local-turn-gate.js";
-import { upgradeAfterStarter } from "./starter-upgrade.js";
+import { starterUpgradeOfferFor } from "./starter-upgrade-offer-wiring.js";
 import { capLocalContextGrowth, growLocalContext, planLocalContextGrowth } from "./local-context-growth.js";
 import type { TuiEventBus } from "../tui-app.js";
+import type { ModelDownloadTrigger, TerminalProductEvent } from "../../analytics/index.js";
+import { ModelDownloadReports } from "./model-download-reports.js";
 
 /**
  * Human-readable summary of how the configured device preference
@@ -217,6 +236,11 @@ export interface LocalModelsOrchestratorHooks {
    */
   onLocalEngineFailed?: (failure: CoreFailureInfo) => void;
   /**
+   * `model_download_started` / `model_download_finished` for a chat model
+   * the operator asked for (ATO-4754). The composition root sends it on.
+   */
+  onModelDownloadEvent?: (event: TerminalProductEvent) => void;
+  /**
    * Test seams for the download worker. The defaults launch a detached
    * copy of this program; a test substitutes an in-process runner so
    * no child is spawned from under vitest.
@@ -289,6 +313,13 @@ export class LocalModelsOrchestrator {
     { jobId: string; detach: () => void }
   >();
   /**
+   * Jobs this TUI is stopping on the operator's word, and why. The
+   * watcher reads the worker's interim record (`cancelled`, or on
+   * Windows `interrupted`) through this, so a pause is reported as a
+   * pause and a stopped worker is never relaunched as if it had died.
+   */
+  private readonly stoppingDownloads = new Map<string, "pause" | "cancel">();
+  /**
    * A ping the operator asked for on a channel that had no credentials
    * yet. Armed the moment the Integrations hub has them — the watch
    * loop checks on every tick — so setting up Telegram mid-download
@@ -331,6 +362,18 @@ export class LocalModelsOrchestrator {
    */
   private outOfMemoryCeiling: { modelId: string; atMost: number } | null = null;
   private readonly operations = new ModelOperationQueue();
+  /**
+   * ATO-2504: Models › models folder, moved in this orchestrator's
+   * model-operation turn, so a start, stop, pick or restart queues behind
+   * it. Not a blocking operation: `isSwitching` stays false, so a cloud
+   * chat turn runs during a long copy instead of waiting for it (a local
+   * start would be refused by the move marker anyway).
+   */
+  readonly modelsDir = new ModelsDirOrchestrator({
+    emit: (action) => this.bus.emit(action),
+    inTurn: (body) => this.operations.run(body, undefined, false, false),
+    refresh: () => this.refresh(),
+  });
   private selectionRevision = 0;
   private closing = false;
   private chatReadyError: string | null = null;
@@ -347,7 +390,7 @@ export class LocalModelsOrchestrator {
   private readonly supervisor = new DaemonSupervisor({
     enabled: () => {
       const cfg = getConfig();
-      return !this.isSwitching && !this.closing && cfg.localModels.mode === "managed" && cfg.localModels.managed.autoRestart;
+      return !this.isSwitching && !this.modelsDir.moving && !this.closing && cfg.localModels.mode === "managed" && cfg.localModels.managed.autoRestart;
     },
     owns: () => this.daemonSupervised,
     pidAlive: async () => readRunningPid(getConfig().paths.localModelsDataDir) !== null,
@@ -402,6 +445,8 @@ export class LocalModelsOrchestrator {
    * download progress instead of pretending nothing is happening.
    */
   private readonly chatPull = new ChatPullMirror();
+  /** ATO-4754: the chat downloads this process reports, one started and one finished per job. */
+  private readonly downloadReports = new ModelDownloadReports((event) => this.hooks?.onModelDownloadEvent?.(event));
   /**
    * The Hugging Face lookup currently in flight, if any. Cancelling
    * replaces the ref, so a response that lands afterwards finds itself
@@ -411,6 +456,14 @@ export class LocalModelsOrchestrator {
    * the first-run flow.
    */
   private hfLookup: AbortController | null = null;
+
+  /** ATO-4567: after the starter, ask about the bigger model, fetch it in the background, ask to switch. */
+  readonly starterUpgrade = starterUpgradeOfferFor({
+    emit: (action) => this.bus.emit(action),
+    pullModel: (id, mode, opts) => this.pullModel(id, mode, opts),
+    setActive: (id) => this.setActive(id),
+    isTurnRunning: () => this.hooks?.isTurnRunning?.() ?? false,
+  });
 
   constructor(
     private readonly bus: TuiEventBus & { emit(action: unknown): void },
@@ -531,16 +584,28 @@ export class LocalModelsOrchestrator {
       // The full model list — curated catalog plus the operator's own
       // Hugging Face additions — so a model added on first run has a
       // panel row to be marked active, re-pulled or deleted from.
-      const rows = listLocalModels().map((def) => ({
-        id: def.id,
-        def,
-        downloaded: isModelDownloaded(dataDir, def),
-        mmprojStatus: resolveMmprojStatus(dataDir, def),
-        active:
-          cfg.localModels.mode === "managed" &&
-          cfg.localModels.managed.modelId === def.id,
-      }));
       const ver = readBackendVersion(dataDir, getConfig().localModels.managed.engine);
+      const rows = listLocalModels()
+        .map((def) => ({
+          id: def.id,
+          def,
+          downloaded: isModelDownloaded(dataDir, def),
+          mmprojStatus: resolveMmprojStatus(dataDir, def),
+          active:
+            cfg.localModels.mode === "managed" &&
+            cfg.localModels.managed.modelId === def.id,
+        }))
+        // ATO-4069: a model this engine cannot load is not offered for
+        // download; one already on disk or active keeps its row. In
+        // external mode the server is the person's own and its build is
+        // unknown: the row stays, with what engine it needs.
+        .flatMap((row) => {
+          if (cfg.localModels.mode === "external") {
+            const engineNote = engineRequirementNote(row.def);
+            return [engineNote === undefined ? row : { ...row, engineNote }];
+          }
+          return isOfferedOnEngine(row.def, ver?.tag, row.downloaded || row.active) ? [row] : [];
+        });
       let updateAvailable: boolean | null = null;
       let latestTag: string | null = null;
       try {
@@ -685,6 +750,7 @@ export class LocalModelsOrchestrator {
       if (!isBackendDownloaded(dataDir, getConfig().localModels.managed.engine)) return;
     }
 
+    const reportJobId = downloadJobId("chat", id);
     try {
       const wantGguf = mode !== "mmproj-only";
       const wantMmproj =
@@ -700,13 +766,28 @@ export class LocalModelsOrchestrator {
             ? "with-mmproj"
             : "gguf-only"
           : "mmproj-only";
+        // ATO-4754: one started and one finished per job. An adopted
+        // download (`unattended`) gets only its finish; a resumed or
+        // re-watched job reuses the report it already has.
+        if (opts?.unattended) {
+          this.downloadReports.adopt(reportJobId, def, workerMode === "mmproj-only");
+        } else {
+          this.downloadReports.begin(reportJobId, def, {
+            trigger: opts?.trigger ?? "other",
+            projectorOnly: workerMode === "mmproj-only",
+          });
+        }
         const watched = await this.runDownloadJob("chat", id, workerMode, opts);
+        // Detached (another watch, the TUI closing) and paused stay open:
+        // the job is not over. Only a real cancel or the end sends a finish.
         if (watched.outcome === "detached") return;
-        if (watched.outcome === "cancelled") {
+        if (watched.outcome === "done") this.downloadReports.finish(reportJobId, "ok", watched.job);
+        if (watched.outcome === "cancelled") this.downloadReports.finish(reportJobId, "cancelled", watched.job);
+        if (watched.outcome === "cancelled" || watched.outcome === "paused") {
           this.bus.emit({
             type: "local_models_pull_failed",
             kind: "chat",
-            error: describeCancelledPull(watched.job),
+            error: describeStoppedPull(watched.outcome, watched.job),
           });
           return;
         }
@@ -727,6 +808,14 @@ export class LocalModelsOrchestrator {
         return;
       }
 
+      // ATO-4567: the upgrade after the starter is fetched without
+      // switching; the offer asks first.
+      if (opts?.land === false) {
+        this.bus.emit({ type: "local_models_pull_finished", kind: "chat" });
+        removeDownloadJob(dataDir, downloadJobId("chat", id));
+        await this.refresh();
+        return;
+      }
       this.bus.emit({ type: "local_models_pull_finished", kind: "chat" });
       const finished = await this.finishChatPull(
         def,
@@ -743,6 +832,10 @@ export class LocalModelsOrchestrator {
       // the follow-up again.
       removeDownloadJob(dataDir, downloadJobId("chat", id));
     } catch (e) {
+      // An abort is not a finished download: the worker may still run.
+      if (!isAbortError(e)) {
+        this.downloadReports.finish(reportJobId, "failed", readDownloadJob(dataDir, reportJobId));
+      }
       if (isAbortError(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bus.emit({
@@ -793,6 +886,15 @@ export class LocalModelsOrchestrator {
   private cloudRouteActive(): boolean {
     const active = getConfig().llm?.activeTextProvider;
     return !!active && active !== "local-llama";
+  }
+
+  /**
+   * ATO-378: whether the memory model may run without a local chat model
+   * beside it. Managed mode on a cloud chat route only: on the local route
+   * a stopped chat model means the operator stopped it (`s`, Stop).
+   */
+  private embeddingRunsAlone(): boolean {
+    return getConfig().localModels.mode === "managed" && this.cloudRouteActive();
   }
 
   private holdLanding(landing: HeldLanding): void {
@@ -926,17 +1028,13 @@ export class LocalModelsOrchestrator {
   }
 
   /**
-   * ATO-1045: after the starter lands, start the best model's background
-   * download and say so. Fire and forget: the landing never waits on the
-   * device probe, and a failure leaves the starter running as it is.
+   * ATO-1045 / ATO-4567: after the starter lands, offer the best model for
+   * this machine (ATO-1475: asked before it downloads). Fire and forget:
+   * the landing never waits on the device probe, and a failure leaves the
+   * starter as it is.
    */
   private async followStarterWithUpgrade(def: LocalModelDef): Promise<void> {
-    const line = await upgradeAfterStarter(def);
-    if (!line) return;
-    this.bus.emit({ type: "runtime_info", line });
-    // The job is a detached worker like `models pull --background`: the
-    // next refresh adopts it, so its progress shows in the top bar.
-    await this.refresh().catch(() => undefined);
+    await this.starterUpgrade.afterStarterLanded(def);
   }
 
   /**
@@ -957,11 +1055,16 @@ export class LocalModelsOrchestrator {
     modelId: string,
     mode: DownloadJobMode,
     opts?: PullOptions,
-  ): Promise<{ outcome: "done" | "cancelled" | "detached"; job: DownloadJob }> {
+  ): Promise<{
+    outcome: "done" | "cancelled" | "paused" | "detached";
+    job: DownloadJob;
+  }> {
     const dataDir = getConfig().paths.localModelsDataDir;
     const spawn = this.hooks?.spawnDownload ?? spawnDownloadWorker;
     let launched = spawn({ dataDir, kind, modelId, mode });
     const jobId = launched.job.id;
+    // A fresh pull is not the stop an earlier one was asked for.
+    this.stoppingDownloads.delete(jobId);
 
     this.watchedDownloads.get(kind)?.detach();
     let detached = false;
@@ -1057,6 +1160,13 @@ export class LocalModelsOrchestrator {
         }
         last = job;
         if (job.status === "running") continue;
+        const stopping = this.stoppingDownloads.get(jobId);
+        if (job.status === "paused" || (stopping === "pause" && job.status !== "done")) {
+          return { outcome: "paused", job };
+        }
+        if (stopping === "cancel" && job.status !== "done") {
+          return { outcome: "cancelled", job };
+        }
         this.reportNotified(job);
         if (job.status === "interrupted" && !respawned) {
           // Once: the worker died (or went silent) under a watcher that
@@ -1082,6 +1192,7 @@ export class LocalModelsOrchestrator {
     } finally {
       if (this.watchedDownloads.get(kind) === watch) {
         this.watchedDownloads.delete(kind);
+        this.stoppingDownloads.delete(jobId);
       }
       // A ping that never got its credentials was about *these*
       // downloads; it must not fire, months later, for some other one.
@@ -1165,6 +1276,18 @@ export class LocalModelsOrchestrator {
       });
       return;
     }
+    if (choice === "push") {
+      // Push needs no credentials (ATO-1129): picking it turns it on with
+      // a fresh random topic, and the operator subscribes the phone to it.
+      const setup = enablePushNotifications();
+      for (const w of watched) writeDownloadNotify(dataDir, w.jobId, "push");
+      this.pendingNotify = null;
+      this.bus.emit({
+        type: "runtime_info",
+        line: `local-llm: phone push on — subscribe to ${setup.subscribeUrl} in the ntfy app. ${pushPrivacyNote(setup.push)}`,
+      });
+      return;
+    }
     // No credentials yet: send them to the hub, and finish the job the
     // moment the hub reports the channel configured.
     this.pendingNotify = { channel: choice, label };
@@ -1241,11 +1364,26 @@ export class LocalModelsOrchestrator {
   }
 
   /**
-   * `x` in the Models tab: stop the download being watched, keeping
-   * its partial file. The watcher sees the worker's `cancelled` record
-   * and reports it with the resume hint.
+   * `x` in the Models tab: stop the download being watched and delete
+   * its partial file. The watcher reports it as cancelled.
    */
   async cancelPull(kind: DownloadJobKind): Promise<void> {
+    await this.stopPull(kind, "cancel");
+  }
+
+  /**
+   * `p` in the Models tab: stop the download being watched and keep its
+   * partial file. The job stays `paused` across restarts — nothing
+   * resumes it by itself — and Enter on the row continues it.
+   */
+  async pausePull(kind: DownloadJobKind): Promise<void> {
+    await this.stopPull(kind, "pause");
+  }
+
+  private async stopPull(
+    kind: DownloadJobKind,
+    how: "pause" | "cancel",
+  ): Promise<void> {
     const dataDir = getConfig().paths.localModelsDataDir;
     const watch = this.watchedDownloads.get(kind);
     const job = watch ? readDownloadJob(dataDir, watch.jobId) : null;
@@ -1257,13 +1395,24 @@ export class LocalModelsOrchestrator {
       return;
     }
     const stop = this.hooks?.stopDownload ?? stopDownloadWorker;
-    const result = await stop(dataDir, job);
-    if (result.outcome === "still-running" || result.outcome === "foreign") {
-      this.bus.emit({
-        type: "runtime_info",
-        line: `local-llm: could not stop download worker pid ${job.pid} (${result.outcome})`,
-      });
+    this.stoppingDownloads.set(job.id, how);
+    try {
+      const result =
+        how === "pause"
+          ? await pauseDownloadJob(dataDir, job, { stop })
+          : await cancelDownloadJob(dataDir, job, { stop });
+      if (result.outcome === "still-running" || result.outcome === "foreign") {
+        this.stoppingDownloads.delete(job.id);
+        this.bus.emit({
+          type: "runtime_info",
+          line: `local-llm: could not stop download worker pid ${job.pid} (${result.outcome})`,
+        });
+      }
+    } catch (e) {
+      this.stoppingDownloads.delete(job.id);
+      throw e;
     }
+    // Otherwise the watcher clears it once it has read the ending.
   }
 
   /**
@@ -1286,7 +1435,8 @@ export class LocalModelsOrchestrator {
    *
    * `cancelled` and a non-resumable `failed` (a 404, a full disk) are the
    * operator's to act on and are left alone; `models downloads` still
-   * lists them.
+   * lists them. So is `paused`: at launch it is named once, with how to
+   * resume it, and its partial file waits.
    */
   adoptBackgroundDownloads(opts?: { onlyRunning?: boolean }): void {
     const dataDir = getConfig().paths.localModelsDataDir;
@@ -1299,6 +1449,15 @@ export class LocalModelsOrchestrator {
       if (job.status === "running" && this.watchedDownloads.has(job.kind))
         continue;
       if (this.watchedDownloads.get(job.kind)?.jobId === job.id) continue;
+      if (job.status === "paused") {
+        if (!opts?.onlyRunning) {
+          this.bus.emit({
+            type: "runtime_info",
+            line: `local-llm: ${cleanLabel(job.label)} download is paused at ${job.percent}% — Enter on its row resumes it`,
+          });
+        }
+        continue;
+      }
       const adoptable = opts?.onlyRunning
         ? job.status === "running"
         : job.status === "running" ||
@@ -1315,6 +1474,13 @@ export class LocalModelsOrchestrator {
         if (job.status === "done" && !isModelDownloaded(dataDir, def)) {
           // Finished, then removed by the operator: nothing to land.
           removeDownloadJob(dataDir, job.id);
+          continue;
+        }
+        // ATO-4567: the upgrade the person asked to be asked about before
+        // switching. The offer resumes it or asks; landing it here would
+        // switch unasked.
+        if (this.starterUpgrade.adopt(def)) {
+          if (job.status === "done") removeDownloadJob(dataDir, job.id);
           continue;
         }
         this.bus.emit({
@@ -1362,6 +1528,10 @@ export class LocalModelsOrchestrator {
     job: DownloadJob,
   ): Promise<void> {
     const dataDir = getConfig().paths.localModelsDataDir;
+    // ATO-4754: it finished while nobody watched; its finish goes out now,
+    // once per job run.
+    this.downloadReports.adopt(job.id, def, job.mode === "mmproj-only");
+    this.downloadReports.finish(job.id, "ok", job);
     const projectorError = job.mmprojError ?? null;
     let finished = true;
     try {
@@ -1492,7 +1662,8 @@ export class LocalModelsOrchestrator {
     const cfg = getConfig();
     const dataDir = cfg.paths.localModelsDataDir;
     const chat = await getDaemonStatus(dataDir, cfg.localModels.managed.port);
-    if (chat.running) {
+    // On a cloud chat route only the memory model starts, never a chat one (ATO-378).
+    if (chat.running || this.embeddingRunsAlone()) {
       await this.startEmbeddingPairing();
       return;
     }
@@ -1533,6 +1704,8 @@ export class LocalModelsOrchestrator {
     try {
       const repo = await resolveHuggingFaceGgufChoices(raw, {
         signal: controller.signal,
+        // ATO-450: badge each quant for this machine, best one first.
+        machine: () => probeConfiguredMachine(),
       });
       if (this.hfLookup !== controller) return;
       this.hfLookup = null;
@@ -1587,7 +1760,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   /**
@@ -1616,7 +1789,7 @@ export class LocalModelsOrchestrator {
       return;
     }
     this.bus.emit({ type: "local_models_hf_closed" });
-    await this.pullModel(id);
+    await this.pullModel(id, undefined, { trigger: "settings" });
   }
 
   async pullBackend(): Promise<void> {
@@ -1786,19 +1959,28 @@ export class LocalModelsOrchestrator {
    * still start it — the user's intent in selecting a model is "make
    * this one live".
    */
-  async setActive(id: LocalModelId): Promise<void> {
+  /**
+   * `trigger` (ATO-4754) is where the pick came from, for the download a
+   * model not on disk yet starts: `selector` (the composer switch),
+   * `settings` (LLM / Models panes), `other` (slash command). Default `other`.
+   */
+  async setActive(id: LocalModelId, opts?: { trigger?: ModelDownloadTrigger }): Promise<void> {
     if (this.closing) return;
     if (this.selectedRequest?.id === id && this.selectedRequest.revision === this.operations.revision) return this.selectedRequest.done;
     this.selectionRevision++;
     this.chatReadyError = "The selected model is not ready. Choose a ready model and retry the message.";
     this.bus.emit({ type: "composer_notice", text: `Loading ${getLocalModelDef(id).name}… You can choose another model while it starts.` });
-    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted), undefined);
+    const done = this.operations.run(signal => this.applySelectedModel(id, () => !signal.aborted, opts?.trigger), undefined);
     const request = { id, revision: this.operations.revision, done };
     this.selectedRequest = request;
     try { await done; } finally { if (this.selectedRequest === request) this.selectedRequest = null; }
   }
 
-  private async applySelectedModel(id: LocalModelId, current: () => boolean): Promise<void> {
+  private async applySelectedModel(
+    id: LocalModelId,
+    current: () => boolean,
+    trigger: ModelDownloadTrigger = "other",
+  ): Promise<void> {
     const cfg = getConfig();
     const dataDir = cfg.paths.localModelsDataDir;
     persistUserLocalModelsConfig({ mode: "managed", managed: { modelId: id } });
@@ -1823,7 +2005,7 @@ export class LocalModelsOrchestrator {
       });
       // The detached download must not hold the launch queue. Completion
       // activates it only if no newer model was selected in the meantime.
-      void this.pullModel(id).catch(() => {});
+      void this.pullModel(id, undefined, { trigger }).catch(() => {});
       return;
     }
     const running = await getDaemonStatus(
@@ -1938,7 +2120,9 @@ export class LocalModelsOrchestrator {
   private async chooseEngineNow(engine: "atomic-core" | "llama-server", wanted: () => boolean, quietIfSelected: boolean): Promise<boolean> {
     if (!wanted()) return false;
     const cfg = getConfig();
-    if ((cfg.localModels.managed.engine ?? "atomic-core") === engine) {
+    // A newer build's engine reads here as the default, so picking the default is still a change (ATO-1265).
+    const setAside = readSetAsideEnumValueOnDiskSync(cfg.paths.userConfigFile, "localModels.managed.engine") !== undefined;
+    if ((cfg.localModels.managed.engine ?? "atomic-core") === engine && !setAside) {
       // The composer's one local row carries the engine already selected: picking it names no engine.
       if (!quietIfSelected) this.bus.emit({ type: "composer_notice", text: `${engine === "atomic-core" ? "Atomic Chat" : "Local llama"} is already selected.` });
       return true;
@@ -2087,7 +2271,11 @@ export class LocalModelsOrchestrator {
   }): Promise<boolean> {
     return this.operations.run(async signal => {
       this.chatReadyError = "The model did not start. Choose a ready model and retry the message.";
-      const started = await this.startDaemonNow({ ...opts, signal });
+      // ATO-421: the backend check, device pick and port clearance below run
+      // before the daemon start's own marker; a turn already waiting on the
+      // refused port (a crash restart) reads the whole start as on its way.
+      const started = await withChatStartPending(getConfig().paths.localModelsDataDir, () =>
+        this.startDaemonNow({ ...opts, signal }));
       if (started && !signal.aborted) this.chatReadyError = null;
       return started;
     }, false);
@@ -2169,6 +2357,8 @@ export class LocalModelsOrchestrator {
       type: "runtime_info",
       line: `local-llm: starting ${def.name} on port ${cfg.localModels.managed.port}…`,
     });
+    // ATO-4601: the engine log counts for this start only if written from here on.
+    const attemptStartedAt = Date.now();
     this.beginActiveRefresh();
     try {
       const tpl = resolveChatTemplatePath(def) ?? undefined;
@@ -2215,6 +2405,17 @@ export class LocalModelsOrchestrator {
           type: "runtime_info",
           line: `local-llm: ${def.name} needs ~${needGb.toFixed(1)} GB but GPU budget ~${gpuBudgetGb!.toFixed(1)} GB — may fail to load / OOM`,
         });
+      }
+      // ATO-4601: weights this engine runs wrong (or a quant type it does not know), said
+      // in the chat before the load; the start still goes ahead.
+      const quantNote = quantWarningForModelFile(
+        def.name,
+        resolveChatModelWeightsPath(dataDir, def),
+        readBackendVersion(dataDir, cfg.localModels.managed.engine)?.tag,
+      );
+      if (quantNote) {
+        this.bus.emit({ type: "runtime_info", line: `local-llm: ${quantNote}` });
+        this.bus.emit({ type: "system_message", variant: "warn", text: quantNote });
       }
       // What `parallel: "auto"` means depends on which way fusion is
       // pointing (see `resolveLocalLegRole`): serving a fan-out wants
@@ -2276,6 +2477,11 @@ export class LocalModelsOrchestrator {
           parallel: cfg.localModels.managed.parallel,
           localLegRole,
           swaFull: cfg.localModels.managed.swaFull,
+          ...(cfg.localModels.managed.cpuMoe === undefined ? {} : { cpuMoe: cfg.localModels.managed.cpuMoe }),
+          ...(cfg.localModels.managed.rpcServers?.length ? { rpcServers: cfg.localModels.managed.rpcServers } : {}),
+          ...(loraAdapterForModel(cfg.localModels.managed.loraAdapters, mid)
+            ? { loraAdapter: loraAdapterForModel(cfg.localModels.managed.loraAdapters, mid) }
+            : {}),
           ...(device ? { device } : {}),
           // No multi-GPU split on the CPU-build retry.
           ...(multiGpu && device !== "cpu" ? { tensorSplit } : {}),
@@ -2349,11 +2555,13 @@ export class LocalModelsOrchestrator {
       ) {
         return await this.fallBackToCpuBackendAndRetry(dataDir, msg, opts?.signal, opts?.contextSize);
       }
-      this.bus.emit({ type: "local_models_daemon_error_set", message: msg });
+      // ATO-4601: a model newer than the engine is said in words (Core's answer may not say it).
+      const shown = withEngineTooOldHintFor(msg, dataDir, { modelId: mid, startedAt: attemptStartedAt });
+      this.bus.emit({ type: "local_models_daemon_error_set", message: shown });
       if (!this.reportCoreFailure(e)) {
         this.bus.emit({
           type: "runtime_info",
-          line: `local-llm: start failed — ${msg}`,
+          line: `local-llm: start failed — ${shown}`,
         });
       }
       return false;
@@ -2961,7 +3169,11 @@ export class LocalModelsOrchestrator {
     const dataDir = cfg.paths.localModelsDataDir;
 
     const chat = await getDaemonStatus(dataDir, cfg.localModels.managed.port);
-    if (!chat.running) return;
+    // ATO-378 / ATO-1123: on a cloud chat route no local chat model runs,
+    // and the memory model runs alone (memory search embeds locally
+    // whatever the chat route).
+    const alone = !chat.running && this.embeddingRunsAlone();
+    if (!chat.running && !alone) return;
 
     const desired = this.buildEmbeddingStartOptions(cfg, dataDir);
     const embStatus = await getEmbeddingDaemonStatus(
@@ -3003,9 +3215,23 @@ export class LocalModelsOrchestrator {
 
     if (embStatus.running && !opts?.hotSwap) return;
 
+    // ATO-357: alone, the engine is never installed behind the operator's
+    // back. A local model's first start installs it, with its progress.
+    if (alone && !isBackendDownloaded(dataDir, cfg.localModels.managed.engine)) {
+      this.bus.emit({
+        type: "runtime_info",
+        line: "local-llm: the local engine is not installed yet — start a local model once to install it; memory search uses keywords until then",
+      });
+      return;
+    }
+
     // ATO-379: not started on a machine with little memory; recall stays on
     // keywords. Transient, so the opt-in is not touched (issue #465).
-    if (!embStatus.running && !(await holdEmbeddingForLowMemory(dataDir)).ok) {
+    // Alone, only the memory model's own floor applies.
+    const memory = !embStatus.running
+      ? await (alone ? holdEmbeddingForLowMemory(dataDir, { localChatRunning: false }) : holdEmbeddingForLowMemory(dataDir))
+      : null;
+    if (memory && !memory.ok) {
       this.noteLowMemoryEmbedding();
       return;
     }
@@ -3037,6 +3263,9 @@ export class LocalModelsOrchestrator {
       const { pid } = await this.trackCoreStart(this.operations.signal, signal =>
         startEmbeddingDaemon({ ...desired, signal, engine: cfg.localModels.managed.engine }));
       this.operations.signal?.throwIfAborted();
+      // Started alone on the cloud route: ours to stop at exit, as the
+      // one a cloud switch keeps (stopChatForCloudSelection).
+      if (alone) this.embeddingKeptForCloud = true;
       persistMemoryEmbeddingsEnabled(true);
       this.bus.emit({
         type: "runtime_info",
@@ -3120,11 +3349,11 @@ export class LocalModelsOrchestrator {
           opts,
         );
         if (watched.outcome === "detached") return;
-        if (watched.outcome === "cancelled") {
+        if (watched.outcome === "cancelled" || watched.outcome === "paused") {
           this.bus.emit({
             type: "local_models_pull_failed",
             kind: "embedding",
-            error: describeCancelledPull(watched.job),
+            error: describeStoppedPull(watched.outcome, watched.job),
           });
           return;
         }
@@ -3225,7 +3454,8 @@ export class LocalModelsOrchestrator {
       resetConfigCache();
     }
     const chat = await getDaemonStatus(dataDir, cfg.localModels.managed.port);
-    if (!chat.running) {
+    // On a cloud chat route the memory model starts alone (ATO-378).
+    if (!chat.running && !this.embeddingRunsAlone()) {
       this.bus.emit({
         type: "runtime_info",
         line: "local-llm: chat daemon is down — press s to start chat+embedding together",
@@ -3526,6 +3756,9 @@ export class LocalModelsOrchestrator {
       cfg.llm?.activeTextProvider &&
       cfg.llm.activeTextProvider !== "local-llama"
     ) {
+      // ATO-378: no chat model on the cloud route, but the memory model
+      // when it is wanted, so memory search keeps its meaning-based half.
+      await this.startEmbeddingAloneAtLaunch();
       return;
     }
     if (cfg.localModels.mode !== "managed") return;
@@ -3586,6 +3819,31 @@ export class LocalModelsOrchestrator {
     // not run one, because the deferred pass below owns it.
     await this.startDaemon({ backendAlreadyChecked: true });
     this.scheduleBackendAutoUpdate(dataDir);
+  }
+
+  /**
+   * ATO-378, the launch on a cloud chat route: start the memory model
+   * alone when embeddings are on, a catalog model is picked and on disk,
+   * and the engine is installed. Nothing is downloaded (ATO-357) and
+   * nothing is said when one of these is missing: an ordinary launch.
+   * One found running (the desktop or an earlier session started it) is
+   * left as it is. Either way the runtime attaches memory to it now: it
+   * looked for the server once, as it booted.
+   */
+  private async startEmbeddingAloneAtLaunch(): Promise<void> {
+    if (!this.embeddingRunsAlone()) return;
+    const cfg = getConfig();
+    const dataDir = cfg.paths.localModelsDataDir;
+    if (!this.buildEmbeddingStartOptions(cfg, dataDir)) return;
+    const port = cfg.localModels.embeddings.port;
+    if (!(await getEmbeddingDaemonStatus(dataDir, port)).running) {
+      if (!isBackendDownloaded(dataDir, cfg.localModels.managed.engine)) return;
+      await this.ensureEmbeddingPaired();
+      if (this.operations.signal?.aborted) return;
+      if (!(await getEmbeddingDaemonStatus(dataDir, port)).running) return;
+      await this.refresh();
+    }
+    this.hooks?.onEmbeddingModelChanged?.();
   }
 
   /** How a start reports and persists what it did to a held port. */
@@ -3795,12 +4053,12 @@ function dataDirOf(cfg: ReturnType<typeof getConfig>): string {
 }
 
 /**
- * Host physical RAM in whole decimal GB (rounded down). Consumers use
- * this to decide which models are realistic candidates on this
- * machine — nothing fancy, just `os.totalmem() / 1e9`.
+ * Host RAM in whole GB as the machine is sold (ATO-1442: the same
+ * measure as onboarding and the desktop, so a 16 GB Mac reads 16, not 17).
+ * Consumers use this to decide which models are realistic candidates.
  */
 function detectHostRamGb(): number {
-  return Math.max(1, Math.floor(totalmem() / 1_000_000_000));
+  return hostRamGb();
 }
 
 /**
@@ -3823,6 +4081,13 @@ export interface PullOptions {
   askNotify?: boolean;
   /** Adopted, not asked for here: its landing waits for a running turn. */
   unattended?: boolean;
+  /**
+   * `false`: fetch the files and stop, no switch (ATO-4567: the upgrade
+   * after the starter asks "switch now / later" first). Default lands.
+   */
+  land?: boolean;
+  /** Where the pull was asked for, for `model_download_*` (ATO-4754). Default `other`. */
+  trigger?: ModelDownloadTrigger;
 }
 
 /** `"Qwen 3.5 4B (gguf)"` → `"Qwen 3.5 4B"`: the phase is worker detail. */
@@ -3843,7 +4108,9 @@ function channelName(channel: DownloadNotifyChannel): string {
     ? "Telegram"
     : channel === "discord"
       ? "Discord"
-      : "E-mail";
+      : channel === "push"
+        ? "Phone push"
+        : "E-mail";
 }
 
 /** The hub row a channel's credentials live on. */
@@ -3863,8 +4130,13 @@ function formatJobBytes(bytes: number): string {
     : `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
-function describeCancelledPull(job: DownloadJob): string {
-  return `download cancelled at ${job.percent}% — ${formatJobBytes(job.transferredBytes)} kept on disk; Enter resumes it`;
+function describeStoppedPull(
+  how: "cancelled" | "paused",
+  job: DownloadJob,
+): string {
+  return how === "paused"
+    ? `download paused at ${job.percent}% — ${formatJobBytes(job.transferredBytes)} kept on disk; Enter resumes it`
+    : "download cancelled — the partial file was deleted; p pauses instead and keeps it";
 }
 
 function describeProjectorFailure(def: LocalModelDef, error: string): string {

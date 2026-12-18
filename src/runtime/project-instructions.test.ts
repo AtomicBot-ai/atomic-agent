@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, u
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProjectInstructionsCache, cursorRuleAlwaysApplies, DEFAULT_INSTRUCTION_BYTES, instructionByteBudget, instructionImports, loadProjectInstructions, runGitInWorkspace } from "./project-instructions.js";
+import { cursorRuleAlwaysApplies, DEFAULT_INSTRUCTION_BYTES, instructionByteBudget, instructionImports, loadProjectInstructions, runGitInWorkspace } from "./project-instructions.js";
+import { createProjectInstructionsCache } from "./project-instructions-cache.js";
 
 describe("cloud project instructions", () => {
   let base: string;
@@ -171,12 +172,20 @@ describe("cloud project instructions", () => {
   });
 
   it("never imports common credential files", () => {
-    const secrets = [".aws/credentials", "credentials.json", "prod.tfvars", ".docker/config.json", "vault.kdbx", ".pypirc", ".git-credentials"];
+    const secrets = [".aws/credentials", "credentials.json", "prod.tfvars", ".docker/config.json", "vault.kdbx", ".pypirc", ".git-credentials",
+      // ATO-312: direnv, Kubernetes, SSH, `secrets.*` and service-account keys.
+      ".envrc", ".kube/config", ".ssh/config", ".ssh/known_hosts", "secrets.yaml", "config/secrets.json", "deploy/service-account.json",
+      "firebase-serviceAccountKey.json", "gcp_service_account_prod.json", "kubeconfig", "infra/terraform.tfstate"];
     for (const path of secrets) put(path, "SECRET");
     put("CLAUDE.md", secrets.map(path => `@${path}`).join(" "));
     const result = loadProjectInstructions(root);
     expect(result.instructions.map(r => r.body).join("\n")).not.toContain("SECRET");
-    expect(result.diagnostics.join("\n")).toMatch(/sensitive instruction import: .*and 2 more/);
+    expect(result.instructions).toHaveLength(1);
+    expect(result.diagnostics.join("\n")).toMatch(/sensitive instruction import: .*and 13 more/);
+    // Ordinary data and docs that merely mention the words still import.
+    put("docs/secrets-policy.md", "POLICY"); put("data/accounts.json", "ACCOUNTS"); put("ssh-notes.md", "NOTES");
+    put("CLAUDE.md", "@docs/secrets-policy.md @data/accounts.json @ssh-notes.md");
+    expect(loadProjectInstructions(root).instructions.map(r => r.body).sort()).toEqual(["@docs/secrets-policy.md @data/accounts.json @ssh-notes.md", "ACCOUNTS", "NOTES", "POLICY"]);
   });
 
   it("defaults to a small budget and scales it to a share of a known context window", () => {
@@ -239,7 +248,27 @@ describe("cloud project instructions", () => {
     expect(result.instructions.every(r => r.scope === ".")).toBe(true);
     expect(result.instructions.filter(r => r.body !== "OWN").every(r => r.priority === 0)).toBe(true);
     expect(result.instructions.find(r => r.body === "COPILOT")?.path).toBe(join(root, ".github/copilot-instructions.md"));
-    expect(result.diagnostics.join("\n")).toMatch(/Cursor rules that apply only to matching files or on request: \.cursor\/rules\/c-globs\.mdc/);
+    // ATO-2247: a Cursor rule scoped by globs is no longer skipped; it waits for a matching file.
+    expect(result.diagnostics.join("\n")).not.toContain("c-globs.mdc");
+    expect(result.pathRules).toEqual([{ path: ".cursor/rules/c-globs.mdc", patterns: ["src/**/*.ts"], body: "TS ONLY" }]);
+  });
+
+  it("keeps rules scoped by paths out of the instructions and returns them as path rules (ATO-2247)", () => {
+    put("AGENTS.md", "OWN");
+    put(".atomic-agent/rules/sql.md", "---\npaths: [\"*.sql\"]\n---\nSQL RULE");
+    put(".atomic-agent/rules/style.md", "STYLE RULE");
+    put(".atomic-agent/rules/notes.txt", "NOT A RULE");
+    put(".cursor/rules/docs.mdc", "---\ndescription: docs\n---\nON REQUEST");
+    const result = loadProjectInstructions(root);
+    expect(result.instructions.map(r => r.body)).toEqual(["OWN", "STYLE RULE"]);
+    expect(result.instructions.find(r => r.body === "STYLE RULE")).toMatchObject({ scope: ".", priority: 1 });
+    expect(JSON.stringify(result.instructions)).not.toContain("SQL RULE");
+    expect(result.pathRules).toEqual([{ path: ".atomic-agent/rules/sql.md", patterns: ["*.sql"], body: "SQL RULE" }]);
+    expect(result.diagnostics.join("\n")).toMatch(/Skipped Cursor rules that apply only on request: \.cursor\/rules\/docs\.mdc/);
+    // Trust counts the path rule like any other file, and an untrusted one never loads.
+    const withheld = loadProjectInstructions(root, undefined, { allow: path => path !== ".atomic-agent/rules/sql.md" });
+    expect(withheld.found).toContain(".atomic-agent/rules/sql.md");
+    expect(withheld.pathRules).toEqual([]);
   });
 
   it("caps Cursor rule files by name and drops other-tool rules before own root rules", () => {

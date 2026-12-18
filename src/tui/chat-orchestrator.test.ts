@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createEmptySessionState } from "../session/session-state.js";
 import type { AgentRuntime } from "../runtime/bootstrap.js";
 import { ChatOrchestrator, MAX_QUEUED_MESSAGES } from "./chat-orchestrator.js";
+import { turnCancelBy } from "../agent/turn-cancel-reason.js";
 import { makeTuiEventBus } from "./make-event-bus.js";
 import type { LocalTurnGateFacts } from "./local-turn-gate.js";
 import type { TuiAction } from "./tui-action.js";
@@ -159,6 +160,40 @@ describe("ChatOrchestrator message queue", () => {
     // must not happen is a non-empty snapshot or an "aborted:" notice.
     expect(queueSnapshots(actions).every((q) => q.length === 0)).toBe(true);
   });
+
+  it("moveQueued reorders the parked messages and the next turn runs the moved one (ATO-2476)", async () => {
+    const first = deferred("s1");
+    const seen: string[] = [];
+    const runTurn = vi.fn((text: string) => {
+      seen.push(text);
+      return seen.length === 1 ? first.promise : new Promise<never>(() => undefined);
+    });
+    const bus = makeTuiEventBus();
+    const actions: TuiAction[] = [];
+    bus.subscribe((a) => actions.push(a));
+    const orchestrator = new ChatOrchestrator(stubRuntime(runTurn), bus, {
+      maxSteps: 5,
+      llamaUrl: "http://127.0.0.1:8080",
+      readGateFacts: cloudGateFacts,
+    });
+
+    orchestrator.sendMessage("running");
+    orchestrator.sendMessage("parked-a");
+    orchestrator.sendMessage("parked-b");
+    orchestrator.sendMessage("parked-c");
+    expect(orchestrator.moveQueued(2, 0)).toBe(true);
+    expect(queueSnapshots(actions).at(-1)).toEqual(["parked-c", "parked-a", "parked-b"]);
+    const published = queueSnapshots(actions).length;
+    expect(orchestrator.moveQueued(0, 0)).toBe(false);
+    expect(orchestrator.moveQueued(5, 0)).toBe(false);
+    expect(queueSnapshots(actions).length).toBe(published);
+
+    first.resolve();
+    await first.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seen).toEqual(["running", "parked-c"]);
+  });
 });
 
 describe("ChatOrchestrator abort", () => {
@@ -224,6 +259,32 @@ describe("ChatOrchestrator abort", () => {
   });
 });
 
+describe("ChatOrchestrator cancel reason (ATO-4565)", () => {
+  for (const [label, stop, by] of [
+    ["the person's stop", (o: ChatOrchestrator) => o.abortCurrentTurn(), "user"],
+    ["a quit", (o: ChatOrchestrator) => o.quit(), "app"],
+    ["a closed window", (o: ChatOrchestrator) => o.quit("window_closed"), "window_closed"],
+  ] as const) {
+    it(`aborts the running turn with who stopped it: ${label}`, async () => {
+      let signal: AbortSignal | undefined;
+      const runTurn = vi.fn((_text: string, opts: { signal: AbortSignal }) => {
+        signal = opts.signal;
+        return abortableTurn(opts.signal);
+      });
+      const orchestrator = new ChatOrchestrator(stubRuntime(runTurn), makeTuiEventBus(), {
+        maxSteps: 5,
+        llamaUrl: "http://127.0.0.1:8080",
+        readGateFacts: cloudGateFacts,
+      });
+      orchestrator.sendMessage("running");
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1));
+      stop(orchestrator);
+      await settle();
+      expect(turnCancelBy(signal)).toBe(by);
+    });
+  }
+});
+
 describe("ChatOrchestrator queue bound", () => {
   it("caps the queue and names how many messages it dropped", async () => {
     const first = deferred("s1");
@@ -258,7 +319,7 @@ describe("ChatOrchestrator queue bound", () => {
     );
     expect(full).toHaveLength(3);
     expect(full.at(-1)).toBe(
-      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 3 messages (returned to the editor); Esc stops the run, /queue clear empties it`,
+      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 3 messages (returned to the editor); esc stops the run, /queue clear empties it`,
     );
 
     first.resolve();
@@ -321,7 +382,7 @@ describe("ChatOrchestrator queue bound", () => {
     );
     // Two drops before the clear, then the counter restarts at 1 after it.
     expect(full.at(-1)).toBe(
-      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 1 message (returned to the editor); Esc stops the run, /queue clear empties it`,
+      `queue: full at ${MAX_QUEUED_MESSAGES} — dropped 1 message (returned to the editor); esc stops the run, /queue clear empties it`,
     );
   });
 });

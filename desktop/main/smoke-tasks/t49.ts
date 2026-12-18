@@ -191,7 +191,7 @@ async function telegram(js: Js, check: Check): Promise<void> {
         const saved = {mode: TG.mode, token: TG.token, lastError: TG.lastError, busy: TG.busy};
         try {
           Object.assign(TG, {mode: 'tokenPrompt', token: {error: null, submitting: false}, lastError: null});
-          const res = await tgTokenSave('smoke-t49-not-a-token');
+          const res = await tgTokenSave('smoke-t49-not-a-token', {raw: true});   // raw: past the shape and Telegram checks (ATO-426), straight to the refused write
           const box = document.createElement('div'); box.innerHTML = telegramTab();
           return {ok: res.ok, tokenError: TG.token.error, lastError: TG.lastError, shown: (box.textContent.match(/Could not save the token/g) || []).length};
         } finally { Object.assign(TG, saved); }
@@ -199,7 +199,8 @@ async function telegram(js: Js, check: Check): Promise<void> {
     });
   check(
     "T49 (Д36): a token the write refuses is said once, under the field, not twice",
-    why === null && !failed.err && failed.ok === false && /^Could not save the token: smoke t49 stand-in/.test(failed.tokenError ?? "")
+    // ATO-2745: a plain line; the write's own words are behind Details, not in the line.
+    why === null && !failed.err && failed.ok === false && failed.tokenError === "Could not save the token."
       && failed.lastError === null && failed.shown === 1,
     why ?? failed.err ?? show(failed),
   );
@@ -304,10 +305,10 @@ async function privacy(js: Js, check: Check): Promise<void> {
     pane.err ?? show(pane),
   );
   check(
-    "T49 (Д50): what analytics send is two plain lines under the analytics switch, not two cards, worded Sent / Never sent with analytics",
+    "T49 (Д50): what analytics send is two plain lines under the analytics switch, not two cards, worded When on / Never sent",
     !pane.err && pane.cards === 0 && pane.icons === 0 && pane.lines.length === 2
-      && pane.lines[0] === "Sent with analytics: an install id, coarse counters, crash reports, button and menu usage (action names only), download and startup timings."
-      && pane.lines[1] === "Never sent with analytics: message content, paths, tool arguments, IP address." && !pane.leaves,
+      && pane.lines[0] === "When on, Atomic Agent sends: an install id, coarse counters, crash reports, button and menu usage (action names only), download and startup timings."
+      && pane.lines[1] === "Never sent: message content, file paths, tool arguments, your IP address." && !pane.leaves,
     pane.err ?? show({ cards: pane.cards, icons: pane.icons, lines: pane.lines }),
   );
 
@@ -432,6 +433,8 @@ async function privacy(js: Js, check: Check): Promise<void> {
 }
 
 /* Д51–Д54. */
+/** The Import tab's source row (renderer.js IMP_SOURCES): nine since Jules (ATO-4575). */
+const IMP_SOURCE_COUNT = 9;
 async function importPane(js: Js, check: Check): Promise<void> {
   type Pos = { top: number; left: number; right: number; inView: boolean; label: string; ringRoom: number } | null;
   const r = await safe<{ pos: Record<string, Pos>; scrolled: Pos; label: string; placeholder: string; marks: Record<string, boolean>; generic: boolean[];
@@ -476,7 +479,7 @@ async function importPane(js: Js, check: Check): Promise<void> {
   const first = spots[0];
   check(
     "T49 (Д51): Preview import keeps one place on screen whatever the source, and stays in view at the end of the longest form",
-    !r.err && spots.length === 6 && !!first && spots.every((p) => !!p && p.inView && p.top === first?.top && p.left === first?.left && p.right === first?.right)
+    !r.err && spots.length === IMP_SOURCE_COUNT && !!first && spots.every((p) => !!p && p.inView && p.top === first?.top && p.left === first?.left && p.right === first?.right)
       && !!r.scrolled && r.scrolled.inView && !r.oldRun,
     r.err ?? show({ pos: r.pos, scrolled: r.scrolled, oldRun: r.oldRun }),
   );
@@ -487,12 +490,12 @@ async function importPane(js: Js, check: Check): Promise<void> {
   );
   check(
     "T49 (Д52): the button is Preview import, and the limit says it is the sessions to import, All when empty",
-    !r.err && !!first && first.label === "Preview import" && r.label === "Sessions to import" && r.placeholder === "All",
+    !r.err && !!first && first.label === "Preview import" && r.label === "Chats to import" && r.placeholder === "All",
     r.err ?? show({ label: first?.label, limit: r.label, placeholder: r.placeholder }),
   );
   check(
     "T49 (Д54): every import source wears a mark — Pi its pi glyph, Oh-My-Pi its own MIT mark (13.10)",
-    !r.err && Object.values(r.marks).length === 6 && Object.values(r.marks).every(Boolean) && r.generic.length === 2 && r.generic.every(Boolean),
+    !r.err && Object.values(r.marks).length === IMP_SOURCE_COUNT && Object.values(r.marks).every(Boolean) && r.generic.length === 2 && r.generic.every(Boolean),
     r.err ?? show({ marks: r.marks, generic: r.generic }),
   );
 

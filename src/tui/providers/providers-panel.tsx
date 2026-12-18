@@ -27,7 +27,7 @@ export function ProvidersPanel(props: {
         <Text bold color={theme.colors.error}>
           Remove provider {id}?
         </Text>
-        <Text color={theme.colors.muted}>y confirm · n/Esc cancel</Text>
+        <Text color={theme.colors.muted}>y confirm · n/esc cancel</Text>
       </Box>
     );
   }

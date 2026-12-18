@@ -1,6 +1,8 @@
 export type { ApprovalBarrierReport } from "./step/step-batch-policy.js";
 export { approvalBarrierSegments, emptyApprovalBarrierReport, formatApprovalBarrierNotice } from "./step/step-batch-policy.js";
 import { chatLinesOf, groundingTextsOf } from "../memory/name-grounding.js";
+import { isIncognitoSession } from "../session/incognito.js";
+import { isChannelGuestSession } from "../session/channel-guest-session.js";
 import { createStepBatchPolicy, executeCallsInOrder, emptyApprovalBarrierReport, executeWithApprovalBarriers, formatApprovalBarrierNotice } from "./step/step-batch-policy.js";
 import { parseStepBatch, finishStepBatchRepair } from "./step/step-batch-parsing.js";
 import { prepareStepDispatch } from "./step/step-evidence.js";
@@ -13,8 +15,9 @@ import type { StepDependencies, StepContext, StepOutcome } from "./step/step-con
 export type { LlmStreamParams, LlmCompleteStream, StepDependencies, StepApprovalPostureSource, StepContext, StepTerminal, StepOutcome } from "./step/step-contract.js";
 import { toLlmFailure } from "./step/step-errors.js";
 export { BatchValidationError } from "./step/step-errors.js";
-import { completionAssumesOpenReasoning, resolveReasoning } from "./step/step-reasoning.js";
+import { completionAssumesOpenReasoning, cutReadingFor, resolveReasoning } from "./step/step-reasoning.js";
 import { runInitialCompletion } from "./step/step-inference.js";
+import { completionDefectLogFields } from "./step/completion-defect-log.js";
 import { continueCutAnswer, type ContinuedAnswer } from "./step/step-answer-continuation.js";
 import type { ToolCallBatchParseResult } from "./step/step-parsing.js";
 import { isNativeToolsEmptyCompletionHandledByParser, isGrammarEmptyCompletionWorthRepairing, parseDepsFor, replyCapSent, prepareStepRepair, finishStepRepair } from "./step/step-parsing.js";
@@ -25,6 +28,7 @@ import { executeBatch, toBatchInputs } from "./dispatch/batch-scheduler.js";
 import { toolLogFields } from "./tool-log-fields.js";
 
 import { ModelError, detectModelFailure } from "../llm/index.js";
+import { completionFactsOf } from "../llm/reliability/model-completion-facts.js";
 // The detector moved to the llm layer so the stream consumer can share its
 // rules; re-exported for existing importers.
 export {
@@ -141,6 +145,7 @@ async function executeStepInner(
     defaultReplyCap: replyCap,
     stage: "initial",
     contextWindow: deps.contextWindow ?? null,
+    cutReading: cutReadingFor(deps.profile, assumesOpenReasoning(completion)),
   });
   const policy = createStepBatchPolicy(ctx, deps, assumesOpenReasoning);
   // Set when a reply cut at its length limit was continued (ATO-1031):
@@ -179,6 +184,7 @@ async function executeStepInner(
         sessionId: ctx.session.id,
         stepIndex: ctx.stepIndex,
         reason: initialModelFailure.reason,
+        ...completionDefectLogFields(completion, prompt),
       });
       throw new ModelError(
         initialModelFailure.reason,
@@ -196,6 +202,7 @@ async function executeStepInner(
           ...(initialModelFailure.truncation
             ? { truncation: initialModelFailure.truncation }
             : {}),
+          completion: completionFactsOf(completion),
         },
       );
     }
@@ -207,6 +214,7 @@ async function executeStepInner(
       deps.logger?.warn("empty completion, repairing once", {
         sessionId: ctx.session.id,
         stepIndex: ctx.stepIndex,
+        ...completionDefectLogFields(completion, prompt),
       });
     }
   }
@@ -274,12 +282,20 @@ async function executeStepInner(
     signal: ctx.signal,
     ...(readRoots.length > 0 ? { readRoots } : {}),
     userGroundingTexts,
+    // ATO-586: memory write tools refuse in an incognito chat.
+    ...(isIncognitoSession(ctx.session) ? { incognito: true } : {}),
+    // ATO-2221: a channel guest's reads stay in the working directory.
+    ...(isChannelGuestSession(ctx.session) ? { guest: true } : {}),
     // A pinned step (fusion worker) runs its model-calling tools on the
     // same provider as its completions — `vision.describe` reads this.
     ...(deps.providerId !== undefined ? { providerId: deps.providerId } : {}),
+    ...(deps.providerId !== undefined && deps.model !== undefined ? { model: deps.model } : {}),
+    ...(deps.turnId !== undefined ? { turnId: deps.turnId } : {}),
+    ...(deps.turnSpend !== undefined ? { turnSpend: deps.turnSpend } : {}),
     ...(deps.tracker ? { tracker: deps.tracker } : {}),
     ...(ctx.terminalOnly ? { terminalOnly: true } : {}),
     ...(ctx.toolSet !== undefined ? { toolSet: ctx.toolSet } : {}),
+    ...(ctx.toolFilter !== undefined ? { toolFilter: ctx.toolFilter } : {}),
     ...(deps.isPlanMode ? { isPlanMode: deps.isPlanMode } : {}),
     ...(deps.isFusionOrchestrator
       ? {

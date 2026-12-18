@@ -11,6 +11,8 @@ import { prepareStepRepair, finishStepRepair, type StepRepairArgs, tryParseToolC
 import { BatchValidationError, toLlmFailure } from "./step-errors.js";
 import { ModelError } from "../../llm/index.js";
 import { CompactPromptLatch } from "../../prompt/compact-prompt.js";
+import { PersonaLatch } from "../../prompt/persona-latch.js";
+import { buildPersonaBlock, PERSONA_HEADER } from "../../prompt/persona-block.js";
 import { COMPACT_SYSTEM_PERSONA, DEFAULT_SYSTEM_PERSONA } from "../../prompt/stable-prefix.js";
 
 function completion(overrides: Partial<CompletionResult> = {}): CompletionResult {
@@ -255,3 +257,49 @@ describe("compact prompt decision (ATO-1116)", () => {
   });
 });
 
+describe("session persona (ATO-54)", () => {
+  const reviewer = { name: "reviewer", instructions: "Review for bugs first." };
+
+  it("renders the latched persona and keeps it for every step of the session", () => {
+    const { ctx, deps } = fixture();
+    const latch = new PersonaLatch();
+    latch.resolve(ctx.session.id, () => ({ source: "active", requested: "reviewer", persona: reviewer }));
+    const first = prepareStepInference(ctx, { ...deps, personaLatch: latch });
+    const second = prepareStepInference(ctx, { ...deps, personaLatch: latch });
+    expect(first.prompt.stablePrefix).toContain(`${PERSONA_HEADER}\n${buildPersonaBlock(reviewer)}`);
+    expect(second.prompt.stablePrefix).toBe(first.prompt.stablePrefix);
+  });
+
+  it("renders no persona without a latch or when the session latched none", () => {
+    const { ctx, deps } = fixture();
+    expect(prepareStepInference(ctx, deps).prompt.stablePrefix).not.toContain(PERSONA_HEADER);
+    const latch = new PersonaLatch();
+    latch.resolve(ctx.session.id, () => ({ source: "env", requested: "ghost", unknown: true }));
+    expect(prepareStepInference(ctx, { ...deps, personaLatch: latch }).prompt.stablePrefix).not.toContain(PERSONA_HEADER);
+  });
+});
+
+describe("working_dir after a live folder switch (issue #1121)", () => {
+  it("local mode renders the session's folder, not the bootstrap one, without preparing a workspace", () => {
+    const { ctx, deps } = fixture();
+    let prepared = 0;
+    const localDeps: StepDependencies = {
+      ...deps,
+      modelMode: { mode: "local", source: "provider", providerId: "primary", modelId: null },
+      prepareWorkspace: () => { prepared += 1; throw new Error("local mode must not prepare a workspace"); },
+    };
+    const before = prepareStepInference(ctx, localDeps);
+    expect(before.prompt.stablePrefix).toContain("working_dir: /fixture");
+
+    // The desktop folder picker moves the session; bootstrap capabilities still say /fixture.
+    const switched: StepContext = { ...ctx, workspace: undefined, session: { ...ctx.session, workingDir: "/switched" } };
+    const after = prepareStepInference(switched, localDeps);
+    expect(after.prompt.stablePrefix).toContain("working_dir: /switched");
+    expect(after.prompt.stablePrefix).not.toContain("working_dir: /fixture");
+    expect(prepared).toBe(0);
+
+    // Same folder again: the stable prefix is byte-identical, so the cache survives.
+    const again = prepareStepInference(switched, localDeps);
+    expect(again.prompt.stablePrefix).toBe(after.prompt.stablePrefix);
+  });
+});

@@ -20,6 +20,7 @@
  */
 
 import { widestLine } from "../onboarding/centre-onboarding-block.js";
+import { BRAND_SLOT_WIDTH } from "../brand/brand-badges.js";
 import { findProviderPreset } from "./provider-presets.js";
 import {
   listAimlapiEmbeddingModels,
@@ -62,12 +63,16 @@ export const KIND_OPTIONS: readonly { label: string }[] = KIND_ROW_ORDER.map(
 
 /** Shown while a save is off verifying the key with the provider. */
 export const CHECKING_KEY_HINT =
-  "checking the key with the provider… (Esc cancels)";
+  "checking the key with the provider… (esc cancels)";
 
 /** Two border cells plus one cell of padding either side of the box. */
 const WIZARD_CHROME_COLUMNS = 4;
-/** The cursor mark and its trailing gap before every pick-list row. */
-const OPTION_MARK_COLUMNS = 2;
+/**
+ * The cursor mark and its trailing gap before every pick-list row, then
+ * the brand badge slot every provider and embedding row carries
+ * (ATO-1635).
+ */
+const OPTION_MARK_COLUMNS = 2 + BRAND_SLOT_WIDTH;
 
 /** A pick list's hint line at the widest its counter can reach. */
 function hintLine(
@@ -94,11 +99,11 @@ export function measureProvidersWizard(): number {
     "Chat model (OpenRouter)",
     "Chat model (AI/ML API)",
     "Embedding backend",
-    hintLine("j/k move", KIND_OPTIONS.length, "Enter pick · Esc cancel"),
+    hintLine("j/k move", KIND_OPTIONS.length, "enter pick · esc cancel"),
     hintLine(
       "j/k move",
       embeddingCount,
-      "PgUp/PgDn jump · Enter finish · Esc back",
+      "PgUp/PgDn jump · enter finish · esc back",
     ),
     hintLine("j/k move", embeddingCount, CHECKING_KEY_HINT),
   ]);

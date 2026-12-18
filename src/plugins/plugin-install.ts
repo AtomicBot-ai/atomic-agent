@@ -75,6 +75,8 @@ export interface CommitPluginOptions {
   /** Keep the plugin installed but switched off (e.g. waiting for consent). */
   enabled?: boolean;
   runsCodeAccepted?: boolean;
+  /** `runsCodeAccepted` comes from the previous install, not a fresh review. */
+  consentCarriedOver?: boolean;
 }
 
 /** Move a staged plugin into place and record it. The old copy is kept until the new one is in. */
@@ -109,6 +111,12 @@ export function commitStagedPlugin(stateDir: string, staged: StagedPlugin, optio
     // Consent is per install: an update that runs code must be agreed to again
     // (the permission diff in ATO-955 decides when to ask).
     ...(options.runsCodeAccepted !== undefined ? { runsCodeAccepted: options.runsCodeAccepted } : {}),
+    // A consent carried over from the previous install covers skill
+    // monitors only if that one did (review round 1 of ATO-3921).
+    ...(options.runsCodeAccepted === true &&
+    (options.consentCarriedOver !== true || previous?.skillMonitorsReviewed === true)
+      ? { skillMonitorsReviewed: true }
+      : {}),
     ...(previous?.disabledParts?.length ? { disabledParts: previous.disabledParts } : {}),
   };
   state.plugins[name] = record;
@@ -130,6 +138,8 @@ export interface PluginReviewContext {
 export interface PluginReviewDecision {
   enabled?: boolean;
   runsCodeAccepted?: boolean;
+  /** The consent came from the previous install, not from a fresh review. */
+  consentCarriedOver?: boolean;
 }
 
 /**
@@ -172,6 +182,7 @@ export async function reviewAndCommit(stateDir: string, staged: StagedPlugin, op
     force: options.force || options.mode === "update",
     ...(decision?.enabled !== undefined ? { enabled: decision.enabled } : {}),
     ...(decision?.runsCodeAccepted !== undefined ? { runsCodeAccepted: decision.runsCodeAccepted } : {}),
+    ...(decision?.consentCarriedOver === true ? { consentCarriedOver: true } : {}),
   });
 }
 
@@ -238,5 +249,12 @@ export function pluginSkillPart(name: string): { plugin: string; part: string } 
  * the terminal `/plugins` panel and the desktop Plugins screen.
  */
 export function setPluginCodeAllowed(stateDir: string, name: string, allow: boolean): boolean {
-  return updatePluginRecord(stateDir, name, r => ({ ...r, runsCodeAccepted: allow })) !== null;
+  return (
+    updatePluginRecord(stateDir, name, ({ skillMonitorsReviewed: _reviewed, ...r }) => ({
+      ...r,
+      runsCodeAccepted: allow,
+      // An "allow" now shows every monitor, skill monitors included.
+      ...(allow ? { skillMonitorsReviewed: true } : {}),
+    })) !== null
+  );
 }

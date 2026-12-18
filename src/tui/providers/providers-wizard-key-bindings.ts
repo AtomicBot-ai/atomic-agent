@@ -1,6 +1,7 @@
 import type { Key } from "ink";
 import { getCachedOpenAiCompatModels } from "../../llm/provider/openai/fetch-openai-compat-models.js";
 import { getCachedGeminiModels } from "../../llm/provider/gemini/fetch-gemini-models.js";
+import { isNonChatModelId } from "../../cli/models-search-command.js";
 import { nextModelPricingFilter } from "../../llm/provider/model-pricing-filter.js";
 import { findProviderPreset } from "./provider-presets.js";
 import {
@@ -15,6 +16,7 @@ import {
   isListPhase,
   isWizardFirstScreen,
   kindRowAtCursor,
+  presetAsksBaseUrl,
   presetNeedsKeyScreen,
   visibleRowsForPhase,
 } from "./providers-wizard-phases.js";
@@ -23,6 +25,7 @@ import {
   apiKeyForWizard,
   apiKeyPhaseError,
   baseUrlForWizard,
+  baseUrlPhaseError,
 } from "./providers-wizard-target.js";
 import type { ProvidersWizardState } from "./providers-wizard-state.js";
 
@@ -37,12 +40,14 @@ export function listCompatChatModelPicks(
   if (wizard.phase !== "chat_model_line") return [];
   if (wizard.chatModelLine.length > 0) return [];
   if (wizard.kind === "openai-compatible") {
-    return (
+    // A raw `/v1/models` list also names speech, transcription and guard
+    // models (Groq, Cerebras) that fail on the first chat message.
+    const listed =
       getCachedOpenAiCompatModels(
         baseUrlForWizard(wizard),
         apiKeyForWizard(wizard),
-      ) ?? []
-    );
+      ) ?? [];
+    return listed.filter((id) => !isNonChatModelId(id));
   }
   if (wizard.kind === "gemini") {
     return getCachedGeminiModels(apiKeyForWizard(wizard)) ?? [];
@@ -91,6 +96,9 @@ export function handleProvidersWizardKey(
           ...createProvidersWizardState(wizard.mode, {
             ...(wizard.providerId ? { providerId: wizard.providerId } : {}),
           }),
+          // Keep what the local-server check found: the list it returns to
+          // must be the one the operator left, detected rows on top.
+          ...(wizard.detectedLocal ? { detectedLocal: wizard.detectedLocal } : {}),
           phase: "pick_kind",
           cursor: cursorForPreviousPick(wizard),
         },
@@ -172,6 +180,10 @@ export function handleProvidersWizardKey(
       // in the LLM tab, so Enter saves from here.
       if (wizard.phase === "chat_model_line") {
         return { handled: true, wizard, submit: true };
+      }
+      const badUrl = baseUrlPhaseError(wizard);
+      if (badUrl) {
+        return { handled: true, wizard: { ...wizard, error: badUrl } };
       }
       return {
         handled: true,
@@ -255,6 +267,7 @@ export function handleProvidersWizardKey(
       const row = kindRowAtCursor(
         clampCursor(wizard.cursor, len),
         wizard.search,
+        wizard.detectedLocal,
       );
       if (typeof row === "object") {
         const preset = findProviderPreset(row.presetId);
@@ -265,6 +278,9 @@ export function handleProvidersWizardKey(
         // Studio), skip the key screen too and land straight on the model
         // choice: asking for a key that does not exist is the dead end
         // presets exist to remove (#69).
+        // A per-account endpoint (Azure resource, AWS Region) is the one
+        // exception: its row opens on the URL step with the template
+        // prefilled, then walks the usual URL → key → model flow.
         const needsKey = presetNeedsKeyScreen(preset.id);
         return {
           handled: true,
@@ -273,7 +289,11 @@ export function handleProvidersWizardKey(
             kind: "openai-compatible",
             presetId: preset.id,
             baseUrlLine: preset.baseUrl,
-            phase: needsKey ? "api_key" : "chat_model_line",
+            phase: presetAsksBaseUrl(preset.id)
+              ? "base_url"
+              : needsKey
+                ? "api_key"
+                : "chat_model_line",
             cursor: 0,
             search: null,
           },

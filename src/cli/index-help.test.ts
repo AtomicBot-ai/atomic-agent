@@ -63,4 +63,22 @@ describe("atomic-agent --help", () => {
     expect(entry).toContain("Not needed with Atomic Core");
     expect(entry).not.toContain("\u2014");
   }, 60_000);
+
+  it("names the logbook platforms and says export writes PDF (ATO-2770, ATO-3436)", async () => {
+    const chunks: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    vi.resetModules();
+    await import("./index.js");
+    await vi.waitFor(() => {
+      expect(chunks.join("")).toContain("Day journal from screenshots");
+    });
+    const lines = chunks.join("").split("\n");
+    const logbook = lines.find((l) => l.includes("Day journal from screenshots"));
+    expect(logbook).toContain("macOS, Windows and Linux on X11");
+    expect(logbook).not.toContain("macOS only");
+    expect(lines.find((l) => l.includes("Save one chat as"))).toContain("Word or PDF");
+  }, 60_000);
 });

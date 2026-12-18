@@ -14,6 +14,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../renderer/renderer.js", import.meta.url), "utf8");
+// ATO-1673: turnFailure calls providerRefusalLine, which lives in its own file.
+const refusal = readFileSync(new URL("../renderer/provider-refusal-line.js", import.meta.url), "utf8");
 function fn(name) {
   const at = source.indexOf("\nfunction " + name + "(");
   if (at < 0) return "";
@@ -21,17 +23,18 @@ function fn(name) {
 }
 
 const NAMES = [
-  "providerHost", "providerFailure", "providerReplied", "turnWaited", "turnFailure",
-  "turnFailureLine", "localWrongServerLine", "localContextFullLine", "localRequestInvalidLine", "localFailureCode", "localFrameAdvice", "localServerHost", "waitIsLocalServer",
+  "providerHost", "providerFailure", "providerReplied", "turnWaited", "turnFailure", "turnEmptyTwice",
+  "turnFailureLine", "offlineTurnLine", "dailyLimitLine", "localWrongServerLine", "localContextFullLine", "localRequestInvalidLine", "localFailureCode", "localFrameAdvice", "localServerHost", "waitIsLocalServer",
   "selProviders", "selActiveProviderId", "llmBlock", "llmProviders", "llmProvider", "llmLocalModels",
 ];
 
 function window(config) {
   const c = vm.createContext({
-    LIVE_CONFIG: config, S: { turnStartedAt: 0 }, SWX: {}, URL,
+    LIVE_CONFIG: config, S: { turnStartedAt: 0 }, SWX: {}, projectTurnModel: () => null, URL,
     esc: (s) => String(s), providerWord: (id) => (id === "openrouter" ? "OpenRouter" : String(id)),
     savedKeyInvalid: () => false, billingFailureLine: () => "",
   });
+  vm.runInContext(refusal, c);
   for (const n of NAMES) { const src = fn(n); if (src) vm.runInContext(src, c); }
   return (ev) => c.turnFailure(ev);
 }

@@ -5,6 +5,7 @@ import {
   refreshAimlapiChatCatalogFromApi,
 } from "../../llm/provider/aimlapi/fetch-aimlapi-chat-catalog.js";
 import { fetchOpenAiCompatModels } from "../../llm/provider/openai/fetch-openai-compat-models.js";
+import { describeOtherComputerUnreachable } from "../../llm/provider/openai/network-server-address.js";
 import { fetchGeminiModels } from "../../llm/provider/gemini/fetch-gemini-models.js";
 import {
   getCachedOpenRouterChatPicks,
@@ -32,10 +33,37 @@ import {
 } from "./providers-model-options.js";
 import { CLAUDE_CLI_DEFAULT_CHAT_MODEL } from "../../llm/provider/subscription-cli/claude-cli-models.js";
 import { subscriptionCliForWizardKind } from "./providers-wizard-state.js";
+import { getConfig } from "../../config/index.js";
+import {
+  checkSubscriptionCli,
+  configuredSubscriptionBinPath,
+  registerBuiltInCliAdapters,
+  resolveCliAdapter,
+  type SubscriptionCliStatusReport,
+} from "../../llm/provider/subscription-cli/index.js";
+import { subscriptionCliStatusLine } from "./subscription-cli-status-line.js";
 import type { ProvidersWizardState } from "./providers-wizard-state.js";
 import type { WizardMouseRoute } from "./route-wizard-key.js";
 import { CHECKING_KEY_HINT } from "./providers-wizard-measure.js";
 import { pickListHints, renderPickList } from "./wizard-pick-list.js";
+import { useLocalServerDetection } from "./use-local-server-detection.js";
+import { BrandBadge } from "../brand/brand-badge.js";
+import { modelBrand, providerBrand } from "../brand/brand-badges.js";
+
+/**
+ * Brand badges for a pick list's rows (ATO-1635): `brandOf` is asked only
+ * for the rows on screen, so a 300-row catalog never builds 300 badges.
+ * Every row gets the slot, branded or blank, so labels share a column.
+ */
+function brandLeading(
+  ids: readonly string[],
+  brandOf: (id: string) => ReturnType<typeof modelBrand>,
+): (index: number) => ReactElement {
+  return (index) => {
+    const id = ids[index];
+    return <BrandBadge brand={id === undefined ? null : brandOf(id)} />;
+  };
+}
 
 /** Service name for headings: the preset label wins over the raw kind. */
 function providerLabelForWizard(w: ProvidersWizardState): string {
@@ -53,6 +81,10 @@ function explainModelListError(error: string, w: ProvidersWizardState): string {
   // `http <status>` leads; the provider's own sentence may follow it, and
   // a number inside that sentence is not the status.
   const status = /^http (\d{3})\b/.exec(error)?.[1];
+  // ATO-1066: a server on another computer that did not answer is about
+  // that computer (asleep, server stopped, bound to 127.0.0.1, firewall).
+  const unreachable = describeOtherComputerUnreachable(baseUrlForWizard(w), error);
+  if (unreachable) return unreachable;
   if (status === "401" || status === "403") {
     return `${service} rejected this key, check it belongs to ${service}`;
   }
@@ -100,6 +132,8 @@ function renderLineField(props: {
   placeholder: string;
   hint: string;
   error: string | null;
+  /** ATO-1204: one status line (the subscription CLI's), above the hint. */
+  status?: { text: string; tone: "ok" | "warn" | "muted" };
 }): ReactElement {
   const display = props.value.length > 0 ? props.value : props.placeholder;
   const muted = props.value.length === 0;
@@ -126,9 +160,55 @@ function renderLineField(props: {
       {props.error ? (
         <Text color={theme.colors.error}>! {props.error}</Text>
       ) : null}
+      {props.status ? (
+        <Text
+          color={
+            props.status.tone === "ok"
+              ? theme.colors.success
+              : props.status.tone === "warn"
+                ? theme.colors.warn
+                : theme.colors.muted
+          }
+        >
+          {props.status.text}
+        </Text>
+      ) : null}
       <Text color={theme.colors.muted}>{props.hint}</Text>
     </Box>
   );
+}
+
+/**
+ * ATO-1204: is this subscription CLI installed and signed in? Asked once when
+ * the step opens (`--version`, and `codex login status`; never a turn), the
+ * same check as `atomic-agent providers status`.
+ */
+function useSubscriptionCliStatus(
+  cli: "claude" | "codex" | null,
+  providerId: string | null,
+): SubscriptionCliStatusReport | null {
+  const [report, setReport] = useState<SubscriptionCliStatusReport | null>(null);
+  useEffect(() => {
+    if (!cli) return;
+    let alive = true;
+    setReport(null);
+    registerBuiltInCliAdapters();
+    // The configured binPath, as `providers status` uses: a CLI installed
+    // off PATH is not "missing" here while the agent runs it fine.
+    let binPath: string | undefined;
+    try {
+      binPath = configuredSubscriptionBinPath(getConfig().llm?.providers, cli, providerId);
+    } catch {
+      binPath = undefined;
+    }
+    checkSubscriptionCli(resolveCliAdapter(cli), binPath ? { binPath } : {}).then(
+      (r) => { if (alive) setReport(r); },
+      () => { /* no line beats a wrong one */ },
+    );
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cli, providerId]);
+  return report;
 }
 
 function CompatChatModelStep(props: {
@@ -137,6 +217,8 @@ function CompatChatModelStep(props: {
   route?: WizardMouseRoute;
 }): ReactElement {
   const w = props.wizard;
+  // Before any early return: the hook order must not depend on the kind.
+  const cliReport = useSubscriptionCliStatus(w.kind ? subscriptionCliForWizardKind(w.kind) : null, w.providerId);
   const baseUrl = baseUrlForWizard(w);
   const isCompat = w.kind === "openai-compatible";
   const isGemini = w.kind === "gemini";
@@ -188,13 +270,14 @@ function CompatChatModelStep(props: {
   const cli = w.kind ? subscriptionCliForWizardKind(w.kind) : null;
   if (cli) {
     return renderLineField({
+      status: subscriptionCliStatusLine(cliReport, cli),
       title: `Chat model id — ${cli} CLI`,
       value: w.chatModelLine,
       placeholder:
         cli === "claude"
           ? CLAUDE_CLI_DEFAULT_CHAT_MODEL
           : "(empty — the CLI resolves the model)",
-      hint: "Enter to save · Esc back · no API key: the CLI uses its own session",
+      hint: "enter to save · esc back · no API key: the CLI uses its own session",
       error: w.error,
     });
   }
@@ -207,12 +290,13 @@ function CompatChatModelStep(props: {
     return renderPickList({
       title: `Chat model — ${picks.length} ${source}`,
       options: picks.map((id) => ({ label: id })),
+      leading: brandLeading(picks, modelBrand),
       cursor: w.cursor,
       wizard: w,
       ...(props.route === undefined ? {} : { route: props.route }),
       moveHint: "↑/↓ move",
       actionsHint: listActionsHint(
-        "PgUp/PgDn jump · Enter select · type to enter an id by hand · Esc back",
+        "PgUp/PgDn jump · enter select · type to enter an id by hand · esc back",
         w.submitting,
       ),
       ...(props.maxRows === undefined ? {} : { maxRows: props.maxRows }),
@@ -226,14 +310,14 @@ function CompatChatModelStep(props: {
   const hint = w.submitting
     ? CHECKING_KEY_HINT
     : !canList
-      ? "Enter to save · Esc back"
+      ? "enter to save · esc back"
       : status.loading
         ? isGemini
           ? "listing models from Gemini…"
           : `listing models from ${baseUrl}/v1/models…`
         : status.error
           ? `${explainModelListError(status.error, w)} · type the id · Enter to save`
-          : "Enter to save · Backspace to empty for the model list · Esc back";
+          : "enter to save · backspace to empty for the model list · esc back";
   return renderLineField({
     title: "Chat model id",
     value: w.chatModelLine,
@@ -317,14 +401,19 @@ function CatalogChatModelStep(props: {
   const hints = pickListHints(
     w.search,
     w.search === null
-      ? `PgUp/PgDn jump · Enter select · p price: ${w.pricingFilter}`
-      : "PgUp/PgDn jump · Enter select",
-    "Esc back",
-    "Esc clears search, again backs out",
+      ? `PgUp/PgDn jump · enter select · p price: ${w.pricingFilter}`
+      : "PgUp/PgDn jump · enter select",
+    "esc back",
+    "esc clears search, again backs out",
   );
+  const rows = visibleRowsForPhase(w);
   return renderPickList({
     title,
-    options: visibleRowsForPhase(w),
+    options: rows,
+    leading: brandLeading(
+      rows.map((row) => row.id),
+      modelBrand,
+    ),
     cursor: w.cursor,
     wizard: w,
     ...(props.route === undefined ? {} : { route: props.route }),
@@ -358,6 +447,8 @@ export function ProvidersWizard(props: {
   mouseRoute?: WizardMouseRoute;
 }): ReactElement {
   const w = props.wizard;
+  // Before any early return: the hook order must not depend on the phase.
+  useLocalServerDetection(w);
   const maxRows = props.maxRows === undefined ? {} : { maxRows: props.maxRows };
   const route =
     props.mouseRoute === undefined ? {} : { route: props.mouseRoute };
@@ -365,17 +456,22 @@ export function ProvidersWizard(props: {
     w.mode === "configure" ? `configure ${w.providerId}` : "add provider";
 
   if (w.phase === "pick_kind") {
+    const kindRows = visibleKindRows(w.search, w.detectedLocal);
     return renderPickList({
       title: `LLM provider — ${modeLabel}`,
-      options: visibleKindRows(w.search),
+      options: kindRows,
+      leading: brandLeading(
+        kindRows.map((row) => row.id),
+        providerBrand,
+      ),
       cursor: w.cursor,
       wizard: w,
       ...route,
       ...pickListHints(
         w.search,
-        "Enter pick",
-        "Esc cancel",
-        "Esc clears search, again cancels",
+        "enter pick",
+        "esc cancel",
+        "esc clears search, again cancels",
       ),
       search: w.search,
       ...maxRows,
@@ -410,7 +506,7 @@ export function ProvidersWizard(props: {
         </PasteFieldTarget>
         {w.error ? <Text color={theme.colors.error}>! {w.error}</Text> : null}
         <Text color={theme.colors.muted}>
-          Enter to continue · Esc back · Backspace edit
+          enter to continue · esc back · backspace edit
           {w.submitting ? ` · ${CHECKING_KEY_HINT}` : ""}
         </Text>
       </Box>
@@ -434,13 +530,18 @@ export function ProvidersWizard(props: {
     // save — and the save is what runs the key check.
     const hints = pickListHints(
       w.search,
-      "PgUp/PgDn jump · Enter finish",
-      "Esc back",
-      "Esc clears search, again backs out",
+      "PgUp/PgDn jump · enter finish",
+      "esc back",
+      "esc clears search, again backs out",
     );
+    const embeddingRows = visibleRowsForPhase(w);
     return renderPickList({
       title: "Embedding backend",
-      options: visibleRowsForPhase(w),
+      options: embeddingRows,
+      leading: brandLeading(
+        embeddingRows.map((row) => row.id),
+        modelBrand,
+      ),
       cursor: w.cursor,
       wizard: w,
       ...route,
@@ -453,11 +554,19 @@ export function ProvidersWizard(props: {
   }
 
   if (w.phase === "base_url") {
+    // A per-account preset (Azure, Bedrock) says what to change in its
+    // prefilled template; every other URL step keeps the plain hint.
+    const endpointHint = w.presetId
+      ? findProviderPreset(w.presetId)?.perAccountEndpoint?.hint
+      : undefined;
     return renderLineField({
       title: "API base URL",
       value: w.baseUrlLine,
       placeholder: OPENAI_COMPAT_DEFAULT_BASE_URL,
-      hint: "Enter to continue · Esc back",
+      // ATO-1066: a model on another computer is this row too.
+      hint: endpointHint
+        ? `${endpointHint} · enter to continue · esc back`
+        : "enter to continue · esc back · another computer: its address, e.g. 192.168.1.20:8080 or box.tailnet.ts.net:8080",
       error: w.error,
     });
   }

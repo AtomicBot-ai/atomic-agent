@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { julesExportPresent } from "./jules/jules-source.js";
+
 /**
  * Which other agents' state this machine actually holds, answered from
  * the filesystem alone. Shared by the first-run flow (which only offers
@@ -20,7 +22,8 @@ export type ImportAgentId =
   | "claude-code"
   | "codex"
   | "pi"
-  | "oh-my-pi";
+  | "oh-my-pi"
+  | "jules";
 
 export interface DetectedImportAgent {
   id: ImportAgentId;
@@ -45,6 +48,7 @@ export const IMPORT_AGENT_LABELS: Record<ImportAgentId, string> = {
   codex: "Codex",
   pi: "Pi",
   "oh-my-pi": "Oh-My-Pi",
+  jules: "Jules",
 };
 
 /** Resolve the state dir an agent would be imported from. */
@@ -70,6 +74,9 @@ export function importAgentDir(
       return env.PI_STATE_DIR ?? join(home, ".pi", "agent");
     case "oh-my-pi":
       return env.OMP_STATE_DIR ?? join(home, ".omp", "agent");
+    // Not a state dir: the folder Google Jules' data export writes.
+    case "jules":
+      return env.JULES_EXPORT_DIR ?? join(home, "jules-export");
   }
 }
 
@@ -126,5 +133,7 @@ function hasImportableState(id: ImportAgentId, dir: string): boolean {
         existsSync(join(dir, "sessions")) ||
         existsSync(join(dir, "mcp.json"))
       );
+    case "jules":
+      return julesExportPresent(dir);
   }
 }

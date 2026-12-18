@@ -1,5 +1,20 @@
 import type { ReasoningExtractor } from "./reasoning-extractor.js";
+import { readThoughtSignature } from "../gemini/gemini-thought-signature.js";
 import { extractPartialReplyTextFromToolArguments } from "./tool-arguments-stream-parser.js";
+import {
+  readContextOverflowCounts,
+  type ContextOverflowCounts,
+} from "../../reliability/context-overflow-counts.js";
+
+/**
+ * A mid-stream error. `counts`: an `exceed_context_size_error`'s `n_ctx` /
+ * `n_prompt_tokens`, when the event carries them (ATO-2420).
+ */
+export interface OpenAiStreamError {
+  status: number | null;
+  message: string;
+  counts?: ContextOverflowCounts;
+}
 
 export interface OpenAiToolCallDelta {
   /**
@@ -23,6 +38,8 @@ export interface OpenAiToolCallDelta {
      */
     argumentsWhole?: true;
   };
+  /** Gemini 3's thought signature, on the delta that opens the call (ATO-1680). */
+  thoughtSignature?: string;
 }
 
 export function parseOpenAiSseEvent(
@@ -51,10 +68,11 @@ export function parseOpenAiSseEvent(
   id: string | null;
   /**
    * A mid-stream error event (`{"error": {"code": 504, "message": …}}`,
-   * how OpenRouter reports an upstream that died after output started).
-   * The consumer throws on it; a chunk carrying one has no delta.
+   * how OpenRouter reports an upstream that died after output started),
+   * or llama.cpp's own `error:` event line (ATO-2420). The consumer
+   * throws on it; a chunk carrying one has no delta.
    */
-  error: { status: number | null; message: string } | null;
+  error: OpenAiStreamError | null;
 } {
   const dataLines: string[] = [];
   for (const line of rawEvent.split("\n")) {
@@ -76,7 +94,7 @@ export function parseOpenAiSseEvent(
       usage: null,
       toolCallDeltas: [],
       id: null,
-      error: null,
+      error: readErrorEventLine(rawEvent),
     };
   }
   const joined = dataLines.join("\n");
@@ -115,10 +133,7 @@ export function parseOpenAiSseEvent(
     const modelId = typeof payload.model === "string" ? payload.model : null;
     const id = typeof payload.id === "string" && payload.id.length > 0 ? payload.id : null;
     const error = readStreamError(payload.error);
-    const usage =
-      payload.usage && typeof payload.usage === "object"
-        ? (payload.usage as Record<string, unknown>)
-        : null;
+    const usage = readUsage(payload.usage) ?? readUsage(choice?.usage);
     const toolCalls = delta.tool_calls as
       | Array<{
           index?: number;
@@ -167,6 +182,7 @@ export function parseOpenAiSseEvent(
                 },
               }
             : {}),
+          ...withThoughtSignature(toolCall),
         })),
       };
     }
@@ -204,9 +220,49 @@ export function parseOpenAiSseEvent(
   }
 }
 
+/**
+ * The chunk's `usage` block. OpenAI and most services put it at the top
+ * level of the last chunk; Moonshot (Kimi) also documents it inside the
+ * choice (`choices[0].usage`), so the choice is read when the top level
+ * has none. Missing it there left the whole call out of the token and
+ * spend tally (ATO-912).
+ */
+function readUsage(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * llama.cpp reports a failure after the stream opened as an `error:`
+ * event line, not a `data:` one (`error: {"code":400,"message":…,
+ * "type":"exceed_context_size_error","n_ctx":…}`), on its OpenAI-compatible
+ * route too. Read only for `data:` lines, a context overflow there ended
+ * as an empty reply and the overflow compaction never ran (ATO-2420).
+ * The native client reads the same line (`parseSseErrorEvent`).
+ */
+function readErrorEventLine(rawEvent: string): OpenAiStreamError | null {
+  for (const line of rawEvent.split("\n")) {
+    if (!line.startsWith("error:")) continue;
+    const text = line.slice(6).trim();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(text) as unknown;
+    } catch {
+      // Not JSON: the line's text is the message.
+    }
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+      return { status: null, message: text.length > 0 ? text : "stream error" };
+    }
+    const inner = (payload as { error?: unknown }).error;
+    return readStreamError(inner !== null && typeof inner === "object" ? inner : payload);
+  }
+  return null;
+}
+
 function readStreamError(
   value: unknown,
-): { status: number | null; message: string } | null {
+): OpenAiStreamError | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
@@ -221,7 +277,9 @@ function readStreamError(
     typeof error.message === "string" && error.message.length > 0
       ? error.message
       : "stream error";
-  return { status: code, message };
+  const counts = readContextOverflowCounts(JSON.stringify({ error: value }));
+  const hasCounts = counts.contextWindow !== undefined || counts.promptTokens !== undefined;
+  return { status: code, message, ...(hasCounts ? { counts } : {}) };
 }
 
 /**
@@ -242,4 +300,9 @@ function readArgumentsFragment(
     }
   }
   return {};
+}
+
+function withThoughtSignature(toolCall: unknown): { thoughtSignature?: string } {
+  const signature = readThoughtSignature(toolCall);
+  return signature !== undefined ? { thoughtSignature: signature } : {};
 }

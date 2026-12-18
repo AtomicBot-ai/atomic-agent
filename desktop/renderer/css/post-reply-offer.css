@@ -1,0 +1,17 @@
+/* ============================================================
+   ATO-4569 / ATO-4570: the post-reply offer (renderer/post-reply-offer.js).
+   One quiet line under a good answer, in the reply's content column like
+   the plan bar, but unboxed: it is a suggestion, not a question that
+   blocks. Colours come from tokens only.
+   ============================================================ */
+
+.pro-line{margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;
+  font-size:var(--fs-cap);color:var(--ink-2)}
+.pro-q{min-width:0;color:var(--ink)}
+.pro-line .btn.sm{height:26px;padding:0 10px}
+.pro-no{border:0;background:none;padding:0 2px;font:inherit;color:var(--ink-2);cursor:pointer;text-decoration:underline;
+  text-underline-offset:2px;text-decoration-color:var(--bd-2)}
+.pro-no:hover{color:var(--ink)}
+.pro-x{width:24px;height:24px;color:var(--ink-2)}
+.pro-line .pro-hour{width:auto;height:26px;padding:0 6px;font:inherit;font-variant-numeric:tabular-nums}
+.pro-line button[disabled],.pro-line select[disabled]{opacity:.5;cursor:default}

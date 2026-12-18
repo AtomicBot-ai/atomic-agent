@@ -77,7 +77,22 @@ async function main(): Promise<number> {
     // `Cannot find module '../../../package.json'` the first time a browser
     // tool runs. Externalise the package and ship its `node_modules/` tree
     // next to the binary (see `scripts/package-bundle.ts`).
-    external: ["better-sqlite3", "playwright-core"],
+    // `@napi-rs/keyring` (opt-in OS keychain, ATO-474) loads a per-platform
+    // `.node` prebuild the same way `better-sqlite3` does; it ships under
+    // `node_modules/` next to the binary (see `copyKeyringRuntime`).
+    // `baileys` (WhatsApp channel, ATO-502) is loaded with a lazy
+    // `import()` only when `channels.whatsapp.enabled` is on. It pulls in a
+    // WebAssembly helper and native image code that cannot be inlined, and
+    // it is not shipped next to the binary yet, so in the binary the import
+    // fails and the channel reports `disabled` with a clear reason.
+    // `sqlite-vec` (ATO-1658) is a devDependency for tests only. Keeping it
+    // external means the binary never picks it up from the build machine's
+    // node_modules: it stays an optional runtime import that falls back to
+    // the vector scan when the package is not next to the agent.
+    // `@lydell/node-pty` (interactive shell jobs, ATO-2484) is the same
+    // shape as the keyring: a per-platform prebuild next to the binary
+    // (see `scripts/copy-node-pty-runtime.ts`).
+    external: ["better-sqlite3", "playwright-core", "@napi-rs/keyring", "@lydell/node-pty", "baileys", "sqlite-vec"],
     // Bake the published version into the binary so `getAppVersion()`
     // (see src/version.ts) resolves without a shipped package.json.
     define: {

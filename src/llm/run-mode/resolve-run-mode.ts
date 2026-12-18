@@ -12,6 +12,8 @@ import {
   DEFAULT_FUSION_WORKERS,
   DEFAULT_FUSION_TASK_TREE_DEPTH,
   DEFAULT_FUSION_TASK_TREE_MAX_NODES,
+  DEFAULT_FUSION_MAX_ROUNDS_PER_TURN,
+  DEFAULT_FUSION_MAX_TASKS_PER_TURN,
   FUSION_TASK_TREE_MAX_DEPTH,
   LOCAL_PROVIDER_KIND,
 } from "../../config/llm-run-mode-config.js";
@@ -19,6 +21,7 @@ import type {
   LlmProviderConfigEntry,
   ResolvedLlmConfig,
 } from "../provider/registry/provider-types.js";
+import { isForeignLlamaServer } from "./foreign-llama-server.js";
 
 export type RunModeDegradationReason =
   "no-cloud-provider" | "no-second-provider";
@@ -38,10 +41,32 @@ export type ResolvedRunMode = {
   orchestratorProviderId: string | null;
   /** Display/pricing label for the orchestrator model; the provider's default chat model unless pinned. */
   orchestratorModel: string | null;
+  /**
+   * The model the orchestrator leg is asked for on the wire, present
+   * only when `fusion.orchestratorModel` names one other than the
+   * entry's chat model on a provider that serves more than one (not
+   * `llama-server`). See `turnModelFor`.
+   */
+  orchestratorTurnModel?: string;
   /** The local leg (fusion's workers), or `null` when none is configured. */
   workerProviderId: string | null;
   /** Display label for the worker model; the managed daemon's model unless pinned. */
   workerModel: string | null;
+  /**
+   * The model every worker turn on the worker leg asks for (ATO-1560),
+   * present only when it differs from the entry's chat model, or when
+   * the worker leg is the orchestrator's provider and that one is asked
+   * for another model (the workers then name their own, so they do not
+   * inherit the orchestrator's). Never on a `llama-server` leg, which
+   * serves the one model it loaded.
+   */
+  workerTurnModel?: string;
+  /**
+   * `llm.runMode.fusion.workerModel` was written by the person, so
+   * `workerModel` is their pick rather than a default (ATO-1562: a
+   * foreign llama.cpp server that serves another model says so).
+   */
+  workerModelPinned?: true;
   /**
    * Default fan-out width for a `fusion.delegate` call that names no
    * `maxWorkers`. Not a ceiling — see `UserLlmFusionConfig.workers`.
@@ -79,12 +104,19 @@ export type ResolvedRunMode = {
    * The judge's model when `llm.runMode.fusion.judge` is `"on"` (ATO-944);
    * `null` when it is off or no provider resolves. Optional for fixtures.
    */
-  judge?: { providerId: string; model: string | null } | null;
+  judge?: { providerId: string; model: string | null; turnModel?: string } | null;
   /**
    * Models by role (ATO-943), present only when `llm.runMode.fusion.roles`
    * names at least one provider that exists. Optional for fixtures.
    */
   roles?: FusionRoleModels;
+  /**
+   * `llm.runMode.fusion.autoPlace` (ATO-1589), present only when on.
+   * `target` is the explicitly configured `autoPlaceProvider` (ATO-2813,
+   * decision C), never a guess; `null` when unset, when it names no
+   * configured provider, or when it is the worker leg itself.
+   */
+  autoPlace?: { target: { providerId: string; model: string | null; turnModel?: string } | null };
   /** `llm.runMode.fusion.autoReplan`, present only when set above 0 (ATO-941). */
   autoReplan?: number;
   /**
@@ -103,6 +135,12 @@ export type ResolvedRunMode = {
   /** `llm.runMode.fusion.turnTimeBudgetMs`, present only when set above 0. */
   turnTimeBudgetMs?: number;
   /**
+   * The turn's count caps (ATO-1406): the configured value, else the
+   * default; absent when set to `0` (off). Optional for fixtures.
+   */
+  maxRoundsPerTurn?: number;
+  maxTasksPerTurn?: number;
+  /**
    * The provider that must be `llm.activeTextProvider` for `effective`
    * to hold. Never empty — falls back to the configured active provider
    * when neither leg resolves.
@@ -115,6 +153,8 @@ export type FusionEscalationTarget = {
   providerId: string;
   /** Display and pricing label; `null` when the entry names no model. */
   model: string | null;
+  /** The model the call asks for on the wire (ATO-1560); see `turnModelFor`. */
+  turnModel?: string;
   /** Automatic advisor escalation on stuck triggers. */
   auto: boolean;
   /** The replacement path (`escalationReplace`). */
@@ -127,6 +167,8 @@ export type FusionRoleModel = {
   providerId: string;
   /** Display and pricing label; `null` when the entry names no model. */
   model: string | null;
+  /** The model the role's turns ask for on the wire (ATO-1560); see `turnModelFor`. */
+  turnModel?: string;
   /** A `llama-server` entry: a local model that needs room on this machine. */
   local: boolean;
 };
@@ -145,10 +187,59 @@ export type FusionRoleModels = {
 export type ResolveRunModeOptions = {
   /** `localModels.managed.modelId`, the model the worker daemon serves. */
   managedModelId?: string | null;
+  /**
+   * `localModels.url`, the main local server. A `llama-server` worker on
+   * another URL is somebody else's llama.cpp: the managed model says
+   * nothing about it (ATO-1562). Absent, every local worker is read as
+   * the main one, as before.
+   */
+  localServerUrl?: string;
 };
 
 function isLocalKind(entry: LlmProviderConfigEntry | undefined): boolean {
   return entry?.kind === LOCAL_PROVIDER_KIND;
+}
+
+/**
+ * The model a Fusion role asks `entry` for on the wire (ATO-1560), or
+ * undefined when the entry's own chat model already is that model.
+ *
+ * A role's model used to be only a label: every request went out with
+ * the entry's `defaultChatModel`, so a worker shown as model B ran on
+ * model A. A provider that serves several models (a cloud API, LM
+ * Studio, Ollama) now gets the role's model per turn; the request runs
+ * on a copy of the provider built for it (`ProviderRegistry.modelVariant`).
+ * A `llama-server` entry serves the one model it loaded and ignores the
+ * name, so it never gets one.
+ */
+function turnModelFor(
+  entry: LlmProviderConfigEntry | undefined,
+  model: string | null | undefined,
+): string | undefined {
+  if (entry === undefined || isLocalKind(entry)) return undefined;
+  if (model === null || model === undefined || model.trim().length === 0) return undefined;
+  return model === (entry.defaultChatModel ?? entry.model) ? undefined : model;
+}
+
+/**
+ * The wire model for a role that names its own model (`roleModels`) on
+ * a shared entry. As `turnModelFor`, except on the orchestrator's
+ * provider while the orchestrator asks for another model: there an
+ * unnamed request would take the orchestrator's model
+ * (`fusionLinkModel`), so the role names its own even when it is the
+ * entry's chat model, as the worker leg does.
+ */
+function roleTurnModel(
+  entry: LlmProviderConfigEntry,
+  model: string,
+  orchestrator: LlmProviderConfigEntry | undefined,
+  orchestratorTurnModel: string | undefined,
+): string | undefined {
+  const own = turnModelFor(entry, model);
+  if (own !== undefined) return own;
+  return orchestratorTurnModel !== undefined && entry.id === orchestrator?.id
+    ? model
+    : undefined;
 }
 
 /**
@@ -173,7 +264,10 @@ function isLocalKind(entry: LlmProviderConfigEntry | undefined): boolean {
  * needs no changes of its own.
  *
  * A `subscription-cli` provider counts as cloud: it is not a
- * llama-server and cannot host workers.
+ * llama-server. It may still be picked as the worker leg; what that
+ * costs (every task spends the subscription limit, and a CLI that does
+ * not stream shows no live progress) is said at switch time by
+ * `describeSubscriptionCliWorker`, not decided here.
  */
 export function resolveRunMode(
   resolved: ResolvedLlmConfig,
@@ -238,28 +332,72 @@ export function resolveRunMode(
   // Models by role (ATO-943). A role's label follows the same chain as
   // the legs': the worker leg's own label when the role IS the worker
   // leg, else the entry's chat model (cloud) or `model` (local).
+  // A foreign llama.cpp worker (ATO-1562) is never labelled with the
+  // managed model: that names a model this machine holds, not the one
+  // the other server loaded. Its own entry's `model` is the best guess
+  // here; `fusion.delegate` replaces it with what `/props` says.
+  // `local-llama` is the managed daemon's own entry whatever its URL
+  // reads (in managed mode it is built from the daemon's port, not from
+  // `localModels.url`), as the TUI composer already treats it.
+  const workerIsForeign =
+    worker !== undefined &&
+    worker.id !== "local-llama" &&
+    opts.localServerUrl !== undefined &&
+    isForeignLlamaServer(worker, opts.localServerUrl);
+  // Our own daemon serves `localModels.managed.modelId` whatever
+  // `fusion.workerModel` says, so a stored pick that no longer matches it
+  // (the model was changed with /model or in the desktop) is not shown
+  // as the worker (ATO-1483): the label names the model that answers.
+  const workerOnOurDaemon =
+    worker !== undefined && isLocalKind(worker) && !workerIsForeign;
   const workerModelLabel =
+    (workerOnOurDaemon ? opts.managedModelId ?? undefined : undefined) ??
     fusion?.workerModel ??
     (worker !== undefined && isLocalKind(worker)
-      ? (opts.managedModelId ?? worker.model ?? null)
+      ? workerIsForeign
+        ? (worker.model ?? null)
+        : (opts.managedModelId ?? worker.model ?? null)
       : (worker?.defaultChatModel ?? worker?.model ?? null));
+  // What each leg asks for on the wire (ATO-1560). The orchestrator's
+  // model is applied to every request its unpinned turns send to that
+  // provider (`fusionLinkModel`), so workers sharing the provider name
+  // their own model, the entry's when nothing else is chosen.
+  const orchestratorTurnModel = turnModelFor(orchestrator, fusion?.orchestratorModel);
+  const workerTurnModel =
+    turnModelFor(worker, workerModelLabel) ??
+    (orchestratorTurnModel !== undefined && worker !== undefined && worker.id === orchestrator?.id
+      ? (worker.defaultChatModel ?? worker.model)
+      : undefined);
   const byRole: Partial<Record<FusionRole, FusionRoleModel>> = {};
   for (const role of FUSION_ROLES) {
     const entry = byId(fusion?.roles?.[role]);
     if (entry === undefined) continue;
+    // A role's own model on a shared entry (`roleModels`): one provider
+    // serving several roles, each with its model. Not on a llama-server
+    // entry, which serves the model it loaded whatever the name says.
+    const ownModel = isLocalKind(entry) ? undefined : fusion?.roleModels?.[role];
+    const model =
+      ownModel ??
+      (entry.id === worker?.id
+        ? workerModelLabel
+        : entry.id === orchestrator?.id
+          ? (fusion?.orchestratorModel ??
+            entry.defaultChatModel ??
+            entry.model ??
+            null)
+          : isLocalKind(entry)
+            ? (entry.model ?? entry.defaultChatModel ?? null)
+            : (entry.defaultChatModel ?? entry.model ?? null));
+    const turnModel =
+      ownModel === undefined
+        ? entry.id === worker?.id
+          ? workerTurnModel
+          : turnModelFor(entry, model)
+        : roleTurnModel(entry, ownModel, orchestrator, orchestratorTurnModel);
     byRole[role] = {
       providerId: entry.id,
-      model:
-        entry.id === worker?.id
-          ? workerModelLabel
-          : entry.id === orchestrator?.id
-            ? (fusion?.orchestratorModel ??
-              entry.defaultChatModel ??
-              entry.model ??
-              null)
-            : isLocalKind(entry)
-              ? (entry.model ?? entry.defaultChatModel ?? null)
-              : (entry.defaultChatModel ?? entry.model ?? null),
+      model,
+      ...(turnModel === undefined ? {} : { turnModel }),
       local: isLocalKind(entry),
     };
   }
@@ -280,44 +418,100 @@ export function resolveRunMode(
   // The judge reads in a fresh context; any configured provider may be
   // it: the pinned judge, else the review role's model (ATO-943), else
   // the orchestrator leg.
+  const pinnedJudge = byId(fusion?.judgeProvider);
+  // Without its own pin the judge is the review role's model; when that
+  // role names its own model (`roleModels.review`), the judge asks for it
+  // too. Without one, the judge reads the entry as before.
+  const reviewRole =
+    pinnedJudge === undefined &&
+    fusion?.roleModels?.review !== undefined &&
+    byRole.review !== undefined &&
+    !byRole.review.local
+      ? byRole.review
+      : undefined;
   const judgeEntry =
-    byId(fusion?.judgeProvider) ??
+    pinnedJudge ??
     byId(fusion?.roles?.review) ??
     orchestrator;
+  const judgeModel =
+    judgeEntry === undefined
+      ? null
+      : reviewRole !== undefined
+        ? reviewRole.model
+        : ((judgeEntry.id === orchestrator?.id
+            ? fusion?.orchestratorModel
+            : undefined) ??
+          judgeEntry.defaultChatModel ??
+          judgeEntry.model ??
+          null);
+  const judgeTurnModel =
+    reviewRole !== undefined ? reviewRole.turnModel : turnModelFor(judgeEntry, judgeModel);
   const judge =
     fusion?.judge !== "on" || judgeEntry === undefined
       ? null
       : {
           providerId: judgeEntry.id,
-          model:
-            (judgeEntry.id === orchestrator?.id
-              ? fusion?.orchestratorModel
-              : undefined) ??
-            judgeEntry.defaultChatModel ??
-            judgeEntry.model ??
-            null,
+          model: judgeModel,
+          ...(judgeTurnModel === undefined ? {} : { turnModel: judgeTurnModel }),
         };
 
   // Escalation only ever goes to a provider the operator configured, and
-  // never to the worker leg itself (nothing would be gained). The
+  // never to the worker leg's own model (nothing would be gained). The
   // orchestrator leg is the default: it is the model already paid for.
+  // One provider serving two models (the orchestrator on A, the workers
+  // on B) still escalates, to A (ATO-1561).
   const escalationEntry =
     byId(fusion?.escalationProvider) ?? orchestrator ?? undefined;
+  const escalationModel =
+    escalationEntry === undefined
+      ? null
+      : ((escalationEntry.id === orchestrator?.id
+          ? fusion?.orchestratorModel
+          : undefined) ??
+        escalationEntry.defaultChatModel ??
+        escalationEntry.model ??
+        null);
+  const escalationTurnModel = turnModelFor(escalationEntry, escalationModel);
+  const escalationIsWorkerLeg =
+    escalationEntry !== undefined &&
+    escalationEntry.id === workerProviderId &&
+    (isLocalKind(escalationEntry) || escalationModel === workerModelLabel);
   const escalation: FusionEscalationTarget | null =
-    escalationEntry === undefined || escalationEntry.id === workerProviderId
+    escalationEntry === undefined || escalationIsWorkerLeg
       ? null
       : {
           providerId: escalationEntry.id,
-          model:
-            (escalationEntry.id === orchestrator?.id
-              ? fusion?.orchestratorModel
-              : undefined) ??
-            escalationEntry.defaultChatModel ??
-            escalationEntry.model ??
-            null,
+          model: escalationModel,
+          ...(escalationTurnModel === undefined ? {} : { turnModel: escalationTurnModel }),
           auto: fusion?.escalation === "advisor",
           replace: fusion?.escalationReplace === true,
           maxUsd: fusion?.escalationMaxUsd ?? DEFAULT_FUSION_ESCALATION_MAX_USD,
+        };
+
+  // Auto-place goes only where the operator pointed it (ATO-2813): no
+  // fallback to the escalation model, a role or the orchestrator.
+  const autoPlaceEntry = byId(fusion?.autoPlaceProvider);
+  const autoPlaceModel =
+    autoPlaceEntry === undefined
+      ? null
+      : (autoPlaceEntry.defaultChatModel ?? autoPlaceEntry.model ?? null);
+  const autoPlaceTurnModel = turnModelFor(autoPlaceEntry, autoPlaceModel);
+  const autoPlaceIsWorkerLeg =
+    autoPlaceEntry !== undefined &&
+    autoPlaceEntry.id === workerProviderId &&
+    (isLocalKind(autoPlaceEntry) || autoPlaceModel === workerModelLabel);
+  const autoPlace =
+    fusion?.autoPlace !== true
+      ? undefined
+      : {
+          target:
+            autoPlaceEntry === undefined || autoPlaceIsWorkerLeg
+              ? null
+              : {
+                  providerId: autoPlaceEntry.id,
+                  model: autoPlaceModel,
+                  ...(autoPlaceTurnModel === undefined ? {} : { turnModel: autoPlaceTurnModel }),
+                },
         };
 
   return {
@@ -329,6 +523,7 @@ export function resolveRunMode(
       orchestrator?.defaultChatModel ??
       orchestrator?.model ??
       null,
+    ...(orchestratorTurnModel === undefined ? {} : { orchestratorTurnModel }),
     workerProviderId,
     // `managedModelId` is the model the LOCAL daemon serves, so it only
     // describes the worker leg while that leg is the local one. With the
@@ -336,6 +531,8 @@ export function resolveRunMode(
     // every surface that shows it — the composer strip, the LLM pane —
     // would be naming a model that runs nothing.
     workerModel: workerModelLabel,
+    ...(workerTurnModel === undefined ? {} : { workerTurnModel }),
+    ...(fusion?.workerModel === undefined ? {} : { workerModelPinned: true as const }),
     workers: fusion?.workers ?? DEFAULT_FUSION_WORKERS,
     cloudWorkers: fusion?.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS,
     ...(fusion?.workerReasoning === undefined
@@ -351,6 +548,7 @@ export function resolveRunMode(
     escalation,
     judge,
     ...(roles === undefined ? {} : { roles }),
+    ...(autoPlace === undefined ? {} : { autoPlace }),
     ...(fusion?.autoReplan !== undefined && fusion.autoReplan > 0
       ? { autoReplan: fusion.autoReplan }
       : {}),
@@ -362,6 +560,8 @@ export function resolveRunMode(
     ...(fusion?.turnTimeBudgetMs !== undefined && fusion.turnTimeBudgetMs > 0
       ? { turnTimeBudgetMs: fusion.turnTimeBudgetMs }
       : {}),
+    ...countCap("maxRoundsPerTurn", fusion?.maxRoundsPerTurn, DEFAULT_FUSION_MAX_ROUNDS_PER_TURN),
+    ...countCap("maxTasksPerTurn", fusion?.maxTasksPerTurn, DEFAULT_FUSION_MAX_TASKS_PER_TURN),
     primaryProviderId,
     degraded,
   };
@@ -383,4 +583,14 @@ function resolveTaskTree(
       maxNodes: Math.max(1, tree.maxNodes ?? DEFAULT_FUSION_TASK_TREE_MAX_NODES),
     },
   };
+}
+
+/** A count cap as resolved: the configured value, else the default; `0` is off. */
+function countCap<K extends "maxRoundsPerTurn" | "maxTasksPerTurn">(
+  key: K,
+  configured: number | undefined,
+  fallback: number,
+): Partial<Record<K, number>> {
+  const value = configured ?? fallback;
+  return value > 0 ? ({ [key]: value } as Partial<Record<K, number>>) : {};
 }

@@ -96,7 +96,10 @@ export function CloudProviderOnboarding(props: {
           signal: abort.signal,
         });
         if (!checkStillWanted(abort)) return;
-        saveProviderWizardToConfig(nextWizard);
+        saveProviderWizardToConfig(
+          nextWizard,
+          gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+        );
         const notes = [gate.warning, contract.warning].filter(
           (note): note is string => Boolean(note),
         );
@@ -186,7 +189,7 @@ export function CloudProviderOnboarding(props: {
         Cloud LLM provider setup
       </Text>
       <Text color={theme.colors.muted}>
-        Configure a cloud text provider now. Esc returns to backend choice.
+        Configure a cloud text provider now. esc returns to backend choice.
       </Text>
       <ProvidersWizard
         wizard={{ ...wizard, submitting }}

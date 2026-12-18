@@ -11,6 +11,7 @@ import {
   unavailableDeviceTable,
   pickBestDevice,
   resolveManagedDevice,
+  isAppleSiliconGpu,
   sharesSystemMemory,
   type GpuDevice,
 } from "./gpu-devices.js";
@@ -317,6 +318,26 @@ describe("resolveManagedDevice", () => {
         }
       },
     );
+  });
+});
+
+describe("isAppleSiliconGpu (ATO-2455 review round 1)", () => {
+  const device = (id: string, description: string): GpuDevice => ({
+    id,
+    description,
+    totalMemMiB: 10_922,
+    freeMemMiB: 10_922,
+  });
+
+  it("is true for Apple silicon's Metal device only", () => {
+    expect(isAppleSiliconGpu(device("MTL0", "Apple M4 Pro"))).toBe(true);
+    expect(isAppleSiliconGpu(device("Metal0", "Apple M1 Max"))).toBe(true);
+    // An Intel Mac's Metal devices, and unified-memory GPUs elsewhere.
+    expect(isAppleSiliconGpu(device("MTL0", "AMD Radeon Pro 5500M"))).toBe(false);
+    expect(isAppleSiliconGpu(device("MTL0", "Intel(R) UHD Graphics 630"))).toBe(false);
+    expect(isAppleSiliconGpu(device("Vulkan0", "AMD Radeon(TM) 8060S Graphics"))).toBe(false);
+    expect(isAppleSiliconGpu(device("Vulkan0", "Intel(R) Arc(TM) 140V GPU (16GB)"))).toBe(false);
+    expect(isAppleSiliconGpu(device("CUDA0", "NVIDIA GB10"))).toBe(false);
   });
 });
 

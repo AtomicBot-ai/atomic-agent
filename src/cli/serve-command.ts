@@ -1,19 +1,41 @@
 import { resolveBootApprovalLevel } from "../approval/approval-level.js";
+import { refuseApproval } from "./serve-refuse-approvals.js";
 import { getConfig } from "../config/index.js";
 import { createAgentRuntime } from "../runtime/bootstrap.js";
+import { McpElicitationBroker } from "../mcp/mcp-elicitation-broker.js";
 import { createStderrSink } from "../tracing/structured-logger.js";
+import { registerProcessSecret } from "../error-reporting/process-secrets.js";
+import { PrometheusRegistry } from "../tracing/prometheus-registry.js";
 import type { AgentRuntime } from "../runtime/bootstrap.js";
 
-import { HELP, lanUrls, parseArgs, serveAuthWarning } from "./serve-args.js";
+import {
+  HELP,
+  isLoopbackListenHost,
+  lanUrls,
+  MIN_NETWORK_KEY_LENGTH,
+  parseArgs,
+} from "./serve-args.js";
+import { modelShareNotice } from "./serve-model-share-notice.js";
+import { readModelShareSettings } from "../http/model-share-settings.js";
+import { createServeModelShare, type ServeModelShare } from "./serve-model-share.js";
+import { resolveServeApiKey, serveApiKeyNotice } from "./serve-api-key.js";
 import {
   MEMORY_GUARD_EXIT_CODE,
   memoryGuardDisabled,
   startServeMemoryGuard,
   type ServeMemoryGuard,
 } from "./serve-memory-guard.js";
+import { givenServeApiKey } from "./serve-api-key-stdin.js";
 import { watchForOrphaning } from "./serve-orphan-guard.js";
 import {
+  startWebhookTunnel,
+  tunnelPreflight,
+  type TunnelPreflight,
+  type WebhookTunnel,
+} from "./serve-webhook-tunnel.js";
+import {
   formatReapOutcomes,
+  LAUNCH_SERVE_ENV,
   registerServe,
   reapOrphanedServes,
 } from "./serve-reaper.js";
@@ -23,7 +45,10 @@ import {
   buildRouteTable,
   CompletionRegistry,
   createHttpServer,
+  createHttpTokenSource,
+  isModelShareEnabled,
 } from "../http/index.js";
+import { createDeviceSessions } from "../http/device-sessions.js";
 import type { HttpServerHandle } from "../http/index.js";
 
 /**
@@ -52,14 +77,76 @@ export async function serveCommand(args: string[]): Promise<number> {
     return 0;
   }
 
+  // ATO-2538: under --api-key-stdin the key is the first line of stdin.
+  const given = await givenServeApiKey(parsed, process.stdin);
+  if ("error" in given) {
+    process.stderr.write(`serve: ${given.error}\n`);
+    return 1;
+  }
+  // Always a key, on loopback too: the operator's, else the persisted one
+  // made on the first run. No key, no server.
+  const apiKey = resolveServeApiKey(given.key, stateDir);
+  if ("error" in apiKey) {
+    process.stderr.write(`serve: ${apiKey.error}\n`);
+    return 1;
+  }
+  if (parsed.printApiKey) {
+    process.stdout.write(`${apiKey.key}\n`);
+    return 0;
+  }
+  // ATO-1705: name the key to the masker, wherever it came from (a key
+  // from --api-key or the key file is in no env variable), so tool output,
+  // traces and the transcript show `[redacted:serve-api-key]` in its place
+  // (a `ps` listing, a log the agent reads back).
+  registerProcessSecret("serve-api-key", apiKey.key);
+  // Read once, then out of the environment: every child serve starts
+  // (hooks, llama-server, a browser, cloudflared, a CLI provider) would
+  // otherwise inherit it, not only the shell tool that already drops it.
+  // This stops inheritance only: the launch environment itself stays
+  // readable by the same user (/proc/<pid>/environ on Linux, `ps eww` on
+  // macOS), since unsetenv does not touch the original env block: a
+  // spawner that wants the key in no environment at all sends it with
+  // --api-key-stdin, as the desktop does (ATO-2538).
+  delete process.env.ATOMIC_AGENT_API_KEY;
+
+  // ATO-625: refuse the tunnel before anything boots, so a missing
+  // cloudflared or a webhook set with no secret never opens a public address.
+  let tunnelCheck: Extract<TunnelPreflight, { ok: true }> | null = null;
+  if (parsed.tunnel) {
+    const config = getConfig();
+    const check = tunnelPreflight({
+      webhooks: config.webhooks,
+      tasksEnabled: config.tasks.enabled,
+    });
+    if (!check.ok) {
+      process.stderr.write(`serve: ${check.error}\n`);
+      return 1;
+    }
+    tunnelCheck = check;
+  }
+
   const approvalBus = new ApprovalBus();
   const completionRegistry = new CompletionRegistry();
+  // ATO-1492: MCP servers' questions to the person ("confirm?", a small
+  // form). A window shows them only when it opens /api/events with
+  // `?elicitation=1`; with none open the surface is `none` and every
+  // question is declined at once, which is what an unattended serve
+  // must do. Never routed through the approval gate: that one can
+  // answer by itself, a server's question must not be.
+  const elicitations = new McpElicitationBroker();
+  // ATO-646: what `GET /metrics` reports, folded in memory from the
+  // runtime's metric samples.
+  const metricsRegistry = new PrometheusRegistry();
 
   let runtime: AgentRuntime | null = null;
+  // ATO-1419: the memory guard ended this serve; its task runs are left as crashed.
+  let crashedShutdown = false;
   let handle: HttpServerHandle | null = null;
   let releaseRecord: (() => void) | null = null;
   let orphanWatch: OrphanWatch | null = null;
   let memoryGuard: ServeMemoryGuard | null = null;
+  let tunnel: WebhookTunnel | null = null;
+  let modelShare: ServeModelShare | null = null;
   try {
     runtime = await createAgentRuntime({
       workingDir: parsed.workingDir,
@@ -80,6 +167,9 @@ export async function serveCommand(args: string[]): Promise<number> {
       // store's turn ends, the serve record. Muted, serve goes on until
       // the orphan watch ends it through that teardown.
       brokenPipe: "mute",
+      // ATO-2767: a local model server restarting under a request is
+      // not a reason to drop every open session; one stderr line instead.
+      loopbackReset: "survive",
       handlers: {
         // The structured log goes to stderr, which a host running serve
         // relays into its own log (the desktop app's agent.log and its
@@ -89,33 +179,83 @@ export async function serveCommand(args: string[]): Promise<number> {
         // factory's parameter makes that a compile error now, and
         // `serve-command.test.ts` reads what is passed here.
         logSinks: [createStderrSink()],
+        metricSinks: [metricsRegistry.sink],
         onApprovalRequest: (request) => {
+          // ATO-2172: a serve for a launched coding CLI has nobody to ask.
+          if (parsed.refuseApprovals && runtime) {
+            refuseApproval(runtime.approvals, request);
+            return;
+          }
           // ATO-1111: drop mirrored prompts whose turn was aborted, so a
           // window that never reconnects /api/events does not keep them.
           const live = runtime;
           if (live) approvalBus.prune((r) => live.approvals.isPending(r.approvalId));
           approvalBus.publish(request);
         },
+        onMcpElicitation: elicitations,
       },
     });
+    const namedTokens = createHttpTokenSource(stateDir);
+    // ATO-2308: phones paired by `atag pair` sign in with a cookie as members.
+    const deviceSessions = createDeviceSessions(stateDir);
+    // ATO-2483: the shared model's own listener, with the main listener's raw handlers.
+    modelShare = createServeModelShare(runtime);
     handle = await createHttpServer({
       runtime,
       host: parsed.host,
       port: parsed.port,
-      apiKey: parsed.apiKey,
-      routes: buildRouteTable(),
+      apiKey: apiKey.key,
+      routes: buildRouteTable({
+        metricsRegistry,
+        // ATO-693: off unless --a2a; parseArgs already refused it without a key.
+        a2a: parsed.a2a ? { publicUrl: a2aPublicUrl() } : null,
+        devices: deviceSessions,
+        rawModelHandlers: modelShare.rawModel,
+        modelShare: modelShare.listener,
+      }),
       approvalBus,
       completionRegistry,
+      elicitations,
+      // ATO-583: `atag http tokens add` names tokens with a role; the key stays admin.
+      namedTokens,
+      deviceSessions,
     });
-    const authNote = parsed.apiKey ? "auth=bearer" : "auth=none";
+    const baseUrl = `http://${handle.host}:${handle.port}`;
+    // ATO-583 named tokens beside the always-on key (serve always has a key now).
+    const named = namedTokens().length;
+    const authNote = `auth=bearer${named > 0 ? `+${named} named` : ""}`;
     process.stderr.write(
-      `[atomic-agent] serve listening on http://${handle.host}:${handle.port} (${authNote}, cwd=${parsed.workingDir})\n`,
+      `[atomic-agent] serve listening on ${baseUrl} (${authNote}, cwd=${parsed.workingDir})\n`,
     );
-    const authWarning = serveAuthWarning(parsed);
-    if (authWarning) process.stderr.write(authWarning);
+    if (parsed.a2a) {
+      process.stderr.write(
+        "[atomic-agent] a2a: agent card at /.well-known/agent-card.json, tasks on POST /api/a2a (bearer auth)\n",
+      );
+    }
+    process.stderr.write(serveApiKeyNotice(apiKey, baseUrl, process.stderr.isTTY === true));
     // ATO-1126: on every interface, say where another device reaches it (the desktop's remote agent, a phone).
     for (const url of lanUrls(parsed.host, handle.port)) {
       process.stderr.write(`[atomic-agent] serve reachable at ${url}\n`);
+    }
+    process.stderr.write(modelShareNotice(isModelShareEnabled(), isLoopbackListenHost(parsed.host), readModelShareSettings().mode));
+    await modelShare.attach({ host: handle.host, port: handle.port });
+    if (parsed.tunnel && tunnelCheck) {
+      tunnel = await startWebhookTunnel({
+        runtime,
+        request: parsed.tunnel,
+        preflight: tunnelCheck,
+        apiKey: apiKey.key,
+        approvalBus,
+        completionRegistry,
+        write: (line) => process.stderr.write(line),
+      });
+      process.stderr.write(
+        `[atomic-agent] tunnel: starting cloudflared (${parsed.tunnel.mode}) for webhooks only, gateway on 127.0.0.1:${tunnel.gatewayPort}\n`,
+      );
+      // Not awaited: the public address can take a few seconds, and the
+      // local API serves meanwhile. The outcome is logged and shown on
+      // GET /api/webhooks.
+      void tunnel.ready;
     }
 
     releaseRecord = registerServe(stateDir, {
@@ -128,6 +268,8 @@ export async function serveCommand(args: string[]): Promise<number> {
       port: handle.port,
       cwd: parsed.workingDir,
       startedAt: new Date().toISOString(),
+      strongKey: apiKey.key.length >= MIN_NETWORK_KEY_LENGTH,
+      launched: process.env[LAUNCH_SERVE_ENV] === "1",
     });
     // Each new server tidies up after the generation before it. Failures
     // here are never fatal — the sweep is housekeeping, not startup — and
@@ -160,6 +302,7 @@ export async function serveCommand(args: string[]): Promise<number> {
       orphanWatch?.orphaned ?? new Promise<void>(() => {}),
       memoryGuard?.exhausted.then(() => {
         exitCode = MEMORY_GUARD_EXIT_CODE;
+        crashedShutdown = true;
       }) ?? new Promise<void>(() => {}),
     ]);
     return exitCode;
@@ -171,14 +314,27 @@ export async function serveCommand(args: string[]): Promise<number> {
   } finally {
     memoryGuard?.stop();
     orphanWatch?.stop();
+    // ATO-1688: before the connections drop and abort their turns, so a
+    // turn the stop cuts off is recorded as interrupted, not as a Stop.
+    runtime?.beginShutdown?.();
+    elicitations.closeAll();
+    // The public address goes first, before the API it fronts.
+    if (tunnel) await tunnel.stop().catch(() => {});
+    if (modelShare) await modelShare.stop().catch(() => {});
     if (handle) await handle.close();
-    if (runtime) await runtime.shutdown();
+    if (runtime) await runtime.shutdown(crashedShutdown ? { crashed: true } : undefined);
     // Released last, and only once the port and the databases are
     // actually let go. A teardown that wedges must stay on record:
     // a process still holding its port with no record is precisely the
     // invisible stray this module exists to prevent.
     releaseRecord?.();
   }
+}
+
+/** ATO-693: `ATOMIC_AGENT_A2A_PUBLIC_URL`, the address the agent card names; unset or blank is none. */
+function a2aPublicUrl(): string | null {
+  const raw = process.env.ATOMIC_AGENT_A2A_PUBLIC_URL?.trim();
+  return raw ? raw : null;
 }
 
 interface OrphanWatch {

@@ -7,11 +7,18 @@
  * launch means the last session never reached its quit (crash, Force Quit,
  * power loss). The agent client's orphan reap is the same fact seen from
  * the agent's side and also counts when it lands before `app_opened`.
+ *
+ * ATO-4757: every `app_opened` gets one `app_closed`, with `how` and the last
+ * actions. On macOS closing the last window does not quit the app, so that
+ * close sends it (`window_closed`); a window opened again (`app_opened`
+ * reopen) arms the next one, whose minutes and turns count from the reopen.
+ * A Quit with no reopen in between sends nothing more. The clean-quit marker
+ * is cleared only by the quit itself.
  */
 
-import type { RestartTrigger } from "./catalog-values.js";
+import type { AppClosedHow, RestartTrigger } from "./catalog-values.js";
 import { prevSessionEnd } from "./classify.js";
-import { flagsStore, refreshRunMode, shutdownAnalytics, track } from "./core.js";
+import { analyticsEnabled, flagsStore, flushAnalytics, lastActionsSnapshot, refreshRunMode, shutdownAnalytics, track } from "./core.js";
 
 /** Process start, as near as Node can tell. */
 const PROCESS_START = Date.now() - Math.round(process.uptime() * 1000);
@@ -33,6 +40,9 @@ const L = {
   restartTrigger: null as RestartTrigger | null,
   connectedOnce: false,
   closedSent: false,
+  /** ATO-4757: where the stretch the next app_closed describes began: the process start, or the last reopen after a sent app_closed. */
+  stretchStart: PROCESS_START,
+  markerCleared: false,
 };
 
 /** Before the first window: read last session's marker, set this one's. */
@@ -75,6 +85,11 @@ export function appOpened(kind: "cold" | "reopen", freshState: boolean, inApplic
   if (kind === "cold") {
     if (L.openedSent) return;
     L.openedSent = true;
+  } else if (L.closedSent && !L.markerCleared) {
+    // ATO-4757: macOS, back after the last window's close: a new stretch, with its own app_closed.
+    L.closedSent = false;
+    L.stretchStart = Date.now();
+    L.turns = 0;
   }
   refreshRunMode();
   track("app_opened", {
@@ -162,19 +177,66 @@ export function windowCrashed(kind: "gone" | "unresponsive", reason: string | nu
   track("window_crashed", { kind, reason, exit_code: exitCode });
 }
 
-/** The quit: `app_closed`, the clean-quit marker, and a bounded last flush. */
-export async function appClosing(timeoutMs = 2_000): Promise<void> {
+/**
+ * What ended the session, from what main.ts saw at the quit (ATO-4757): an
+ * update's install first, then the OS ending, then a quit the last window's
+ * close started; anything else is the app's own Quit.
+ */
+export function quitHow(f: { installing: boolean; osEnding: boolean; lastWindow: boolean }): AppClosedHow {
+  if (f.installing) return "update";
+  if (f.osEnding) return "os_shutdown";
+  if (f.lastWindow) return "window_closed";
+  return "quit";
+}
+
+/**
+ * ATO-4757: whether the last window's close sends `app_closed` itself: macOS
+ * only (elsewhere the app quits with it, or waits in the tray), and not while
+ * the OS is ending or an update's install is under way (their quit follows and
+ * says os_shutdown / update). A failed or stalled install is not under way.
+ */
+export function macCloseSends(f: { platform: string; osEnding: boolean; installUnderway: boolean }): boolean {
+  return f.platform === "darwin" && !f.osEnding && !f.installUnderway;
+}
+
+/** `app_closed`, at most once per stretch; spent only when it was handed over (analytics on). */
+function sendClosed(how: AppClosedHow): void {
+  if (L.closedSent || !analyticsEnabled()) return;
+  L.closedSent = true;
+  track("app_closed", {
+    session_minutes: (Date.now() - L.stretchStart) / 60_000,
+    turns_in_session: L.turns,
+    how,
+    last_actions: lastActionsSnapshot(),
+  });
+}
+
+/** The quit: `app_closed` (unless the last window's close sent it), the clean-quit marker, and a bounded last flush. */
+export async function appClosing(how: AppClosedHow = "quit", timeoutMs = 2_000): Promise<void> {
   try {
-    if (!L.closedSent) {
-      L.closedSent = true;
-      track("app_closed", {
-        session_minutes: (Date.now() - PROCESS_START) / 60_000,
-        turns_in_session: L.turns,
-      });
+    sendClosed(how);
+    if (!L.markerCleared) {
+      L.markerCleared = true;
       flagsStore()?.set({ sessionOpen: false });
     }
     await shutdownAnalytics(timeoutMs);
   } catch {
     /* quitting wins */
+  }
+}
+
+/**
+ * ATO-4757, macOS: the last window closed and the app keeps running.
+ * `app_closed` with `window_closed` once, then a bounded flush; the timer keeps
+ * running and the clean-quit marker stays set (the app has not quit). A window
+ * opened again later (appOpened "reopen") arms the next app_closed.
+ */
+export async function lastWindowClosedKeptRunning(timeoutMs = 2_000): Promise<void> {
+  try {
+    if (L.closedSent) return;
+    sendClosed("window_closed");
+    await flushAnalytics(timeoutMs, 5);
+  } catch {
+    /* never */
   }
 }

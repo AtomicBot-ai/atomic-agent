@@ -6,7 +6,10 @@ import { WEBHOOK_SESSIONS_FILENAME } from "../../http/webhook-session-store.js";
 import type { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { ShellJobRegistry } from "../../tools/os/shell/shell-jobs.js";
 import type { ToolOutputSpill } from "../../tools/tool-output-spill.js";
+import type { FileCheckpointStore } from "../../tools/os/fs/fs-checkpoint-store.js";
 import type { createRuntimeTraces } from "./runtime-traces.js";
+import { sweepOrphanIncognitoSessions } from "../incognito-sessions.js";
+import { forgetPrivacyVault, linkPrivacyVault } from "../../privacy/index.js";
 
 export function prepareRuntimeSessionStore(
   config: AtomicAgentConfig,
@@ -51,6 +54,12 @@ export function prepareRuntimeSessionStore(
       error: err instanceof Error ? err.message : String(err),
     });
   }
+  // An incognito chat (ATO-586) whose process died before closing it is
+  // deleted now, trace and tasks and all (ATO-1547). Ones a live window
+  // still holds stay.
+  sweepOrphanIncognitoSessions(sessionStore, config.paths.tracesDir, logger, config.paths.tasksDbFile, {
+    staleAfterMs: config.tasks.staleAfterMs,
+  });
   // `sessions.sqlite` and the traces beside it are the only state this
   // runtime never shrinks (§"Session retention"). One bounded pass here,
   // opt-in, and wrapped so that a prune can never be the reason a
@@ -99,6 +108,9 @@ export function installRuntimeSessionDelete(
   dropRecorder: ReturnType<typeof createRuntimeTraces>["dropRecorder"],
   shellJobs: Pick<ShellJobRegistry, "endSession">,
   outputSpill?: Pick<ToolOutputSpill, "removeSession">,
+  fileCheckpoints?: Pick<FileCheckpointStore, "removeSession">,
+  /** SessionEnd hooks (ATO-2462); called with the id, must not throw. */
+  onDeleted?: (id: string) => void,
 ) {
   // Drop a session's trace recorder — and stop its detached shell jobs,
   // kept ones included — when the session itself is deleted, so the map
@@ -112,24 +124,43 @@ export function installRuntimeSessionDelete(
     // The full outputs its clipped results were saved to (ATO-663).
     // Best effort and never throws.
     outputSpill?.removeSession(id);
+    // The copies of files taken before the chat's edits (ATO-1501): they
+    // can hold what the user's files said before, so they leave with the
+    // chat instead of waiting for the 30-day sweep. Best effort, async,
+    // and never throws into the delete.
+    if (fileCheckpoints) {
+      void Promise.resolve()
+        .then(() => fileCheckpoints.removeSession(id))
+        .catch(() => undefined);
+    }
     deleteSession(id);
+    // Its Privacy Shield placeholders (ATO-1083), memory only.
+    forgetPrivacyVault(id);
+    onDeleted?.(id);
   };
-
-
 }
 
 export function createRuntimeSessionFactories(
   workingDir: string,
-  sessionStore: Pick<SessionStore, "save">,
+  sessionStore: Pick<SessionStore, "save"> & Partial<Pick<SessionStore, "newIncognitoMark">>,
   ensureRecorder: ReturnType<typeof createRuntimeTraces>["ensureRecorder"],
 ) {
   const createSession = (
-    input: { metadata?: Record<string, unknown>; persist?: boolean } = {},
+    input: { metadata?: Record<string, unknown>; persist?: boolean; workingDir?: string; incognito?: boolean } = {},
   ): SessionState => {
+    // ATO-586: owned by this process, so the next start can tell a chat
+    // a crash left behind from one another window still holds.
+    if (input.incognito === true && !sessionStore.newIncognitoMark) {
+      throw new Error("incognito chats need a session store that can mark them");
+    }
+    const incognito = input.incognito === true ? sessionStore.newIncognitoMark!() : undefined;
     const state = createEmptySessionState({
       id: `s-${randomUUID()}`,
-      workingDir,
+      // A chat opened on another chat's behalf (sessions.send) starts in
+      // that chat's folder, not the folder the agent was launched in.
+      workingDir: input.workingDir ?? workingDir,
       ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(incognito ? { incognito } : {}),
     });
     // Deferred: the first turn writes the row and opens the recorder, so
     // an allocation nobody speaks to leaves nothing behind — neither a
@@ -142,10 +173,19 @@ export function createRuntimeSessionFactories(
 
   // In memory only: no `sessionStore.save`, no `ensureRecorder`. The
   // worker stamp is what `executeTurn` keys its skips on.
-  const createEphemeralSession = (meta: FusionWorkerMeta, inheritedDir?: string): SessionState => ({
-    ...createFusionWorkerSession({ workingDir: inheritedDir ?? workingDir, meta }),
-    ...(inheritedDir !== undefined ? { inheritedWorkspace: true } : {}),
-  });
+  // The folder and the cloud-workspace flag are separate: a local worker
+  // runs in its parent's folder without inheriting a workspace (#1121).
+  const createEphemeralSession = (
+    meta: FusionWorkerMeta,
+    dir?: string,
+    inheritWorkspace: boolean = dir !== undefined,
+  ): SessionState => {
+    const state = createFusionWorkerSession({ workingDir: dir ?? workingDir, meta });
+    // ATO-1083: a cloud worker masks with its chat's Privacy Shield
+    // vault, so the planner and its workers share placeholders.
+    linkPrivacyVault(state.id, meta.parentSessionId);
+    return { ...state, ...(inheritWorkspace ? { inheritedWorkspace: true } : {}) };
+  };
 
   return { createSession, createEphemeralSession };
 }

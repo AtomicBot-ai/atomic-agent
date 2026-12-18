@@ -3,6 +3,8 @@ import type { LlamaServerClient } from "../../llama-server-client.js";
 import type { ModelProfile } from "../../model-profile.js";
 import type { LlmProvider } from "../llm-provider.js";
 import { entryHasNoChatModel } from "./chat-model-guard.js";
+import { buildOrSkip } from "./build-or-skip.js";
+import { ProviderHolds } from "./provider-holds.js";
 import { registerBuiltInProviderKinds } from "./register-built-in-providers.js";
 import {
   getProviderFactory,
@@ -21,37 +23,22 @@ export {
   resolveLlmConfig,
 } from "./provider-types.js";
 
-/**
- * Build one provider entry. A broken entry that is NOT the active text
- * provider (say, a half-finished "add provider" flow that saved a
- * base URL but no model yet) is skipped with a warning instead of
- * taking the whole agent down at boot: the other providers still work,
- * and switching to the broken one later fails with "not configured".
- * The active provider still throws, since there is nothing to run on.
- */
-async function buildOrSkip(
-  build: () => LlmProvider | Promise<LlmProvider>,
-  id: string,
-  isActive: boolean,
-  logger: ProviderFactoryContext["logger"],
-): Promise<LlmProvider | undefined> {
-  try {
-    return await build();
-  } catch (err) {
-    if (isActive) throw err;
-    logger.warn("llm: provider skipped (invalid config entry)", {
-      id,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return undefined;
-  }
-}
-
 export class ProviderRegistry {
   private readonly providers: Map<string, LlmProvider>;
   private readonly entries: Map<string, LlmProviderConfigEntry>;
   private activeTextId: string;
   private readonly activeTextListeners = new Set<(id: string) => void>();
+  /**
+   * Copies of a configured provider built for another chat model, keyed
+   * by provider id and model (ATO-1148: a project's own cloud model,
+   * asked for per turn). Never active, never listed, never written to
+   * the config; dropped with their provider.
+   */
+  private readonly variants = new Map<string, Map<string, Promise<LlmProvider>>>();
+  /** Instances a running turn still sends through (ATO-3920). */
+  private readonly holds = new ProviderHolds();
+  /** What `fromConfig` / the reload paths built providers with; variants reuse it. */
+  private buildCtx: Omit<ProviderFactoryContext, "entry"> | undefined;
 
   private constructor(
     activeTextId: string,
@@ -99,7 +86,9 @@ export class ProviderRegistry {
         `llm.activeTextProvider "${resolved.activeTextProvider}" is not configured`,
       );
     }
-    return new ProviderRegistry(resolved.activeTextProvider, built, entries);
+    const registry = new ProviderRegistry(resolved.activeTextProvider, built, entries);
+    registry.buildCtx = { ...ctx, config };
+    return registry;
   }
 
   /** Id of the provider serving chat right now (may differ from config until it is re-read). */
@@ -119,8 +108,61 @@ export class ProviderRegistry {
     return this.providers.get(id);
   }
 
+  /**
+   * The provider `id` built for `model` instead of the chat model its
+   * entry names (ATO-1148). The base provider is returned as-is when it
+   * already serves that model. Built once per (id, model) from the same
+   * entry and kept until the provider is replaced or removed; the active
+   * provider, the entries and the config are not touched, so a turn on
+   * a project's model never moves another chat's model.
+   *
+   * `undefined` when `id` is not configured or the registry has nothing
+   * to build with (a test double). A failed build is not cached.
+   */
+  async modelVariant(id: string, model: string): Promise<LlmProvider | undefined> {
+    const base = this.providers.get(id);
+    const entry = this.entries.get(id);
+    if (!base || !entry) return undefined;
+    if ((entry.defaultChatModel ?? entry.model) === model) return base;
+    const ctx = this.buildCtx;
+    const factory = getProviderFactory(entry.kind);
+    if (!ctx || !factory) return undefined;
+    const byModel = this.variants.get(id) ?? new Map<string, Promise<LlmProvider>>();
+    this.variants.set(id, byModel);
+    const known = byModel.get(model);
+    if (known) return known;
+    const built = Promise.resolve(
+      factory({ ...ctx, entry: { ...entry, defaultChatModel: model } }),
+    );
+    byModel.set(model, built);
+    built.catch(() => {
+      if (byModel.get(model) === built) byModel.delete(model);
+    });
+    return built;
+  }
+
+  private async dropVariants(id: string): Promise<void> {
+    const byModel = this.variants.get(id);
+    if (!byModel) return;
+    this.variants.delete(id);
+    await Promise.all(
+      [...byModel.values()].map((p) =>
+        p.then((v) => v.close()).catch(() => undefined),
+      ),
+    );
+  }
+
   listIds(): readonly string[] {
     return [...this.providers.keys()];
+  }
+
+  /**
+   * Keep `id`'s current instance open until the release runs (ATO-3920):
+   * a switch, rebuild or removal mid-turn closes it after that turn.
+   */
+  holdForTurn(id: string): () => void {
+    const provider = this.providers.get(id);
+    return provider ? this.holds.hold(provider) : () => undefined;
   }
 
   async swapActive(id: string): Promise<LlmProvider> {
@@ -138,6 +180,7 @@ export class ProviderRegistry {
     }
     const prev = this.providers.get(this.activeTextId);
     this.activeTextId = id;
+    this.holds.keep(next);
     for (const listener of this.activeTextListeners) {
       try {
         listener(id);
@@ -146,7 +189,7 @@ export class ProviderRegistry {
       }
     }
     if (prev && prev.id !== id) {
-      await prev.close().catch(() => undefined);
+      await this.holds.close(prev);
     }
     return next;
   }
@@ -172,10 +215,6 @@ export class ProviderRegistry {
   }
 
   /**
-   * Register any providers present in config but missing from the
-   * in-memory map (TUI add flow). Existing ids are left untouched.
-   */
-  /**
    * Rebuild one provider from the latest config entry (TUI configure flow).
    */
   async replaceProviderFromConfig(
@@ -196,19 +235,27 @@ export class ProviderRegistry {
     }
     const prev = this.providers.get(id);
     if (prev) {
-      await prev.close().catch(() => undefined);
+      await this.holds.close(prev);
     }
+    // A variant was built from the old entry (key, base URL, headers).
+    await this.dropVariants(id);
+    this.buildCtx = { ...ctx, config };
     const provider = await factory({ ...ctx, config, entry });
     this.providers.set(id, provider);
     this.entries.set(id, entry);
   }
 
+  /**
+   * Register any providers present in config but missing from the
+   * in-memory map (TUI add flow). Existing ids are left untouched.
+   */
   async mergeProvidersFromConfig(
     config: AtomicAgentConfig,
     ctx: Omit<ProviderFactoryContext, "entry">,
   ): Promise<readonly string[]> {
     registerBuiltInProviderKinds();
     const resolved = resolveLlmConfig(config);
+    this.buildCtx = { ...ctx, config };
     const added: string[] = [];
     for (const entry of resolved.providers) {
       if (this.providers.has(entry.id)) continue;
@@ -245,8 +292,9 @@ export class ProviderRegistry {
     const prev = this.providers.get(id);
     this.providers.delete(id);
     this.entries.delete(id);
+    await this.dropVariants(id);
     if (prev) {
-      await prev.close().catch(() => undefined);
+      await this.holds.close(prev);
     }
   }
 }

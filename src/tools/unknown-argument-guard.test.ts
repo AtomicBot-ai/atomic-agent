@@ -3,7 +3,7 @@ import { findUnknownArguments, suggestKey } from "./unknown-argument-guard.js";
 
 const NOT_RUN = "— the call was not run; re-emit it with the right keys";
 /** `os.shell.run`'s schema keys in schema order: the command form, then the job forms (F47). */
-const SHELL_KEYS = ["cmd", "args", "cwd", "timeoutMs", "keep", "background", "wait", "kill", "jobs"];
+const SHELL_KEYS = ["cmd", "args", "cwd", "timeoutMs", "keep", "background", "wait", "kill", "jobs", "until", "tty", "write", "text", "eof", "monitor", "secret"];
 
 describe("findUnknownArguments", () => {
   it("refuses the live Gemma call: a flag used as a key, the script under it", () => {
@@ -126,6 +126,48 @@ describe("findUnknownArguments", () => {
         "<label>limit</label>,limit": 40,
       }),
     ).toBeNull();
+  });
+});
+
+describe("findUnknownArguments — snake_case keys (#901)", () => {
+  it("does not refuse timeout_ms for os.shell.run: it is renamed to timeoutMs at dispatch", () => {
+    expect(
+      findUnknownArguments("os.shell.run", { cmd: "ls", timeout_ms: 5000 }),
+    ).toBeNull();
+    expect(
+      findUnknownArguments("os.fs.edit", {
+        path: "a.ts",
+        old_string: "x",
+        new_string: "y",
+      }),
+    ).toBeNull();
+  });
+
+  it("still refuses a snake_case key beside its camelCase twin", () => {
+    expect(
+      findUnknownArguments("os.shell.run", {
+        cmd: "ls",
+        timeoutMs: 1000,
+        timeout_ms: 5000,
+      })!.unknownKeys,
+    ).toEqual(["timeout_ms"]);
+  });
+
+  it("refuses the second of two spellings that both normalise to one key", () => {
+    expect(
+      findUnknownArguments("os.shell.run", {
+        cmd: "ls",
+        timeout_ms: 1000,
+        '"timeoutMs"': 5000,
+      })!.unknownKeys,
+    ).toEqual(['"timeoutMs"']);
+  });
+
+  it("still refuses a snake_case key whose camelCase form is not declared", () => {
+    expect(
+      findUnknownArguments("os.shell.run", { cmd: "ls", no_such_key: 1 })!
+        .unknownKeys,
+    ).toEqual(["no_such_key"]);
   });
 });
 

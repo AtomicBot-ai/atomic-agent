@@ -519,6 +519,13 @@ export interface EstimateContextSizeInput {
    */
   systemMemoryMiB?: number | null;
   /**
+   * Weights (decimal GB) that sit in system RAM on such a device, when
+   * that differs from `modelSizeGb`: a fit with experts kept on the CPU
+   * (`--n-cpu-moe`, ATO-2455) counts them off the GPU but they are
+   * still in RAM. Absent: `modelSizeGb`.
+   */
+  systemModelSizeGb?: number;
+  /**
    * What the server needs besides weights and cache
    * (`estimateComputeReserveMiB`). Absent: the flat
    * {@link COMPUTE_OVERHEAD_MIB}.
@@ -544,6 +551,8 @@ export function resolveKvBudgetMiB(input: {
   modelSizeGb: number;
   mmprojSizeGb: number;
   systemMemoryMiB?: number | null;
+  /** `EstimateContextSizeInput.systemModelSizeGb`; absent: `modelSizeGb`. */
+  systemModelSizeGb?: number;
   computeReserveMiB?: number;
 }): number {
   const usableMiB = input.freeVramMiB * VRAM_SAFETY_FRACTION;
@@ -557,7 +566,7 @@ export function resolveKvBudgetMiB(input: {
     fitMiB,
     resolveUnifiedMemoryKvRoomMiB({
       systemMemoryMiB,
-      modelSizeGb: input.modelSizeGb,
+      modelSizeGb: input.systemModelSizeGb ?? input.modelSizeGb,
       mmprojSizeGb: input.mmprojSizeGb,
       ...(input.computeReserveMiB === undefined
         ? {}
@@ -576,6 +585,7 @@ export function resolveContextKvBudgetMiB(input: {
   modelSizeGb: number;
   mmprojSizeGb: number;
   systemMemoryMiB?: number | null;
+  systemModelSizeGb?: number;
   computeReserveMiB?: number;
 }): number {
   const budgetMiB = resolveKvBudgetMiB(input);
@@ -656,6 +666,7 @@ export function estimateContextSize(input: EstimateContextSizeInput): number {
     modelSizeGb,
     mmprojSizeGb,
     systemMemoryMiB: input.systemMemoryMiB ?? null,
+    ...(input.systemModelSizeGb === undefined ? {} : { systemModelSizeGb: input.systemModelSizeGb }),
     ...(input.computeReserveMiB === undefined
       ? {}
       : { computeReserveMiB: input.computeReserveMiB }),

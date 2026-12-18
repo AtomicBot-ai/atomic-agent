@@ -1,7 +1,19 @@
 import { ContextChip } from "./context/context-chip.js";
 import { UsageReadout, usageReadoutLabel } from "./context/usage-readout.js";
+import {
+  StepSpeedReadout,
+  stepSpeedReadoutLabel,
+} from "./context/step-speed-readout.js";
+import { ThinkReadout } from "./context/think-readout.js";
+import { thinkReadoutLabel } from "./commands/think-command.js";
+import type { ReasoningLevel } from "../llm/reasoning-levels.js";
+import type { QuestionVersions, SwitchVersionRequest } from "../session/session-message-versions.js";
 import { formatProviderOutageParts } from "./format-provider-outage.js";
 import type { ApprovalLevel } from "../approval/approval-level.js";
+import type {
+  LastTurnRollbackOptions,
+  LastTurnRollbackRefusal,
+} from "../session/session-truncate.js";
 import {
   codingModeLook,
   resolveCodingMode,
@@ -22,10 +34,13 @@ import {
   raiseDesktopNotification,
   shouldNotify,
 } from "./terminal-notify.js";
+import { pushTurnEnd, readReadyPush, schedulePushForApproval } from "./phone-push.js";
+import { useApprovalNotification } from "./hooks/use-approval-notification.js";
 import { CodingModeChip } from "./coding-mode/coding-mode-chip.js";
 import { CodingModePopup } from "./coding-mode/coding-mode-popup.js";
 import { IssueReportPopup } from "./issue-report/issue-report-popup.js";
 import type { IssueReportLevel } from "./issue-report/report-levels.js";
+import type { IssueReportToggle } from "./issue-report/issue-report-state.js";
 import { OnboardingScreen } from "./onboarding/onboarding-screen.js";
 import { TerminalTooSmall } from "./components/terminal-too-small.js";
 import { ContextPanel } from "./context/context-panel.js";
@@ -42,16 +57,19 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
 } from "react";
 import { reduceTuiState } from "./agent-event-reducer.js";
 import { deriveHerdrReport, type HerdrReporter } from "./herdr-reporter.js";
 import type { ApprovalGrantScope } from "../approval/approval-gate.js";
+import type { UserQuestionAnswer } from "../approval/user-question.js";
 import type { TuiNotifyConfig, WhileBusySubmitMode } from "../config/index.js";
 import { getConfig } from "../config/index.js";
 import type { TuiAction } from "./tui-action.js";
 import {
   approvalHotkey,
+  codingModeMenuOwnsKey,
   handleAppKey,
   submitApprovalPath,
   handlePanelEscape,
@@ -61,12 +79,25 @@ import { appChromeRows } from "./components/debug-pane.js";
 import {
   composerCollapsedRows,
   ComposerOverlay,
+  ghostSuggestionPlaceholder,
   ComposerSlot,
   maxComposerEditorLines,
 } from "./components/composer-overlay.js";
 import { MenuPopup } from "./menu/menu-popup.js";
 import type { MenuNode } from "./menu/menu-registry.js";
+import type { UiActionVia } from "../analytics/index.js";
+import {
+  backendAction,
+  createNavUiActionTracker,
+  menuNodeAction,
+  tabAction,
+  type NavUiActionTracker,
+} from "./nav-ui-action.js";
 import { ApprovalModal } from "./approval-modal.js";
+import { isShellSecretRequest, submitShellSecret } from "./secret-input/secret-input-keys.js";
+import { cycleModelRing } from "./model-ring/model-ring-actions.js";
+import { selectModelRingReadout } from "./model-ring/model-ring.js";
+import { ModelRingReadout } from "./model-ring/model-ring-readout.js";
 import { ChatLog } from "./chat/chat-log.js";
 import {
   ComposerSwitchPopup,
@@ -79,6 +110,10 @@ import {
 import { DebugPane } from "./components/debug-pane.js";
 import { HotkeyHint } from "./components/hotkey-hint.js";
 import { PromptShell } from "./components/prompt-shell.js";
+import {
+  createVimEscClaim,
+  vimClaimsEsc,
+} from "./components/vim/index.js";
 import { EXECUTE_PLAN_MESSAGE } from "./coding-mode/plan-handoff.js";
 import { QueuedMessages } from "./components/queued-messages.js";
 import { PlanStrip } from "./components/plan-strip.js";
@@ -88,6 +123,7 @@ import { answerDesktopQuestion } from "./uninstall/uninstall-key-bindings.js";
 import type { UninstallChoice } from "./uninstall/uninstall-state.js";
 import { SessionPicker } from "./session-rail/session-picker.js";
 import { ThemePicker } from "./theme-picker/theme-picker.js";
+import { RewindPicker } from "./rewind/rewind-picker.js";
 import {
   isThemeName,
   setActiveTheme,
@@ -99,14 +135,26 @@ import {
 import { Sidebar } from "./components/sidebar.js";
 import { railTailInView } from "./session-rail/index.js";
 import {
+  pickerQuery,
+  visiblePickerSessions,
+  type SessionPickerSearch,
+} from "./session-rail/session-search.js";
+import type { SessionSearchStatus } from "./session-rail/session-search-index.js";
+import {
   countRunningTasks,
   selectSidebarTasks,
 } from "./sidebar-tasks-selector.js";
 import { SlashPalette } from "./components/slash-palette.js";
+import { FileMentionPalette, useFileMentions } from "./file-mentions/index.js";
 import { StatusBar } from "./components/status-bar.js";
 import { TasksCancelModal } from "./tasks/tasks-cancel-modal.js";
 import { UpdateModal } from "./update/update-modal.js";
 import { ProjectTrustModal } from "./project-trust/project-trust-modal.js";
+import { AppendLocalQuestionModal } from "./append-local-question/append-local-question-modal.js";
+import { appendLocalHotkey } from "./append-local-question/append-local-question-key-bindings.js";
+import { starterSuggestionKeyAction } from "./starter-suggestions/starter-suggestion-keys.js";
+import { postReplyOfferHotkey, postReplyOfferVisible } from "./post-reply-offer/post-reply-offer-key-bindings.js";
+import { PostReplyOfferLine } from "./post-reply-offer/post-reply-offer-line.js";
 import { UpdateIndicator } from "./update/update-indicator.js";
 import { UpdateRestartPrompt } from "./update/update-restart-prompt.js";
 import { META_SLOT_SHRINK } from "./components/prompt-meta-bar.js";
@@ -149,6 +197,7 @@ import { handleTasksTabKey } from "./tasks/tasks-key-bindings.js";
 import { handleSkillsTabKey } from "./skills/skills-key-bindings.js";
 import type { SkillSourceKind } from "../skills/index.js";
 import type { HubSkillRow } from "./skills/skills-panel-state.js";
+import type { LearnCommand } from "../skills/learning/learn-command.js";
 import { handleMemoryTabKey } from "./memory/memory-key-bindings.js";
 import type {
   MemoryChannel,
@@ -177,6 +226,10 @@ import {
 } from "./mouse/mouse-registry.js";
 import type { MouseSource } from "./mouse/mouse-source.js";
 import { arrowKey } from "./mouse/synthetic-key.js";
+import type { StarterUpgradeVerb } from "./local-models/starter-upgrade-verbs.js";
+import type { ModelUpgradeAnswer } from "./local-models/model-upgrade-prompt.js";
+import { modelUpgradeHotkey, modelUpgradePromptVisible } from "./local-models/model-upgrade-key-bindings.js";
+import { ModelUpgradeLine } from "./local-models/model-upgrade-line.js";
 
 export { makeTuiEventBus } from "./make-event-bus.js";
 
@@ -211,12 +264,19 @@ function Rule({ width }: { width: number }): ReactElement {
   );
 }
 
+/** What {@link TuiAppCallbacks.onLastTurnRollbackRequested} answers. */
+export type LastTurnRollbackOutcome =
+  | { ok: true; text: string }
+  | { ok: false; code: LastTurnRollbackRefusal };
+
 export interface TuiAppCallbacks {
   onApprovalDecision(
     approvalId: string,
     approved: boolean,
     grant?: ApprovalGrantScope,
   ): void;
+  /** Ctrl+C on an approval prompt, just before its deny (ATO-4571 analytics). */
+  onApprovalAborted?(approvalId: string): void;
   /**
    * Approve the pending call at an operator-typed target instead of the
    * proposed one (`[e]` on the prompt). The raw string travels to the
@@ -231,6 +291,16 @@ export interface TuiAppCallbacks {
    */
   onApprovalReply?(approvalId: string, message: string): void;
   /**
+   * The answer typed for an `ask_user` question (ATO-489), already
+   * checked against it (`parseTypedUserQuestionAnswer`).
+   */
+  onQuestionAnswer?(approvalId: string, answer: UserQuestionAnswer): void;
+  /**
+   * The value typed into a `shell_secret_input` request's masked field
+   * (ATO-2486), for the job's input only: never logged or echoed.
+   */
+  onSecretInput?(approvalId: string, value: string): void;
+  /**
    * Remove a session for good. Confirmed by the operator in the dialog
    * the rail's `x` opens — the host does the deleting and decides where
    * the UI lands if the current thread was the one removed.
@@ -244,15 +314,76 @@ export interface TuiAppCallbacks {
    */
   onOnboardingRerunRequested?(): void;
   /**
+   * ATO-4564: Esc on an empty idle composer while the starter model is
+   * downloading (or failed to): stop it and open the first-run picker.
+   * Answers false when no starter download is in play, and Esc opens the
+   * menu as usual.
+   */
+  onStarterPickAnother?(): boolean;
+  /** ATO-4567: `/model upgrade [verb]`, the bigger model offered after the starter. */
+  onLocalModelsUpgradeRequested?(verb: StarterUpgradeVerb): void;
+  /** ATO-4567: the bigger-model line above the composer was answered with its keys. */
+  onModelUpgradeAnswered?(answer: ModelUpgradeAnswer): void;
+  /**
    * The word was typed and Enter pressed (and the desktop question
    * answered, when the desktop app shares the state folder).
    */
   onUninstallConfirmed?(choice: UninstallChoice): void;
   onAbort(): void;
-  onQuit(): void;
+  /**
+   * The app is quitting. `how` (ATO-4755, `app_closed`): `ctrl_c` for
+   * Ctrl+C twice; `quit` (the default) for `/quit`, the menu's Quit and
+   * any other exit the app asked for.
+   */
+  onQuit(how?: "quit" | "ctrl_c"): void;
   onMessageSubmitted(message: string): void;
+  /**
+   * An idle submit whose `@` mentions are still being read (ATO-2472):
+   * the host sends it once they are, in typing order. Absent: the
+   * expansion is awaited and handed to `onMessageSubmitted`.
+   */
+  onMessageSubmittedLater?(message: Promise<string>): void;
+  /**
+   * The working directory's files for the composer's `@` palette
+   * (file-mentions/). Absent: no palette.
+   */
+  listMentionFiles?(): Promise<readonly string[]>;
+  /**
+   * Inline what a message `@`-mentions before it is sent: a string at
+   * once for plain files, a promise for `@diff`, `@git:N`, links and
+   * `@problems` (ATO-2472).
+   */
+  expandFileMentions?(message: string): string | Promise<string>;
+  /**
+   * `[try again]` on the chat's last question (ATO-1302): take that
+   * question and its answer back out of the session so the resend is a
+   * fresh try, not a second turn after the first answer. Refuses (and
+   * changes nothing) when the turn ran tools, was steered or compacted,
+   * or anything is running or queued; the button then resends as a new
+   * turn. On success `text` is the question to send again.
+   */
+  onLastTurnRollbackRequested?(expect?: LastTurnRollbackOptions): LastTurnRollbackOutcome;
+  /**
+   * ATO-3924: the open chat's questions that have another version (an
+   * edit's branch, an answer `[try again]` kept), for the "‹ 2/3 ›"
+   * switchers. Read on the render path, so it only reads.
+   */
+  onMessageVersionsRequested?(): readonly QuestionVersions[];
+  /** ATO-3924: a switcher arrow was clicked: put that version in the chat. */
+  onMessageVersionSwitchRequested?(request: SwitchVersionRequest): void;
+  /**
+   * ATO-3924: whether the terminal reports clicks right now (`--no-mouse`
+   * and `/mouse off` say no). The switchers are drawn only when it does.
+   */
+  isMouseReportingOn?(): boolean;
   /** Drop every message parked behind the running turn (`/queue clear`). */
   onQueueClearRequested?(): void;
+  /**
+   * Move parked message `from` to place `to`, 0-based (`/queue next`,
+   * `/queue move`, ATO-2476). False when the orchestrator's queue has no
+   * such message or place.
+   */
+  onQueueMoveRequested?(from: number, to: number): boolean;
   /**
    * Fold a message into the turn already running (`steer` mode). The
    * orchestrator falls back to the queue when the runtime refuses —
@@ -271,10 +402,56 @@ export interface TuiAppCallbacks {
     mode: CodingMode,
     resolved: { approvalLevel: ApprovalLevel; planMode: boolean },
   ): void;
+  /**
+   * `/think <level>` (ATO-490): the reasoning level the next turns of
+   * this window ask for (`auto` sends none).
+   */
+  onReasoningLevelChanged?(level: ReasoningLevel): void;
   /** Ask the orchestrator to emit the recent-sessions list to the bus. */
   onSessionPickerRequested?(): void;
+  /** `/sessions --deleted | --restore` (ATO-2474): list Trash in the chat, or restore a chat from it. */
+  onSessionsTrashRequested?(request: import("./session-trash/session-trash-command.js").SessionsTrashRequest): void;
+  /**
+   * `/rewind` (ATO-1057): open the picker of the chat's earlier
+   * questions, or say in the chat why it cannot (a turn is running,
+   * nothing to go back to).
+   */
+  onRewindPickerRequested?(): void;
+  /** `/export [format] [path]` (ATO-1054): write the open chat to a file and say where. */
+  onChatExportRequested?(request: import("./commands/export-command.js").ChatExportRequest): void;
+  /** `/servers [action ...]` (ATO-2490): list or act on Ollama / LM Studio / the Llama app and say the result. */
+  onLocalServersRequested?(args: readonly string[]): void;
+  /**
+   * A question was picked in the `/rewind` list: check what a rewind to
+   * the question at `turnIndex` of the session's turns would touch and
+   * offer the choices (ATO-2467), or say in the chat why it cannot.
+   * `expectText` is the question the picker showed; a different row
+   * there is refused.
+   */
+  onRewindRequested?(turnIndex: number, expectText: string): void;
+  /**
+   * ATO-2467: the person chose what to take back for that question:
+   * `all` puts the files back and cuts the chat, `conversation` cuts
+   * the chat only, `files` puts the files back only.
+   */
+  onRewindScopeChosen?(
+    turnIndex: number,
+    expectText: string,
+    scope: import("../runtime/session-rewind-service.js").RewindScope,
+  ): void;
   /** Ask the orchestrator to swap to an existing persisted session. */
   onSessionSwitchRequested?(sessionId: string): void;
+  /**
+   * ATO-1153: narrow the open picker's list to the sessions whose title
+   * or message text holds the typed query. Without it only titles match.
+   */
+  searchSessions?: SessionPickerSearch;
+  /**
+   * ATO-1659: whether `searchSessions` is still building its index for
+   * the open list, and a signal when it is done, so the picker shows its
+   * loading line and then the matches.
+   */
+  sessionSearchStatus?: SessionSearchStatus;
   /**
    * Put a rail session on another slot (Shift+↑/↓ or a row drag).
    * `toIndex` indexes the list as displayed; the host persists the
@@ -293,15 +470,28 @@ export interface TuiAppCallbacks {
    * session to the top block of the rail, or release it.
    */
   onSessionPinToggled?(sessionId: string): void;
-  /** Ask the orchestrator to start a fresh session. */
-  onSessionNewRequested?(): void;
-  onCompactionRequested?(verb: "run" | "show"): void;
+  /** Ask the orchestrator to start a fresh session; `worktree` puts it in its own git worktree (ATO-576). */
+  onSessionNewRequested?(options?: { worktree?: boolean }): void;
+  /** `/incognito` (ATO-586): start a fresh incognito chat. */
+  onIncognitoSessionRequested?(): void;
+  /** `instructions`: what the summary must keep (`/compact <text>`, ATO-661). */
+  onCompactionRequested?(verb: "run" | "show", instructions?: string): void;
   /** `/goal …`: act on the open chat's goal (ATO-451). */
   onGoalCommand?(command: import("./commands/goal-command.js").GoalCommand): void;
   /** `/enhance <text>`: rewrite the draft once and hand it back to the composer. */
   onPromptEnhanceRequested?(draft: string): void;
   /** Idle Esc: stop a running `/enhance` (no-op when none is running). */
   onPromptEnhanceCancel?(): void;
+  /** `/btw <question>`: answer a side question without saving it (ATO-1152). */
+  onSideQuestionRequested?(question: string): void;
+  /** `/council …`: run or stop the model council beside the chat (ATO-2432). */
+  onCouncilCommand?(command: import("./commands/council-command.js").CouncilCommand): void;
+  /**
+   * `/edit` (ATO-655): hand the terminal to `$VISUAL` / `$EDITOR` on
+   * `draft` and return what was saved. Synchronous on purpose: the editor
+   * owns the terminal until it exits, so nothing else may run meanwhile.
+   */
+  onExternalEditorRequested?(draft: string): import("./editor/index.js").ExternalEditResult;
   /** Ask the orchestrator to dump the current user profile into the chat log. */
   onMemoryDumpRequested?(): void;
   /** Ask the orchestrator to print the skill catalog into the chat log (`/skills`). */
@@ -312,6 +502,12 @@ export interface TuiAppCallbacks {
   onThemePersistRequested?(themeName: string): void;
   /** Persist "always show steps" into `tui.showSteps` (`/steps`). */
   onShowStepsPersistRequested?(on: boolean): void;
+  /** Persist the composer's vim keys into `tui.vimMode` (`/vim`). */
+  onVimModePersistRequested?(on: boolean): void;
+  /** Persist verbose step notes into `tui.verboseSteps` (`/verbose`). */
+  onVerboseStepsPersistRequested?(on: boolean): void;
+  /** Persist the terminal pet into `tui.pet` (`/pet`, ATO-2513). */
+  onPetPersistRequested?(on: boolean): void;
   /**
    * `/mouse on|off` — flip terminal mouse reporting live. `null` asks
    * for the current state to be reported without changing it. The
@@ -368,17 +564,26 @@ export interface TuiAppCallbacks {
   onLocalModelsPullRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
     mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
+    /** Where it was asked for, for `model_download_*` (ATO-4754); the Models pane when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
-   * `x` in the Models tab: stop the download in flight for `kind`. The
-   * worker keeps its partial file, so Enter on the row resumes it.
+   * `x` in the Models tab: cancel the download in flight for `kind` and
+   * delete its partial file.
    */
   onLocalModelsPullCancelRequested?(kind: "chat" | "embedding"): void;
+  /**
+   * `p` in the Models tab: pause the download in flight for `kind`. The
+   * partial file is kept, so Enter on the row resumes it.
+   */
+  onLocalModelsPullPauseRequested?(kind: "chat" | "embedding"): void;
   onComposerEngineRequested?(engine: "atomic-core" | "llama-server", leg?: "orchestrator" | "worker"): void;
   onComposerFusionModelRequested?(leg: "orchestrator" | "worker", model: string): void;
   onLocalModelsEngineRequested?(engine: "atomic-core" | "llama-server"): void;
   onLocalModelsSetActiveRequested?(
     modelId: import("../local-llm/index.js").LocalModelId,
+    /** For the download a model not on disk starts (ATO-4754); the LLM / Models panes when absent. */
+    trigger?: import("../analytics/index.js").ModelDownloadTrigger,
   ): void;
   /**
    * Persist `localModels.mode: "managed"` without picking a model — the
@@ -405,6 +610,12 @@ export interface TuiAppCallbacks {
     repo: HuggingFaceRepoChoices,
     cursor: number,
   ): void;
+  /** ATO-2504: `F` opened the models folder screen; ask where the folder is. */
+  onLocalModelsDirLoadRequested?(): void;
+  /** Enter on it: move every model to `target` (empty: back to the default folder). */
+  onLocalModelsDirMoveRequested?(target: string): void;
+  /** Esc during that move: stop it, the models go back. */
+  onLocalModelsDirCancelRequested?(): void;
   /** Cycle the managed daemon's GPU preference (auto → devices → cpu). */
   onLocalModelsDeviceCycleRequested?(): void | Promise<void>;
   onLocalModelsAutoUpdateToggleRequested?(): void | Promise<void>;
@@ -467,7 +678,7 @@ export interface TuiAppCallbacks {
    * yet), `off` remembers "no". Dismissed = Esc, nothing remembered.
    */
   onLocalModelsNotifyChoice?(
-    choice: "telegram" | "discord" | "email" | "off",
+    choice: "telegram" | "discord" | "email" | "push" | "off",
   ): void;
   onLocalModelsNotifyDismissed?(): void;
   /** `N` in the Models tab: reopen the prompt. */
@@ -487,9 +698,11 @@ export interface TuiAppCallbacks {
   /** Revalidate a cloud skill and format its explicit request before normal submission. */
   prepareSkillInvocation?(name: string, input: string): string;
   /** Render a plugin command (`plugin:command`) with its arguments into the message to send. */
-  preparePluginCommand?(name: string, args: string): string;
+  preparePluginCommand?(name: string, args: string, sessionId?: string): string | Promise<string>;
   /** Refresh the skills panel, count and slash catalog for the selected workspace. */
   onSkillsRefreshRequested?(): void;
+  /** `/learn` (ATO-67): list the skills the agent learned, or undo one. */
+  onLearnCommand?(command: LearnCommand): void;
   /** Skills tab: load the SKILL.md body and open the detail view. */
   onSkillDetailRequested?(name: string): void;
   /** Skills tab: flip the disabled bit and persist to `config.json`. */
@@ -561,6 +774,15 @@ export interface TuiAppCallbacks {
    * without changing the mode.
    */
   onFusionWorkersChangeRequested?(workers: number): void;
+  /** `/runmode role <role> <provider> [model] | off`: set one fusion role. */
+  onFusionRoleChangeRequested?(
+    role: import("../config/llm-run-mode-config.js").FusionRole,
+    pin: import("../config/fusion-role-pin.js").FusionRolePin,
+  ): void;
+  /** `/runmode roles`: list the fusion roles and the model each runs. */
+  onFusionRolesListRequested?(): void;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817): Fusion's local-or-cloud switch. */
+  onFusionAutoPlaceChangeRequested?(on: boolean, providerId?: string): void;
   /**
    * `/worker stop|escalate <id>` and `/worker steer <id> <note>`: the
    * person's action on one running fusion worker of `sessionId` (ATO-66,
@@ -583,11 +805,25 @@ export interface TuiAppCallbacks {
     runId: string | undefined,
   ): void;
   /**
+   * `/ps` and `/stop [id]` (ATO-2437): list or stop `sessionId`'s
+   * background jobs; returns the line to show.
+   */
+  onBackgroundJobsCommand?(
+    sessionId: string | null,
+    command: import("./commands/ps-command.js").BackgroundJobsCommand,
+  ): string;
+  /**
    * `/fusion resume [id]`: the message that makes the orchestrator
    * continue an unfinished run of `sessionId`, sent as the person's
    * turn; `null` when there is no such run.
    */
   prepareFusionResume?(sessionId: string, runId: string | undefined): string | null;
+  /**
+   * `/resume` (ATO-448): the message that continues `sessionId`'s last
+   * turn when a restart cut it off, sent as the person's turn; `null`
+   * when there is none. Taking it records the turn as resumed.
+   */
+  prepareInterruptedTurnResume?(sessionId: string): string | null;
   /** Providers tab / LLM panel: select an exact chat model for a provider. */
   onProvidersSelectChatModel?(providerId: string, modelId: string): void;
   /**
@@ -634,6 +870,10 @@ export interface TuiAppCallbacks {
   onFallbackRemoveRequested?(providerId: string): void;
   /** Fallback pane: flip `llm.fallback.appendLocal`. */
   onFallbackAppendLocalToggleRequested?(): void;
+  /** Fallback pane `o`: flip `llm.fallback.localFirst` (ATO-2434). */
+  onFallbackLocalFirstToggleRequested?(): void;
+  /** `/llm fallback local-first on|off`: set `llm.fallback.localFirst`. */
+  onFallbackLocalFirstSetRequested?(on: boolean): void;
   /** MCP tab: open detail view for a server by name. */
   onMcpDetailRequested?(serverName: string): void;
   /**
@@ -653,12 +893,18 @@ export interface TuiAppCallbacks {
   onMcpRestartServer?(name: string): void;
   /** MCP tab: flip one server's `enabled` flag, persisted to config. */
   onMcpToggleServerEnabled?(name: string): void;
+  /** `/mcp auth <name>` / `/mcp signout <name>`: browser sign-in of a remote server. */
+  onMcpAuthRequested?(name: string, action: "signin" | "signout"): void;
   /** Providers tab: finish the add/configure wizard. */
   onProvidersWizardSubmit?(
     wizard: import("./providers/providers-wizard-state.js").ProvidersWizardState,
   ): void;
   /** Providers tab: abandon a running pre-save key check. */
   onProvidersWizardSubmitCancel?(): void;
+  /** ATO-2013: look for Ollama / LM Studio / the Llama app running here. */
+  onDetectLocalServers?(): Promise<
+    readonly import("../llm/provider/presets/detect-local-servers.js").DetectedLocalServer[]
+  >;
   /**
    * The first-run flow wrote config and is handing over to the agent.
    * The runtime is already up by then, so its provider registry has to
@@ -698,10 +944,17 @@ export interface TuiAppCallbacks {
   onDebugBundleExportRequested?(state: TuiState): void;
   /** `/report` or the help menu: open the issue-report popup. */
   onIssueReportRequested?(): void;
+  /**
+   * `/feedback` or Help › Talk to the team (ATO-1467): open the interview
+   * form (`open`) or hide the rare invite for good (`never`).
+   */
+  onFeedbackRequested?(verb: "open" | "never", origin?: "menu"): void;
   /** A level was chosen: build the report from `state` and write the zip. */
   onIssueReportPickRequested?(level: IssueReportLevel, state: TuiState): void;
   /** The operator confirmed: file the prepared report on GitHub. */
   onIssueReportSendRequested?(): void;
+  /** `i` / `l` on the confirm step: include the support id / log tail. */
+  onIssueReportToggleRequested?(option: IssueReportToggle): void;
   /** The popup was dismissed; the orchestrator drops its prepared report. */
   onIssueReportCloseRequested?(): void;
   /** Telegram tab: refresh state mirror (token presence, owner, etc.). */
@@ -742,6 +995,12 @@ export interface TuiAppCallbacks {
   onAnalyticsToggleRequested?(): void | Promise<void>;
   /** Privacy tab: set analytics to an explicit value (slash-command path). */
   onAnalyticsSetEnabledRequested?(enabled: boolean): void | Promise<void>;
+  /** Privacy tab: toggle offline mode through the agent's kill switch. */
+  onOfflineToggleRequested?(): void | Promise<void>;
+  /** Privacy tab: toggle Privacy Shield (masking before cloud models). */
+  onPrivacyShieldToggleRequested?(): void | Promise<void>;
+  /** ATO-2527: `n` in the Privacy tab flips hiding names with a local model. */
+  onPrivacyNamesToggleRequested?(): void | Promise<void>;
   /** Privacy tab: re-read the persisted `analytics.enabled` snapshot. */
   onPrivacyRefreshRequested?(): void;
   /** Integrations tab: re-read credential presence + live server state. */
@@ -805,10 +1064,20 @@ export interface TuiAppCallbacks {
   onImportPreview?(form: ImportFormState): void;
   /** Import tab: execute the import (write sessions / tasks / secrets). */
   onImportExecute?(form: ImportFormState): void;
+  /** Import tab: the "what I learned about you" step (ATO-1627). */
+  onImportFacts?(cmd: import("./import/import-facts-runner.js").ImportFactsCommand): void;
   /** Startup self-update: user accepted the offer — run `install.sh`. */
   onUpdateConfirmed?(): void;
   /** Startup folder trust question answered (ATO-298). */
   onProjectTrustAnswered?(answer: "trust" | "decline"): void;
+  /** Startup last-resort fallback question answered (ATO-1461). */
+  onAppendLocalAnswered?(answer: "keep" | "off"): void;
+  /** The post-reply offer line was answered (ATO-4569, ATO-4570). */
+  onPostReplyOfferAnswered?(
+    answer: import("./post-reply-offer/post-reply-offer-state.js").PostReplyOfferAnswer,
+    cadence?: import("../runtime/offers/index.js").RepeatCadence,
+    hour?: number,
+  ): void;
   /** Self-update settled: user pressed a key to re-exec the new binary. */
   onUpdateRestart?(): void;
   /**
@@ -824,6 +1093,21 @@ export interface TuiAppCallbacks {
    * system message.
    */
   onOpenUrlRequested?(url: string): void;
+  /**
+   * An `[open in browser]` chip for a local `.html` page a message names
+   * (ATO-1139): open the absolute `path` in the OS default browser.
+   */
+  onOpenLocalFileRequested?(path: string): void;
+  /**
+   * A built-in slash command ran (ATO-1465): count it as `ui_action`.
+   * `action` is the command name only (`/report`), never its arguments.
+   */
+  onUiAction?(action: string, via: import("../analytics/index.js").UiActionVia): void;
+  /**
+   * ATO-4566: the empty chat drew its starter suggestions. Counted as
+   * `starter_suggestion_shown`, no properties: never the folder or the text.
+   */
+  onStarterSuggestionsShown?(): void;
 }
 
 export interface TuiAppProps {
@@ -860,6 +1144,12 @@ const CTRL_C_WINDOW_MS = 1500;
  * pending: it unfocuses the editor and eats the next keystroke.
  */
 const MENU_LEADER_WINDOW_MS = CTRL_C_WINDOW_MS;
+/**
+ * Vim NORMAL (ATO-662): a bare Esc does nothing, two inside this window
+ * clear the draft into prompt history. The same "finish the two-key
+ * gesture" window as Ctrl+C.
+ */
+const VIM_ESC_ESC_WINDOW_MS = CTRL_C_WINDOW_MS;
 /** Left gutter of the whole app frame — see the root `paddingLeft`. */
 const ROOT_PADDING_COLUMNS = 2;
 
@@ -892,10 +1182,14 @@ const PROMPT_PLACEHOLDERS: readonly string[] = [
   "Inspect a file, run a search, draft a fix…",
 ];
 
+/** A host with no background search index: nothing to wait for (ATO-1659). */
+const noSearchStatusSubscribe = (): (() => void) => () => {};
+const noSearchStatusVersion = (): number => 0;
+
 export function TuiApp({
   session,
   bus,
-  callbacks,
+  callbacks: hostCallbacks,
   maxVisibleRows = DEFAULT_MAX_VISIBLE_ROWS,
   initialLayout,
   mouse,
@@ -912,6 +1206,43 @@ export function TuiApp({
       ),
   );
   const app = useApp();
+  // ATO-4756: navigation counted as `ui_action`. Every `ui_action` the
+  // host is handed (a slash command too) marks the current key or click
+  // as counted, so the tab change it causes is not sent a second time.
+  const navTracker = useRef<NavUiActionTracker | null>(null);
+  navTracker.current ??= createNavUiActionTracker();
+  const callbacks = useMemo<TuiAppCallbacks>(
+    () => ({
+      ...hostCallbacks,
+      onUiAction: (action, via) => {
+        navTracker.current?.noteActed();
+        hostCallbacks.onUiAction?.(action, via);
+      },
+    }),
+    [hostCallbacks],
+  );
+  const reportNavAct = useCallback(
+    (action: string | null, via: UiActionVia) => {
+      if (action === null) return;
+      try {
+        callbacks.onUiAction?.(action, via);
+      } catch {
+        // Analytics must never get in the way of navigation.
+      }
+    },
+    [callbacks],
+  );
+  const navSurface = tabAction(state.uiMode, state.activeTab);
+  const lastNavSurface = useRef(navSurface);
+  useEffect(() => {
+    if (navSurface === lastNavSurface.current) return;
+    lastNavSurface.current = navSurface;
+    if (navTracker.current?.acted()) {
+      navTracker.current.consumeActed();
+      return;
+    }
+    reportNavAct(navSurface, navTracker.current?.via() ?? "other");
+  }, [navSurface, reportNavAct]);
   // Inside a herdr pane the label is ours to claim: report lifecycle
   // transitions as they happen and hand the label back on unmount.
   // Outside herdr the reporter prop is null and all of this is inert.
@@ -966,6 +1297,7 @@ export function TuiApp({
       callbacks.onSelectionDragIntent?.();
     });
     return mouse.subscribe((event) => {
+      if (event.kind === "press") navTracker.current?.noteInput("click");
       dragIntent.observe(event, registry.dispatch(event));
     });
   }, [mouse, registry, callbacks]);
@@ -1007,6 +1339,26 @@ export function TuiApp({
       return;
     }
     notifiedRunsRef.current = state.runHistory.length;
+    // Phone push (ATO-1129) has its own switch, `notifications.push`, and
+    // the same "long or failed" rule; it needs no TTY.
+    const push = readReadyPush();
+    if (
+      push &&
+      shouldNotify({
+        outcome: entry.outcome,
+        durationMs: entry.durationMs,
+        minDurationMs: notify.minDurationMs,
+      })
+    ) {
+      pushTurnEnd(push, {
+        outcome: entry.outcome,
+        reason: entry.reason,
+        stepCount: entry.stepCount,
+        durationMs: entry.durationMs,
+        messages: state.messages,
+        workingDirName: session.workingDir.split("/").filter(Boolean).pop(),
+      });
+    }
     if (!notify.enabled) return;
     // Escapes belong in a terminal. Piped or redirected stderr gets the
     // bytes as content, which is how a log file ends up with a bell in
@@ -1038,6 +1390,25 @@ export function TuiApp({
     // was "I have seen no notifications".
     raiseDesktopNotification(note);
   }, [state.runHistory, notify, session.workingDir]);
+
+  // An approval left waiting pings the phone (ATO-1129), after the same
+  // grace a finished turn gets; answering it first cancels the ping.
+  const waitingApprovalId = state.pendingApproval?.approvalId ?? null;
+  const waitingApprovalTool = state.pendingApproval?.tool ?? null;
+  useEffect(() => {
+    if (waitingApprovalId === null || waitingApprovalTool === null) return;
+    if (!readReadyPush()) return;
+    return schedulePushForApproval(waitingApprovalTool, notify.minDurationMs);
+  }, [waitingApprovalId, waitingApprovalTool, notify.minDurationMs]);
+
+  // ATO-4568: the same wait raises the terminal and OS note, on the
+  // turn-end switch (`tui.notify.enabled`) and its TTY gate; answering
+  // the prompt first cancels it. See `approval-notify.ts`.
+  useApprovalNotification({
+    approval: state.pendingApproval,
+    notify,
+    workingDir: session.workingDir,
+  });
 
   useEffect(() => {
     if (state.uiMode === "debug" && state.activeTab === "tasks") {
@@ -1254,7 +1625,8 @@ export function TuiApp({
     state.uiMode === "chat" ||
     state.slashPaletteOpen ||
     state.themePickerOpen ||
-    state.sessionPickerOpen;
+    state.sessionPickerOpen ||
+    Boolean(state.rewindPicker);
 
   /**
    * Live mirror of {@link composerVisible}. The unmounting editor keeps
@@ -1266,6 +1638,15 @@ export function TuiApp({
    */
   const composerVisibleRef = useRef(true);
   composerVisibleRef.current = composerVisible;
+
+  /**
+   * Vim mode (ATO-662): the composer's editor keeps this in step so the
+   * app's own Esc handling can tell the Esc vim spends (leaving INSERT,
+   * dropping a half-typed command) from one it lets through.
+   */
+  const vimEscClaim = useRef(createVimEscClaim());
+  /** When the last bare NORMAL-mode Esc landed, for the Esc Esc clear. */
+  const vimLastEscAt = useRef<number | null>(null);
 
   const editorFocus =
     !state.menuOpen &&
@@ -1291,7 +1672,8 @@ export function TuiApp({
     // The coding-mode menu is deliberately NOT in this list: it closes
     // on any unrecognised key and lets that key through, so an operator
     // who opened it mid-sentence keeps typing. Unfocusing the editor
-    // there would swallow the letter that closed it.
+    // there would swallow the letter that closed it. The keys the menu
+    // does act on are claimed instead (`composerClaimKey`).
     !state.uninstall &&
     !state.sessionDelete &&
     // The issue-report popup is modal in the same sense as the ladders.
@@ -1301,13 +1683,20 @@ export function TuiApp({
     // operator answers the agent in the same field they always type in,
     // and `approvalHotkey` decides per keystroke whether it is a
     // decision or text. The one exception is the prompt's own target
-    // field, which owns input while it is open.
+    // field, which owns input while it is open, and a secret's masked
+    // field (ATO-2486), which owns it the same way.
     state.approvalPathDraft === null &&
+    !isShellSecretRequest(state.pendingApproval) &&
     // The update offer claims y / n / Esc; keep the editor unfocused so
     // those keystrokes never leak into the input buffer. The post-update
     // "press any key to restart" prompt claims every key for the same reason.
     !state.updatePrompt &&
     state.updateStatus !== "done" &&
+    // The folder trust question claims y / n / Esc the same way (ATO-1481).
+    state.projectTrustPrompt === null &&
+    // The last-resort fallback question (ATO-1461) does not: it answers
+    // to chords only, so the editor keeps focus and typing stays text
+    // (ATO-2760, `appendLocalHotkey`).
     // When the slash-command palette is open the editor must hold focus
     // regardless of the active debug tab so the operator can type the
     // command and drive ↑↓ / tab / enter selection. Panels that open the
@@ -1334,6 +1723,8 @@ export function TuiApp({
             // keystroke and the repo name would land in the chat draft.
             state.localModelsPanel.mode === "hfRef" ||
             state.localModelsPanel.mode === "hfPick" ||
+            // ATO-2504: the models folder path is typed into one too.
+            state.localModelsPanel.mode === "modelsDir" ||
             state.localModelsPanel.removeConfirmId !== null)
         )));
 
@@ -1350,15 +1741,18 @@ export function TuiApp({
   }, [sidebarVisible, state.chatFocus]);
 
   const activateMenuNode = useCallback(
-    (node: MenuNode) => {
+    (node: MenuNode, via?: "menu" | "shortcut") => {
       // A node that carries a slash name is *run as that command*, so the
       // menu never grows a second dispatch path beside the slash handler.
       // `command` is the same door with an argument on it.
       const line = node.command ?? (node.slash ? `/${node.slash.name}` : null);
       if (line !== null) {
-        runSlashCommand(line, state, dispatch, callbacks);
+        runSlashCommand(line, state, dispatch, callbacks, "menu");
         return;
       }
+      // ATO-4756: a node with no slash command is counted as itself; the
+      // tab change it causes is then not counted again.
+      reportNavAct(menuNodeAction(node.id), via === "shortcut" ? "shortcut" : "menu");
       if (node.kind === "place") {
         if (node.tab) {
           dispatch({ type: "ui_mode_set", mode: "debug" });
@@ -1368,13 +1762,18 @@ export function TuiApp({
         }
       }
     },
-    [state, callbacks],
+    [state, callbacks, reportNavAct],
   );
 
   const activateComposerSwitch = useCallback(
-    (row: ComposerSwitchRow) =>
-      runComposerSwitchRow(row, state, dispatch, callbacks),
-    [state, callbacks],
+    (row: ComposerSwitchRow) => {
+      // ATO-4756: a backend picked in the composer switch.
+      if (row.intent.kind === "backend" && !row.disabled) {
+        reportNavAct(backendAction(row.intent.backend), navTracker.current?.via() ?? "other");
+      }
+      runComposerSwitchRow(row, state, dispatch, callbacks);
+    },
+    [state, callbacks, reportNavAct],
   );
 
   /**
@@ -1418,6 +1817,7 @@ export function TuiApp({
     Boolean(state.updatePrompt) ||
     state.updateStatus === "done" ||
     state.sessionPickerOpen ||
+    Boolean(state.rewindPicker) ||
     state.themePickerOpen ||
     state.slashPaletteOpen ||
     isPanelModalOpen(state);
@@ -1490,6 +1890,7 @@ export function TuiApp({
       Boolean(state.sessionDelete) ||
       state.themePickerOpen ||
       state.sessionPickerOpen ||
+      Boolean(state.rewindPicker) ||
       state.slashPaletteOpen;
     if (!open) return false;
     if (hit.event.kind === "wheel") return true;
@@ -1537,6 +1938,7 @@ export function TuiApp({
     Boolean(state.sessionDelete) ||
     state.themePickerOpen ||
     state.sessionPickerOpen ||
+    Boolean(state.rewindPicker) ||
     state.slashPaletteOpen;
   useEffect(() => {
     if (backdropOwner) modalOpenedAtRef.current = Date.now();
@@ -1624,7 +2026,9 @@ export function TuiApp({
   );
 
   useInput((input, key) => {
+    navTracker.current?.noteInput("shortcut");
     const appHandled = handleAppKey(input, key, {
+      vimClaimsEsc: state.vimMode && vimClaimsEsc(vimEscClaim.current),
       state,
       dispatch,
       callbacks,
@@ -1636,6 +2040,7 @@ export function TuiApp({
       activateMenuNode,
       onStepPairs: stepConversationPairs,
       activateComposerSwitch,
+      onModelRingCycle: (direction) => cycleModelRing(state, dispatch, callbacks, undefined, direction),   // ATO-2169, ATO-2500
       onPlanExecute: executePlan,
       onPlanDismiss: dismissPlan,
     });
@@ -1665,14 +2070,37 @@ export function TuiApp({
     }
   });
 
+  // The `@` file palette (ATO-665): composer-local, only on the Run
+  // screen and never while the slash palette or a prompt owns the keys.
+  const listMentionFiles = useMemo(
+    () => (callbacks.listMentionFiles ? () => callbacks.listMentionFiles!() : undefined),
+    [callbacks],
+  );
+  const mentions = useFileMentions({
+    buffer: state.inputValue,
+    enabled: state.uiMode === "chat" && !state.slashPaletteOpen && !state.pendingApproval,
+    listFiles: listMentionFiles,
+  });
+  /** Complete the highlighted path; `false` when there was none. */
+  const acceptMention = useCallback((): boolean => {
+    if (!mentions.open) return false;
+    const next = mentions.accept();
+    if (next === null) return false;
+    dispatch({ type: "input_changed", value: next });
+    return true;
+  }, [mentions]);
+
   const submit = useCallback(
     (buffer: string) => {
       // Same stale-subscription window as `onEditorChange`: an Enter
       // that arrives while the composer is leaving must not send.
       if (!composerVisibleRef.current) return;
+      // Enter on an open `@` palette picks the path, like Tab; with no
+      // match it falls through and sends.
+      if (acceptMention()) return;
       handleEditorSubmit(buffer, state, dispatch, callbacks);
     },
-    [state, callbacks],
+    [state, callbacks, acceptMention],
   );
 
   /**
@@ -1696,6 +2124,8 @@ export function TuiApp({
       // a "/" seeded into it would open the slash palette over a panel
       // that owns that key itself.
       if (!composerVisibleRef.current) return;
+      // An edit between two NORMAL Escs makes them two gestures (ATO-662).
+      vimLastEscAt.current = null;
       dispatch({ type: "input_changed", value: next });
       const prefix = slashPrefix(next);
       if (prefix !== null) {
@@ -1706,6 +2136,45 @@ export function TuiApp({
     },
     [state.slashPaletteOpen],
   );
+
+  // ATO-1153: with the picker open the composer's text searches it. The
+  // picker, ↓ and Enter (`handleSessionPickerSubmit`) all read these rows,
+  // so the cursor indexes the same list everywhere.
+  const searchStatus = callbacks.sessionSearchStatus;
+  // ATO-1659: re-render when a background index build finishes.
+  useSyncExternalStore(
+    searchStatus?.subscribe ?? noSearchStatusSubscribe,
+    searchStatus?.version ?? noSearchStatusVersion,
+  );
+  const pickerSessions = visiblePickerSessions(state, callbacks.searchSessions);
+  const pickerSearchQuery = pickerQuery(state);
+  const pickerSearching =
+    state.sessionPickerOpen &&
+    (searchStatus?.building(state.sessionPickerList, pickerSearchQuery) ?? false);
+  const pickerQueryRef = useRef(pickerSearchQuery);
+  useEffect(() => {
+    if (pickerQueryRef.current === pickerSearchQuery) return;
+    pickerQueryRef.current = pickerSearchQuery;
+    // A new query is a new list: start at its first match.
+    if (state.sessionPickerOpen && state.sessionPickerCursor !== 0) {
+      dispatch({ type: "session_picker_cursor_set", row: 0 });
+    }
+  }, [pickerSearchQuery, state.sessionPickerOpen, state.sessionPickerCursor]);
+
+  /**
+   * Vim NORMAL Esc Esc (ATO-662): true on the second of two Escs inside
+   * the window; the first only starts it.
+   */
+  const secondVimEsc = (): boolean => {
+    const now = Date.now();
+    const last = vimLastEscAt.current;
+    if (last === null || now - last > VIM_ESC_ESC_WINDOW_MS) {
+      vimLastEscAt.current = now;
+      return false;
+    }
+    vimLastEscAt.current = null;
+    return true;
+  };
 
   const onEscape = useCallback(() => {
     if (state.themePickerOpen) {
@@ -1720,14 +2189,28 @@ export function TuiApp({
       dispatch({ type: "session_picker_closed" });
       return;
     }
+    if (state.rewindPicker) {
+      dispatch({ type: "rewind_picker_closed" });
+      return;
+    }
     if (state.slashPaletteOpen) {
       dispatch({ type: "slash_palette_closed" });
+      return;
+    }
+    if (mentions.open) {
+      mentions.dismiss();
       return;
     }
     // Reached only with a draft in the buffer: an empty buffer means
     // Esc was claimed as `abort` before the editor ever saw it. Clearing
     // the draft hands the y / s / e / n keys back.
+    // With vim on (ATO-662) this is a NORMAL Esc, and the NORMAL rule
+    // holds here too: one Esc keeps the draft, Esc Esc stashes it.
     if (state.pendingApproval) {
+      if (state.vimMode) {
+        if (secondVimEsc()) dispatch({ type: "input_draft_stashed" });
+        return;
+      }
       if (state.inputValue.length > 0) {
         dispatch({ type: "input_changed", value: "" });
       }
@@ -1765,6 +2248,16 @@ export function TuiApp({
     // says `abort, draft kept` whenever there is a draft (see
     // `hotkey-hint.tsx`).
     if (!canAcceptMessage(state)) return;
+    // Vim NORMAL (ATO-662; INSERT's Esc never gets here, vim takes it).
+    // A bare Esc is a no-op: vim users press it by reflex, and a reflex
+    // must not throw away the draft or open the menu. Esc Esc clears the
+    // draft, and parks it in prompt history so Up brings it back.
+    if (state.vimMode) {
+      if (!secondVimEsc()) return;
+      callbacks.onPromptEnhanceCancel?.();
+      dispatch({ type: "input_draft_stashed" });
+      return;
+    }
     // Idle: Esc never quits. Everywhere else in the TUI it means cancel /
     // back one level, so a single unannounced press killing the agent —
     // and the half-typed message with it — was a trap: no hint strip ever
@@ -1778,6 +2271,8 @@ export function TuiApp({
       dispatch({ type: "input_changed", value: "" });
       return;
     }
+    // ATO-4564: "esc to pick another" while the starter model downloads.
+    if (callbacks.onStarterPickAnother?.()) return;
     // Nothing left to cancel: Esc opens the menu. It is the LAST branch
     // on purpose — abort, close, back and clear-draft all outrank it, so
     // the key keeps every meaning it already had and gains one only when
@@ -1786,15 +2281,28 @@ export function TuiApp({
     dispatch({ type: "menu_path_set", path: null });
     dispatch({ type: "menu_cursor_set", cursor: 0 });
     dispatch({ type: "menu_opened" });
-  }, [state, callbacks]);
+  }, [state, callbacks, mentions]);
 
   /**
    * The composer's stand-down rule. Ink hands a keypress to every
    * subscription, so without this the same `y` would both answer the
-   * prompt and type itself into the buffer.
+   * prompt and type itself into the buffer. The coding-mode menu claims
+   * its own ↑↓ / Enter / Esc the same way, so `/mode` cannot also walk
+   * the input history or send the draft behind it.
    */
   const composerClaimKey = useCallback(
-    (input: string, key: Key) => approvalHotkey(state, input, key) !== null,
+    (input: string, key: Key) =>
+      approvalHotkey(
+        state,
+        input,
+        key,
+        state.vimMode && vimClaimsEsc(vimEscClaim.current),
+      ) !== null ||
+      appendLocalHotkey(state, input, key) !== null ||
+      starterSuggestionKeyAction(state, input, key) !== null ||
+      modelUpgradeHotkey(state, input, key) !== null ||
+      postReplyOfferHotkey(state, input, key) !== null ||
+      codingModeMenuOwnsKey(state, key),
     [state],
   );
 
@@ -1834,13 +2342,14 @@ export function TuiApp({
   // stale `state` closure). The editor still consumes Tab without
   // inserting a literal tab character — see `multi-line-editor.tsx`.
   const onTab = useCallback(() => {
+    if (acceptMention()) return;
     if (!state.slashPaletteOpen) return;
     const completions = filterSlashCommands(state.slashQuery, skillSlashCommands(state.skillsPanel));
     const chosen = completions[state.slashPaletteCursor];
     if (!chosen) return;
     dispatch({ type: "input_changed", value: `/${chosen.name} ` });
     dispatch({ type: "slash_palette_closed" });
-  }, [state.slashPaletteOpen, state.slashQuery, state.slashPaletteCursor, state.skillsPanel]);
+  }, [state.slashPaletteOpen, state.slashQuery, state.slashPaletteCursor, state.skillsPanel, acceptMention]);
 
   // Live-preview: swap the active palette to the theme at `cursor` (clamped)
   // so the whole UI repaints as the operator moves through the list. The
@@ -1862,14 +2371,24 @@ export function TuiApp({
       dispatch({ type: "session_picker_cursor_moved", delta: -1 });
       return;
     }
+    if (state.rewindPicker) {
+      dispatch({ type: "rewind_picker_cursor_moved", delta: -1 });
+      return;
+    }
     if (state.slashPaletteOpen) {
       dispatch({ type: "slash_palette_cursor_moved", delta: -1 });
       return;
     }
+    if (mentions.open && (mentions.results?.length ?? 0) > 0) {
+      mentions.move(-1);
+      return;
+    }
     dispatch({ type: "input_history_navigated", delta: -1 });
   }, [
+    mentions,
     state.slashPaletteOpen,
     state.sessionPickerOpen,
+    state.rewindPicker,
     state.themePickerOpen,
     state.themePickerCursor,
   ]);
@@ -1881,6 +2400,10 @@ export function TuiApp({
       return;
     }
     if (state.sessionPickerOpen) {
+      // ATO-1153: a search shows fewer rows than the list; stop on its last.
+      if (state.sessionPickerCursor + 1 >= pickerSessions.length) {
+        if (pickerQuery(state).trim().length > 0) return;
+      }
       dispatch({ type: "session_picker_cursor_moved", delta: 1 });
       // The picker lists the page the rail has loaded; walking to the
       // foot of it fetches the next one. The re-emitted list reaches the
@@ -1896,16 +2419,29 @@ export function TuiApp({
       }
       return;
     }
+    if (state.rewindPicker) {
+      dispatch({ type: "rewind_picker_cursor_moved", delta: 1 });
+      return;
+    }
     if (state.slashPaletteOpen) {
       dispatch({ type: "slash_palette_cursor_moved", delta: 1 });
       return;
     }
+    if (mentions.open && (mentions.results?.length ?? 0) > 0) {
+      mentions.move(1);
+      return;
+    }
     dispatch({ type: "input_history_navigated", delta: 1 });
   }, [
+    mentions,
     state.slashPaletteOpen,
     state.sessionPickerOpen,
     state.sessionPickerCursor,
     state.sessionPickerList,
+    state.rewindPicker,
+    state.inputValue,
+    state.sessionPickerDraft,
+    pickerSessions,
     state.themePickerOpen,
     state.themePickerCursor,
     callbacks,
@@ -2139,8 +2675,31 @@ export function TuiApp({
         fusion={promptBackend.kind === "fusion"}
       />
     ) : null;
+  // ATO-631: the last step's speed and KV-cache share, so a slow reply
+  // says whether the prompt was being re-read or the reply written
+  // slowly. Measured by `selectMetaBarFit` with the same label function.
+  const stepSpeedReadout =
+    stepSpeedReadoutLabel(state.metrics.stepSpeedLast) !== null ? (
+      <StepSpeedReadout
+        speed={state.metrics.stepSpeedLast}
+        fusion={promptBackend.kind === "fusion"}
+      />
+    ) : null;
+  // ATO-490: the `/think` level, when one is picked.
+  const thinkReadout =
+    thinkReadoutLabel(state.reasoningLevel) !== null ? (
+      <ThinkReadout
+        level={state.reasoningLevel}
+        fusion={promptBackend.kind === "fusion"}
+      />
+    ) : null;
+  // ATO-2500: `fav 2/3` while the next turn runs on a favorite. Measured by `selectMetaBarFit` too.
+  const ringReadout =
+    selectModelRingReadout(state) !== null ? (
+      <ModelRingReadout state={state} fusion={promptBackend.kind === "fusion"} />
+    ) : null;
   const promptContextSlot =
-    composerContextUsage || usageReadout ? (
+    composerContextUsage || usageReadout || stepSpeedReadout || thinkReadout || ringReadout ? (
       <Box flexDirection="row" flexShrink={0}>
         {composerContextUsage ? (
           <ContextChip
@@ -2149,6 +2708,9 @@ export function TuiApp({
             fusion={promptBackend.kind === "fusion"}
           />
         ) : null}
+        {stepSpeedReadout}
+        {thinkReadout}
+        {ringReadout}
         {usageReadout}
       </Box>
     ) : null;
@@ -2319,6 +2881,7 @@ export function TuiApp({
                       dispatch={dispatch}
                       onPlanExecute={executePlan}
                       onPlanDismiss={dismissPlan}
+                      onStarterSuggestionsShown={callbacks.onStarterSuggestionsShown}
                     />
                   ) : (
                     <DebugPane
@@ -2400,6 +2963,7 @@ export function TuiApp({
                       reservedForReply={state.session.completionMaxTokens}
                       pairsDraft={state.contextPanelPairsDraft}
                       onStepPairs={stepConversationPairs}
+                      detail={state.contextPanelDetail}
                     />
                   ) : null}
                   <ComposerSwitchPopup
@@ -2477,16 +3041,39 @@ export function TuiApp({
                       onPreviewPage={() =>
                         dispatch({ type: "approval_preview_paged" })
                       }
+                      alwaysArmed={
+                        state.approvalAlwaysArmed ===
+                        state.pendingApproval.approvalId
+                      }
+                      onSecretSubmit={(value) =>
+                        state.pendingApproval
+                          ? submitShellSecret(state.pendingApproval, value, {
+                              dispatch,
+                              onSecretInput: callbacks.onSecretInput,
+                            })
+                          : false
+                      }
                     />
                   </Box>
                 ) : null}
                 {state.sessionPickerOpen ? (
                   <Box flexShrink={0}>
                     <SessionPicker
-                      sessions={state.sessionPickerList}
+                      sessions={pickerSessions}
+                      query={pickerQuery(state)}
                       cursor={state.sessionPickerCursor}
                       currentSessionId={state.session.sessionId}
                       morePages={state.recentSessionsMorePages}
+                      searching={pickerSearching}
+                    />
+                  </Box>
+                ) : null}
+                {state.rewindPicker ? (
+                  <Box flexShrink={0}>
+                    <RewindPicker
+                      points={state.rewindPicker.points}
+                      cursor={state.rewindPicker.cursor}
+                      choice={state.rewindPicker.choice ?? null}
                     />
                   </Box>
                 ) : null}
@@ -2505,6 +3092,14 @@ export function TuiApp({
                     commands={filterSlashCommands(state.slashQuery, skillSlashCommands(state.skillsPanel))}
                   />
                 ) : null}
+                {mentions.open && composerVisible ? (
+                  <FileMentionPalette
+                    results={mentions.results}
+                    cursor={mentions.cursor}
+                    onSelect={mentions.select}
+                    onActivate={acceptMention}
+                  />
+                ) : null}
                 {state.tasksPanel.cancelConfirm ? (
                   <Box flexShrink={0}>
                     <TasksCancelModal
@@ -2517,12 +3112,27 @@ export function TuiApp({
                     <ProjectTrustModal prompt={state.projectTrustPrompt} />
                   </Box>
                 ) : null}
+                {!state.projectTrustPrompt && state.appendLocalPrompt ? (
+                  <Box flexShrink={0}>
+                    <AppendLocalQuestionModal prompt={state.appendLocalPrompt} />
+                  </Box>
+                ) : null}
+                {state.modelUpgradePrompt && modelUpgradePromptVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <ModelUpgradeLine prompt={state.modelUpgradePrompt} />
+                  </Box>
+                ) : null}
                 {state.updatePrompt ? (
                   <Box flexShrink={0}>
                     <UpdateModal
                       current={state.updatePrompt.current}
                       latest={state.updatePrompt.latest}
                     />
+                  </Box>
+                ) : null}
+                {state.postReplyOffer && postReplyOfferVisible(state) ? (
+                  <Box flexShrink={0}>
+                    <PostReplyOfferLine offer={state.postReplyOffer} />
                   </Box>
                 ) : null}
                 {state.updateStatus === "running" ? (
@@ -2565,7 +3175,9 @@ export function TuiApp({
                           // a fourth control to say it.
                           state.planHandoff
                             ? "Type to change the plan — it stays in plan mode…"
-                            : "Type a message or `/` for commands…"
+                            : state.nextStepSuggestion !== null
+                              ? ghostSuggestionPlaceholder(state.nextStepSuggestion)
+                              : "Type a message or `/` for commands…"
                         }
                         // No rotation while a plan is on offer. `PromptShell`
                         // resolves `rotated ?? placeholder`, so a rotating pool —
@@ -2574,7 +3186,9 @@ export function TuiApp({
                         // The offer is the one moment the field has something
                         // particular to say, so it says it instead of rotating.
                         rotatingPlaceholders={
-                          state.planHandoff ? NO_ROTATION : PROMPT_PLACEHOLDERS
+                          state.planHandoff || state.nextStepSuggestion !== null
+                            ? NO_ROTATION
+                            : PROMPT_PLACEHOLDERS
                         }
                         backend={promptBackend}
                         model={promptLlm.model}
@@ -2611,6 +3225,8 @@ export function TuiApp({
                         }
                         onHistoryPrev={onHistoryPrev}
                         onHistoryNext={onHistoryNext}
+                        vim={state.vimMode}
+                        vimEscClaim={vimEscClaim.current}
                       />
                     </ComposerOverlay>
                   </>

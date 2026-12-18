@@ -1,4 +1,4 @@
-import type { ApprovalGate, ApprovalRequest } from "../../approval/index.js";
+import type { ApprovalGate, ApprovalRequest, UserQuestion } from "../../approval/index.js";
 import {
   describeAlwaysRule,
   excerptPreview,
@@ -6,8 +6,20 @@ import {
   hiddenLinesNote,
   previewLines,
 } from "../../approval/index.js";
+import { formatRiskLine } from "../../approval/risk-review.js";
+import { formatEgressLine } from "../../approval/egress-scan.js";
+import { formatSecurityFindingLine } from "../../approval/security-finding-line.js";
+import { visiblePreviewLine } from "../../approval/approval-preview.js";
 import type { StructuredLogger } from "../../tracing/structured-logger.js";
 
+import {
+  sessionGrantFinalText,
+  sessionGrantOffer,
+  sessionGrantRows,
+  sessionGrantScope,
+  type SessionGrantOffer,
+} from "./approval-grant-buttons.js";
+import { fitButtonText } from "./button-text.js";
 import { withThread, type TelegramApi } from "./outbound-sender.js";
 
 /**
@@ -43,6 +55,36 @@ export interface InboundCallbackUpdate {
   data?: string;
 }
 
+/**
+ * Where a request routed to the owner's DM came from (ATO-4241): with
+ * guests configured a group session's approvals land in the DM, and
+ * without this the owner cannot tell which group asked. `label` is the
+ * group's title (and topic); `guest` marks the group's guest session.
+ */
+export interface ApprovalOrigin {
+  label: string;
+  guest: boolean;
+}
+
+/** Longest group label shown in the prompt, in characters. */
+const ORIGIN_LABEL_MAX_CHARS = 64;
+
+/**
+ * The `from:` line for a request from a group. The title is set by the
+ * group's members, so newlines become spaces and controls and bidi
+ * marks are escaped like the preview: a title must not fake extra
+ * lines of the prompt or reorder it.
+ */
+function formatOriginLine(origin: ApprovalOrigin): string {
+  const chars = Array.from(origin.label.replace(/[\r\n\t\u2028\u2029]+/g, " ").trim());
+  const label =
+    chars.length <= ORIGIN_LABEL_MAX_CHARS
+      ? chars.join("")
+      : `${chars.slice(0, ORIGIN_LABEL_MAX_CHARS - 1).join("")}…`;
+  const shown = `"${visiblePreviewLine(label)}"`;
+  return origin.guest ? `from: guests in ${shown}` : `from: ${shown}`;
+}
+
 export interface ApprovalBridgeDeps {
   api: TelegramApi;
   /**
@@ -73,19 +115,24 @@ interface PendingState {
   cancelTimer: () => void;
   /** The "Allow always" label, when that button was sent; else absent. */
   alwaysLabel?: string;
+  /** The session grant buttons sent (GitHub #230); absent when none were. */
+  sessionGrants?: SessionGrantOffer;
   /** Read by `/status` and status snapshots (ATO-965). */
   sessionId: string;
   tool: string;
+  /** An `ask_user` question (ATO-489): its options are the buttons. */
+  question?: UserQuestion;
 }
 
 /**
- * Per-channel bridge that turns an `ApprovalRequest` into a 2-button
+ * Per-channel bridge that turns an `ApprovalRequest` into an
  * inline-keyboard message and routes the operator's reply back to
  * `ApprovalGate.resolve`. The bridge owns:
  *
  *  - one outbound message per pending approval (sent via `dispatch`);
  *  - one auto-deny timer per pending approval (default 8 min);
- *  - the `callback_query` parser that decodes `appr:<id>:y|n`.
+ *  - the `callback_query` parser that decodes `appr:<id>:y|n|s|a|w`
+ *    (and `o<n>` for a question).
  *
  * Locked invariants — pinned by the colocated test file:
  *
@@ -96,7 +143,9 @@ interface PendingState {
  * 2. **Single resolution per approvalId.** Whichever path completes
  *    first (button vs timeout) cancels the other before calling
  *    `resolve`. A late-arriving stale button is acknowledged ("Already
- *    resolved.") but never resolves a second time.
+ *    resolved.") but never resolves a second time. A button from a
+ *    prompt an earlier run of the agent posted (ATO-613) says it expired
+ *    with the restart and nothing ran, and its keyboard is removed.
  * 3. **Send failure auto-denies immediately.** If `sendMessage`
  *    rejects, the operator cannot reply; the bridge resolves with
  *    `approved: false, reason: "telegram delivery failed"` so the
@@ -118,6 +167,12 @@ interface PendingState {
  *    the same control and bidi escaping as the prompt, and the prompt
  *    says so. If that upload fails the prompt says the full
  *    command could not be attached instead of dropping it silently.
+ * 7. **Session grants only where offered (GitHub #230).** `s` (this
+ *    kind for the session) and `a` (this command shape) get a button
+ *    exactly when the TUI would offer them (`canGrantCategory`,
+ *    `canGrantShape`). A callback for a grant whose button was not sent
+ *    is dropped and the prompt stays pending, like a forged `w`; the
+ *    gate's `recordGrant` re-checks the request on top of that.
  *
  * Known UX gap (non-functional, deferred to slice 3):
  *
@@ -144,10 +199,24 @@ interface PendingState {
  *   non-invasive, scheduled for slice 3 alongside the live-control
  *   surface that is already going to touch this file.
  */
+/** Approval ids remembered per process, to tell an old prompt from one this run posted. */
+export const POSTED_IDS_MAX = 2_000;
+
+/** The toast on a button whose prompt was posted before the agent restarted (ATO-613). */
+export const APPROVAL_FROM_BEFORE_RESTART =
+  "This request expired: the agent restarted before you answered. Nothing was run. Send your request again.";
+
 export class ApprovalBridge {
   /** Not readonly: `rebind()` swaps the bot and owner after a reconnect. */
   private deps: ApprovalBridgeDeps;
   private readonly pending = new Map<string, PendingState>();
+  /**
+   * Approval ids this process has posted (ATO-613), newest last, capped.
+   * A click on an id outside it is a prompt from before the agent
+   * restarted: the turn that asked is gone, and saying "Already
+   * resolved" would read as if the action had run.
+   */
+  private readonly posted = new Set<string>();
   private readonly timeoutMs: number;
 
   constructor(deps: ApprovalBridgeDeps) {
@@ -160,12 +229,14 @@ export class ApprovalBridge {
    * inbound handler) is responsible for picking the correct chat —
    * the bridge does not own a chat reference itself because a future
    * Slack-style channel would resolve the same way (channel id, not
-   * chat id) and the dispatch shape stays clean.
+   * chat id) and the dispatch shape stays clean. `origin` names the
+   * group a request in the owner's DM came from (ATO-4241).
    */
   async dispatch(
     request: ApprovalRequest,
     chatId: number,
     threadId?: number,
+    origin?: ApprovalOrigin,
   ): Promise<void> {
     if (this.pending.has(request.approvalId)) {
       // Defensive: the gate enforces single-pending-per-session, so a
@@ -178,13 +249,14 @@ export class ApprovalBridge {
     // A cut preview: the full command goes first, as a file, so it sits
     // right above the prompt it belongs to and the prompt can say
     // whether it arrived.
-    const attached = formatApprovalText(request, null).cut
+    const attached = formatApprovalText(request, null, origin).cut
       ? await this.attachFullCommand(request, chatId, threadId)
       : null;
     const alwaysLabel =
       this.deps.approvals.canGrantAlways?.(request) === true
         ? describeAlwaysRule(request)
         : undefined;
+    const sessionGrants = request.question ? null : sessionGrantOffer(request);
     let messageId: number | null = null;
     try {
       const sent = await this.deps.api.sendMessage(
@@ -196,9 +268,14 @@ export class ApprovalBridge {
             : attached
               ? FULL_COMMAND_ATTACHED_NOTE
               : FULL_COMMAND_MISSING_NOTE,
+          origin,
         ).text,
         withThread(
-          { reply_markup: buildKeyboard(request.approvalId, alwaysLabel) },
+          {
+            reply_markup: request.question
+              ? buildQuestionKeyboard(request.approvalId, request.question)
+              : buildKeyboard(request.approvalId, alwaysLabel, sessionGrants),
+          },
           threadId,
         ),
       );
@@ -234,13 +311,16 @@ export class ApprovalBridge {
       chatId,
       messageId,
     );
+    this.rememberPosted(request.approvalId);
     this.pending.set(request.approvalId, {
       chatId,
       messageId,
       cancelTimer,
       ...(alwaysLabel !== undefined ? { alwaysLabel } : {}),
+      ...(sessionGrants !== null ? { sessionGrants } : {}),
       sessionId: request.sessionId,
       tool: request.tool,
+      ...(request.question ? { question: request.question } : {}),
     });
   }
 
@@ -264,14 +344,36 @@ export class ApprovalBridge {
     const parts = data.slice(CALLBACK_PREFIX.length).split(":");
     if (parts.length !== 2) return;
     const [approvalId, kind] = parts;
-    if (!approvalId || (kind !== "y" && kind !== "n" && kind !== "w")) return;
+    const option = kind !== undefined && /^o\d{1,2}$/.test(kind) ? Number(kind.slice(1)) : null;
+    const grantKind = kind === "s" || kind === "a" ? kind : null;
+    if (!approvalId || (kind !== "y" && kind !== "n" && kind !== "w" && grantKind === null && option === null)) return;
     const approved = kind !== "n";
 
     const pending = this.pending.get(approvalId);
     if (!pending) {
+      if (!this.posted.has(approvalId)) {
+        // A prompt from before the agent restarted (ATO-613): nothing
+        // waits on it any more. Say so, and take the buttons off.
+        await this.acknowledge(update.id, APPROVAL_FROM_BEFORE_RESTART);
+        if (update.message) {
+          void this.editFinal(
+            update.message.chat.id,
+            update.message.message_id,
+            "⏹ expired: the agent restarted before this was answered. Send your request again.",
+          );
+        }
+        return;
+      }
       // Stale button — the timer fired (or the operator clicked twice
       // in quick succession). Acknowledge so the spinner dismisses.
       await this.acknowledge(update.id, "Already resolved");
+      return;
+    }
+    // A question is answered by an option or skipped; an option button
+    // answers nothing else. A forged callback cannot do either across.
+    if (pending.question !== undefined || option !== null) {
+      if (option === null && kind !== "n") return;
+      await this.handleQuestionCallback(update.id, approvalId, pending, option);
       return;
     }
 
@@ -279,6 +381,10 @@ export class ApprovalBridge {
     // cannot save a rule the prompt never offered.
     if (kind === "w" && pending.alwaysLabel === undefined) return;
     const always = kind === "w";
+    // `s` / `a` likewise: only a grant whose button was sent (invariant 7).
+    const sessionGrant =
+      grantKind === null ? null : sessionGrantScope(grantKind, pending.sessionGrants);
+    if (grantKind !== null && sessionGrant === null) return;
 
     pending.cancelTimer();
     this.pending.delete(approvalId);
@@ -289,11 +395,18 @@ export class ApprovalBridge {
       // A button carries no words of the user's, so a deny has no reason.
       ...(approved ? { reason: "telegram" } : {}),
       ...(always ? { grant: "always" as const } : {}),
+      ...(sessionGrant !== null ? { grant: sessionGrant } : {}),
     });
 
     await this.acknowledge(
       update.id,
-      always ? "Approved, rule saved" : approved ? "Approved" : "Denied",
+      always
+        ? "Approved, rule saved"
+        : sessionGrant !== null
+          ? "Approved for this session"
+          : approved
+            ? "Approved"
+            : "Denied",
     );
     if (resolved) {
       await this.editFinal(
@@ -301,9 +414,44 @@ export class ApprovalBridge {
         pending.messageId,
         always
           ? `✅ approved · saved: ${pending.alwaysLabel}`
-          : approved
-            ? "✅ approved"
-            : "❌ denied",
+          : sessionGrant !== null && pending.sessionGrants
+            ? sessionGrantFinalText(sessionGrant, pending.sessionGrants)
+            : approved
+              ? "✅ approved"
+              : "❌ denied",
+      );
+    }
+  }
+
+  /**
+   * An option button (`o<index>`) or Skip (`n`) on a question (ATO-489).
+   * Anything else on a question, or an option on an approval, is dropped.
+   */
+  private async handleQuestionCallback(
+    callbackId: string,
+    approvalId: string,
+    pending: PendingState,
+    option: number | null,
+  ): Promise<void> {
+    const question = pending.question;
+    if (question === undefined) return;
+    const label = option === null ? undefined : question.options[option]?.label;
+    if (option !== null && label === undefined) return;
+    pending.cancelTimer();
+    this.pending.delete(approvalId);
+    const resolved = this.deps.approvals.resolve(
+      label === undefined
+        ? { approvalId, approved: false }
+        : { approvalId, approved: true, answer: { selected: [label] } },
+    );
+    await this.acknowledge(callbackId, label === undefined ? "Skipped" : "Answered");
+    if (resolved) {
+      await this.editFinal(
+        pending.chatId,
+        pending.messageId,
+        label === undefined
+          ? `❔ ${question.prompt}\nskipped`
+          : `❔ ${question.prompt}\n✅ ${label}`,
       );
     }
   }
@@ -435,6 +583,16 @@ export class ApprovalBridge {
     return () => clearTimeout(handle);
   }
 
+  private rememberPosted(approvalId: string): void {
+    this.posted.delete(approvalId);
+    this.posted.add(approvalId);
+    while (this.posted.size > POSTED_IDS_MAX) {
+      const oldest = this.posted.values().next().value;
+      if (oldest === undefined) break;
+      this.posted.delete(oldest);
+    }
+  }
+
   private async acknowledge(
     callbackQueryId: string,
     text: string,
@@ -467,12 +625,10 @@ export class ApprovalBridge {
   }
 }
 
-/** Longest "Allow always" button text; Telegram cuts long buttons badly. */
-const ALWAYS_BUTTON_MAX_CHARS = 60;
-
 function buildKeyboard(
   approvalId: string,
   alwaysLabel?: string,
+  sessionGrants: SessionGrantOffer | null = null,
 ): {
   inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
 } {
@@ -487,18 +643,57 @@ function buildKeyboard(
         callback_data: `${CALLBACK_PREFIX}${approvalId}:n`,
       },
     ],
+    // The session grants the TUI offers too (GitHub #230).
+    ...sessionGrantRows(CALLBACK_PREFIX, approvalId, sessionGrants),
   ];
   if (alwaysLabel !== undefined) {
     // Its own row: the saved answer is never next to the one-off pair.
-    const text =
-      alwaysLabel.length <= ALWAYS_BUTTON_MAX_CHARS
-        ? alwaysLabel
-        : `${alwaysLabel.slice(0, ALWAYS_BUTTON_MAX_CHARS - 1)}…`;
+    // Shortened in the middle: "in this project" stays (ATO-2757).
+    const text = fitButtonText(alwaysLabel);
     rows.push([
       { text, callback_data: `${CALLBACK_PREFIX}${approvalId}:w` },
     ]);
   }
   return { inline_keyboard: rows };
+}
+
+/** Longest option button text. */
+const OPTION_BUTTON_MAX_CHARS = 60;
+
+/**
+ * One button per option of an `ask_user` question (ATO-489), one per
+ * row so long labels stay readable, then Skip. A button answers with
+ * that one option: on a question that takes several, more than one is
+ * picked in the TUI or the desktop.
+ */
+function buildQuestionKeyboard(
+  approvalId: string,
+  question: UserQuestion,
+): {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+} {
+  const rows = question.options.map((option, index) => [
+    {
+      text:
+        option.label.length <= OPTION_BUTTON_MAX_CHARS
+          ? option.label
+          : `${option.label.slice(0, OPTION_BUTTON_MAX_CHARS - 1)}…`,
+      callback_data: `${CALLBACK_PREFIX}${approvalId}:o${index}`,
+    },
+  ]);
+  rows.push([{ text: "Skip", callback_data: `${CALLBACK_PREFIX}${approvalId}:n` }]);
+  return { inline_keyboard: rows };
+}
+
+/** The message a question is sent as: the question, then its options. */
+function formatQuestionText(question: UserQuestion): string {
+  const options = question.options.map((o, i) =>
+    o.description ? `${i + 1}. ${o.label} - ${o.description}` : `${i + 1}. ${o.label}`,
+  );
+  const text = `Question from the agent\n${question.prompt}\n\n${options.join("\n")}`;
+  return text.length <= APPROVAL_MESSAGE_MAX_CHARS
+    ? text
+    : `${text.slice(0, APPROVAL_MESSAGE_MAX_CHARS - 1)}…`;
 }
 
 /**
@@ -543,13 +738,26 @@ const FULL_COMMAND_MISSING_NOTE =
 function formatApprovalText(
   req: ApprovalRequest,
   attachNote: string | null,
+  origin?: ApprovalOrigin,
 ): { text: string; cut: boolean } {
-  const head: string[] = [
-    "Approval requested",
+  if (req.question) return { text: formatQuestionText(req.question), cut: false };
+  const head: string[] = ["Approval requested"];
+  if (origin) head.push(formatOriginLine(origin));
+  head.push(
     `tool: ${req.tool}`,
     `kind: ${formatApprovalCategory(req.category)}`,
-  ];
+  );
   if (req.reason) head.push(`reason: ${req.reason}`);
+  // Smart approval's verdict (ATO-1268). This message is plain text (no
+  // parse_mode), so the reason needs no escaping.
+  const riskLine = formatRiskLine(req);
+  if (riskLine !== null) head.push(riskLine);
+  // Where the command sends data (ATO-2116); plain text like the rest.
+  const egressLine = formatEgressLine(req.egress);
+  if (egressLine !== null) head.push(egressLine);
+  // The argument check that raised the prompt (ATO-2505).
+  const findingLine = formatSecurityFindingLine(req);
+  if (findingLine !== null) head.push(findingLine);
   const tail: string[] = [];
   if (req.affectedResources && req.affectedResources.length > 0) {
     tail.push("resources:");

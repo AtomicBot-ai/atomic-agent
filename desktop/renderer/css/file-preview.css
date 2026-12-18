@@ -40,7 +40,7 @@
 .fp-img{flex:1;display:flex;align-items:center;justify-content:center;padding:12px;background:var(--panel-2)}
 .fp-img img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}
 .fp-frame{flex:1;width:100%;min-height:0;border:0;display:block}
-.fp-html{background:#fff}   /* a page's own ground: most pages assume white behind them */
+.fp-html{background:var(--on-strong)}   /* a page's own ground: most pages assume white behind them */
 
 .fp-other{display:flex;flex-direction:column;align-items:center;gap:6px;padding:40px 16px;text-align:center}
 .fp-other-ic{color:var(--blue)}
@@ -79,3 +79,37 @@
 .fp-row-m{font:400 var(--fs-micro)/15px var(--font-ui);color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fp-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:48px 24px;text-align:center}
 .fp-empty .fp-other-m{max-width:28em}
+
+/* ---------------- ATO-981: Word, PowerPoint and Excel (office-preview.js) ----------------
+   A deck as cards, one per slide; a document as prose; a sheet uses the table above. */
+.fp-deck{display:flex;flex-direction:column;gap:8px;padding:10px 12px 16px}
+.fp-slide{display:flex;gap:10px;padding:10px 12px;border:1px solid var(--divider);border-radius:var(--r-well);background:var(--panel-2)}
+.fp-slide-n{flex:none;min-width:18px;font:600 var(--fs-micro)/18px var(--font-ui);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.fp-slide-c{flex:1;min-width:0;overflow-wrap:anywhere}
+.fp-slide-t{font:600 var(--fs-ui)/20px var(--font-ui);color:var(--ink);margin-bottom:2px}
+.fp-slide-c p{margin:4px 0 0;font:400 var(--fs-label)/1.5 var(--font-ui);color:var(--ink-2);white-space:pre-wrap}
+.fp-slide-c p.fp-slide-e{color:var(--ink-3);font-style:italic}
+/* ATO-2410: "Drawing the slides" is a wait, not a warning; Quick Look's page brings its own grey ground. */
+.fp-note.fp-wait{background:var(--panel-2);color:var(--ink-3)}
+/* ATO-2753: the ground around the slides follows the theme (it was a fixed light grey, a light slab in dark). */
+.fp-slides{background:var(--ground)}
+.fp-doc p{white-space:pre-wrap;overflow-wrap:anywhere}
+.fp-sheets{flex:none;margin:8px 14px 0;font:400 var(--fs-micro)/15px var(--font-ui);color:var(--ink-3);overflow-wrap:anywhere}
+.fp-prose .fp-tbl th.fp-rown{color:var(--ink-3);font-weight:400;text-align:right;font-variant-numeric:tabular-nums}
+
+/* ---------------- ATO-2347: editing a file, sorting a table (file-preview-edit.js, table-sort.js) ----------------
+   The editor is a plain text area filling the body; its bar above says Edited
+   or Saved, or asks Discard / Reload from disk / Overwrite. */
+.fp-editbar{flex:none}
+.fp-editbar:empty{display:none}
+.fp-editstat{padding:4px 14px;font:400 var(--fs-micro)/15px var(--font-ui);color:var(--ink-3)}
+.fp-editnote{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.fp-editnote span{flex:1;min-width:12em}
+.fp-editor{flex:1;min-height:0;width:100%;box-sizing:border-box;margin:0;padding:12px 14px;border:0;resize:none;outline:none;
+  background:var(--lift);color:var(--ink);font:400 var(--fs-label)/1.6 var(--font-mono);tab-size:4;white-space:pre;overflow:auto}
+.fp-btn:disabled{opacity:.5;cursor:default}
+.fp-prose .fp-tbl th.fp-sortable{cursor:pointer;user-select:none}
+.fp-prose .fp-tbl th.fp-sortable:hover{background:var(--hover)}
+/* ATO-2753: the headers take the keyboard too (Tab, then Enter or Space sorts). */
+.fp-prose .fp-tbl th.fp-sortable:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.fp-sort-ic{margin-left:4px;font-size:.75em;color:var(--ink-3)}

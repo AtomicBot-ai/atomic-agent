@@ -173,7 +173,9 @@ const WIZ = { phase:null, row:null, apiKey:'', baseUrl:'', error:null, busy:fals
   /* Backlog 18: opened on its own — by the download card's "Set up a cloud
      model meanwhile" — rather than from the composer's own panes, so its
      Cancel closes the popover instead of falling back to the backend list. */
-  alone:false };
+  alone:false,
+  /* 13.11: which providers the list offers ('cloud' | 'local' | null for all) and what is typed in its search. */
+  scope:null, kindQ:'' };
 /* Kind rows in the TUI's KIND_ROW_ORDER. ATO-844: the two subscription-CLI
    rows come after the three one-key services rather than first, as the TUI
    has them, so the rows the app and its smoke address by position keep their
@@ -186,11 +188,14 @@ const WIZ = { phase:null, row:null, apiKey:'', baseUrl:'', error:null, busy:fals
 const KIND_ROWS = [
   {id:'openrouter', kind:'openrouter', label:'OpenRouter (cloud chat + optional cloud embed)', env:'OPENROUTER_API_KEY', defaultModel:'openrouter/auto'},
   {id:'aimlapi', kind:'aimlapi', label:'AI/ML API (1000+ models, OpenAI-compatible)', env:'AIMLAPI_API_KEY'},
-  {id:'gemini', kind:'gemini', label:'Gemini (Google AI)', env:'GEMINI_API_KEY', defaultModel:'gemini-2.5-flash'},
+  {id:'gemini', kind:'gemini', label:'Gemini (Google AI)', env:'GEMINI_API_KEY', defaultModel:'gemini-3.5-flash-lite'},
   {id:'claude-cli', kind:'subscription-cli', subscriptionCli:'claude', word:'Claude Code', plan:'Claude', billingEnv:'ANTHROPIC_API_KEY', defaultModel:'sonnet',
    label:'Claude Code subscription: the agent runs on your plan (signed-in `claude`)'},
   {id:'codex-cli', kind:'subscription-cli', subscriptionCli:'codex', word:'Codex', plan:'ChatGPT', billingEnv:'OPENAI_API_KEY', defaultModel:'',
    label:'OpenAI Codex subscription: the agent runs on your plan (signed-in `codex`)'},
+  // ATO-1738: the bundled agent's ChatGPT sign-in as a row of its own (chatgpt-oauth-kind.js); the id is the one it writes.
+  {id:'chatgpt-sub', kind:'subscription-oauth', oauthService:'chatgpt', word:'ChatGPT', plan:'ChatGPT',
+   label:'ChatGPT subscription (experimental): sign in with your ChatGPT plan in the browser, no Codex CLI'},
   {id:'openai-compatible', kind:'openai-compatible', label:'OpenAI-compatible API (custom base URL)', custom:true, defaultModel:'gpt-5.4-mini'},
 ];
 const OPEN_GROUPS = new Set();
@@ -233,6 +238,7 @@ function openReplyPath(p) {
    the way MODE.supported does; `seq` drops a refresh that lost the race. */
 const CTX = { tokens:0, source:null, stablePrefix:0, tail:0, draftTokens:0, cacheHitTokens:null, modelId:null,
   window:null, windowLabel:'', baseline:null, sections:null, pairsCap:0, reserved:0, replyCap:0,
+  parts:null, toolSearchActive:false,   // ATO-2453: what each row is made of (context-parts.js)
   previewSupported:null, seq:0, chipTimer:null, draftTimer:null };
 /* Calm (S2) — the composer loader. While the agent works, a band of light
    travels the composer's rim. Its motion is CSS (composer.css); this only
@@ -274,6 +280,15 @@ const PRESETS = [
   {id:'mistral', label:'Mistral', kind:'openai-compatible', baseUrl:'https://api.mistral.ai', env:'MISTRAL_API_KEY'},
   {id:'cerebras', label:'Cerebras', kind:'openai-compatible', baseUrl:'https://api.cerebras.ai', env:'CEREBRAS_API_KEY'},
   {id:'together', label:'Together AI', kind:'openai-compatible', baseUrl:'https://api.together.xyz', env:'TOGETHER_API_KEY'},
+  /* ATO-1607: provider-presets.ts azure-openai and bedrock (ATO-468). The endpoint is per account (an Azure
+     resource, an AWS Region), so `perAccount` asks for it, prefilled with the preset's template; `placeholder`
+     is the part that must be replaced. Google Vertex waits for the agent's token command (#1534). */
+  {id:'azure-openai', label:'Azure OpenAI', kind:'openai-compatible', baseUrl:'https://your-resource.openai.azure.com/openai', env:'AZURE_OPENAI_API_KEY',
+   perAccount:{hint:'Replace your-resource with your Azure OpenAI resource name. The model is your deployment name.', placeholder:'your-resource'}},
+  {id:'bedrock', label:'Amazon Bedrock', kind:'openai-compatible', baseUrl:'https://bedrock-mantle.us-east-1.api.aws', env:'AWS_BEARER_TOKEN_BEDROCK',
+   perAccount:{hint:'Change us-east-1 to the AWS Region your Bedrock models are in. The key is a Bedrock API key.'}},
+  // provider-presets.ts wandb (ATO-931): CoreWeave Serverless Inference on the W&B hostname, Bearer key.
+  {id:'wandb', label:'W&B Inference (CoreWeave)', kind:'openai-compatible', baseUrl:'https://api.inference.wandb.ai', env:'WANDB_API_KEY'},
   {id:'fireworks', label:'Fireworks AI', kind:'openai-compatible', baseUrl:'https://api.fireworks.ai/inference', env:'FIREWORKS_API_KEY'},
   {id:'xai', label:'xAI (Grok)', kind:'openai-compatible', baseUrl:'https://api.x.ai', env:'XAI_API_KEY'},
   {id:'moonshot', label:'Moonshot AI (Kimi)', kind:'openai-compatible', baseUrl:'https://api.moonshot.ai', env:'MOONSHOT_API_KEY'},
@@ -282,13 +297,31 @@ const PRESETS = [
   {id:'dashscope', label:'DashScope (Qwen)', kind:'openai-compatible', baseUrl:'https://dashscope-intl.aliyuncs.com/compatible-mode', env:'DASHSCOPE_API_KEY'},
   {id:'nous', label:'Nous Research', kind:'openai-compatible', baseUrl:'https://inference-api.nousresearch.com', env:'NOUS_API_KEY'},
   {id:'novita', label:'Novita AI', kind:'openai-compatible', baseUrl:'https://api.novita.ai/openai', env:'NOVITA_API_KEY'},
+  // provider-presets.ts openuncensored (ATO-4576): Bearer `ou-` key; X-Title/HTTP-Referer name the app for the service's usage stats.
+  {id:'openuncensored', label:'OpenUncensored', kind:'openai-compatible', baseUrl:'https://api.openuncensored.com', env:'OPENUNCENSORED_API_KEY',
+   headers:{'X-Title':'Atomic Agent', 'HTTP-Referer':'https://atomicagent.io'}},
   // Atomic Chat's Local API Server: 127.0.0.1 (the address it binds), /v1 appended like every compat base; no key unless one is set in its settings.
   {id:'atomic-chat', label:'Atomic Chat (local)', kind:'openai-compatible', baseUrl:'http://127.0.0.1:1337', env:'ATOMIC_CHAT_API_KEY', local:true},
   {id:'ollama', label:'Ollama (local)', kind:'openai-compatible', baseUrl:'http://localhost:11434', env:'OLLAMA_API_KEY', local:true},
   {id:'lmstudio', label:'LM Studio (local)', kind:'openai-compatible', baseUrl:'http://localhost:1234', env:'LMSTUDIO_API_KEY', local:true},
+  // provider-presets.ts lemonade (ATO-626): AMD's local server, default port 13305, no key unless the server sets one.
+  {id:'lemonade', label:'Lemonade (local)', kind:'openai-compatible', baseUrl:'http://localhost:13305', env:'LEMONADE_API_KEY', local:true},
 ];
 PRESETS.filter((p) => !['openrouter','aimlapi'].includes(p.id)).forEach((p) =>
-  KIND_ROWS.splice(KIND_ROWS.length - 1, 0, {id:p.id, kind:'openai-compatible', label:p.label, env:p.env, baseUrl:p.baseUrl, apiKeyHeader:p.apiKeyHeader, headers:p.headers, local:p.local}));
+  KIND_ROWS.splice(KIND_ROWS.length - 1, 0, {id:p.id, kind:'openai-compatible', label:p.label, env:p.env, baseUrl:p.baseUrl, apiKeyHeader:p.apiKeyHeader, headers:p.headers, local:p.local, perAccount:p.perAccount}));
+/** ATO-1607: the configure step has an address field: a custom endpoint, or a preset whose endpoint is per account. */
+function wizAsksUrl(k) { return !!(k && (k.custom || k.perAccount)); }
+/** ATO-1607: the address field's value: what was typed, else a per-account preset's template to edit. */
+function wizUrlValue(k) { return WIZ.baseUrl || (k && k.perAccount ? k.baseUrl : ''); }
+/** ATO-1607: why a per-account preset's address cannot be saved yet, or ''. */
+function wizPerAccountUrlError(k, url) {
+  if (!k || !k.perAccount) return '';
+  if (!/^https?:\/\/\S+$/.test(url)) return 'That does not look like a URL. ' + k.perAccount.hint;
+  if (k.perAccount.placeholder && url.includes(k.perAccount.placeholder)) return k.perAccount.hint;
+  return '';
+}
+/* ATO-1066: a model on another computer on this network (lan-provider.js). Last, so every other row keeps its place. */
+KIND_ROWS.push(lanProviderRow());
 /* Backlog 32 — a key is plain ASCII, and the key fields keep it that way
    (main/agent-cli.ts has the same rule, and why: the agent refuses any other
    key on every request, before anything is sent). Pasted or typed, a key
@@ -312,11 +345,21 @@ const LIVE_ELSEWHERE_LINE = 'Still answering your last message. The reply will a
    pending card's Details. */
 const CATEGORY_PLAIN = {
   fs_write_workspace:'edit files in this folder', fs_write_home:'edit files in your home folder',
-  fs_trash:'move files to the Trash', http:'make a web request', shell:'run a terminal command',
+  fs_trash:'move files to the Trash', http:'make a web request', shell:'run a terminal command', shell_dangerous:'run a dangerous command', shell_secret:'use a saved secret in a command, web request or script',
   script:'run a skill\u2019s script', proc_kill:'stop a running program', browser_nonweb:'open a non-web link',
   trust_config:'change the agent\u2019s trust settings', fusion_fanout:'split the work across helper models',
   other:'take this step', publish:'publish to GitHub', git_remote:'sync with a git remote', email:'send an email',
   fs_read_outside:'read files outside this folder', paid_generation:'make a paid cloud image',
+  // ATO-1393: the rest of the agent's categories (approval-level.ts APPROVAL_CATEGORY_LABELS).
+  browser_commit:'submit, publish or delete on a website', browser_secret:'enter a password or payment details',
+  browser_offsite:'open a site outside the allowed list', state_secret:'touch the agent\u2019s secret files',
+  screen_control:'click and type on your screen', screen_capture:'take a screenshot of your screen',
+  local_model_restart:'restart the local model', hook_ask:'take a step a hook asked about',
+  // Categories the agent added since (approval-level.ts APPROVAL_CATEGORY_LABELS).
+  http_write:'send data in a web request', browser_site_tool:'use a website\u2019s own tool',
+  user_question:'ask you a question', session_cross:'read or write in another chat',
+  browser_take_over:'hand you the browser for a step', shell_secret_input:'have you type a password into its command',
+  logbook_cloud:'send your logbook notes to a cloud model',
 };
 function cleanKeyInput(raw) { return String(raw == null ? '' : raw).replace(KEY_INVISIBLE, '').trim(); }
 /* The TUI's isAsciiOnly (src/llm/provider/openai/ascii-header-guard.ts). */
@@ -460,6 +503,15 @@ let HOST_RAM_GB = 0;
    provider missing here shows its host, as before. */
 const OB_WIZ_TOP = new Set(['openrouter', 'aimlapi']);
 const OB_WIZ_LOCAL = ['atomic-chat', 'ollama', 'lmstudio'];
+/* ATO-816: which of the two lists the provider step is showing. 'keys' is
+   the Cloud card (API keys and subscriptions); 'custom' is the Custom card
+   (the apps on this Mac, a llama.cpp server, any URL). Set each time the
+   step opens; everything that opens it without saying (the download
+   screen's "set up a cloud model meanwhile") gets the keys list. */
+let OB_WIZ_ROUTE = 'keys';
+/* The Custom list's own row for a llama.cpp server: not a provider, so it
+   is not in KIND_ROWS. Picking it opens the URL step (custom_chat_url). */
+const OB_WIZ_LLAMA_ROW = {id:'llamacpp-server', label:'llama.cpp server', kind:'llama-server', llamaServer:true};
 const OB_WIZ_BLURB = {
   openrouter: 'Hundreds of models with one key',
   aimlapi: 'Many models with one key',
@@ -476,6 +528,8 @@ const OB_WIZ_BLURB = {
   perplexity: 'Sonar models',
   nous: 'Hermes models',
   novita: 'Open models in the cloud',
+  openuncensored: 'Uncensored open models',
+  'llamacpp-server': 'A llama-server you started yourself',
   'atomic-chat': 'Models you already have in Atomic Chat',
   ollama: 'Models you run with Ollama',
   lmstudio: 'Models you run in LM Studio',
@@ -489,15 +543,19 @@ const OB_ATOMIC_CHAT = { running: null, asking: false };
    the choose screen made three paragraphs the eye had to read before it could
    choose — too much to peer at. A route is picked on what it
    costs you, so that is the line. */
-/* Calm (S6): short declaratives. The second card also covers the model apps
-   on this Mac (Atomic Chat, Ollama, LM Studio), which live in its list. */
+/* Calm (S6): short declaratives. ATO-816 (Nadya, 12.11): three positions
+   that do not mix. Local downloads a model, Cloud is API keys only, and
+   Custom is everything you already run yourself: the model apps on this Mac
+   (Atomic Chat, Ollama, LM Studio), your own llama.cpp server, or any URL.
+   The apps used to sit in the Cloud list, so an Ollama owner looked for
+   Ollama under Local models and did not find it. */
 const OB_CHOICES = [
   {id:'local', label:'Local models', detail:[
     'Private and free on ' + THIS_MACHINE + ', after one download.', '']},
   {id:'cloud', label:'Cloud models', detail:[
-    'An API key, or a model app already on ' + THIS_MACHINE + '.', '']},
-  {id:'custom', label:'Custom endpoint', detail:[
-    'A llama.cpp server you already run. Nothing to download.', '']},
+    'Use an API key from a cloud provider.', '']},
+  {id:'custom', label:'Custom', detail:[
+    'An app or server you already run. Nothing to download.', '']},
 ];
 
 /* The flow has two phases, and the header says which one you are in as a
@@ -508,7 +566,7 @@ const OB_PHASES = [{n:'01', label:'Setup'}, {n:'02', label:'Data'}];
 const OB_PHASE_OF = {
   intro:null, choose:'01', cloud:'01', custom_chat_url:'01', custom_embedding_url:'01',
   local_pick:'01', local_hf_ref:'01', local_hf_pick:'01', local_download:'01',
-  propose_second:'01', wait_or_jump:'01',
+  propose_second:'01', wait_or_jump:'01', found_server:'01',
   import_pick:'02', import_preview:'02', import_done:'02',
   // ATO-431 (U-06): `finished` is the spinner between screens of EITHER phase
   // (before the second-backend offer as well as after import), so it keeps
@@ -525,6 +583,7 @@ const OB_TITLES = {
   cloud: 'Choose a provider',
   custom_chat_url: 'Point Forgeworks AI at your endpoint',
   custom_embedding_url: 'Embeddings endpoint',
+  found_server: 'Use what already runs here',   // ATO-2489 (local-servers.js)
   local_pick: 'Choose a model to run on ' + THIS_MACHINE,
   local_hf_ref: 'Find a model on Hugging Face',
   local_hf_pick: 'Choose a file to download',
@@ -553,6 +612,7 @@ const OB_SUBTITLES = {
   cloud: 'cloud model · step 2 of 2',
   custom_chat_url: 'custom endpoint · step 2 of 2',
   custom_embedding_url: 'custom endpoint · embeddings',
+  found_server: 'found running here · step 2 of 2',
   finished: 'setting up…',
 };
 
@@ -785,15 +845,24 @@ const DL = {
    `ids` is null until main has said which catalogue rows are marked, and `gate`
    false until the boot gate has decided whether setup is due. */
 const SPOT = {gate: false, ids: null, asked: false, dismissed: null};
+/* ATO-1467: the interview invite's sidebar card (interviewTick). `asked`: main was asked this launch; `show`: the card is up. */
+const INV = {asked: false, show: false};
 /* Backlog 18 — the download card's own state (renderDlcard). Declared up
    here for the same reason as DL: the first top-level render() reads it. */
+/* ATO-1373: a vision projector landed for the model that is serving now. The
+   projector is read only when a model starts, so the running one still has no
+   vision. The download card offers a Restart model instead of restarting it
+   unasked: a restart would end a reply in progress (llmRestartModel refuses
+   under a running turn). {id, pid, busy, error} or null. */
+const VISION = {restart: null};
 const DLC = {
-  /** Folded to the round badge. A fold lasts one run of downloads: the next
-      run, after the card has been empty, starts open (DownloadPanel). */
+  /** Closed to the header icon (ATO-1185). A close lasts one run of downloads:
+      the next run, after the list has been empty, starts open (DownloadPanel),
+      so a download a person did not start by a click is seen without one. */
   collapsed: false,
   had: false,
   shape: null,
-  /** The composer wrap the card is kept clear of, and the observer on it. */
+  /** The sidebar the list stands under (ATO-1185), and the observer on it. */
   anchor: null,
   ro: null,
   /** The height the card takes from the window's bottom edge (0 while it is
@@ -802,9 +871,9 @@ const DLC = {
   /** How far the card reaches up over the conversation's bottom edge,
       published as --dlcard-chat (0 while it is away or beside the column). */
   chat: 0,
-  /** Chat review (Д19): that reach as the open card took it, which the
-      folded badge keeps (null while the card is away). */
-  openRoom: null,
+  /** ATO-1185: the header icon's markup and its key (dlIndicatorKey). */
+  ind: '',
+  indKey: '',
 };
 /* The card's distance from the window's edges, and from whatever it keeps clear of. */
 const DLC_EDGE = 16, DLC_GAP = 8;
@@ -876,7 +945,7 @@ const FUSION_MARK = [
   '   ○    ○    ○  workers',
 ].join('\n');
 const SWAP_NEEDS_FUSION = 'swap needs fusion — pick it first (`/runmode fusion`)';
-const RUN_MODE_USAGE = 'usage: /runmode (opens the switch) · /runmode local|cloud|fusion · /runmode swap · /runmode workers N · /runmode status';
+const RUN_MODE_USAGE = 'usage: /runmode (opens the switch) · /runmode local|cloud|fusion · /runmode swap · /runmode workers N · /runmode reasoning low|medium|high|default · /runmode status';
 
 /* ---- SELECTOR LANE — the custom route's model label ----
    selectPromptLlmMeta's external branch is
@@ -941,6 +1010,8 @@ const ENGF = {f: null, said: 0, dismissed: 0, fresh: false};
    because the GPU build could not load it ({at}, or null). Said once on the app
    line, and kept as one line in Settings › Models. */
 const CPUFB = {on: null, said: 0};
+/* ATO-4601: main's word that the last start warned about the model's quant type ({text, at}). Said once on the app line. */
+const QUANTW = {said: 0};
 
 let BUILD = null;
 /* Provider ids whose key was saved without ever being checked. Read from
@@ -1047,7 +1118,9 @@ const SWXBR = {
   activateProvider: (id, opts) => { SWX.route = 'activateProvider'; return BR.activateProvider(id, opts); },
   selectCloudModel: (id, model, opts) => { SWX.route = 'selectCloudModel'; return BR.selectCloudModel(id, model, opts); },
   selectLocalModel: (id) => { SWX.route = 'selectLocalModel'; return BR.selectLocalModel(id); },
-  codingMode: (id) => { SWX.route = 'codingMode'; return BR.codingMode(id); },
+  // A model found on this computer (main/local-models-found.ts): registered in place, then the same local pick.
+  useLocalModel: (path) => { SWX.route = 'selectLocalModel'; return BR.useLocalModel(path); },
+  codingMode: (id) => { SWX.route = 'codingMode'; return chatModePost(BR, id, chatModeTarget(S), MODE); },   // ATO-4205: this chat's mode only
   // Run mode — Fusion: the TUI's RunModeOrchestrator writes (main/backend-switch.ts).
   enterFusion: (pins) => { SWX.route = 'enterFusion'; return BR.enterFusion(pins || {}); },
   swapFusionLegs: () => { SWX.route = 'swapFusionLegs'; return BR.swapFusionLegs(); },
@@ -1055,6 +1128,14 @@ const SWXBR = {
   fusionWorkerModel: (id) => { SWX.route = 'fusionWorkerModel'; return BR.fusionWorkerModel(id); },
   composerEngine: (id, leg) => { SWX.route = 'composerEngine'; return BR.composerEngine(id, leg); },
   fusionModel: (leg, id) => { SWX.route = 'fusionModel'; return BR.fusionModel(leg, id); },
+};
+
+/* The models found on this computer for the setup's Local step (obFoundHTML).
+   Declared up here: the step hook that first asks for them runs in the first paint. */
+const OB_FOUND = {models: null, busy: false, using: null};
+const FOUND_SOURCE_WORDS = {
+  atomic: 'from Atomic Agent', lmstudio: 'from LM Studio', huggingface: 'from Hugging Face',
+  jan: 'from Jan', llamacpp: 'from llama.cpp', other: 'on this computer',
 };
 
 /* ---- Item 7: settings surface — the TUI menu tree + the Manage tabs ----
@@ -1153,19 +1234,26 @@ const MENU_ACTS = {
   'help.commands':'palette', 'help.tools':'tools', 'help.quit':'quit',
   'help.dump':'dump', 'help.report':'help.report',
 };
-/* Calm (S5): Settings is ordinary app preferences. Nine sections, in a
-   fixed order; a section shows one pane, except Connections, which holds
-   three (MCP servers, Telegram and Composio) behind a segmented control in
-   its header.
+/* Calm (S5): Settings is ordinary app preferences. Fifteen sections, in
+   a fixed order; a section shows one pane, except Connections, which
+   holds several (MCP servers, Telegram, Discord, Linear, Push, Connect phone,
+   Composio, Monid) behind a segmented control in its header, and Scheduled
+   tasks (tasks and webhooks).
    The pane ids are the ones the rest of the file already keys on (the TUI's
    MANAGE_TABS, plus `general` and `diagnostics`), so every pane's own state,
    poll and write path is untouched: [section id, label, icon, pane ids]. */
 const SETTINGS_SECTIONS = [
   ['general','General','sliders',['general']],
   ['models','Models','cpu',['llm']],
-  ['connections','Connections','plug',['mcp','telegram','composio']],
+  ['usage','Usage','barchart',['usage']],   // ATO-2442: renderer/usage-tab.js
+  ['connections','Connections','plug',['mcp','telegram','discord','push','phone','composio','monid']],   // ATO-516: discord-settings.js; ATO-1630: monid.js; ATO-2493: phone-connect.js
   ['memory','Memory','memory',['memory']],
-  ['tasks','Tasks','tasks',['tasks']],
+  ['myfiles','My files','folder',['myfiles']],   // ATO-1626: renderer/my-files.js
+  ['myapps','My apps','window',['myapps']],   // ATO-2383: renderer/my-apps.js
+  ['logbook','Logbook','eye',['logbook']],   // ATO-2526: renderer/logbook-settings.js
+  ['meetings','Meetings','mic',['meetings']],   // ATO-2514: renderer/settings-meetings.js
+  // ATO-445: the agent's webhook routes sit beside Tasks, since each event becomes one (renderer/webhooks.js).
+  ['tasks','Scheduled tasks','tasks',['tasks','webhooks']],   // W2, ATO-2743: visible name only, the id stays
   ['skills','Skills','skills',['skills']],
   // ATO-954: installed plugins (renderer/plugins-pane.js).
   ['plugins','Plugins','puzzle',['plugins']],
@@ -1174,8 +1262,16 @@ const SETTINGS_SECTIONS = [
   ['diagnostics','Diagnostics','gauge',['diagnostics']],
 ];
 /* Every pane, in nav order: [pane id, the name it goes by]. */
-const SETTINGS_TABS = [['general','General'],['llm','Models'],['mcp','MCP servers'],['telegram','Telegram'],['composio','Composio'],['memory','Memory'],
-                       ['tasks','Tasks'],['skills','Skills'],['plugins','Plugins'],['privacy','Privacy'],['import','Import'],['diagnostics','Diagnostics']];
+const SETTINGS_TABS = [['general','General'],['llm','Models'],['mcp','MCP servers'],['telegram','Telegram'],['discord','Discord'],['push','Phone push'],['phone','Connect phone'],['composio','Composio'],['monid','Monid'],['memory','Memory'],
+                       ['tasks','Scheduled tasks'],['webhooks','Webhooks'],['skills','Skills'],['plugins','Plugins'],['privacy','Privacy'],['import','Import'],['diagnostics','Diagnostics']];
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'memory') + 1, 0, ['myfiles','My files']);   // ATO-1626
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'myfiles') + 1, 0, ['myapps','My apps']);   // ATO-2383
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'llm') + 1, 0, ['usage','Usage']);   // ATO-2442
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'myapps') + 1, 0, ['meetings','Meetings']);   // ATO-2514
+// ATO-2464: Settings › Connections › Linear (linear-settings.js, linear-pane.js), after Discord.
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'discord') + 1, 0, ['linear','Linear']);
+(function (c) { c.splice(c.indexOf('discord') + 1, 0, 'linear'); })(SETTINGS_SECTIONS.find((sec) => sec[0] === 'connections')[3]);
+SETTINGS_TABS.splice(SETTINGS_TABS.findIndex((t) => t[0] === 'myapps') + 1, 0, ['logbook','Logbook']);   // ATO-2526
 /* The section Settings reopens on (sidebar button, ⌘ ,, Escape): the last
    one shown, per viewer, like atag.theme; General the first time. */
 /* Calm (S5): which Settings disclosures are open, so a repaint keeps them. */
@@ -1228,7 +1324,7 @@ if (typeof document !== 'undefined') {
   // A click outside the drawer closes it (the toggle runs its own verb). A pick
   // inside it (a chat, a task, a section row, New chat, Settings) closes it as
   // well; the workspace chip, Load more and a row's "…" menu keep it, their
-  // menus hang off it. Where the click landed is read in the capture phase,
+  // menus hang off it, and so do the chat search's magnifier and clear button. Where the click landed is read in the capture phase,
   // before a handler repaints the sidebar under it; the close itself waits
   // until that handler has run on the DOM it clicked.
   document.addEventListener('click', (e) => {
@@ -1236,7 +1332,7 @@ if (typeof document !== 'undefined') {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || t.closest('[data-act="toggle:sidebar"]')) return;
     const inside = !!t.closest('#sidebar');
-    if (inside && t.closest('.wschip, [data-sesmenu], [data-fmenu], [data-ftoggle], [data-act^="fnew:"], [data-more], input, textarea')) return;
+    if (inside && t.closest('.wschip, [data-sesmenu], [data-fmenu], [data-ftoggle], [data-act^="fnew:"], [data-act^="ftoggle:"], [data-act^="pnew:"], [data-act^="pmore:"], [data-act^="ptoggle:"], [data-act^="pdelask:"], [data-act^="pedit:"], [data-act="studio:menu"], [data-act^="chatsearch:"], .sb-top [data-act="palette"], [data-more], input, textarea')) return;
     if (!inside || t.closest('#sidebar [data-ses], #sidebar [data-task], #sidebar [data-act]')) setTimeout(closeSidebarDrawer, 0);
   }, true);
   document.addEventListener('keydown', (e) => {
@@ -1249,7 +1345,11 @@ if (typeof document !== 'undefined') {
    toggle, not a pill at the right of the toolbar. Same verb, same chord in the
    tooltip, same 32px icon button as the toggle. */
 function searchBtnHTML() {
-  const title = kbdText('Search and commands (⌘ K)');
+  /* W2 QA (owner): one search for the whole app, not a magnifier and a
+     separate "Search chats" field. The magnifier opens the ⌘ K palette, which
+     finds commands, settings, chats (titles and the words inside them), cron
+     jobs and skills. */
+  const title = kbdText('Search (⌘ K)');
   return '<button class="iconbtn chromesearch" data-act="palette" title="' + title + '" aria-label="' + title + '">' + ic('search') + '</button>';
 }
 /* r5 item 6 — "clicking new chat puts keyboard focus straight in the prompt
@@ -1271,9 +1371,11 @@ const TK = {
   rows:[], filter:'all', search:'', searchOpen:false, auto:true, lastRefreshedAt:null, loading:false,
   primed:false, mode:'list', cursor:0, detailId:null, cancel:null, msg:null, err:null, timer:null,
   form:null,
+  msgErr:null, // ATO-2791: {text, detail} when `msg` is a failure; drawn red with Details while `msg` is still its text
   note:null, // muted line under `msg` (the 0.5.4 one-shot caveat used it; nothing sets it since ATO-193)
+  runErr:null, loadErr:null, // ATO-3040: {text, detail} of a failed run-now / refresh, drawn by tkNotices()
 };
-const TK_FILTER_ORDER = ['all','pending','running','completed','failed','blocked','cancelled','recurring'];
+const TK_FILTER_ORDER = ['all','pending','running','paused','completed','failed','blocked','cancelled','recurring'];
 const TK_MAX_ROWS = 14; // tasks-panel.tsx:24 — the Tasks list is a 14-row window around the cursor, as in the TUI
 /* Privacy tab state — the TUI's PrivacyPanelState (message / lastError / busy).
    `effective` is what the TUI shows (getConfig().analytics.enabled, the
@@ -1309,6 +1411,15 @@ const SKP = {
   view:'skills', // Item 09: 'skills' (the rows, under `filter`) | 'tools' (the agent's built-in tools) — the segment beside the filters
   toolsLoading:false, toolsError:null, // Item 09: the Built-in tools list's own GET /api/capabilities read
 };
+/* ATO-1102: "Test skill" on the skill card: the open card's probe, the one run in flight, the last answer per skill. */
+const SKE = {probeName:null, probe:null, seq:0, runningName:null, cancelling:false, outcomes:{}};
+/* ATO-67: learned skills waiting for review, the "Pending review" group (workspace-skills.js, main/skill-drafts-ipc.ts). */
+const SKD = createSkillDraftsController({api: () => BR, paint: () => { if (skillsVisible() && !skpTyping()) render(); }, changed: () => skpReloadRows()});
+/* ATO-2401: Show once, the Record card above Pending review (show-once.js, main/show-once-ipc.ts). */
+const SHOW_ONCE = createShowOnceController({api: () => BR, paint: () => { if (skillsVisible() && !skpTyping()) render(); }, changed: () => SKD.refresh(true)});
+/* ATO-2499: a recorded draft's step pictures in its preview (show-once-draft.js). */
+const SHOW_ONCE_DRAFT = createShowOnceDraftView({api: () => BR, paint: () => { if (skillsVisible() && !skpTyping()) render(); },
+  startChat: (text) => { act('session:new'); submit(text, {plain: true}); }}); // "Test skill": a new chat with the dry run
 const SKP_FILTERS = ['all','enabled','disabled']; // skills-filter.ts FILTER_ORDER
 const SKP_FILTER_LABELS = {all:'All', enabled:'Enabled', disabled:'Disabled'}; // Д43: the tabs, each with its count
 const SKP_MAX_ROWS = 14, SKP_HUB_ROWS = 12, SKP_DETAIL_LINES = 32; // skills-panel.tsx / skills-hub-list.tsx / skills-detail.tsx
@@ -1375,6 +1486,15 @@ const LLMP = {
   pulling:null, pullLog:[], pullFrame:null, // {kind:'chat'|'embedding', id} while a `models pull[-embedding]` streams
   tune:{busy:null, msg:null, err:null}, // the Thinking knobs and the chat template: busy = the config path being written; where = 'tune' | 'adv', the card the last write's line goes under
   timer:null, seq:0, inflight:null,
+  /* The pane's three cards (Nadya, 13.11): they both choose where the agent
+     runs and which setup shows under them. `fusionView`: the Fusion card's
+     setup is the one shown (Local and Cloud are read off `mode`).
+     `pendingRoute`: a card clicked before its mode was ready; it is switched
+     to once its setup is done. `seenCard`: the card in effect when the tab was
+     last entered, so a Fusion switch made elsewhere opens on Fusion. */
+  fusionView:false, pendingRoute:null, pendingFactsAt:0, seenCard:null,
+  /* GGUF files already on this computer (LM Studio, the Hugging Face cache, Jan…), from main's discoverLocalModels when this build has it; null until read. `foundAct`: {path, busy, error} for the row whose Use runs. */
+  found:null, foundBusy:false, foundAct:null,
 };
 const LLM_PANEL_MODES = ['local','cloud','external','fallback']; // llm-panel-state.ts LLM_PANEL_MODES
 const LLM_MODE_LABELS = {local:'Local', cloud:'Cloud', external:'External llama.cpp', fallback:'Fallback'}; // llm-panel.tsx MODE_LABELS
@@ -1384,7 +1504,8 @@ const LLM_MODEL_WINDOW = 12; // llm-mode-rows.tsx MODEL_WINDOW
 const TG = {
   // `keysChain` serializes tgRefresh — see the note on that function.
   keysKnown:false, dotenvKeys:[], envKeys:[], keysBusy:false, keysChain:null,
-  mode:'list', token:{error:null, submitting:false},
+  mode:'list', token:{error:null, submitting:false, checking:false, shown:false, hasText:false},   // ATO-426: telegram-token.js tgTokenInitial()
+  bot:null, // ATO-426 U-77: '@name' Telegram confirmed at the last token save, this session only; never the token
   message:null, lastError:null, busy:false,
   channel:null, // ATO-758: the live channel as the agent reports it (BR.telegramChannel)
   confirm:null, // ATO-426: 'clearToken' / 'clearOwner' while its button waits for a second click
@@ -1413,6 +1534,8 @@ const CMP = {
   message:null, msgGen:0, warning:null, warnGen:0, lastError:null, owedGen:null,
   checkError:null, checkGen:0, // the last failed Check again, for this agent generation only
 };
+/* ATO-1494: the card's account switcher (composio-accounts.js, main/composio-accounts-ipc.ts); a change owes a restart. */
+const CMPA = createComposioAccounts({bridge: () => BR, stateDir: () => cmpStateDir(), repaint: () => composioRepaint(), changed: (text) => cmpSetMessage(text + ' Restart the agent to apply it.', true)});
 /* ATO-328: the Exa key card under a web search call and its Settings field
    (exa-key.js). `has`: EXA_API_KEY is in <stateDir>/.env or this app's
    environment (names only, never the value), null until read. `draft`: what
@@ -1423,20 +1546,21 @@ const CMP = {
 const EXA = {
   has:null, checking:false, saving:false, savedGen:null, savedFor:null,
   draft:{chat:'', settings:''}, error:{chat:null, settings:null}, note:{chat:null, settings:null},
+  shown:{chat:false, settings:false}, detail:{chat:null, settings:null},   // ATO-2745: the eye, a failed save's raw answer
 };
 /* Import panel — the TUI's ImportPanelState; the form is
    createInitialImportFormState (hermes, ~/.hermes, sessions+cron on). */
 const IMP = {
-  mode:'configure', form:{source:'hermes', sourceDir:'', skills:true, memory:true, mcp:true, sessions:true, cron:true, secrets:false, overwrite:false, limit:'', focus:'sourceType'},
+  mode:'configure', form:{source:'hermes', sourceDir:'', skills:true, memory:true, mcp:true, sessions:true, cron:true, providers:true, secrets:false, overwrite:false, limit:'', focus:'sourceType'},
   report:null, reportExecuted:false, notice:null, state:null, defaults:null, runs:0, busy:false,
   applying:false, // the run on screen is Apply's (Importing…), not a preview's (Checking…)
 };
-const IMP_TOGGLE_FIELDS = ['skills','memory','mcp','sessions','cron','secrets','overwrite'];
+const IMP_TOGGLE_FIELDS = ['skills','memory','mcp','sessions','providers','cron','secrets','overwrite'];
 /* src/tui/import/import-sources.ts: the source row's order, its labels, the
    default-folder placeholder, and which toggles each source draws, in row order.
    The descriptions are the importers' own (obImportRegistry); the secrets row
    shows the variable names instead, as the TUI's hint does. */
-const IMP_SOURCES = ['hermes','openclaw','claude-code','codex','pi','oh-my-pi'];
+const IMP_SOURCES = ['hermes','openclaw','claude-code','codex','pi','oh-my-pi','jules','claude-app','atomic-agent'];
 const IMP_SOURCE_META = {
   hermes:{label:'Hermes', logo:'hermes', dir:'~/.hermes', toggles:['sessions','cron','secrets'], secretsHint:'OPENROUTER_API_KEY / AIMLAPI_API_KEY'},
   openclaw:{label:'OpenClaw', logo:'openclaw', dir:'~/.openclaw', toggles:['sessions','cron']},
@@ -1444,8 +1568,41 @@ const IMP_SOURCE_META = {
   codex:{label:'Codex', logo:'codex', dir:'~/.codex', toggles:['skills','memory','sessions','secrets'], secretsHint:'OPENAI_API_KEY'},
   pi:{label:'Pi', logo:'pi', dir:'~/.pi/agent', toggles:['skills','sessions']},
   'oh-my-pi':{label:'Oh-My-Pi', logo:'ohmypi', dir:'~/.omp/agent', toggles:['skills','mcp','sessions']},
+  /* ATO-4575: Google Jules' official export folder (shuts down 31.12.2026). */
+  jules:{label:'Jules', logo:'', dir:'~/jules-export', toggles:['memory','skills','cron','sessions','secrets'], secretsHint:'repo environment variables',
+    hint:'Run the export prompt from the Jules changelog first. It writes a jules-export folder in your home folder: choose it here.'},
+  /* W2: the Claude app (claude.ai and the Claude desktop app) through its data
+     export, and another Atomic Agent data folder ("import from another profile"). */
+  'claude-app':{label:'Claude', logo:'claude', dir:'', pick:'file', toggles:['sessions','memory'],
+    hint:'In Claude, open Settings › Privacy › Export data. Claude emails you a link to a .zip: choose that file here, or the folder it unpacks to.'},
+  'atomic-agent':{label:'Atomic Agent', logo:'', dir:'~/.atomic-agent', toggles:['sessions','memory','skills','mcp','providers','cron','secrets'], cronOff:true,
+    hint:'Another Atomic Agent data folder, such as one from another computer or another profile. It is only read, never changed.'},
 };
-const IMP_TOGGLE_TITLES = {skills:'Skills', memory:'Memory', mcp:'MCP servers', sessions:'Sessions', cron:'Cron jobs', secrets:'Secrets'};
+const IMP_TOGGLE_TITLES = {skills:'Skills', memory:'Memory', mcp:'Connected tools', sessions:'Chats', providers:'Cloud models', cron:'Scheduled tasks', secrets:'API keys'};
+/* W2 (owner: "developer-speak"): what each row brings, in plain words, per source. */
+const IMP_TOGGLE_WORDS = {
+  sessions:'Your chats, kept in their projects and folders',
+  skills:'Your skills',
+  memory:'Notes and instructions the agent remembers',
+  mcp:'Tools you connected (MCP servers)',
+  providers:'Cloud model providers you set up',
+  cron:'Tasks that run on a schedule',
+  secrets:'Your API keys, stored only on ' + THIS_MACHINE,
+};
+const IMP_SOURCE_WORDS = {
+  hermes:{secrets:'Your OpenRouter and AI/ML API keys, stored only on ' + THIS_MACHINE},
+  'claude-code':{memory:'Your notes and instructions for Claude Code (CLAUDE.md)', secrets:'Your Anthropic API key, stored only on ' + THIS_MACHINE},
+  codex:{memory:'Your instructions for Codex (AGENTS.md)', secrets:'Your OpenAI API key, stored only on ' + THIS_MACHINE},
+  'claude-app':{sessions:'Your conversations, in a folder per Claude project when the export says which', memory:'Each project’s instructions and files, as notes the agent remembers'},
+  jules:{memory:'What Jules remembered about each repo', skills:'Each repo’s setup script, as a skill',
+    sessions:'Each session’s prompt and summary, in a project per repo', cron:'Scheduled tasks. They arrive paused: start each one when ready',
+    secrets:'Your repo environment variables, stored only on ' + THIS_MACHINE},
+  'atomic-agent':{sessions:'Your chats, in the projects and folders they were in', memory:'Notes and facts the agent remembers',
+    cron:'Scheduled tasks. Off unless you turn it on', secrets:'API keys saved in that folder, stored only on ' + THIS_MACHINE},
+};
+function impToggleWords(source, t) { return (IMP_SOURCE_WORDS[source] && IMP_SOURCE_WORDS[source][t]) || IMP_TOGGLE_WORDS[t] || ''; }
+/* The report's Kind column, in the same words. */
+const IMP_KIND_WORDS = {sessions:'chat', skills:'skill', memory:'memory', mcp:'tool', providers:'cloud model', cron:'scheduled task', secrets:'API key', projects:'project', folders:'project'};   // W2 QA: a chat folder is a project with no disk folder
 const IMP_REPORT_ROWS = 12; // import-panel.tsx maxRows
 /* Settings › Diagnostics (Д56/Д58): what each row's Copy takes, and the model
    server's log shown there — open or not, its last read, the poll's timer. */
@@ -1460,7 +1617,8 @@ const OB_KEY_PAGES = {openrouter:'https://openrouter.ai/keys', aimlapi:'https://
   // ATO-819: the rest of the cloud presets; Moonshot and DashScope point at the international consoles their base URLs use.
   cerebras:'https://cloud.cerebras.ai', fireworks:'https://fireworks.ai/account/api-keys', moonshot:'https://platform.moonshot.ai/console/api-keys',
   perplexity:'https://www.perplexity.ai/settings/api', dashscope:'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
-  nous:'https://portal.nousresearch.com', novita:'https://novita.ai/settings/key-management'};
+  nous:'https://portal.nousresearch.com', novita:'https://novita.ai/settings/key-management',
+  openuncensored:'https://openuncensored.com/credits'};
 const PROVIDER_KEY_ENV_FALLBACK = {openrouter:'OPENROUTER_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', groq:'GROQ_API_KEY', aimlapi:'AIMLAPI_API_KEY', openai:'OPENAI_API_KEY'}; // agent-cli.ts PROVIDER_KEY_ENV, the env names the LLM tab asks about
 // ATO-859 / ATO-822 item 1: shown only when the running agent has no pairing route (it answered 404). The terminal's
 // pairing is under Integrations, and the app must be quit first: it holds telegram.lock (shared ~/.atomic-agent, ATO-426).
@@ -1533,6 +1691,11 @@ const VOICE_REASONS = {
   'voice-mic-stale':'macOS is holding a microphone permission for an older build of this app, so it will not start the device. Resetting it makes macOS ask again.',
   'voice-no-mic':'No microphone was found',
   'voice-no-bridge':'Voice input needs the desktop app',
+  // ATO-1049: Windows and Linux dictate with the user's whisper.cpp.
+  'voice-whisper-missing':'Voice input on this computer needs whisper.cpp: install whisper-cli (for example brew install whisper-cpp), then press the microphone again',
+  'voice-whisper-model-missing':'Voice input needs a speech model: press the microphone to download it once',
+  // Decision 75: where the agent can fetch whisper.cpp itself (Windows, Linux).
+  'voice-whisper-download':'Voice input downloads whisper.cpp and a speech model once, on first use: press the microphone to start',
 };
 /* Measured before it shipped, not taken from documentation. A Russian
    dictation fed at real time through two analyzers at once (en-US speech +
@@ -1541,7 +1704,7 @@ const VOICE_REASONS = {
    all-process capture taken in the same window holds 612 rows — none of
    them corespeechd, com.apple.siri.embeddedspeech or any other speech
    daemon — while recording other processes moving hundreds of megabytes. */
-const VOICE_ONDEVICE = 'On-device — the audio never leaves this Mac';
+const VOICE_ONDEVICE = /^mac/i.test(navigator.platform || '') ? 'On-device — the audio never leaves this Mac' : 'On-device — the audio never leaves this computer';
 /* Item 2 (voice input): the one call site for a model download. It is a
    binding rather than a direct BR.voiceInstall() call so the smoke can watch
    where an uninstalled language routes — to the download, never to the
@@ -1671,6 +1834,8 @@ const P = {
   key:'<circle cx="5.5" cy="10.5" r="3"/><path d="M7.6 8.4 13 3M11 5l1.5 1.5M9.5 6.5 11 8"/>',
   link:'<path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 1 0-3.7-3.7l-.9.9"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 1 0 3.7 3.7l.9-.9"/>',
   folder:'<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/>',
+  // ATO-1150: a box with its lid — Archive in the chat row's menu and the Archived section.
+  archive:'<rect x="2.5" y="3" width="11" height="3" rx="1"/><path d="M3.5 6v6.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6M6.5 8.5h3"/>',
   file:'<path d="M4 2.5h5L12 5.5v8H4zM9 2.5v3h3"/>',
   doc:'<path d="M4 2.5h5L12 5.5v8H4zM9 2.5v3h3"/>',
   image:'<rect x="2.5" y="3" width="11" height="10" rx="2"/><circle cx="6" cy="6.5" r="1.2"/><path d="m3 12 3.5-3.5 2.5 2.5 1.5-1.5 3 2.5"/>',
@@ -1721,6 +1886,8 @@ const P = {
   expand:'<path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/>',
   list:'<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>',
   flag:'<path d="M3.5 14V2.5M3.5 3h8l-1.5 3 1.5 3h-8"/>',
+  // ATO-1465: the Discord mark in the set's own line style (a controller face, two eyes).
+  discord:'<path d="M5.6 4.2c-1 .2-1.9.5-2.7 1.1-1 1.8-1.3 3.7-1.1 5.6.9.8 1.9 1.3 3 1.6l.8-1.2M10.4 4.2c1 .2 1.9.5 2.7 1.1 1 1.8 1.3 3.7 1.1 5.6-.9.8-1.9 1.3-3 1.6l-.8-1.2M4.6 10.8c2.2 1 4.6 1 6.8 0M5.2 4.9c1.9-.5 3.7-.5 5.6 0"/><circle cx="6" cy="8.5" r=".8"/><circle cx="10" cy="8.5" r=".8"/>',
   /* #61: a whole dial. The old glyph was only the dial's upper half (y 5.5..11),
      which at 15px in Settings' nav read as a circle with its bottom cut off. */
   gauge:'<circle cx="8" cy="8" r="5.5"/><path d="M8 8.5l2.4-2.9M5 8.5h.01M8 5h.01M11 8.5h.01"/>',
@@ -1732,6 +1899,8 @@ const P = {
   slash:'<path d="M10.5 2.5 5.5 13.5"/>',
   star:'<path d="M8 2.2 9.7 5.8l3.9.5-2.9 2.7.8 3.9L8 11l-3.5 1.9.8-3.9-2.9-2.7 3.9-.5z" fill="currentColor" stroke="none"/>',
 };
+P.barchart = '<path d="M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5"/>';   // ATO-2442: Settings › Usage
+P.window = '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M4.5 4.75h.01M6.5 4.75h.01"/>';   // Settings › My apps had no glyph under this name
 function ic(n, cls) {
   return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"' + (cls ? ' class="' + cls + '"' : '') + '>' + (P[n] || '') + '</svg>';
@@ -1743,7 +1912,7 @@ const MARK_COLOR = '<svg width="16" height="16" viewBox="0 0 64 64" aria-hidden=
    from aimlapi.com), shipped as local files under renderer/logos/ — the CSP
    allows img-src 'self' only. Always drawn on a white round badge (.logo) so a
    black mark stays visible in the dark theme; never recoloured. Anything with
-   no mark (llama.cpp, a custom OpenAI-compatible endpoint, local-llama) gets
+   no mark (a custom OpenAI-compatible endpoint) gets
    the server icon for a provider and the CPU icon for a model instead — never
    a monogram. */
 const LOGO_FILES = {
@@ -1755,6 +1924,15 @@ const LOGO_FILES = {
   ollama:'ollama.svg', lmstudio:'lmstudio.svg', huggingface:'huggingface-color.svg', nvidia:'nvidia-color.svg', zhipu:'zhipu-color.svg',
   codex:'codex-color.svg', claudecode:'claudecode-color.svg', hermes:'hermesagent.svg', openclaw:'openclaw-color.svg', github:'github.svg',
   atomicchat:'atomicchat.png',
+  // ATO-1634: the brands named in Connections, the MCP catalog, the provider list, Webhooks, Plugins and Studio.
+  telegram:'telegram.svg', discord:'discord.svg', ntfy:'ntfy.svg', composio:'composio.png', monid:'monid.svg', exa:'exa-color.svg',
+  slack:'slack.svg', gmail:'gmail.png', notion:'notion.svg', linear:'linear.svg', playwright:'playwright.svg', context7:'context7.png',
+  firecrawl:'firecrawl-color.svg', apify:'apify.svg', brightdata:'brightdata.png', tavily:'tavily-color.svg', brave:'brave-color.svg',
+  wandb:'wandb-color.svg', lemonade:'lemonade.png', llamacpp:'llamacpp.png', azure:'azure-color.svg', bedrock:'bedrock-color.svg',
+  microsoft:'microsoft-color.svg', alibabacloud:'alibabacloud-color.svg', meta:'meta-color.svg', baai:'baai.svg', jina:'jina.svg',
+  nomic:'nomic.svg', stripe:'stripe.svg', svix:'svix.png', cloudflare:'cloudflare-color.svg', cursor:'cursor.svg', bfl:'bfl.svg',
+  bytedance:'bytedance-color.svg', stability:'stability-color.svg', recraft:'recraft.svg', ideogram:'ideogram.svg',
+  minimax:'minimax-color.svg', lightricks:'lightricks.svg', krea:'krea.svg',
 };
 /** Model id → the family whose mark it wears ('' when there is none). */
 function modelLogoKey(id) {
@@ -1772,9 +1950,27 @@ function modelLogoKey(id) {
   if (s.includes('mistral') || s.includes('devstral') || s.includes('magistral') || s.includes('codestral')) return 'mistral';
   if (s.includes('grok')) return 'xai';
   if (s.includes('kimi')) return 'moonshot';
+  // ATO-1634: more families. Short names match as whole words, so "dolphin" is not Phi and "swan" is not Wan.
+  if (!s.includes('hermes') && !/local-llama|llama\.cpp|llama-server/.test(s) && (/(^|[\/_-])(code)?llama([\d._-]|$)|meta-llama|(^|\/)muse([\d._-]|$)/.test(s))) return 'meta';
+  if (/(^|[\/_-])phi-?\d/.test(s)) return 'microsoft';
+  if (/(^|[\/_-])bge([\d._-]|$)|(^|\/)baai\//.test(s)) return 'baai';
+  if (s.includes('jina')) return 'jina';
+  if (s.includes('nomic')) return 'nomic';
+  if (/(^|[\/_-])flux([\d._-]|$)|black-forest-labs/.test(s)) return 'bfl';
+  if (s.includes('seedream') || s.includes('seedance') || s.startsWith('bytedance')) return 'bytedance';
+  if (s.includes('stable-diffusion') || s.includes('sdxl') || s.startsWith('stabilityai/') || s.startsWith('stability-ai/')) return 'stability';
+  if (s.includes('recraft')) return 'recraft';
+  if (s.includes('ideogram')) return 'ideogram';
+  if (s.includes('minimax') || s.includes('hailuo')) return 'minimax';
+  if (/(^|[\/_-])ltx/.test(s) || s.startsWith('lightricks/')) return 'lightricks';
+  if (/(^|[\/_-])wan[\d._-]/.test(s) || s.startsWith('wan-ai/')) return 'alibabacloud';
+  if (s.includes('krea')) return 'krea';
   if (s.includes('sonar')) return 'perplexity';
   if (s.includes('hermes')) return 'nous';
   if (s.startsWith('openrouter/')) return 'openrouter';
+  // Claude Code's own aliases ("sonnet" is its preset's default model): the whole
+  // id, maybe with a version or context suffix, not a word inside another model's id.
+  if (/^(anthropic\/)?(sonnet|opus|haiku)(-[\d.]+)?(\[[^\]]*\])?$/.test(s)) return 'claude';
   return '';
 }
 const PROVIDER_LOGO_KEYS = {
@@ -1785,13 +1981,30 @@ const PROVIDER_LOGO_KEYS = {
   'nous research':'nous', novita:'novita', 'novita ai':'novita', ollama:'ollama', 'ollama (local)':'ollama', lmstudio:'lmstudio',
   'lm studio':'lmstudio', 'lm studio (local)':'lmstudio', openai:'openai', huggingface:'huggingface', 'hugging face':'huggingface',
   github:'github', 'claude code':'claudecode', 'claude-code':'claudecode', codex:'codex', hermes:'hermes', openclaw:'openclaw',
+  pi:'pi', 'oh-my-pi':'ohmypi',
+  // The subscription rows (KIND_ROWS): the agent runs on the CLI's plan, so it wears the CLI's mark.
+  'claude-cli':'claudecode', 'codex-cli':'codex', 'claude code subscription':'claudecode', 'codex subscription':'codex',
   'atomic-chat':'atomicchat', 'atomic chat':'atomicchat', 'atomic chat (local)':'atomicchat',
-  dashscope:'qwen', 'qwen (dashscope)':'qwen', 'dashscope (qwen)':'qwen',
+  // ATO-1634: DashScope is Alibaba Cloud's service, so it wears Alibaba Cloud's mark (Qwen models keep Qwen's).
+  dashscope:'alibabacloud', 'qwen (dashscope)':'alibabacloud', 'dashscope (qwen)':'alibabacloud',
+  wandb:'wandb', 'w&b inference':'wandb', 'w&b inference (coreweave)':'wandb', lemonade:'lemonade', 'lemonade (local)':'lemonade',
+  'llamacpp-server':'llamacpp', 'llama-server':'llamacpp', 'llama.cpp':'llamacpp', 'llama.cpp server':'llamacpp',
+  'azure-openai':'azure', 'azure openai':'azure', bedrock:'bedrock', 'amazon bedrock':'bedrock', 'foundry-local':'microsoft', 'foundry local':'microsoft',
+  // Integrations and MCP servers by name (also the tool cards of an MCP server so named, toolLogoKey).
+  telegram:'telegram', discord:'discord', ntfy:'ntfy', composio:'composio', monid:'monid', exa:'exa', slack:'slack', gmail:'gmail',
+  notion:'notion', linear:'linear', playwright:'playwright', context7:'context7', firecrawl:'firecrawl', apify:'apify',
+  brightdata:'brightdata', 'bright data':'brightdata', tavily:'tavily', brave:'brave', 'brave-search':'brave', 'brave search':'brave',
+  stripe:'stripe', svix:'svix', cloudflared:'cloudflare', cursor:'cursor',
+  // Studio: OpenRouter's maker slugs (images-view.js simgvLogoKey reads the vendor prefix).
+  'black-forest-labs':'bfl', bytedance:'bytedance', 'bytedance-seed':'bytedance', stabilityai:'stability', 'stability-ai':'stability',
+  recraft:'recraft', ideogram:'ideogram', minimax:'minimax', 'meta-llama':'meta', lightricks:'lightricks', 'wan-ai':'alibabacloud',
+  'x-ai':'xai', 'z-ai':'zhipu', google:'google', krea:'krea',
 };
-/** Provider id or label → its mark ('' for llama.cpp, local-llama and custom endpoints). */
+/** Provider id or label → its mark ('' for custom endpoints; local-llama wears llama.cpp through its kind). */
 function providerLogoKey(p) {
   const s = String(p || '').toLowerCase().trim();
-  return PROVIDER_LOGO_KEYS[s] || PROVIDER_LOGO_KEYS[s.split(' (')[0]] || PROVIDER_LOGO_KEYS[s.split(/[\s(]/)[0]] || '';
+  return PROVIDER_LOGO_KEYS[s] || PROVIDER_LOGO_KEYS[s.split(' (')[0]] || PROVIDER_LOGO_KEYS[s.split(/[\s(]/)[0]]
+    || (typeof subOauthLogoKey === 'function' ? subOauthLogoKey(s, typeof LIVE_CONFIG !== 'undefined' && LIVE_CONFIG ? llmProviders() : []) : '');   // ATO-2511 (subscription-oauth-row.js)
 }
 /** The badge for a mark key; size is '', 'sm', 'xs' or 'lg'. '' when the key has no file.
  *  `fb` names the icon the badge falls back to if its file does not load. */
@@ -1853,7 +2066,7 @@ const keycaps = (raw) => { const str = kbd(raw); return str ? str.split(' ').map
 // slash registry in the registry's own rank order (rank is user-visible)
 const SLASH = [
   ['dump','save a report for support — logs and config, secrets removed'],
-  ['report','report an issue, with a bundle you choose whether to attach'],
+  ['report','report an issue, with a bundle you choose whether to attach','',['bug']],   // ATO-1466: /bug as Claude Code and Zed
   ['help','list available slash commands'],
   ['tools','list built-in tools (fs, shell, browser, memory, vision)','<query>'],
   ['theme','switch the UI theme','<name>|list'],
@@ -1861,10 +2074,16 @@ const SLASH = [
   ['onboarding','run first-time setup again from the start — keeps your providers, keys, sessions and memory','',['setup']],
   ['clear','clear chat transcript (keeps session)'],
   // ATO-259: POST /api/sessions/{id}/compact, as the TUI's `/compact`.
-  ['compact','summarize older messages to free up context'],
+  ['compact','summarize older messages to free up context','<what to keep>'],
   ['abort','abort the running turn'],
+  // ATO-586: the TUI's `/incognito` (incognito-chat.js).
+  ['incognito','start a new incognito chat: not saved to your chats or memory'],
   // ATO-965: the terminal's and Telegram's /status (status-snapshot.js).
   ['status','what the running turn is doing: now, last result, waiting on you, time'],
+  // ATO-1152: POST /api/btw, as the TUI's `/btw` (side-question.js).
+  ['btw','ask a quick side question; the answer is not saved to the chat','<question>'],
+  ['council','ask several models; they rank each other and a chairman writes the final answer','<question>'],   // ATO-2432 (council-view.js)
+  ['research','research with checked quotes and save a report; --docs for your My files only','<question>'],   // ATO-2507 (research-card.js)
   ['quit','exit Forgeworks AI'],
   ['debug','show or hide the console'],
   ['chat','back to the chat'],
@@ -1888,12 +2107,14 @@ const SLASH = [
   ['llm','open LLM Local/Cloud/External panel','provider <id>'],
   ['mcp','open MCP tab (servers + discovered tools)','add|remove <name>'],
   ['model','open chat model picker','pull|use|status <id>'],
-  ['tasks','jump to the Tasks tab (cron + ingress UI)'],
+  ['tasks','open Scheduled tasks (cron jobs and webhooks)'],
   ['task','create, cancel or run a task','new|cancel|run <id>'],
   ['telegram','telegram channel','enable|disable|start|stop|pair|token'],
   ['import','open the Import tab (one-shot migration)'],
   ['privacy','analytics opt-out + session grants','analytics on|off'],
   ['analytics','toggle anonymous analytics','on|off|status'],
+  // ATO-1467: the interview invite's permanent entry; `/feedback never` hides the sidebar card for good.
+  ['feedback','15 min call with the team, $50 in OpenRouter credits','never'],
 ];
 
 // approval categories → the level at which each stops asking (approval-level.ts)
@@ -1917,6 +2138,11 @@ const CATS = [
 ];
 
 
+/* ATO-1464/1465: the community Discord invite, the one place it lives in the desktop
+   (the old invite died on 25.10). Help › Join Discord, the palette row, the sidebar
+   button and the Diagnostics caption all open this. */
+const DISCORD_URL = 'https://discord.gg/DCqtG8WZX8';
+
 /* palette catalogue — every row has a menu-bar home */
 const PAL = [
   ['Go', [
@@ -1935,9 +2161,16 @@ const PAL = [
     ['cpu','Models','Settings','/llm','settings:models'],
     ['plug','MCP servers','Settings · Connections','/mcp','settings:mcp'],
     ['send','Telegram','Settings · Connections','/telegram','settings:telegram'],
+    ['chat','Discord','Settings · Connections','','settings:discord'],
+    ['link','Linear','Settings · Connections','','settings:linear'],   // ATO-2464
+    ['bell','Phone push','Settings · Connections','','settings:push'],
+    ['plug','Connect phone','Settings · Connections','','settings:phone'],   // ATO-2493
     ['link','Composio','Settings · Connections','','settings:composio'],
+    ['link','Monid','Settings · Connections','','settings:monid'],
     ['memory','Memory','Settings','⌘ 4','settings:memory'],
-    ['tasks','Tasks','Settings','','settings:tasks'],
+    // ATO-2743: one name for the feature; the sixth slot is extra search words, so the old names still find it.
+    ['tasks','Scheduled tasks','Settings','','settings:tasks','cron jobs schedule automation webhooks'],
+    ['link','Webhooks','Settings · Scheduled tasks','','settings:webhooks','hooks events'],
     ['skills','Skills','Settings','','settings:skills'],
     ['puzzle','Plugins','Settings','','settings:plugins'],
     ['lock','Privacy','Settings','⇧ ⌘ ,','settings:privacy'],
@@ -1946,12 +2179,18 @@ const PAL = [
   ]],
   ['Chat', [
     ['plus','New chat','','⌘ N','session:new'],
+    ['eyeOff','New incognito chat','','/incognito','session:incognito'],   // ATO-586 (incognito-chat.js)
     // Calm (S5): the verbs the Settings window's Commands list used to carry.
     ['chat','Switch chat…','','⌘ O','session:switch'],
-    ['import','Continue from Claude Code / Codex…','','','handoff:open'],   // ATO-1156
+    ['logo:claudecode','Continue from Claude Code / Codex…','','','handoff:open'],   // ATO-1156; ATO-1633: wears the Claude Code mark
+    ['arrowR','Hand off to Claude Code / Codex…','','','houtopen'],   // ATO-1014 (handoff-out.js)
+    ['chat','Agents: who is waiting for you','','','hub:open'],   // ATO-1157 (agent-hub.js)
+    ['tasks','Task board','','','board:open'],   // ATO-2257 (workboard.js)
+    ['star','Recipes…','','','recipe:gallery'],   // ATO-1072 (chat-recipe.js)
     ['x','Clear transcript','','','clear'],
     ['gauge','Context window','','','context'],
-    ['copy','Show session id','','⌃ ⌘ C','session:id'],
+    // ATO-2001: no chord drawn; nothing binds ⌃⌘C (palette-shortcuts.test.mjs checks every hint).
+    ['copy','Show session id','','','session:id'],
   ]],
   ['Model', [
     ['cloud','Switch chat model…','','⇧ ⌘ M','selector:model'],
@@ -1967,16 +2206,24 @@ const PAL = [
   ['Setup', [
     ['gear','Theme…','','','scope:theme'],
     ['sidebar','Hide or show the sidebar','','⌘ \\','toggle:sidebar'],
+    ['atom','Show desktop pet','View · Desktop Pet','','petset:toggle'],   // ATO-2741: the title follows the pet (pet-settings.js)
     ['files','Files in this chat','','⌥ ⌘ F','toggle:files'],
     ['skills','Enable or disable a skill…','','','settings:skills'],
     ['tasks','Create, cancel or run a task…','','','settings:tasks'],
     ['key','Analytics','','','settings:general'],
   ]],
   ['Help', [
-    ['doc','List built-in tools','','⌥ ⌘ T','tools'],
+    // ATO-2001: the row drew ⌥⌘T, which no menu item or key handler binds (menu.ts has
+    // Option chords for 0, F, E and K only); the hint is gone, the click still works.
+    ['doc','List built-in tools','','','tools'],
     ['download','Save report for support','','','dump'],
-    ['flag','Report an issue…','','','help.report'],
-    ['x','Quit','','⌘ Q','quit'],
+    ['flag','Report an issue…','','/bug','help.report'],
+    // ATO-1465: the community server, the same act as Help › Join Discord and the sidebar button.
+    ['logo:discord','Join Discord','','','help.discord'],   // ATO-1634: Discord's mark
+    ['chat','Talk to the team ($50 credits)…','','/feedback','help.feedback'],   // ATO-1467
+    /* ATO-2521: named as File › Exit is off macOS (menu.ts), and no chord on Windows, where
+       Electron gives the quit role no accelerator; Linux keeps Ctrl+Q, the role's default there. */
+    ['x', IS_MAC ? 'Quit' : 'Exit', '', IS_WIN ? '' : '⌘ Q', 'quit'],
   ]],
 ];
 
@@ -2031,7 +2278,7 @@ const TASKS = [];
    temporal dead zone and would blank the window). */
 const SIDEBAR_PAGE = 15;                 // rows per list before "Load more"
 const PAGE = {chats:1, tasks:1};         // how many pages each list is showing
-const PREFS = {pinned:[], seen:{}, loaded:false};  // userData/prefs.json, never the agent config
+const PREFS = {pinned:[], seen:{}, archived:[], loaded:false};  // userData/prefs.json, never the agent config (ATO-1150: archived)
 /* ATO-165: the chat row's menu (S.overlay === 'sesmenu'). `id` is the chat it
    acts on; `point` is where a right-click opened it (null: under the row's
    "…" control); `next` is the point handed from openChatMenu to act('sesmenu:'). */
@@ -2145,10 +2392,23 @@ function providerSwitchedLine(p) {
   if (typeof p.from !== 'string' || typeof p.to !== 'string' || !p.from || !p.to) return '';
   return p.from + ' failed, switched to ' + p.to + (typeof p.to_model === 'string' && p.to_model ? ' (' + p.to_model + ')' : '') + '.';
 }
+/** ATO-1459: the button on that line: Fallback settings (the terminal's [configure fallback]), or
+    ATO-1458's Check key on the provider switched away from when it refused the key (`cause`). */
+function providerSwitchedAct(p) {
+  if (p && p.cause === 'auth_rejected') return {act:'fix-key', keyFor: typeof p.from === 'string' ? p.from : ''};
+  return {act:'fallback-settings'};
+}
+/** ATO-1417: the transcript line for a `tool_disabled` frame (the server refused the tool's schema), '' when it names no tool. */
+function toolDisabledLine(p) {
+  if (!p || typeof p !== 'object') return '';
+  if (typeof p.notice === 'string' && p.notice.trim()) return p.notice.trim();
+  if (typeof p.tool !== 'string' || !p.tool.trim()) return '';
+  return 'Tool ' + p.tool.trim() + ' is disabled for this turn: the model server did not accept its schema.';
+}
 /* Item 38: the frames that draw into a turn's rows (onChatEvent); the others
    are bookkeeping and go on as they always did. */
-const LIVE_DRAWS = new Set(['reasoning_progress', 'tool_progress', 'tool_result', 'tool_update', 'delta', 'progress_note', 'reply_attachments', 'fusion_worker',
-  'steer_applied', 'finish', 'provider_waiting', 'provider_recovered', 'provider_switched',
+const LIVE_DRAWS = new Set(['reasoning_progress', 'tool_progress', 'tool_result', 'tool_update', 'delta', 'reply_polished', 'progress_note', 'reply_attachments', 'fusion_worker',
+  'steer_applied', 'finish', 'provider_waiting', 'provider_recovered', 'provider_switched', 'tool_disabled', 'project_instructions', 'path_rule_attached', 'loop_stopped', 'cli_outdated',
   // ATO-259 / ATO-295: context maintenance inside the turn (context-compaction.js).
   'compaction_started', 'compaction_progress', 'compaction_completed', 'compaction_failed', 'history_trimmed']);
 /* ATO-259: the compaction row of the turn on screen (`rowId`, spinning until
@@ -2178,11 +2438,12 @@ const shortModel = (id) => id.replace(/-instruct$/, '');
 const BACKEND_WORDS = {cloud:'Cloud', local:'Local models', custom:'Custom server', fusion:'Fusion'};
 function backendWord(b) { return BACKEND_WORDS[b] || String(b || ''); }
 /* Presets the TUI offers and this window's wizard does not (provider-presets.ts): a provider added there keeps a name here. */
-const TUI_ONLY_PRESET_WORDS = {};
+const TUI_ONLY_PRESET_WORDS = {'foundry-local': 'Foundry Local'};
 /** A provider id → its preset's name ("OpenRouter", "Atomic Chat"), qualifier dropped. */
 function providerWord(id) {
   const s = String(id || '');
   if (s === 'no provider') return 'No provider';
+  const so = typeof subOauthWord === 'function' ? subOauthWord(s, LIVE_CONFIG ? llmProviders() : []) : ''; if (so) return so;   // ATO-2511: "ChatGPT (subscription)", not `chatgpt-sub`
   const p = PRESETS.find((x) => x.id === s) || KIND_ROWS.find((x) => x.id === s && !x.custom);
   return p ? p.word || p.label.split(' (')[0] : TUI_ONLY_PRESET_WORDS[s] || s;
 }
@@ -2190,7 +2451,8 @@ function providerWord(id) {
     ("Gemma 4 E4B QAT GGUF" → "Gemma 4 E4B"); otherwise the id as before. */
 function modelWord(id) {
   const s = String(id || '');
-  const m = (SEL.local || []).find((x) => x && x.id === s && x.name);
+  // W2 QA: Settings' own list too (LLMP.local), so a model the composer has not listed yet is named, not shown as its id.
+  const m = (SEL.local || []).find((x) => x && x.id === s && x.name) || ((typeof LLMP !== 'undefined' && LLMP.local) || []).find((x) => x && x.id === s && x.name);
   return m ? m.name.replace(/\s+(?:QAT\s+)?GGUF$/i, '') : shortModel(s);
 }
 /** Token counts for a tooltip: 7.5k, 131k, 1.0M — the exact figures live in the context popover. */
@@ -2223,6 +2485,8 @@ function render() {
   if (LIVE_REPLAY) return;   // Item 38: the chat being opened renders once, after its kept frames
   imageViewerFollowsChat();   // ATO-408: the picture viewer closes when its chat is left
   const exaHeld = exaKeyHold();   // ATO-328: the Exa key field being typed in survives the rebuild
+  const qeHeld = typeof qeditHold === 'function' ? qeditHold() : null;   // ATO-2132: and the queued message's edit field
+  const qoHeld = typeof qorderHold === 'function' ? qorderHold() : null;   // ATO-2476: and a focused queued chip
   ANX.paneTick(S.settings ? settingsPaneId(S.settingsPane) : null);   // analytics: settings_pane_viewed
   // 13/14: a whole render paints everything a waiting stream frame would have.
   dropStreamPaint();
@@ -2239,7 +2503,10 @@ function render() {
   fzFlushSoon();
   // Backlog 28: so does a landed model's start, held by a turn in another chat.
   obFlushDeferredSoon();
+  if (typeof provQueueFlushSoon === 'function') provQueueFlushSoon();   // ATO-3919: and a provider set up mid-turn
   exaKeyRestore(exaHeld);
+  if (typeof qeditRestore === 'function') qeditRestore(qeHeld);
+  if (typeof qorderRestore === 'function') qorderRestore(qoHeld);
   // ATO-568: the caret goes into a worker's Steer field that was just opened.
   if (typeof fzpAfterRender === 'function') fzpAfterRender();
 }
@@ -2256,7 +2523,8 @@ function roomTitle() {
     const ses = S.sessionId ? chatById(S.sessionId) : null;
     return ses && ses.t ? ses.t : '';
   }
-  if (S.room === 'tasks')  return 'Tasks';
+  if (S.room === 'tasks')  return 'Scheduled tasks';   // W2, ATO-2743: the Tasks feature's visible name
+  if (S.room === 'board')  return 'Task board';   // ATO-2257 (workboard.js)
   if (S.room === 'skills') return 'Skills';
   return '';
 }
@@ -2280,6 +2548,9 @@ function renderToolbar() {
     + (open ? '' : sidebarToggleHTML() + searchBtnHTML())
     + (t ? '<div class="tb-title"><b title="' + esc(t) + '">' + esc(t) + '</b></div>' : '')
     + '<div class="tb-right">'
+      + (typeof logbookChipHTML === 'function' ? logbookChipHTML() : '')   /* ATO-2534: ● Logbook (logbook-chip.js) */
+      /* ATO-2545: where this chat runs and how full its context is (sessionHTML). */
+      + (S.room === 'chat' ? '<button class="iconbtn' + (S.overlay === 'session' ? ' on' : '') + '" data-act="session" title="Session" aria-label="Session">' + ic('info') + '</button>' : '')
       /* ATO-1256: this chat's files in the panel beside it (chat-files.js, file-preview.js). */
       + (S.room === 'chat' ? '<button class="iconbtn' + (filesPanelOpen() ? ' on' : '') + '" data-act="toggle:files"'
         + ' aria-pressed="' + filesPanelOpen() + '"'
@@ -2332,6 +2603,7 @@ function renderSidebar() {
   const drawer = sidebarDrawerOpen();
   $('#sidebar').classList.toggle('rail', S.sidebar === 'rail' && !drawer);
   $('#sidebar').classList.toggle('drawer', drawer);
+  const searchHeld = chatSearchHold();   // ATO-1150: the search field keeps its focus and caret across the rebuild
   /* Calm (S1): workspace chip, New chat, Chats, then Tasks only when the
      agent holds any, and Settings at the bottom. The Chats header lost its
      plus to the New chat button (one way to do one thing); the Tasks header
@@ -2342,16 +2614,21 @@ function renderSidebar() {
   $('#sidebar').innerHTML =
     // 13.10: the expanded sidebar's top row sits in the window's title band —
     // the traffic lights on its left, Search and the toggle on its right.
-    (sidebarExpanded() ? '<div class="sb-top">' + searchBtnHTML() + sidebarToggleHTML() + '</div>' : '')
+    // W2: here the magnifier opens the chat search over the lists (chat-search.js); the toolbar's, in the rail, is still ⌘ K.
+    // The narrow window's drawer gets the magnifier too (its toggle stays in the toolbar), or the search had no way in there.
+    (sidebarExpanded() ? '<div class="sb-top">' + searchBtnHTML(true) + sidebarToggleHTML() + '</div>'
+      : drawer ? '<div class="sb-top">' + searchBtnHTML(true) + '</div>' : '')
     + '<div class="sb-head">' + MARK_COLOR
-      + '<button class="wschip" data-act="workspace" title="' + esc(BR ? WORKSPACE : '~/Teletubbies') + '"><span>' + esc(wsName(BR ? WORKSPACE : '~/Teletubbies')) + '</span>' + ic('chevD') + '</button></div>'
+      + '<button class="wschip" data-act="workspace" title="' + esc(BR ? WORKSPACE : '~/Teletubbies') + '"><span>' + esc(wsName(BR ? WORKSPACE : '~/Teletubbies')) + '</span>' + ic('chevD') + '</button>'
+      // ATO-1185: the downloads icon (renderDlcard paints it between renders).
+      + '<span class="sb-dl" data-k="' + esc(DLC.indKey) + '">' + DLC.ind + '</span></div>'
     // ATO-1032: the chord is shown on the row (drawn by CSS from data-kbd, so the row's text stays "New chat").
     + '<button class="sb-new" data-act="session:new" data-kbd="' + esc(IS_MAC ? '⌘N' : kbd('⌘ N')) + '" title="' + kbdText('New chat (⌘ N)') + '" aria-label="New chat">'
-      + '<span class="sb-new-ic">' + ic('plus') + '</span><span class="sb-new-lb">New chat</span></button>'
-    + sidebarNavHTML()
-    // Studio: the Images and Video rows, between New chat and the chats (studio/shell.js).
-    + (window.STUDIO ? STUDIO.sidebarHTML(S.room) : '')
+      + '<span class="sb-new-ic">' + lucideIcon('plus') + '</span><span class="sb-new-lb">New chat</span></button>'
+    + sidebarNavHTML()   // W2: Studio, Cron jobs, Skills, Plugins
+    + chatSearchFieldHTML()   // ATO-1150: filters the chats below by title (chat-search.js); W2: only once the magnifier opened it
     + '<div class="sb-lists">'
+      + (chatSearchOn() ? chatSearchListsHTML() : (''
       /* ATO-165: a "Pinned" section above Chats, only while something is
          pinned; its rows are not repeated under Chats. */
       + (ch.pinned > 0
@@ -2360,23 +2637,24 @@ function renderSidebar() {
           + ch.rows.slice(0, ch.pinned).map(chatRow).join('')
         + '</div>'
         : '')
-      // ATO-1034: the folders (chat-folders.js), then the chats in none of them.
-      + foldersSidebarHTML(ch.groups)
+      /* ATO-1146: the projects (chat-projects.js), then the chats in none of them.
+         W2 QA (16.11): the ATO-1034 chat folders are listed with the projects,
+         as projects with no disk folder; there is no Folders section. */
+      + projectsSidebarHTML(ch.projects, ch.groups)
       + '<div class="sb-list" data-list="chats">'
-        + '<div class="sb-list-head micro" data-fdrop=""><span>Chats</span>'
-          + (FOLDERS.state.folders.length ? '' : '<button class="iconbtn sb-add sb-fnew" data-act="fnew:" title="New folder" aria-label="New folder">' + ic('folder') + '</button>')
-        + '</div>'
+        + '<div class="sb-list-head micro" data-fdrop=""><span>Chats</span></div>'
         + (ch.rows.length > ch.pinned ? ch.rows.slice(ch.pinned).map(chatRow).join('')
-           : ch.rows.length || ch.filed ? '' : '<div class="sb-empty">No chats yet</div>')
+           : ch.rows.length || ch.filed || ch.archived.length ? '' : '<div class="sb-empty">No chats yet</div>')
         + (ch.hidden > 0 ? '<button class="loadmore" data-more="chats">Load more · ' + ch.hidden + ' more</button>' : '')
       + '</div>'
+      + archivedSidebarHTML(ch.archived) + chatTrashSidebarHTML()))   // ATO-2332: the folded Trash section (chat-trash.js)
       + (showTasks
         ? '<div class="sb-list" data-list="tasks">'
-          + '<div class="sb-list-head micro"><span>Tasks</span>'
+          + '<div class="sb-list-head micro"><span>Scheduled tasks</span>'
             // countRunningTasks (sidebar-tasks-selector.ts) counts the FULL snapshot, not the page.
             + (tk.running > 0 ? '<span class="ct tnum">' + tk.running + ' running</span>' : '')
             // `tasks:new` reaches tasksAct('new'): Settings › Tasks with the create form up.
-            + '<button class="iconbtn sb-add" data-act="tasks:new" title="New task" aria-label="New task">' + ic('plus') + '</button></div>'
+            + '<button class="iconbtn sb-add" data-act="tasks:new" title="New scheduled task" aria-label="New scheduled task">' + ic('plus') + '</button></div>'
           + tk.rows.map(taskRow).join('')
           + (tk.hidden > 0 ? '<button class="loadmore" data-more="tasks">Load more · ' + tk.hidden + ' more</button>' : '')
         + '</div>'
@@ -2384,33 +2662,88 @@ function renderSidebar() {
     + '</div>'
     // The bottom-left Settings entry: gear icon (ATO-166; it was a house) and the word. The ⌘ , chord
     // lives in the tooltip, the palette and the app menu, not on the button.
+    + interviewCardHTML(INV.show && !(S.busy || S.pending) && !OB.open)   // ATO-1467
     + (BR ? '<button class="btn fw-projects" data-act="project-sources" title="Project Sources" aria-label="Project Sources">' + ic('folder') + '<span>Project Sources</span></button>' : '')
     + '<div class="sb-footwrap">'
       + '<button class="btn sb-settings" data-act="settings:open" title="' + kbdText('Settings (⌘ ,)') + '" aria-label="' + kbdText('Settings (⌘ ,)') + '">'
         + '<span class="sb-settings-ic">' + ic('gear') + '</span>'
         + '<span class="sb-settings-lb">Settings</span>'
-      + '</button></div>'
+      + '</button>'
+      // ATO-1465: our Discord, one click from anywhere (help.discord, counted as a ui_action).
+      + '<button class="iconbtn sb-discord" data-act="help.discord" title="Join Discord" aria-label="Join Discord">' + (logoHTML('discord', 'xs', 'discord') || ic('discord')) + '</button></div>'
     ;
   if (keepScroll) {
     const lists = $('#sidebar').querySelector('.sb-lists');
     if (lists) lists.scrollTop = keepScroll;
   }
+  chatSearchRestore(searchHeld);
   queuesKeep();   // ATO-135
+  interviewTick();   // ATO-1467
 }
 
-/* ATO-457: the Tasks and Skills section rows. They reuse the New chat row's
-   shape (.sb-new: icon and word, the icon alone in the rail) and open their
-   Settings tab through act('room:…'), the same verb as ⌘ 2 / ⌘ 3; the row
-   whose tab is on screen is lit. */
+/* ---- ATO-1467: the "Talk to the team" interview invite ----
+   Main decides whether the card may show (analytics, the PostHog flag and
+   the limits, main/interview-invite.ts); the window adds what it sees:
+   no card while a turn runs, during first-run setup or with an error up
+   (interview-card.js). Asked once per launch, once the agent is up.
+   INV is declared up by SPOT, for the same reason. */
+function interviewWin() {
+  return interviewWindowState({live: S.live, busy: S.busy || S.pending, onboarding: OB.open, dlError: DL.error});
+}
+function interviewTick() {
+  if (INV.asked || !BR || typeof BR.interviewCheck !== 'function') return;
+  if (!interviewMayAsk({live: S.live, busy: S.busy || S.pending, onboarding: OB.open, dlError: DL.error})) return;
+  INV.asked = true;
+  BR.interviewCheck(interviewWin())
+    .then((ok) => (ok === true ? BR.interviewShown(interviewWin()) : false))
+    .then((shown) => { if (shown === true) { INV.show = true; renderSidebar(); } })
+    .catch(() => { /* no card */ });
+}
+function interviewOpen(via) {
+  if (!BR || typeof BR.interviewOpen !== 'function') return Promise.resolve(null);
+  return BR.interviewOpen(via).catch(() => null);
+}
+function interviewCardAct(verb) {
+  INV.show = false;
+  renderSidebar();
+  if (verb === 'card') { interviewOpen('card'); return; }
+  if (BR && typeof BR.interviewDismiss === 'function') BR.interviewDismiss(verb === 'never' ? 'never' : 'later').catch(() => {});
+}
+function interviewSlash(rest) {
+  const verb = (rest[0] || '').toLowerCase();
+  if (verb === 'never') {
+    INV.show = false; renderSidebar();
+    const done = BR && typeof BR.interviewDismiss === 'function' ? BR.interviewDismiss('never') : Promise.resolve(false);
+    done.catch(() => false).then((ok) => {
+      S.log.push({id: nid(), k: 'system', text: ok ? 'The invite will not show again. /feedback still opens the form.' : 'Could not save that; the invite may show again.'});
+      render();
+    });
+    return;
+  }
+  if (rest.length) { S.log.push({id: nid(), k: 'system', text: 'usage: /feedback | /feedback never'}); render(); return; }
+  interviewOpen('slash').then((url) => {
+    if (!url) return;
+    S.log.push({id: nid(), k: 'system', text: '15 min call with the team, $50 in OpenRouter credits after it. Form opened in your browser: ' + esc(url)});
+    render();
+  });
+}
+
+/* ATO-457: the section rows. They reuse the New chat row's shape (.sb-new:
+   icon and word, the icon alone in the rail) and open their Settings tab
+   through act('room:…'), the same verb as ⌘ 2 / ⌘ 3; the row whose tab is on
+   screen is lit. W2 (like Claude desktop): Studio's one row comes first (its
+   popover opens Image or Video, studio/shell.js), then Cron jobs (the Tasks
+   tab), Skills and Plugins (Settings › Plugins), all in thin Lucide glyphs. */
 function sidebarNavHTML() {
   const pane = S.settings ? settingsPaneId(S.settingsPane) : null;
   return '<div class="sb-nav" role="group" aria-label="Sections">'
+    + (window.STUDIO ? STUDIO.sidebarHTML(S.room) : '')
     + sidebarNavItems(pane).map((n) => {
-      const title = kbdText(n.label + ' (' + n.chord + ')');
+      const title = n.chord ? kbdText(n.label + ' (' + n.chord + ')') : esc(n.label);
       return '<button class="sb-new sb-nav-row' + (n.on ? ' on' : '') + '" data-act="' + n.act + '" data-nav="' + n.id + '"'
         + (n.on ? ' aria-current="page"' : '')
         + ' title="' + title + '" aria-label="' + esc(n.label) + '">'
-        + '<span class="sb-new-ic">' + ic(n.icon) + '</span><span class="sb-new-lb">' + esc(n.label) + '</span></button>';
+        + '<span class="sb-new-ic">' + (lucideIcon(n.icon) || ic(n.icon)) + '</span><span class="sb-new-lb">' + esc(n.label) + '</span></button>';
     }).join('')
     + '</div>';
 }
@@ -2461,16 +2794,26 @@ function sidebarTasks() {
 function sidebarChats() {
   const stored = new Set(SESSIONS.map((s) => s.id));
   const pending = [...PENDING_CHATS.values()].filter((p) => !stored.has(p.id)).reverse();
-  const order = orderChats(SESSIONS, pending, PREFS.pinned);
+  // ATO-1150: archived chats leave every list but their own section (chat-search.js).
+  const arch = splitArchived(SESSIONS, chatArchivedIds());
+  const order = orderChats(arch.live, pending, PREFS.pinned);
   /* ATO-1034: a chat in a folder is drawn under that folder (all of them, a
      folder is short), a pinned one stays in Pinned; Load more pages the rest.
      `visible` is every row on screen, for nameVisibleSessions. */
-  const fg = folderGroups(FOLDERS.state, order.rest);
+  /* ATO-1146: chats in a project are drawn under it (chat-projects.js); a chat
+     a chat folder holds stays in that folder (chat-list.js projectGroups). */
+  const pg = projectGroups(PROJECTS.state, order.rest, FOLDERS.state, homeDir());
+  const fg = folderGroups(FOLDERS.state, pg.rest);
   const all = order.pinned.concat(fg.loose);
-  const rows = all.slice(0, SIDEBAR_PAGE * PAGE.chats);
-  const filed = fg.groups.reduce((n, g) => n + g.rows.length, 0);
-  const visible = rows.concat(...fg.groups.filter((g) => !g.folder.collapsed).map((g) => g.rows));
-  return {rows, hidden: all.length - rows.length, pinned: Math.min(order.pinned.length, rows.length), groups: fg.groups, visible, filed};
+  // ATO-1688: a chat still working (or waiting on an approval) stays on the list past Load more's cut.
+  const page = pageWithBusy(all, SIDEBAR_PAGE * PAGE.chats, chatBusy);
+  const rows = page.rows;
+  const filed = fg.groups.reduce((n, g) => n + g.rows.length, 0) + pg.groups.reduce((n, g) => n + g.rows.length, 0);
+  const visible = rows.concat(...fg.groups.filter((g) => !g.folder.collapsed).map((g) => g.rows),
+    ...pg.groups.filter((g) => !projectCollapsed(g.project.id)).map((g) => g.rows), CHATSEARCH.archOpen ? arch.archived : []);
+  // The pinned block is the pinned rows the page drew: a busy row kept past the cut is never one of them.
+  const pinnedIds = new Set(order.pinned.map((p) => p.id));
+  return {rows, hidden: page.hidden, pinned: rows.filter((r) => pinnedIds.has(r.id)).length, groups: fg.groups, projects: pg.groups, visible, filed, archived: arch.archived};
 }
 
 /* The dot, in the user's three states. "Running" is NOT S.busy: an approval
@@ -2481,6 +2824,10 @@ function chatDot(s) {
   if (!s) return ['empty', ''];
   const seen = PREFS.seen[s.id];
   const unread = !(seen >= 0) || (s.updatedAt || 0) > seen;
+  // ATO-1697: a chat left in the background whose turn stopped on an approval
+  // still counts as running, so the pulsing dot hid the wait. Off screen, the
+  // wait wins; the chat on screen shows its card and keeps the running dot.
+  if (PENDING_APPROVALS.has(s.id) && !approvalOnScreen(s.id)) return ['filled', 'waiting for your approval', 'tone-amber'];
   for (const sid of RUNNING.values()) if (sid === s.id) return ['running', 'the agent is running here — wait'];
   // The third element is presentation only: the Soft Tactile status grammar
   // draws waiting-for-you amber and failed red (sidebar dot tone classes).
@@ -2497,6 +2844,26 @@ function chatDot(s) {
   return ['empty', 'read'];
 }
 
+/** ATO-1688: a chat with a turn running or an approval waiting (what chatDot draws as running or amber). */
+function chatBusy(s) {
+  if (!s || !s.id) return false;
+  if (PENDING_APPROVALS.has(s.id)) return true;
+  for (const sid of RUNNING.values()) if (sid === s.id) return true;
+  return false;
+}
+/* ATO-1688: a collapsed project or folder draws no rows, so a chat working in
+   it had no mark anywhere. Its header gets the dot the row would have: amber
+   when one waits on an approval, the running pulse when one works. */
+function groupBusyDotHTML(rows) {
+  let running = false;
+  for (const r of rows || []) {
+    if (!r || !r.id) continue;
+    if (PENDING_APPROVALS.has(r.id)) return '<span class="sdot filled tone-amber" title="a chat here is waiting for your approval"></span>';
+    if (chatBusy(r)) running = true;
+  }
+  return running ? '<span class="sdot running" title="a chat here is still working"></span>' : '';
+}
+
 /* Same rules for tasks. A task that has not run yet has none of the user's
    three states — it has not executed, so there is nothing to have read — and
    is drawn empty with a tooltip that says which. */
@@ -2506,6 +2873,7 @@ function taskDot(t) {
   if (t.status === 'running') return ['running', 'running now — wait'];
   if (t.status === 'pending') return ['empty', t.when === 'once' ? 'queued — not run yet' : 'scheduled · ' + t.when];
   if (t.status === 'cancelled') return ['empty', 'cancelled'];
+  if (t.status === 'paused') return ['empty', 'paused — will not run until resumed'];   // ATO-590
   const seen = PREFS.seen['task:' + t.id];
   const unread = !(seen >= 0) || (t.updatedAt || 0) > seen;
   if (!unread) return ['empty', 'read'];
@@ -2519,7 +2887,7 @@ function taskDot(t) {
    the row as `data-m` and is painted by CSS, so the row's children stay the
    dot and the title (the row-shape check counts them). */
 function taskMeta(t) {
-  if (t.status === 'failed' || t.status === 'blocked' || t.status === 'cancelled') return t.status;
+  if (t.status === 'failed' || t.status === 'blocked' || t.status === 'cancelled' || t.status === 'paused') return t.status;
   const when = String(t.when || '');
   if (when.indexOf('every ') === 0) return when;
   if (when.indexOf('cron:') === 0) return 'cron';
@@ -2564,6 +2932,7 @@ function chatRow(s) {
     + ' title="' + esc(s.t + ' · ' + tip + (queued ? ' · ' + queued + ' queued' : '') + (pinned ? ' · pinned' : '')) + '">'
     + '<span class="sdot ' + state + (tone ? ' ' + tone : '') + '"></span>'
     + '<span class="t1">' + esc(s.t) + '</span>'
+    + (typeof workerBadgeHTML === 'function' ? workerBadgeHTML(s.id) : '')   // ATO-1173: a worker chat's status (project-workers.js)
     /* ATO-165: one "…" control opens the row's menu (Pin / Unpin, Mark as read
        / unread, Delete…) — it replaced the separate pin and mark-as-unread
        controls. A span with role="button", not a <button>: `.sesrow` is
@@ -2638,7 +3007,10 @@ function chatMenuHTML() {
   const id = s.id;
   const stored = SESSIONS.some((x) => x.id === id);
   const items = chatMenuItems({pinned: PREFS.pinned.includes(id), unread: chatUnread(s, PREFS.seen[id]),
-    renamable: stored, folders: stored});   // ATO-455: a stand-in has nothing stored to rename; ATO-1034: nor to file
+    renamable: stored, folders: stored, exportable: stored,   // ATO-455: a stand-in has nothing stored to rename; ATO-1034: nor to file; ATO-1054: nor to export
+    workers: typeof pworkersCanSplit === 'function' && pworkersCanSplit(id),   // ATO-1173 (project-workers.js)
+    archivable: stored, archived: chatArchivedIds().includes(id),   // ATO-1150: nor to archive
+    windowable: stored && typeof chatPopoutCanOffer === 'function' && chatPopoutCanOffer()});   // ATO-561 (chat-popout.js)
   const h = items.length * 34 + 12 + 9;   // rows, the card's padding, the rule above Delete…
   let x = 60, y = 60;
   if (SESMENU.point) { x = SESMENU.point.x; y = SESMENU.point.y; }
@@ -2663,7 +3035,7 @@ function chatMenuHTML() {
 /** ATO-135: how many messages chat `sid` has queued, on screen or not. */
 function chatQueuedCount(sid) {
   if (!sid) return 0;
-  if (sid === queueKey()) return S.queued.length;
+  if (sid === queueKey()) return S.queued.length + (qeditOn() ? 1 : 0);   // ATO-2476: the one being edited is still queued
   const q = QUEUES.get(sid);
   return q ? q.queued.length : 0;
 }
@@ -2673,7 +3045,7 @@ function queuesSnapshot() {
   for (const [key, q] of QUEUES) if (key && !key.startsWith('turn:') && q.queued.length) out[key] = q.queued.slice();
   const here = queueKey();
   if (here && !here.startsWith('turn:') && S.queued.length) out[here] = (out[here] || []).concat(S.queued);
-  return out;
+  return qeditSnapshot(out, here);   // ATO-2132: a message being edited is still queued
 }
 /** ATO-135: tells main what is queued, when it changed (every paint of the sidebar asks). */
 function queuesKeep() {
@@ -2724,15 +3096,18 @@ function renderContent() {
     const next = document.createElement('template');
     next.innerHTML = chatView();
     morphChildren(c, next.content);
+    if (typeof richBlocksHydrate === 'function') richBlocksHydrate(c);   // ATO-1140: formulas and diagrams
     afterChat(keep, hadFocus, caret); return;
   }
   if (S.room === 'tasks')  { c.innerHTML = tasksView(); return; }
+  if (S.room === 'board')  { c.innerHTML = workboardView(); return; }   // ATO-2257 (workboard.js)
   c.innerHTML = skillsView();
 }
 
 function chatView() {
   const body = S.log.length ? '<div class="col720">' + renderItems() + '</div>' : emptyChat();
-  return '<div class="scroller" id="scroller">' + body + '</div>' + composer();
+  const apb = typeof apbChatHTML === 'function' ? apbChatHTML() : '';   // another chat waits for an approval (approval-banner.js)
+  return apb + '<div class="scroller" id="scroller">' + body + '</div>' + composer();
 }
 
 function emptyChat() {
@@ -2744,13 +3119,33 @@ function emptyChat() {
      provider and backend are on the composer's chips right below, and the
      Build row named the desktop shell's version, not the agent's (U7). The
      suggestions stay: they are the cheapest way into a first turn. */
-  return '<div class="emptychat">' + sharedSetupNoticeHTML() + (typeof starterNoticeHTML === 'function' ? starterNoticeHTML() : '') + emptyPlateHTML()
-    + '<div class="ghost">'
-      /* ATO-1032: one suggestion, as Codex, Jan and Ollama keep it: the
-         question above is the screen; three chips competed with it. */
-      + ['Summarise the files in this folder']
-          .map((g) => '<button class="ghostchip" data-fill="' + esc(g) + '">' + esc(g) + '</button>').join('')
-    + '</div></div>';
+  return '<div class="emptychat">' + sharedSetupNoticeHTML() + (typeof updRequiredHTML === 'function' ? updRequiredHTML() : '') + (typeof starterNoticeHTML === 'function' ? starterNoticeHTML() : '') + emptyPlateHTML()
+    + '<div class="ghost">' + (typeof folderStarterCards === 'function' ? folderStarterCards(EMPTY_STARTERS, workingDir()) : EMPTY_STARTERS).map(starterCardHTML).join('') + '</div>'   // ATO-4566 (folder-starters.js)
+    + (typeof ideaCardsHTML === 'function' ? ideaCardsHTML() : '') + '</div>';   // ATO-458 (suggestion-cards.js)
+}
+/* The start screen's four cards, as ChatGPT and Claude lay out their empty
+   state (2x2, one row of four on a wide column; chat.css). A card fills the
+   composer with its starter and focuses it, never sends (the [data-fill]
+   click). Images and Video open their Studio page instead when it is
+   registered: Studio picks a local or a cloud model there, while the chat's
+   image.generate / video.generate tools are offered only with an OpenRouter
+   key. Without the page the card falls back to filling the composer. */
+const EMPTY_STARTERS = [
+  {ic: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
+   t: 'Summarise this folder', d: 'What is in here and what stands out',
+   fill: 'Summarise the files in this folder: what each one is for and anything that stands out.'},
+  {ic: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+   t: 'Create an image', d: 'Describe it and get a picture', studio: 'images', fill: 'Create an image of '},
+  {ic: '<path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+   t: 'Make a video', d: 'A short clip from a few words', studio: 'video', fill: 'Make a short video of '},
+  {ic: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
+   t: 'Write code', d: 'Build, fix or explain a script', fill: 'Help me write code that '},
+];
+function starterCardHTML(c) {
+  const studio = c.studio && window.STUDIO && STUDIO.pages && STUDIO.pages[c.studio];
+  return '<button class="ghostchip" ' + (studio ? 'data-act="studio:open:' + esc(c.studio) + '"' : 'data-fill="' + esc(c.fill) + '"') + ' title="' + esc(c.t + '. ' + c.d) + '">'
+    + '<span class="gc-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + c.ic + '</svg></span>'
+    + '<span class="gc-t">' + esc(c.t) + '</span><span class="gc-d">' + esc(c.d) + '</span></button>';
 }
 /** The greeting and its quiet line (repainted alone when the catalogue lands). */
 function emptyPlateHTML() {
@@ -2804,8 +3199,8 @@ function item(m) {
   if (m.k === 'assistant' && pausedKind(m)) return pausedRowHTML(m);
   if (m.k === 'assistant' && stoppedSentence(m)) return stoppedRowHTML(m);
   // 0.6.7 item 10: a reply nothing has reached yet has "Working…" over it.
-  if (m.k === 'assistant') return workingRowHTML(m) + '<div class="turn"><div></div>'
-    + '<div class="tk-asst"><div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + renderProse(m.text) + '</div>' + replyFilesStrip(m) + attachStrip(m) + replyDot(m) + msgActs(m)
+  if (m.k === 'assistant') return workingRowHTML(m) + stoppedNoteHTML(m, esc) + '<div class="turn"><div></div>'
+    + '<div class="tk-asst"><div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + renderProse(stoppedReplyBody(m)) + '</div>' + replyFilesStrip(m) + changedFilesCardHTML(m.changed, {esc, ic}) + (typeof researchCardsHTML === 'function' ? researchCardsHTML(m.research, {esc, ic}) : '') + attachStrip(m) + replyDot(m) + msgActs(m)
     /* Item 1 (plan hand-off): INSIDE the content column, before its two closing
        divs — appended after them the bar would leave `.turn` and lose the
        two-column grid alignment this branch exists to keep. It hangs off the
@@ -2816,6 +3211,7 @@ function item(m) {
        those belong to the message, this belongs to the turn that just
        finished. */
     + (PLAN.on && m.id === PLAN.itemId ? planHandoffHTML() : '')
+    + (typeof proOfferHTML === 'function' ? proOfferHTML(m) : '')   // ATO-4569/4570 (post-reply-offer.js)
     + '</div></div>';
   /* The one action that helps, on the row that reports the problem.
      A person told their provider is not answering has exactly one useful
@@ -3052,13 +3448,16 @@ function msgActs(m) {
   const copy = '<button class="msgact" data-copy="' + esc(m.id) + '" title="Copy message" aria-label="Copy message">'
     + ic('copy') + '</button>';
   if (m.k !== 'user') {
-    /* ATO-861: under the last reply of a turn that used no tools, "Ask again"
-       sends the question once more through the same data-resend path as the
-       user bubble's retry (resendUser). A turn that ran a tool or asked for an
+    /* ATO-861: under the last reply of a turn that used no tools, a retry
+       asks the question once more. ATO-1300: it is "Regenerate" now, with its
+       own data-regen (regenerateReply): the agent first takes the question
+       and this reply back, so the new answer replaces the old one instead of
+       stacking a copy under it. An agent without that route still gets the
+       old resend (resendUser). A turn that ran a tool or asked for an
        approval did something, and repeating it is not a harmless re-ask, so
        no button there. Never while a turn runs, never under a placeholder.
        ATO-862: in its place a turn that acted shows a muted retry icon that
-       only explains why: no data-resend and no data-act, so a click reaches
+       only explains why: no data-regen, data-resend or data-act, so a click reaches
        no handler and sends nothing; aria-disabled for assistive tech and
        tabindex -1 so Tab does not stop on a control that does nothing.
        ATO-900: its sentence is drawn by CSS from data-tip on hover
@@ -3071,13 +3470,20 @@ function msgActs(m) {
     const last = cls === 'msgacts msgacts-last' && !m.placeholder && !S.busy;
     const ask = last ? replyRetryAsk(m) : null;
     const again = ask
-      ? '<button class="msgact" data-resend="' + esc(ask.id) + '" title="Ask again" aria-label="Ask again">' + ic('retry') + '</button>'
+      ? '<button class="msgact" data-regen="' + esc(ask.id) + '" title="Regenerate" aria-label="Regenerate">' + ic('retry') + '</button>'
       : last && replyTurnActed(m)
         ? '<button type="button" class="msgact msgact-off" aria-disabled="true" tabindex="-1" data-tip="' + ACTED_RETRY_HINT
           + '" aria-label="' + ACTED_RETRY_HINT + '">' + ic('retry') + '</button>'
         : '';
+    // ATO-1186: the reply's speed, under the last reply only, when the agent measured it.
+    const tps = last && m.speed && typeof replySpeedHTML === 'function' ? replySpeedHTML(m.speed) : '';
+    const kvc = last && m.kvCache && typeof cacheShareHTML === 'function' ? cacheShareHTML(m.kvCache) : '';   // ATO-631 (kv-cache-share.js)
     // ATO-1046: Read aloud after copy, under a finished reply (tts.js).
-    return '<div class="' + cls + '">' + again + copy + (typeof ttsButtonHTML === 'function' && !m.placeholder ? ttsButtonHTML(m) : '') + '</div>';
+    return '<div class="' + cls + '">' + (typeof answerVersionsHTML === 'function' ? answerVersionsHTML(m) : '')   // ATO-2114: ‹ 2/3 › (answer-versions.js)
+      + (typeof messageVersionsAnswerHTML === 'function' ? messageVersionsAnswerHTML(m) : '')   // ATO-2470: answers to any question (message-versions.js)
+      + tps + kvc + again + copy + (typeof ttsButtonHTML === 'function' && !m.placeholder ? ttsButtonHTML(m) : '')
+      + (typeof meetingTasksButtonHTML === 'function' ? meetingTasksButtonHTML(m) : '')   // ATO-2514: Create tasks (meeting-tasks.js)
+      + (typeof rewindActsHTML === 'function' ? rewindActsHTML(m) : '') + '</div>';   // ATO-1058: Fork (chat-rewind.js)
   }
   // Review fix: no `usr` modifier class here. The right-alignment the user
   // asked for ("a copy icon at its end") is on the base `.msgacts` rule for
@@ -3092,7 +3498,8 @@ function msgActs(m) {
     ? '<button type="button" class="msgact msgact-off" aria-disabled="true" tabindex="-1" data-tip="' + BUSY_RETRY_HINT
       + '" aria-label="' + BUSY_RETRY_HINT + '">' + ic('retry') + '</button>'
     : '<button class="msgact danger" data-resend="' + esc(m.id) + '" title="Send this message again" aria-label="Send this message again">' + ic('retry') + '</button>';
-  return '<div class="' + cls + '">' + resend + copy + '</div>';
+  const mver = typeof messageVersionsUserHTML === 'function' ? messageVersionsUserHTML(m) : '';   // ATO-2470: ‹ 2/2 › on an edited message (message-versions.js)
+  return '<div class="' + cls + '">' + mver + resend + copy + (typeof rewindActsHTML === 'function' ? rewindActsHTML(m) : '') + '</div>';   // ATO-1056/1058 (chat-rewind.js)
 }
 
 /* What is copied is `m.text` and only `m.text`. For a user message that is the
@@ -3116,10 +3523,12 @@ function copyMessage(id) {
   copyText(m.k === 'user' ? attPlainText(String(m.text || '')) : String(m.text || ''), 'Copied message');
 }
 
-/* Retry = send this message's text again as a new turn. It cannot mean
-   "regenerate": the agent's HTTP surface has no edit, truncate or rewind for a
-   session, so the transcript keeps both copies and the context window grows
-   accordingly. The tooltip therefore says "Send this message again".
+/* Retry = send this message's text again as a new turn. The transcript keeps
+   both copies and the context window grows accordingly, so the user bubble's
+   tooltip says "Send this message again". ATO-1300: "Regenerate" under the
+   last reply (and a failed turn's Try again, ATO-1301) first asks the agent to
+   take the last turn back (regenerateReply, below) and only lands here when
+   the agent has no such route or, for Try again, refuses.
 
    While a turn runs the button does NOT send. Not because the agent refuses —
    it does not; the TurnController is strictly FIFO, so a second POST
@@ -3148,7 +3557,7 @@ function resendUser(id) {
   const draft = String((e ? e.value : S.draft) || '').trim();
   // ATO-405: a message with files goes back as its caption, its files as chips.
   const split = attSplitMessage(text);
-  const caption = split ? split.caption.trim() : text;
+  const caption = split ? split.caption.trim() : attPlainText(text).trim();   // ATO-1597: without the @ files block
   // Chips of a message not yet sent are a draft too.
   const own = new Set(split ? split.items.map((i) => i.path) : []);
   if ((draft && draft !== caption) || ATT.items.some((i) => !(i.saved && own.has(i.saved.path)))) {
@@ -3181,6 +3590,196 @@ function resendUser(id) {
   // agent line and the local-model turn gate.
   S.draft = attToEditor(text);
   if (e) { e.value = S.draft; autosize(e); }
+  submit();
+}
+
+/* ATO-1299: whether the agent can take a turn back. Left true until an agent
+   answers with its unknown-route 404; then every Regenerate resends. */
+const ROLLBACK = {supported: true, pending: false, stash: new Map(), cleared: {sid: null, n: 0}};
+/* A question the agent took back while its chat was not on screen (the
+   person switched chats during the call): it lives only here until that
+   chat is opened again, then waits in the composer (openSession). */
+function rollbackStashBack(sid) {
+  const text = ROLLBACK.stash.get(sid);
+  if (!text) return;
+  const e = $('#entry');
+  if (String((e ? e.value : S.draft) || '').trim()) return;   // kept until the composer is free
+  ROLLBACK.stash.delete(sid);
+  S.draft = attToEditor(text);
+  if (e) { e.value = S.draft; autosize(e); }
+  refreshSend();
+  ctxDraftChanged();
+  toast('Your question is back in the box', 'Its old answer was taken back. Send it when you are ready.');
+}
+/* ATO-1420: Clear Transcript empties the window, not the agent's chat, so
+   the questions it took off screen still come before the next ones there.
+   Kept per chat in ROLLBACK.cleared and added by priorQuestions. A question
+   that never reached the agent is counted too: a count too high only makes
+   the agent refuse (and the window resend), never take back another one.
+   openSession draws the whole chat again and starts it from 0. */
+function rollbackNoteCleared(before, after, sid) {
+  const asks = (log) => (log || []).filter((x) => x.k === 'user' && !x.steered).length;
+  const hidden = Math.max(0, asks(before) - asks(after));
+  const was = ROLLBACK.cleared;
+  const key = sid || null;
+  ROLLBACK.cleared = {sid: key, n: (was.sid === key ? was.n : 0) + hidden};
+}
+/* Clear Transcript's own step (act 'clear'): the window empties (a turn
+   running on screen keeps its rows) and the questions it took off screen are
+   noted for priorQuestions, as the agent still has them (ATO-1420). */
+function clearTranscriptNow() {
+  const before = S.log;
+  S.log = liveClearedLog(); S.history = [];
+  rollbackNoteCleared(before, S.log, S.agentSession);
+}
+/* openSession's part of the ATO-1420 count: the whole chat is drawn again, so
+   it starts from 0. A Clear Transcript that landed while the chat loaded
+   (ATO-131) clears it as act 'clear' does (a running turn's own rows stay,
+   `rebuilt`) and notes what it hid. */
+function rollbackOnSessionOpened(sid, clearedWhileLoading, rebuilt) {
+  ROLLBACK.cleared = {sid: null, n: 0};
+  if (!clearedWhileLoading) return;
+  const loaded = S.log;
+  S.log = rebuilt ? liveClearedLog() : [];
+  rollbackNoteCleared(loaded, S.log, sid);
+}
+/** How many questions (steers not counted) come before `m` in the agent's
+    chat: the ones in the log, and the ones Clear Transcript hid (ATO-1420). */
+function priorQuestions(m) {
+  const c = ROLLBACK.cleared;
+  let count = c.sid && c.sid === S.agentSession ? c.n : 0;
+  for (const x of S.log) {
+    if (x === m) return count;
+    if (x.k === 'user' && !x.steered) count++;
+  }
+  return count;
+}
+/** ATO-1300: the words for the agent refusing to take the last turn back (its 409 code). */
+function rollbackRefusalText(r) {
+  const code = r && r.code;
+  if (code === 'turn_in_progress') return 'The agent is still answering. Wait for it to finish, then try again.';
+  if (code === 'turn_has_tools') return 'This answer used tools, so it cannot be replaced. Send the question again instead.';
+  if (code === 'turn_steered') return 'You added to this answer while it ran, so it cannot be replaced. Send the question again instead.';
+  if (code === 'turn_compacted') return 'This part of the chat was summarized, so the answer cannot be replaced.';
+  if (code === 'nothing_to_undo') return 'There is no answer to replace in this chat.';
+  if (code === 'turn_unrecognized') return 'The agent could not match this answer to its question. Nothing was changed.';
+  if (code === 'session_not_found') return 'This chat is not saved yet. Send the question again instead.';
+  return (r && r.error) || 'The agent gave no reason. Nothing was changed.';
+}
+/* ATO-1300 / ATO-1301: "Regenerate" under the last reply and a failed turn's
+   "Try again". The agent removes the chat's last question and its answer
+   (POST /api/sessions/{id}/rollback-last-turn), the window drops the same
+   rows from S.log, and the question goes out again through submit(), as a
+   resend does. So the new answer replaces the old one in the agent's memory
+   too, instead of stacking a second copy of the question on top of it.
+
+   `id` is the question's row. Every gate resendUser has is checked BEFORE
+   the agent is asked, because once the turn is taken back the question only
+   lives in this window: an open microphone or a draft in the way would leave
+   it nowhere. Falls back to resendUser (the old behaviour) when the agent has
+   no such route, the chat is not saved with the agent, a turn is running, or
+   the question is not the chat's last one. `fromFailure` (Try again): any
+   refusal other than "a turn is running" falls back too, since a failed turn
+   that ran a tool still has to be retryable. */
+async function regenerateReply(id, fromFailure) {
+  const m = S.log.find((x) => x.id === id && x.k === 'user');
+  if (!m) return;
+  const text = String(m.text || '').trim();
+  if (!text) return;
+  if (ROLLBACK.pending) return;   // a second click while the first is out
+  const sid = S.agentSession;
+  const at = S.log.indexOf(m);
+  const lastAsk = !S.log.slice(at + 1).some((x) => x.k === 'user' && !x.steered);
+  const running = S.busy || !!S.pending || (!!sid && [...RUNNING.values()].includes(sid));
+  if (!ROLLBACK.supported || !(BR && BR.rollbackLastTurn) || !sid || !lastAsk || running) { resendUser(id); return; }
+  const e = $('#entry');
+  // The same composer gates as resendUser, in the same words.
+  if (VOICE.state === 'recording' || VOICE.state === 'starting' || VOICE.state === 'finishing') {
+    toast('The microphone is open', 'finish or cancel the dictation, then retry', 'bad');
+    return;
+  }
+  const draft = String((e ? e.value : S.draft) || '').trim();
+  const split = attSplitMessage(text);
+  const caption = split ? split.caption.trim() : attPlainText(text).trim();   // ATO-1597: without the @ files block
+  const own = new Set(split ? split.items.map((i) => i.path) : []);
+  if ((draft && draft !== caption) || ATT.items.some((i) => !(i.saved && own.has(i.saved.path)))) {
+    toast('Your draft is in the way', 'send or clear the composer, then retry', 'bad');
+    if (e) e.focus();
+    return;
+  }
+  const log = S.log;
+  ROLLBACK.pending = true;
+  let r;
+  /* The question by its text AND its position: a failed "continue" the
+     agent never stored must not match an earlier "continue" with a real
+     answer. The count is of the questions before this one, so a question
+     that never reached the agent cannot line up with the one before it. */
+  /* ATO-1420: and, when the window shows no answer to it (its turn
+     failed), a stored question that has one is never it, whatever the
+     count says. */
+  const unanswered = !S.log.slice(at + 1).some((x) => x.k === 'assistant' && !x.placeholder && String(x.text || '').trim());
+  try { r = await BR.rollbackLastTurn(sid, String(m.text || ''), priorQuestions(m), unanswered); }
+  catch (err) { r = {ok: false, supported: true, error: String((err && err.message) || err)}; }
+  finally { ROLLBACK.pending = false; }
+  if (r && r.supported === false) { ROLLBACK.supported = false; resendUser(id); return; }
+  if (!r || !r.ok) {
+    /* turn_mismatch: the agent's last question is not this one (a failed
+       turn it never stored), and it removed nothing: the old resend is right. */
+    if (r && (r.code === 'turn_mismatch' || r.code === 'turn_stopped')) { resendUser(id); return; }
+    if (fromFailure && !(r && r.code === 'turn_in_progress')) { resendUser(id); return; }
+    toast("Couldn't regenerate", rollbackRefusalText(r), 'bad');
+    return;
+  }
+  // The person opened another chat while the agent answered: that chat is
+  // right on the agent side and redraws from it when opened again.
+  if (S.log !== log || S.agentSession !== sid) {
+    ROLLBACK.stash.set(sid, text);
+    toast('The answer was taken back', 'Your question waits in the box when you open that chat again.', 'bad');
+    return;
+  }
+  /* The agent removed ITS last question. When that is not the one on screen
+     (a failed turn it never stored, say), the window no longer matches the
+     agent: it is drawn again from the agent, and the question the agent
+     handed back waits in the composer instead of being sent. */
+  const back = typeof r.text === 'string' ? r.text.trim() : '';
+  if (back !== text) {
+    toast('The chat changed on the agent side', 'It is drawn again from the agent. The question it took back is in the box.', 'bad');
+    await openSession(sid);
+    if (back && S.agentSession === sid) {
+      S.draft = attToEditor(back);
+      const e2 = $('#entry');
+      if (e2) { e2.value = S.draft; autosize(e2); e2.focus(); }
+      refreshSend();
+      ctxDraftChanged();
+    }
+    return;
+  }
+  /* Something got in the way while the agent answered (a turn started, a
+     draft was typed): nothing is sent over it, and the rows stay on screen,
+     so the question can still be sent with its own retry. */
+  const e3 = $('#entry');
+  const draftNow = String((e3 ? e3.value : S.draft) || '').trim();
+  if (S.busy || S.pending || (draftNow && draftNow !== caption)) {
+    /* The agent dropped the old answer, so the screen must too: drawn
+       again from the agent, and the question kept for the composer (it goes
+       in as soon as the box is free, now or on the next open of this chat). */
+    ROLLBACK.stash.set(sid, text);
+    toast('The answer was taken back', 'Your question was not sent because the composer is in use. It waits for you in the box.', 'bad');
+    await openSession(sid);
+    return;
+  }
+  ANX.messageAction('regenerate');
+  /* The question and every row after it go: the reply, its steps and any
+     failure row. Spliced IN PLACE: the transcript window (chat-window.js,
+     ATO-1272) keys on the S.log array itself, and a new array would reset
+     what "Show earlier" opened. A window that started at a removed row
+     finds no such id and is worked out again from the end. */
+  const cut = S.log.indexOf(m);
+  if (cut >= 0) S.log.splice(cut);
+  S.stick = true;
+  // As resendUser: both the editor and S.draft, and through submit() for every gate.
+  S.draft = attToEditor(text);
+  if (e3) { e3.value = S.draft; autosize(e3); }
   submit();
 }
 
@@ -3440,6 +4039,19 @@ function toolErrLine(m) {
   const said = lines.find((l) => !/^(\$ |exit:|path:|total:|cwd:)/.test(l)) || lines[0] || 'it did not finish';
   return clipWords(said, 200);
 }
+/** ATO-1633: the brand a tool belongs to (LOGO_FILES key): GitHub for github.* and an MCP
+    server named after it, a known provider for an MCP server of that name; '' otherwise. */
+function toolLogoKey(name) {
+  const n = String(name || '').toLowerCase();
+  if (/^github\./.test(n)) return 'github';
+  const m = /^mcp\.([^.]+)\./.exec(n);
+  if (!m || m[1] === 'resource' || m[1] === 'prompt') return '';
+  return /github/.test(m[1]) ? 'github' : providerLogoKey(m[1]);
+}
+/** A tool's glyph: its brand's mark where it has one, else toolIcon's icon. */
+function toolGlyphHTML(name) {
+  return logoHTML(toolLogoKey(name), 'xs', toolIcon(name)) || ic(toolIcon(name));
+}
 function toolIcon(name) {
   const n = String(name || '');
   if (n === 'os.shell.run' || /^os\.(proc|git)\./.test(n) || /^verify\./.test(n) || n === 'skill.run_script') return 'term';
@@ -3583,7 +4195,7 @@ function toolCard(m) {
      the same id is printed, visibly, inside the expanded part. */
   return '<div class="card' + (running ? ' running' : '') + (failed ? ' err' : '') + (soft ? ' soft' : '') + (m.open ? ' open' : '') + '" id="card-' + m.id + '" data-tool="' + esc(m.name) + '">'
     + '<button class="cardhead" data-toggle="' + m.id + '" aria-expanded="' + (!!m.open) + '" title="' + esc(m.name) + '">'
-      + '<span class="tl-ic">' + ic(toolIcon(m.name)) + '</span>'
+      + '<span class="tl-ic">' + toolGlyphHTML(m.name) + '</span>'
       + '<span class="nm">' + (st === 'held' ? toolHeldLine(m) : toolTense(toolLine(m), running && toolAwaitsApproval(m) ? 'wait' : st)) + '</span>'
       // item 4: the number is the agent's own (trace) once the turn is stored; while it runs, or
       // until the store lands, the wall time this window observed. The TUI prints a fabricated
@@ -3600,7 +4212,9 @@ function toolCard(m) {
     // The failure stays readable without opening the card (a quiet one in the muted ink).
     + ((failed || soft) && !m.open ? '<div class="cardsum' + (soft ? '' : ' bad') + '">' + esc(toolErrLine(m)) + '</div>' : '')
     // A long call's progress (tool_update, chat-media.js), while it runs.
-    + (running ? toolProgressHTML(m, esc) : '')
+    // ATO-2444: a deck's card draws its slides instead (slide-thumbs.js).
+    + (running && !m.slides ? toolProgressHTML(m, esc) : '')
+    + (typeof slideThumbsHTML === 'function' ? slideThumbsHTML(m, esc) : '')
     // ATO-1258: a screenshot the call took, small under its line; a click opens the viewer.
     + toolShotHTML(m, st)
     + (m.open ? '<div class="cardbody">'
@@ -3608,7 +4222,9 @@ function toolCard(m) {
           + (failed ? '<span class="tl-bad">failed</span>' : soft ? '<span class="tl-soft">failed, the agent went on</span>' : '')
           + (m.truncated ? '<span>output shortened</span>' : '') + '</div>'
         + '<div class="micro">Arguments</div><pre class="tk-out">' + esc(argsBlock(m.args || m.arg)) + '</pre>'
-        + '<div class="micro">Output</div><pre class="tk-out">' + esc(running ? 'Still running\u2026' : (m.out || '\u2014')) + '</pre></div>' : '')
+        // ATO-563: an edit's result is its unified diff, its lines coloured (diff-lines.js).
+        + '<div class="micro">Output</div><pre class="tk-out">' + (!running && m.ok === true && m.name === 'os.fs.edit' && typeof looksLikeUnifiedDiff === 'function' && looksLikeUnifiedDiff(m.out)
+          ? diffLinesHTML(m.out, esc) : esc(running ? 'Still running\u2026' : (m.out || '\u2014'))) + '</pre></div>' : '')
     + '</div>';
 }
 
@@ -3623,6 +4239,10 @@ function toolShotHTML(m, st) {
 }
 
 function apprCard(m) {
+  // ATO-1502: an ask_user question is its own card (question-card.js).
+  if (m.question && typeof qcCardHTML === 'function') return qcCardHTML(m, {esc, ic, keyLabel: apprKeyLabel}, m === S.pending);
+  // ATO-2486: a job's password, typed in the terminal panel (shell-secret-card.js).
+  if (m.secret && typeof ssCardHTML === 'function') return ssCardHTML(m, {esc, ic, keyLabel: apprKeyLabel}, m === S.pending);
   if (m.state) {
     const ok = m.state === 'approved';
     /* ATO-227: the deny-with-words path and its `denying` / `undelivered`
@@ -3654,6 +4274,7 @@ function apprCard(m) {
      05.10: their keys, ⌘↩ and ⌘. (Ctrl off macOS), are named on the
      buttons of the card they answer (S.pending); Abort run is a button only. */
   const why = apprWhy(m);
+  const risk = apprRiskLine(m);   // ATO-1268, plain text
   const res = apprResource(m);
   const typed = !!(m.approvalId && m.sessionId && m.sessionId === S.agentSession);
   const pv = String(m.preview || '').trim();
@@ -3672,6 +4293,10 @@ function apprCard(m) {
     + '<div class="apprhead"><span class="apprico">' + ic(isTrust ? 'lock' : 'shield') + '</span>'
       + '<div class="apprmain"><div class="ttl">' + apprAsk(m) + '</div>'
       + (why ? '<div class="apprwhy">' + why + '</div>' : '')
+      + (risk ? '<div class="apprrisk' + (m.riskLevel === 'high' ? ' high' : '') + '">' + esc(risk) + '</div>' : '')
+      // ATO-2505 / ATO-2528 (approval-security.js): what an argument check caught, and where the call sends data.
+      + (apprFindingLine(m) ? '<div class="apprrisk high apprsec">' + esc(apprFindingLine(m)) + '</div>' : '')
+      + (apprEgressLine(m) ? '<div class="apprrisk apprsec' + (apprEgressUnknown(m) ? ' high' : '') + '">' + esc(apprEgressLine(m)) + '</div>' : '')
       + (res ? '<div class="apprres">' + res + '</div>' : '')
     + '</div></div>'
     + '<div class="apprbtns">'
@@ -3700,9 +4325,11 @@ function apprCard(m) {
              UI never shows (Auto stops asking for workspace writes, level 2;
              only Bypass skips the rest). The agent's level stays in the tooltip. */
           + (isTrust ? 'never allowed for longer than one call'
+            : apprEveryModeCap(m) ? esc(apprEveryModeCap(m)) /* ATO-3982 */
             : '<span title="approval level ' + esc(m.lvl) + '">' + (m.lvl <= 2 ? 'in Auto mode this runs without asking' : 'runs without asking only in Bypass mode') + '</span>') + '</span></dd>'
         + (m.reason ? '<dt>Reason</dt><dd>' + esc(apprHomePaths(m.reason)) + '</dd>' : '')
-        + (pv && pv !== '(no preview)' ? '<dt>Preview</dt><dd><div class="previewblk">' + esc(pv) + '</div></dd>' : '')
+        // ATO-563: an edit's preview is a unified diff, its lines coloured (diff-lines.js).
+        + (pv && pv !== '(no preview)' ? '<dt>Preview</dt><dd><div class="previewblk">' + (typeof looksLikeUnifiedDiff === 'function' && looksLikeUnifiedDiff(pv) ? diffLinesHTML(pv, esc) : esc(pv)) + '</div></dd>' : '')
       + '</dl>'
       /* "Ask me less" for everything is the mode control in the composer
          (src/tui/approval-modal.tsx footerHint). For one command there is
@@ -3733,14 +4360,7 @@ function apprHomePaths(t) {
   return home ? String(t).split(home + (IS_WIN ? '\\' : '/')).join('~' + (IS_WIN ? '\\' : '/')) : String(t);
 }
 function apprCode(s) { return '<code>' + esc(clipWords(s, 90)) + '</code>'; }
-const APPR_FALLBACK = {
-  fs_write_workspace:'change a file in this folder', fs_write_home:'change a file outside this folder',
-  fs_trash:'move files to the Trash', http:'send a web request', shell:'run a command',
-  script:'run a skill script', proc_kill:'stop a process', browser_nonweb:'open a non-web address',
-  trust_config:'change its own settings', fusion_fanout:'hand work to its workers', publish:'publish to GitHub',
-  git_remote:'talk to a git remote', email:'send an e-mail', fs_read_outside:'read outside this folder',
-  paid_generation:'make a paid image in the cloud',
-};
+// APPR_FALLBACK, the words per category, lives in approval-words.js (ATO-2741: the desktop pet uses it too).
 /** ATO-473: whether the card offers "Allow in this chat". The agent grants
     the request's command shape (the binary, `git`) for the rest of the chat;
     it names one only for a command it can see into (never `bash -c`), and an
@@ -3791,6 +4411,11 @@ function apprAsk(m) {
     return q('send a ' + esc(mt[1]) + ' request to ' + apprCode(host));
   }
   if (m.cat === 'email' && (mt = /^e-mail to ([^:]+)/.exec(r))) return q('send an e-mail to ' + esc(mt[1].trim()));
+  // ATO-1355: a fan-out says how many tasks it hands out ("2 tasks to 2 workers on …", fusion-delegate.ts).
+  // Its reason starts with a digit, so the clause rule below skipped it and the count was only under Details.
+  if ((m.cat === 'fusion_fanout' || m.tool === 'fusion.delegate') && (mt = /^(\d+) tasks? to \d+ workers?\b/.exec(r))) {
+    return q('hand ' + plural(Number(mt[1]), 'task') + ' to its workers');
+  }
   // video.generate: "generate a paid 4-second video … with google/veo-3.1-fast (the default), billed …" (src/tools/video/generate.ts).
   if (m.cat === 'paid_generation' && m.tool === 'video.generate') {
     const secs = /paid (\d+)-second video/.exec(r);
@@ -3819,6 +4444,9 @@ function apprWhy(m) {
     return 'Allowing it also lets the agent read anything in ' + apprCode(apprPath(m.readRoot || m.affectsDir + m.affectsBase)) + ' for the rest of this chat.';
   }
   if (m.cat === 'trust_config') return 'This changes what Forgeworks AI may do without asking you.';
+  // ATO-1390: the agent's own .env, config or local server keys. The title keeps only what it does
+  // ("read …"), so the reason the agent sends ("the agent's own secret file") is said here.
+  if (m.cat === 'state_secret') return "This is the agent's own secret file (API keys, tokens, approval settings). It asks every time.";
   if (m.cat === 'fs_trash') return 'You can put them back from the Trash.';
   if (m.cat === 'paid_generation') return m.tool === 'video.generate' ? esc(VIDEO_PAID_WHY) : 'OpenRouter charges your account for each image.';
   if (m.cat === 'shell' || m.tool === 'os.shell.run') {
@@ -3843,6 +4471,7 @@ function apprResource(m) {
 }
 
 function composer() {
+  if (typeof chatTrashViewing === 'function' && chatTrashViewing()) return chatTrashComposerHTML();   // ATO-2474: a chat in Trash is read only (chat-trash-view.js)
   const running = S.busy || !!S.pending;
   /* Soft Tactile: every status line is a chip, then machine text. What the
      drivers read is kept — `.statusstrip` (+ gated / waiting / appstatus),
@@ -3926,12 +4555,20 @@ function composer() {
        still kept (and logged) for diagnostics; only the strip is gone. The
        strips above stay: each carries a control (Jump, Stop) or a failure. */
     : '';
-  const q = S.queued.length ? '<div class="qtray">' + S.queued.map((t, i) =>
-      '<div class="qchip"><span class="qlb">' + (DRAIN_OWED ? 'Sent · waiting' : 'Queued') + '</span><span class="qtx">' + esc(attQueueLabel(t)) + '</span>'
-      + '<button class="iconbtn sm qx" data-unqueue="' + i + '" aria-label="Remove">' + ic('x') + '</button></div>').join('') + '</div>' : '';
+  const q = (S.queued.length || qeditOn()) ? '<div class="qtray">' + qeditTray(S.queued.map((t, i) =>   // ATO-2132: the chip being edited (queue-edit.js)
+      qorderChip(i, t) + '<span class="qlb">' + (DRAIN_OWED ? 'Sent · waiting' : 'Queued') + '</span><span class="qtx">' + esc(attQueueLabel(t)) + '</span>'
+      + (steerNowShown(t) ? steerNowButtonHTML(i, {esc}) : '')   // ATO-1183 (steer-now.js)
+      + qorderNext(i)   // ATO-2476: Send next (queue-reorder.js)
+      + qeditButtonHTML(i, {esc, ic})   // ATO-2132
+      + '<button class="iconbtn sm qx" data-unqueue="' + i + '" aria-label="Remove">' + ic('x') + '</button></div>'), {esc, ic}).join('') + '</div>' : '';
   const backend = selBackend();
   // ATO-486: the agent's live plan, above the queue (plan-bar.js).
-  return '<div class="composerwrap">' + status + fzLiveHTML() + planBarHTML(S.sessionId, {esc, ic}) + q
+  // ATO-1040: the chat's goal and the goal form, under the plan (goal-card.js).
+  const goalBits = typeof goalCardHTML === 'function' ? goalCardHTML(S.sessionId, {esc, ic, busy: !!(S.busy || S.pending)}) + goalFormHTML({esc, ic}) : '';
+  return '<div class="composerwrap">' + status + fzLiveHTML() + incognitoBarHTML({sessionId: S.agentSession, empty: !S.log.length}, {esc, ic})   // ATO-586
+    + planBarHTML(S.sessionId, {esc, ic}) + goalBits
+    + (typeof btwCardHTML === 'function' ? btwCardHTML({esc, ic, md: renderMarkdown}) : '')   // ATO-1152: /btw (side-question.js)
+    + (typeof councilCardHTML === 'function' ? councilCardHTML({esc, ic, md: renderMarkdown}) : '') + q   // ATO-2432: /council (council-view.js)
     // Item 2 (voice input): the strip is ALWAYS emitted, hidden and empty
     // when there is nothing to say, so refreshVoice() can repaint it by
     // outerHTML without a render() that would move the caret.
@@ -3947,11 +4584,14 @@ function composer() {
        It hangs off `.composerwrap` now, which is the same anchor visually
        (the composer is its last child) and does not clip. */
     + (slashShown() ? slashPopover() : '')
+    + (typeof fmMenuHTML === 'function' ? fmMenuHTML() : '')   // ATO-1596: the @ file list (file-mentions.js)
     // ATO-404: the "+" menu hangs here for the same reason (attachments.js).
     + attMenuHTML()
+    + (typeof cmodeMenuHTML === 'function' ? cmodeMenuHTML({esc, ic, kbdText}) : '')
     + '<div class="composer' + (running ? ' running' : '') + loaderClass() + '" id="composer">'
       + loaderHTML()
       + attStripHTML()
+      + (typeof qrStripHTML === 'function' ? qrStripHTML({esc, ic}) : '')   // ATO-4206: quotes waiting for the next message
       // Item 1 (plan hand-off): src/tui/tui-app.tsx:2011 verbatim while the
       // offer stands. It is the user's third clause — "texting in the input
       // field would reconfigure the plan" — said where they are about to type.
@@ -3959,7 +4599,11 @@ function composer() {
         + (running ? 'Send to steer this turn…'
            : PLAN.on ? 'Type to change the plan — it stays in plan mode…'
            : 'Ask Forgeworks AI\u2026') + '"></textarea>'
-      + attButtonHTML() + (typeof wsnapButtonHTML === 'function' ? wsnapButtonHTML() : '') + micButton() + sendButton() + '</div>'
+      /* Composer redesign (W2): "+" on the left (attachments only: images,
+         files, a window), then the dictation mic and send. Goal, Run overnight
+         and conversation mode are modes, picked from the mode chip in the row
+         below (composer-mode.js), not buttons of their own. */
+      + attButtonHTML() + micButton() + sendButton() + '</div>'
       /* B.7, Soft Tactile: Backend · Provider · Model, a
          spacer, then Context · Mode. Every chip is a direct child of `.cfoot`,
          so the popovers can anchor to `#composer .cfoot [data-sel-open=…]`.
@@ -3969,11 +4613,16 @@ function composer() {
          chip stands for is its `data-id`, which is what the drivers and the
          smoke compare. */
       + '<div class="cfoot' + (selHasKind('workers') ? ' is-fusion' : '') + '">'
-        + (composerNeedsSetup() ? setupSlotHtml() : routeChipsHtml(backend))
+        + routeSlotHtml(backend)
         + '<span class="cgrow"></span>'
         + contextChip()
+        // W2: Chat · Goal · Run overnight · Voice conversation, one chip (composer-mode.js).
+        + (typeof cmodePickChipHTML === 'function' ? cmodePickChipHTML({esc, ic}) : '')
         + codingModeChip()
       + '</div>'
+      /* W2 (owner feedback): no status line under the composer any more. The
+         ATO-1186 line (model · tokens · time · memory) and the context ring
+         are gone; a reply's tok/s under the message stays (status-line.js). */
     + '</div></div>';
 }
 
@@ -4050,6 +4699,20 @@ function setupChipHtml() {
   return '<button class="cchip setupchip" data-act="settings:llm:local" title="No model is set up yet. Open Settings › Models › Local models"'
     + ' aria-label="Set up a model">' + ic('plus') + '<span class="cval">Set up a model</span></button>';
 }
+/* ATO-4599: until the agent's config lands (LIVE_CONFIG), the route is not
+   known yet. composerNeedsSetup() reads false then, and routeChipsHtml drew
+   the selector's seeds ("Cloud", "No provider", a stock model id) for a beat
+   before the real state replaced them. Now the slot holds three blank chips
+   of the ready row's shape: no names, nothing to click, aria-busy. */
+function routeSlotHtml(backend) {
+  if (!LIVE_CONFIG) return routeLoadingHtml();
+  return composerNeedsSetup() ? setupSlotHtml() : routeChipsHtml(backend);
+}
+function routeLoadingHtml() {
+  return '<span class="cchip loadchip lc-where" role="status" aria-busy="true" aria-label="Loading model settings"></span>'
+    + '<span class="cchip loadchip lc-provider" aria-hidden="true"></span>'
+    + '<span class="cchip loadchip lc-model" aria-hidden="true"></span>';
+}
 /** Where · Provider · Model (· Fusion's seats), as the route draws them. */
 function routeChipsHtml(backend) {
   return '<button class="cchip modechip' + cchipOpen('backend') + '" data-sel-open="backend" data-id="' + esc(backend) + '"'
@@ -4074,6 +4737,7 @@ function routeChipsHtml(backend) {
         // a chatModel, or local before the snapshot lands); the pane stays
         // reachable through the provider chip and the backend rows.
         + modelChipHtml()
+        + reasoningChipHtml()   // ATO-490: Auto / Low / Medium / High, where the model reasons (reasoning-switch.js)
         + (backend === 'fusion' ? '</span>' : '')
         // Run mode — Fusion: the ⇄ between the two seats and the fourth control, `workers`.
         + fzChipsHtml();
@@ -4167,18 +4831,18 @@ function sendButton() {
   }
   if (swxWaitsForRoute()) {
     const say = 'Send — the model is switching, so the reply may take longer';
-    return '<button class="sendbtn' + (S.draft.trim() || attHasReady() ? '' : ' mute') + '" data-act="send" title="' + say
+    return '<button class="sendbtn' + (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny()) ? '' : ' mute') + '" data-act="send" title="' + say
       + '" aria-label="' + say + '">' + ic('up') + '</button>';
   }
   if (S.busy || S.pending) {
     // Item 7C: this sends a steer into the running turn. It is parked as
     // the next turn only when the agent refuses it, which is a fact the
     // route answers and this button cannot know in advance.
-    if (S.draft.trim() || attHasReady()) return '<button class="sendbtn steer" data-act="send" title="Steer this turn">' + ic('up') + '</button>';
+    if (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny())) return '<button class="sendbtn steer" data-act="send" title="Steer this turn">' + ic('up') + '</button>';
     // ATO-1032: the chord as this platform presses it (⌘ . on a Mac said Ctrl+. before).
     return '<button class="sendbtn stop" data-act="stop" title="' + kbdText('Stop (⌘ .)') + '">' + ic('stop') + '</button>';
   }
-  return '<button class="sendbtn' + (S.draft.trim() || attHasReady() ? '' : ' mute') + '" data-act="send" title="Send">' + ic('up') + '</button>';
+  return '<button class="sendbtn' + (S.draft.trim() || attHasReady() || (typeof qrHasAny === 'function' && qrHasAny()) ? '' : ' mute') + '" data-act="send" title="Send">' + ic('up') + '</button>';
 }
 
 
@@ -4201,7 +4865,8 @@ function micButton() {
   const rec = VOICE.state === 'recording' || VOICE.state === 'starting' || VOICE.state === 'finishing';
   const off = VOICE.available === false;
   const checking = VOICE.available === null;
-  const title = off ? VOICE.reason
+  const title = VOICE.installing === 'whisper' ? 'Downloading voice input… ' + Math.round(VOICE.installFraction * 100) + '%'
+    : off ? VOICE.reason
     : checking ? 'Checking for the on-device speech model…'
     : rec ? 'Stop and insert · Esc to discard'
     : 'Dictate (click to start, click again to insert) · right-click to choose the language';
@@ -4375,6 +5040,7 @@ function afterChat(keep, hadFocus, caret) {
   syncLoader();
   e.value = S.draft;
   autosize(e);
+  nextStepPaint(e);   // ATO-1094: the grey next-step suggestion, when there is one
   /* r5 item 6: "clicking new chat puts keyboard focus straight in the prompt
      input" — the user's words. The flag is raised by session:new and consumed
      here, after the render that rebuilt this textarea. The carry leg below is
@@ -4525,7 +5191,7 @@ function expandGroupInPlace(id) {
   const old = document.getElementById('group-' + id);
   const i = S.log.findIndex((x) => x.id === id);
   if (!sc || !old || i < 0) { render(); return; }
-  let j = i; while (j + 1 < S.log.length && S.log[j + 1].k === 'tool' && S.log[j + 1].name === S.log[i].name) j++;
+  const j = toolRunOf(S.log, i, !STEPS.always).end;   // ATO-3935: with the reasoning rows inside the run
   const before = (old.querySelector('.cardhead') || old).getBoundingClientRect().top;
   old.outerHTML = S.log.slice(i, j + 1).map((m) => item(m)).join('');
   const head = document.querySelector('#turn-' + id + ' .cardhead');
@@ -4593,6 +5259,7 @@ function repaintTranscript() {
   const next = document.createElement('template');
   next.innerHTML = renderItems();
   morphChildren(col, next.content);
+  if (typeof richBlocksHydrate === 'function') richBlocksHydrate(col);   // ATO-1140: formulas and diagrams
   exaKeyRestore(exaHeld);
   if (S.stick) sc.scrollTop = sc.scrollHeight;
   return true;
@@ -4675,7 +5342,7 @@ function renderInspector() {
   el.classList.toggle('hide', !S.inspector);
   // Not rebuilt, so not remembered either: the panel shown again starts at the top.
   if (!S.inspector || INSP_NARROW.matches) { INSP_VIEW.tab = null; return; }
-  const tabs = [['steps','Steps'],['reasoning','Reasoning'],['world','World']];
+  const tabs = [['steps','Steps'],['reasoning','Reasoning'],['results','Results'],['world','World']];
   let body = '';
   if (S.inspTab === 'steps') {
     const tools = S.log.filter((m) => m.k === 'tool');
@@ -4700,6 +5367,9 @@ function renderInspector() {
     body = r.length ? inspOrderHTML(r.length, {esc}) + inspOrdered(r).map((m) => '<div class="insp-rs" data-rs="' + esc(m.id) + '"><div class="insp-lbl">Step ' + m.steps + '</div>'
         + '<pre class="tk-out">' + esc(m.text) + '</pre></div>').join('')
       : '<p class="cap">Reasoning appears here as the turn runs.</p>';
+  } else if (S.inspTab === 'results') {
+    // ATO-1187: every file of the latest turn, changed ones with +/- (changed-files.js).
+    body = resultsPaneHTML(S.log, {esc, ic});
   } else if (S.inspTab === 'world') {
     const caps = LIVE_CAPS || {};
     const tools = Array.isArray(caps.tools) ? caps.tools.map((t) => t.name).join(' · ') : '';
@@ -4721,13 +5391,48 @@ function renderInspector() {
   const prev = el.querySelector('.inspbody');
   const keep = prev && INSP_VIEW.tab === S.inspTab && INSP_VIEW.log === S.log
     ? inspScrollKeep({scrollTop:prev.scrollTop, scrollHeight:prev.scrollHeight, clientHeight:prev.clientHeight}, inspNewestOnTop()) : null;
+  /* ATO-1336: a reader inside the Reasoning list is held by the block at the
+     top edge, not by the distance from the end: a rebuild may paint text a
+     stream frame had not drawn, and it lands below them (insp-order.js). */
+  const anchor = keep && typeof keep.fromEnd === 'number' && S.inspTab === 'reasoning' ? inspReadAnchor(prev) : null;
   el.innerHTML = '<div class="insphead">' + segControl(tabs, S.inspTab, 'insp:') + '</div>'
     // Calm (S1): no session-id footer. The id is one palette row away
     // ("Show session id", ⌃ ⌘ C) for the person who needs to copy it.
     + '<div class="inspbody">' + body + '</div>';
   INSP_VIEW.tab = S.inspTab; INSP_VIEW.log = S.log;
+  inspTabsFit(el.querySelector('.insphead .seg'));
   const now = keep === null ? null : el.querySelector('.inspbody');
   if (now) now.scrollTop = inspScrollTo(keep, now);
+  const held = now && anchor ? inspAnchorScroll(now, anchor) : null;
+  if (held !== null) now.scrollTop = held;
+}
+
+/* The side panel's tab strip (Steps · Reasoning · Results · World) cut its
+   last tab off at the panel's edge. The tabs now take their own width
+   (shell.css); when they still do not fit, the strip scrolls sideways with
+   no scrollbar, a soft fade marks the clipped edge, the chosen tab is
+   scrolled into view, and a mouse wheel scrolls it too. */
+function inspTabsFade(seg) {
+  const max = seg.scrollWidth - seg.clientWidth;
+  seg.classList.toggle('fade-l', max > 1 && seg.scrollLeft > 1);
+  seg.classList.toggle('fade-r', max > 1 && seg.scrollLeft < max - 1);
+}
+function inspTabsFit(seg) {
+  if (!seg) return;
+  const on = seg.querySelector('button.on');
+  if (on && seg.scrollWidth > seg.clientWidth) {
+    const pad = 20;   // the fade's width: the chosen tab clears it
+    const l = on.offsetLeft - seg.offsetLeft, r = l + on.offsetWidth;
+    if (l - pad < seg.scrollLeft) seg.scrollLeft = Math.max(0, l - pad);
+    else if (r + pad > seg.scrollLeft + seg.clientWidth) seg.scrollLeft = r + pad - seg.clientWidth;
+  }
+  inspTabsFade(seg);
+  seg.addEventListener('scroll', () => inspTabsFade(seg), {passive: true});
+  seg.addEventListener('wheel', (e) => {
+    if (seg.scrollWidth <= seg.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    seg.scrollLeft += e.deltaY;
+  }, {passive: false});
 }
 
 /** ATO-1249: the tab on screen lists newest first (World is not a list). */
@@ -4793,15 +5498,17 @@ function renderConsole() {
   if (!S.consoleOpen) return;
   const rows = (S.consoleTab === 'agent' ? LOGS : LLMLOGS);
   /* Soft Tactile (SH-08/09): a floating drawer — segmented tabs, a neutral
-     Save report for support button with its keycap, close. An empty tab says what
-     is true: nothing in this build writes to the LLM log. */
+     Save report for support button, close. An empty tab says what is true:
+     nothing in this build writes to the LLM log. ATO-1761: the button used to
+     show a ⌥⌘D keycap that no menu item binds (menu.ts has Option chords for
+     0, F, E and K only); the real way in is the ctrl+g d chord, so no cap. */
   const empty = S.consoleTab === 'agent'
     ? '<div class="tk-empty"><h4>Nothing logged yet</h4><p>Agent output and the app’s status lines appear here as they happen.</p></div>'
     : '<div class="tk-empty"><h4>Nothing in the LLM log</h4><p>This build does not record model requests here. The Agent log shows what the agent printed.</p></div>';
   el.innerHTML = '<div class="conhead">'
     + segControl([['agent','Agent log'],['llm','LLM log']], S.consoleTab, 'console:')
     + '<span class="grow"></span>'
-    + '<button class="btn btn-s sm" data-act="dump">' + ic('download') + 'Save report for support' + keycaps('⌥⌘D') + '</button>'
+    + '<button class="btn btn-s sm" data-act="dump"' + supportReportBusyAttr() + '>' + ic('download') + 'Save report for support</button>'
     + '<button class="iconbtn" data-act="toggle:console" title="Close console" aria-label="Close console">' + ic('x') + '</button></div>'
     + '<div class="conbody">' + (rows.length ? rows.map(([t, l, m]) =>
         '<div class="logrow"><span class="ter">' + t + '</span><span class="lvl ' + l + '">' + l + '</span>'
@@ -4820,7 +5527,7 @@ function palRows() {
   if (S.scope) return SCOPES[S.scope].rows.map((r) => ({ic:r[0], t:r[1], cx:r[2], sc:r[3], act:r[4]}));
   const q = S.q.trim().toLowerCase();
   const all = [];
-  PAL.forEach(([g, rows]) => rows.forEach((r) => all.push({ic:r[0], t:r[1], cx:r[2], sc:r[3], act:r[4], g})));
+  PAL.forEach(([g, rows]) => rows.forEach((r) => all.push({ic:r[0], t:r[1], cx:r[2], sc:r[3], act:r[4], g, kw:r[5] || ''})));   // ATO-2743: kw
   if (!q) return null; // grouped rendering
   // ATO-669: fuzzyRank (fuzzy-match.js) keeps the old exact/prefix/substring order
   // and adds a subsequence tier ("mdl" finds Models) and a one-typo tier after it.
@@ -4842,10 +5549,40 @@ function palRows() {
     hits.push({ic:'chevD', t:more + ' more chats', cx:'Show every chat that matches', sc:'', act:'palette:morechats', badge:'session', more:true});
   }
   fuzzyFilter(q, TASKS, (t) => t.t).slice(0, 3)
-    .forEach((t) => hits.push({ic:'tasks', t:t.t, cx:'Task · ' + t.when, sc:'', act:'room:tasks', badge:'task', dot:taskDot(t)}));
+    .forEach((t) => hits.push({ic:'tasks', t:t.t, cx:'Scheduled task · ' + t.when, sc:'', act:'room:tasks', badge:'task', dot:taskDot(t)}));
   fuzzyFilter(q, SKILLS, (s) => s.t).slice(0, 3)
     .forEach((s) => hits.push({ic:'skills', t:s.t, cx:'Skill · ' + s.s, sc:'', act:SK.workingDir ? 'skill:compose:' + s.t : 'room:skills', badge:'skill'}));
+  // W2 QA: words inside past chats (GET /api/sessions/search), after the rest; a chat already listed by title is not repeated.
+  palMsgAsk(q);
+  if (PALMSG.q === q) {
+    const listed = new Set(hits.filter((h) => h.badge === 'session' && h.act).map((h) => h.act));
+    PALMSG.hits.filter((h) => !listed.has('ses:' + h.sessionId)).slice(0, 8)
+      .forEach((h) => hits.push({ic:'chat', t:h.title || 'Chat', cx:palMsgSnippet(h.snippet), sc:'', act:'ses:' + h.sessionId, badge:'message'}));
+  }
+  { const bg = typeof bgChatPaletteRow === 'function' ? bgChatPaletteRow(S.q, hits.length) : null; if (bg) hits.push(bg); }   // ATO-2309 (background-chat.js)
   return hits;
+}
+
+/* The palette's search inside past chats: one request per query, 250 ms after
+   the last key, three letters or more. An agent without the route answers an
+   error and the group simply stays out. */
+const PALMSG = {q: '', hits: [], want: '', timer: null};
+function palMsgAsk(q) {
+  if (q.length < 3 || PALMSG.want === q || !BR || typeof BR.searchSessions !== 'function') return;
+  PALMSG.want = q;
+  clearTimeout(PALMSG.timer);
+  PALMSG.timer = setTimeout(() => {
+    BR.searchSessions(q).then((res) => {
+      if (PALMSG.want !== q) return;
+      const hits = res && res.ok && res.data && Array.isArray(res.data.hits) ? res.data.hits : [];
+      PALMSG.q = q;
+      PALMSG.hits = hits.filter((h) => h && typeof h.sessionId === 'string');
+      if (S.overlay === 'palette' && S.q.trim().toLowerCase() === q) refreshPalette();
+    }).catch(() => {});
+  }, 250);
+}
+function palMsgSnippet(s) {
+  return String(s || '').replace(/[«»]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
 function bold(t, q) {
@@ -4855,6 +5592,11 @@ function bold(t, q) {
   return esc(t.slice(0, i)) + '<b>' + esc(t.slice(i, i + q.length)) + '</b>' + esc(t.slice(i + q.length));
 }
 
+/** A palette row's glyph: `logo:<key>` is a brand mark (LOGO_FILES), anything else an icon name. */
+function palIconHTML(name) {
+  const n = String(name || '');
+  return (n.startsWith('logo:') && logoHTML(n.slice(5), 'xs', 'import')) || ic(n.startsWith('logo:') ? 'import' : n);
+}
 /* Soft Tactile: the right slot carries, in order, the current theme's check (Theme
    scope only), a mono slash alias, the status dot of a matching chat or task (only
    when it needs you or is running — a read chat carries none), or keycaps. Chats,
@@ -4869,7 +5611,7 @@ function palRowHTML(r, i, q) {
     : keycaps(r.sc);
   const two = !!(r.badge || S.scope);
   return '<button class="palrow' + (two ? ' two' : '') + (i === S.cur ? ' on' : '') + '" data-palrow="' + i + '">'
-    + '<span class="ic">' + ic(r.ic) + '</span>'
+    + '<span class="ic">' + palIconHTML(r.ic) + '</span>'
     + '<span class="ti">' + bold(r.t, q) + '</span>'
     + '<span class="cx">' + esc(r.cx || '') + '</span>'
     + '<span class="sc">' + shortcut + '</span></button>';
@@ -4890,11 +5632,12 @@ function paletteHTML() {
     list = '<div class="palempty"><div class="palempty-t">No results for &ldquo;' + esc(q) + '&rdquo;</div>'
       + '<div class="cap">No command, chat, task or skill matches.</div>'
       + '<button class="palrow" data-ask="1"><span class="ic">' + ic('arrowR') + '</span>'
-      + '<span class="ti">Ask the agent &ldquo;' + esc(q) + '&rdquo;</span><span class="cx"></span><span class="sc">' + keycaps('↩') + '</span></button></div>';
+      + '<span class="ti">Ask the agent &ldquo;' + esc(q) + '&rdquo;</span><span class="cx"></span><span class="sc">' + keycaps('↩') + '</span></button>'
+      + (typeof bgChatEmptyRowHTML === 'function' ? bgChatEmptyRowHTML(q) : '') + '</div>';   // ATO-2309
   } else {
     // Ranked commands first, then a header before the chats, tasks and skills that
     // match. Headers sit between rows only; data-palrow indexes stay the flat order.
-    const heads = {session:'Chats', task:'Tasks', skill:'Skills'};
+    const heads = {session:'Chats', task:'Scheduled tasks', skill:'Skills', message:'In chat messages', bg:'Background'};
     let last = '';
     flat.forEach((r, i) => {
       if (r.badge && r.badge !== last) list += '<div class="palgroup">' + heads[r.badge] + '</div>';
@@ -4907,7 +5650,7 @@ function paletteHTML() {
     + '<div class="palin">' + ic('search')
       + (sc ? '<span class="palscope tk-chip tk-chip--blue tk-chip--sm">' + esc(sc.label)
         + '<span class="palscope-x" data-popscope="1" role="button" title="Back to all commands" aria-label="Back to all commands">' + ic('x') + '</span></span>' : '')
-      + '<input id="palq" autocomplete="off" spellcheck="false" placeholder="' + (sc ? esc(sc.ph) : 'Search commands, chats, tasks and skills…') + '" value="' + esc(S.q) + '">'
+      + '<input id="palq" autocomplete="off" spellcheck="false" placeholder="' + (sc ? esc(sc.ph) : 'Search commands, settings, chats, scheduled tasks and skills…') + '" value="' + esc(S.q) + '">'
       + keycaps('esc') + '</div>'
     + '<div class="pallist' + (q ? ' q' : '') + '" id="pallist">' + list + '</div>'
     + '<div class="palfoot"><span>' + keycaps('↩') + ' ' + (S.scope ? 'Apply' : 'Go') + '</span>'
@@ -4928,8 +5671,9 @@ function slashShown() {
 function slashMatches() {
   // The command word only: with arguments typed (`/runmode status`) the list
   // keeps showing that command and its hint instead of "no matching command".
-  const q = S.draft.replace(/^\//, '').toLowerCase().split(/\s+/)[0];
-  const commands = SLASH.concat(SK.workingDir ? workspaceSkillCommands(SK.rows, SLASH) : []);
+  // NFC: own command names in any script (`/дописать`) are listed composed.
+  const q = S.draft.replace(/^\//, '').normalize('NFC').toLowerCase().split(/\s+/)[0];
+  const commands = SLASH.concat(SK.workingDir ? workspaceSkillCommands(SK.rows, SLASH) : [], ownSlashRows());
   if (!q) return commands;
   const starts = (row) => row[0].startsWith(q) || (row[3] || []).some((al) => al.startsWith(q));
   return commands.filter(starts).concat(commands.filter((row) => !starts(row) && row[0].includes(q)));
@@ -4945,6 +5689,7 @@ function slashPopover() {
     + '<span class="cmd">/' + bold(n, q) + '</span><span class="ds">' + esc(d) + '</span>'
     + '<span class="hint">' + esc(a || (al && al.length ? 'also /' + al.join(', /') : '')) + '</span></button>').join('') + '</div>'
     + '<div class="slashfoot"><span>' + m.length + (m.length === 1 ? ' command' : ' commands') + '</span>'
+    + (OWNCMD.hint(skillContextKey()) ? '<span data-own-cmd-hint="1">· ' + esc(OWNCMD.hint(skillContextKey())) + '</span>' : '')   // ATO-2441
     + '<span class="grow"></span>' + keycaps('↑↓ tab esc') + '</div></div>';
 }
 
@@ -4963,16 +5708,28 @@ function overlaysHTML() {
   let html = '';
   if (S.overlay === 'palette') html += paletteHTML();
   if (S.overlay === 'context') html += contextHTML();
+  if (S.overlay === 'session') html += sessionHTML();   // ATO-2545
   if (S.overlay === 'modes') html += modesHTML();
   if (S.overlay === 'sesmenu') html += chatMenuHTML();
   if (S.overlay === 'fmenu' || S.overlay === 'fpick') html += folderMenuHTML();   // ATO-1034 (chat-folders.js)
   if (S.overlay === 'rename') html += renameHTML();   // ATO-455 (chat-rename.js)
   if (S.overlay === 'handoff') html += handoffSheetHTML();   // ATO-1156 (handoff.js)
+  if (S.overlay === 'hout') html += handoffOutSheetHTML();   // ATO-1014 (handoff-out.js)
+  if (S.overlay === 'hub') html += hubSheetHTML();   // ATO-1157 (agent-hub.js)
+  if (S.overlay === 'rewind') html += rewindSheetHTML();   // ATO-1056/1058 (chat-rewind.js)
+  if (S.overlay === 'bugrep') html += bugRepHTML();   // ATO-1466 (bug-report.js)
+  if (S.overlay === 'pedit') html += projectEditHTML();   // ATO-1146 (chat-projects.js)
+  if (S.overlay === 'pnew') html += projectCreateHTML();   // W2 QA (chat-projects.js)
+  if (S.overlay === 'pworkers') html += pworkersSheetHTML();   // ATO-1173 (project-workers.js)
+  if (S.overlay === 'recipes' || S.overlay === 'recipe-edit') html += recipeSheetHTML();   // ATO-1072 (chat-recipe.js)
+  if (S.overlay === 'deeplink') html += deeplinkSheetHTML(); else deeplinkWhenClosed();   // ATO-556 (deeplink.js): a waiting link opens once the card is closed
+  if (S.overlay === 'mcpelicit') html += mcpElicitSheetHTML(); else mcpElicitWhenClosed();   // ATO-1492 (mcp-elicitation.js): closing it unanswered is a cancel
   if (SEL.open) html += selectorHTML();
   if (S.overlay === 'sessions') html += sessionSheet();
   if (S.overlay === 'shortcuts') html += shortcutsSheet();
   if (S.alert) html += alertHTML();
   if (ptOnScreen()) html += projectTrustHTML();   // ATO-1250
+  else if (alqOnScreen()) html += appendLocalQuestionHTML();   // ATO-1461 (append-local-question.js)
   if (OB.open) html = obHTML();
   return html;
 }
@@ -5248,20 +6005,6 @@ function refreshDlProgress() {
  *  inspector. Its width (narrowed when the column is narrower) and the height
  *  the column leaves above the card are part of the returned style, so a
  *  caller's own `width:` in front of it is only the default. */
-/* ATO-1235: a popover under (or, short of room, over) a button inside
-   Settings, kept inside the window: on a 700 px window it scrolls rather
-   than run off the bottom. */
-function settingsAnchorStyle(el, width) {
-  const r = el.getBoundingClientRect();
-  const vw = window.innerWidth, vh = window.innerHeight, pad = 12;
-  const w = Math.round(Math.min(width, vw - pad * 2));
-  const left = Math.round(Math.max(pad, Math.min(r.right - w, vw - pad - w)));
-  const below = vh - r.bottom - pad - 6, above = r.top - pad - 6;
-  if (below >= 260 || below >= above) {
-    return 'position:fixed;left:' + left + 'px;top:' + Math.round(Math.min(r.bottom + 6, vh - pad - 160)) + 'px;bottom:auto;right:auto;width:' + w + 'px;max-height:' + Math.round(Math.max(160, Math.min(below, vh - pad * 2))) + 'px;transform-origin:' + Math.round(r.right - left - r.width / 2) + 'px 0';
-  }
-  return 'position:fixed;left:' + left + 'px;bottom:' + Math.round(vh - r.top + 6) + 'px;top:auto;right:auto;width:' + w + 'px;max-height:' + Math.round(Math.max(160, above)) + 'px;transform-origin:' + Math.round(r.right - left - r.width / 2) + 'px 100%';
-}
 function anchorStyle(sel, width) {
   const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
   const winEl = $('#window');
@@ -5327,25 +6070,7 @@ function ctxBoundLine() {
   if (u.droppedPairs > 0) text += ' · ' + u.droppedPairs + ' dropped so far';
   return '<p class="cap ctxbound">' + ic('alert') + '<span>' + esc(text) + '</span></p>';
 }
-/**
- * Item 63 \u2014 the reply reservation this window can actually honour. Port of
- * src/tui/components/context-panel.tsx replyReserveShown over
- * src/prompt/token-budget.ts effectiveReplyReserve: the configured reply cap
- * (localModels.completionMaxTokens), held to half a window it does not fit
- * in (REPLY_RESERVE_MAX_WINDOW_SHARE \u2014 the share the agent's prompt budget
- * holds back), and never more than the prompt left of the window. The QA
- * case: a 96k cap on a 32.8k model drew "reserved for reply 96k", the
- * meter's reserve band filled the bar and "free" sat at 0 for good.
- */
-/* Pinned to src/prompt/token-budget.ts REPLY_RESERVE_MAX_WINDOW_SHARE — the
-   agent's budget holds the reply to this share of the window. Change both
-   together; smoke t63 compares it with the built preview's own
-   reservedForReply / contextWindow when the agent answers that route. */
-const REPLY_RESERVE_MAX_WINDOW_SHARE = 0.5;
-function ctxReplyReserve(cap, win, tokens) {
-  if (!(cap > 0) || !(win > 0)) return 0;
-  return Math.min(cap, Math.floor(win * REPLY_RESERVE_MAX_WINDOW_SHARE), Math.max(0, win - (tokens || 0)));
-}
+/* Item 63, ATO-2495: the reply reserve row (ctxReplyReserve) lives in ctx-reply-reserve.js. */
 function contextHTML() {
   const agent = (LIVE_CONFIG && LIVE_CONFIG.agent) || {};
   const pairs = agent.conversationMaxPairs || PAIRS_DEFAULT;
@@ -5354,7 +6079,7 @@ function contextHTML() {
   // src/tui/components/context-panel.tsx: title(), buildRows() (the
   // "reserved for reply" row starts from config.localModels.completionMaxTokens,
   // which tui-command.ts hands the panel as session.completionMaxTokens, and
-  // is drawn as replyReserveShown \u2014 ctxReplyReserve above; "free" is
+  // is drawn as replyReserveShown \u2014 ctxReplyReserve (ctx-reply-reserve.js); "free" is
   // window \u2212 tokens \u2212 reserved, floored at 0), and the pre-measurement
   // screen verbatim. The projected state is the desktop's own: the TUI has
   // no figure before prompt_built.
@@ -5366,7 +6091,7 @@ function contextHTML() {
   const replyCap = CTX.source === 'built' && (CTX.replyCap || CTX.reserved)
     ? (CTX.replyCap || CTX.reserved)
     : cfgCap;
-  const reserved = ctxReplyReserve(replyCap, win, CTX.tokens);
+  const reserved = ctxReplyReserve(replyCap, win, CTX.tokens, ctxAgentReplyReserve(CTX));
   // The cap is bounded by the window, not by "the model", and a cloud route
   // does not send it at all; the reply can also run into "free".
   const reserveTip = replyCap > reserved
@@ -5390,7 +6115,7 @@ function contextHTML() {
   let body = '';
   if (CTX.tokens) {
     if ((CTX.source === 'built' || CTX.source === 'measured') && CTX.sections && CTX.sections.length) {
-      body = CTX.sections.map((s) => row(s.label, fmtTokens(s.tokens))).join('');
+      body = CTX.sections.map((s) => row(s.label, fmtTokens(s.tokens)) + ctxPartRowsHTML(CTX.parts, s.label, {esc, fmt: fmtTokens})).join('');
     }
     else if (proj) {
       body = row('prompt scaffold', fmtTokens(CTX.stablePrefix));
@@ -5417,9 +6142,10 @@ function contextHTML() {
       + (held > 0 ? '<b style="width:' + held.toFixed(1) + '%"></b>' : '') + '</div>'
     : '';
   return '<div class="scrim" data-close="1" style="background:transparent">'
-    + '<div class="popover ctxpop tk-pop" style="width:380px;' + anchorStyle('.ctxbtn', 380) + '">'
+    + '<div class="popover ctxpop tk-pop" style="width:380px;' + anchorStyle('.cmodepick', 380) + '">'
     + '<div class="ctxin"><div class="hd ctxttl">' + esc(title) + '</div>' + meter + rows
     + ctxBoundLine()
+    + ((CTX.source === 'built' || CTX.source === 'measured') ? ctxHintHTML(CTX.parts, win, CTX.toolSearchActive, esc) : '')
     + (CTX.tokens ? '<p class="cap ctxbasis">' + esc(ctxBasisLine()) + '</p>' : '')
     + '</div>'
     /* Calm (S7, U20): agent.conversationMaxPairs is how many of your earlier
@@ -5439,6 +6165,35 @@ function contextHTML() {
     /* ATO-259: summarize the older history now, as `/compact` does. Off while
        a turn runs or a compaction is already going, with the reason as its tip. */
     + compactButtonHTML() + '</div></div></div>';
+}
+
+/* ATO-2545: the Session popover, under its toolbar button. Environment is the
+   chat's own folder (GET /api/sessions/{id}, else the window's) and whether the
+   agent is this computer's; the Context line opens the breakdown above. */
+function sessionHTML() {
+  const b = document.querySelector('#toolbar [data-act="session"]'), r = b && b.getBoundingClientRect();
+  const at = 'position:fixed;top:' + Math.round(r ? r.bottom + 6 : 52) + 'px;right:' + Math.round(r ? Math.max(8, window.innerWidth - r.right) : 12) + 'px;left:auto;bottom:auto;width:320px;transform-origin:100% 0';
+  const pm = typeof ProjectModels !== 'undefined' ? ProjectModels : null;
+  const wd = pm ? pm.folderOf(S.agentSession || null, workingDir()) : workingDir();
+  const win = CTX.window, ctx = !CTX.tokens ? 'Not measured yet' : win
+    ? Math.min(100, Math.round(CTX.tokens / win * 100)) + '% used, ' + fmtTokens(CTX.tokens) + ' / ' + fmtTokens(win) : fmtTokens(CTX.tokens) + ' used';
+  const files = typeof chatFilesNow === 'function' ? chatFilesNow() : [];   // ATO-2556: newest first (chat-files.js)
+  /* ATO-2554: the configured servers' last reported states (mcp-live.js, read only). */
+  const mcp = typeof mcpServers === 'function' && typeof MCP_LIVE !== 'undefined' ? mcpServers().map((c) => (MCP_LIVE.status[String(c.name || '')] || {}).state) : [];
+  const auth = mcp.filter((st) => st === 'needs_auth').length, down = mcp.filter((st) => st === 'down').length;
+  const conn = [auth ? auth + ' to sign in again' : '', down ? down + ' failed' : ''].filter(Boolean).join(', ') || 'All connected';
+  const kv = (k, v, tip) => '<div class="seskv"><span class="seskey">' + esc(k) + '</span><span class="sesval"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + v + '</span></div>';
+  return '<div class="scrim" data-close="1" style="background:transparent">'
+    + '<div class="popover sespop tk-pop" role="dialog" aria-label="Session" style="' + at + '">'
+    + '<div class="seshd">Environment</div>' + kv('Folder', esc(wd ? workingDirLabel(wd) : 'Not chosen yet'), wd)
+    + kv('Runs on', pm && pm.state.remote ? 'Remote agent' : 'This computer')
+    + '<div class="seshd">Context</div><div class="seskv"><button class="btn btn-g xs" data-act="context" title="Show the context breakdown">' + esc(ctx) + '</button>' + compactButtonHTML() + '</div>'
+    + (mcp.length ? '<div class="seshd">Connectors</div><div class="seskv"><button class="btn btn-g xs" data-act="settings:mcp" title="Open Settings · Connections">' + esc(conn) + '</button></div>' : '')   // ATO-2554
+    /* ATO-2556: the chat's five newest files as the replies' own chips (same click and menu), and the whole list in the panel. */
+    + '<div class="seshd">Outputs</div><div class="sesfiles">' + (files.length ? files.slice(0, 5).map((f) => '<button class="filechip" data-file="' + esc(f.path) + '" title="' + esc(f.path) + '">'
+        + ic(f.kind === 'image' ? 'image' : f.kind === 'video' ? 'play' : 'doc') + '<span>' + esc(f.name) + '</span></button>').join('')
+      + '<button class="btn btn-g xs" data-act="toggle:files">All files (' + files.length + ')</button>' : '<span class="seskey">Nothing yet</span>') + '</div>'
+    + '</div></div>';
 }
 
 /* The kit dot for a chatDot()/taskDot() pair, in the Tactile status grammar:
@@ -5487,6 +6242,8 @@ function shortcutsSheet() {
     ['Expand all cards','⌥ ⌘ E',''],['Collapse all cards','⌥ ⌘ K',''],
     ['Allow the approval on screen once','⌘ ↩','Ctrl ↩'],['Deny the approval on screen','⌘ .','Ctrl .'],
     ['Settings','⌘ ,','Ctrl ,'],['Shortcuts','⌘ /',''],
+    // ATO-2500: favorite models (model-favorites-keys.js).
+    ['Next favorite model','⌘ P','Ctrl P'],['Previous favorite model','⇧ ⌘ P','Ctrl ⇧ P'],['Star the model row in focus','⌘ D','Ctrl D'],
   ];
   return sheet('Keyboard shortcuts',
     '<div class="kbgrid">' + rows.map(([t, k]) => '<div class="row kbrow">'
@@ -5502,7 +6259,7 @@ function alertHTML() {
     + '<div class="ttl">' + esc(a.title) + '</div>'
     + '<p class="alertmsg">' + esc(a.msg) + '</p>'
     + '<div class="alertacts">'
-      + '<button class="btn btn-s" data-act="close" autofocus>Cancel</button>'
+      + '<button class="btn btn-s" data-act="close" autofocus>' + esc(a.cancel || 'Cancel') + '</button>'
       + '<button class="btn btn-df" data-act="' + a.act + '">' + esc(a.ok) + '</button></div></div></div>';
 }
 
@@ -5545,6 +6302,9 @@ function renderSettings() {
   // Item 36: the nav scrolls when the window is too short for its rows, and
   // the same rebuild would put it back at the top on every poll.
   const keepNav = old ? ((old.querySelector('.setmenu') || {}).scrollTop || 0) : 0;
+  // ATO-1752: the same for Connections' pane switch when it scrolls, on the same pane.
+  const keepSubseg = old && SETTINGS_SCROLL.pane === settingsPaneId(S.settingsPane)
+    ? ((old.querySelector('.settb .set-subseg') || {}).scrollLeft || 0) : null;
   // ATO-318: a field or button the operator is on inside the pane keeps the focus (and a field its caret) through the rebuild.
   const keepFocus = old && SETTINGS_SCROLL.pane === settingsPaneId(S.settingsPane) ? paneFocusKeep(old.querySelector('.setbody')) : null;
   if (old) old.remove();
@@ -5577,6 +6337,17 @@ function renderSettings() {
     + '</div>'
     + '</div>';
   $('#window').appendChild(el);
+  /* ATO-1752: Connections' pane switch scrolls inside the header when it
+     is wider than the room left beside the title, the status line and Done
+     (six panes with their marks no longer fit a narrower window); the
+     open pane's tab is brought into view, and a rebuild on the same pane
+     keeps where it was scrolled. */
+  const subseg = el.querySelector('.settb .set-subseg');
+  const subOn = subseg && subseg.querySelector('button.on');
+  if (subOn && subseg.scrollWidth > subseg.clientWidth) {
+    subseg.scrollLeft = keepSubseg !== null ? keepSubseg
+      : Math.max(0, subOn.offsetLeft + subOn.offsetWidth - subseg.clientWidth);
+  }
   // Composio: a half-typed key goes back into its field (the markup carries it empty) before the focus and caret do.
   composioKeyRestore();
   // Item 36: back where the nav was; on a new section or a fresh opening, its row is brought into view.
@@ -5691,10 +6462,13 @@ function settingsNavHTML(current) {
 }
 /* A section with more than one pane (Connections) switches between them
    with a segmented control beside its title. */
+/* ATO-1634: the brand a Connections pane is named after (LOGO_FILES key); Phone push sends through ntfy. */
+const SETTINGS_PANE_LOGOS = {telegram:'telegram', discord:'discord', linear:'linear', push:'ntfy', composio:'composio', monid:'monid'};
 function settingsSubnavHTML(sec, cur) {
   if (sec[3].length < 2) return '';
   return '<span class="tk-seg set-subseg" role="tablist" aria-label="' + esc(sec[1]) + '">'
     + sec[3].map((p) => '<button class="' + (p === cur ? 'on' : '') + '" role="tab" aria-selected="' + (p === cur) + '" data-act="settings:' + p + '">'
+      + (SETTINGS_PANE_LOGOS[p] ? logoHTML(SETTINGS_PANE_LOGOS[p], 'xs') : '')   // ATO-1634
       + esc((SETTINGS_TABS.find((t) => t[0] === p) || [p, p])[1]) + '</button>').join('')
     + '</span>';
 }
@@ -5795,6 +6569,13 @@ function skillSessionId() {
 }
 function skillContextKey() { return JSON.stringify([AGENT_GEN, WORKSPACE, skillSessionId()]); }
 const SK_LOADER = createSkillCatalogLoader(id => { SK.calls++; return BR.skillList(id); });
+/* ATO-2441: your own slash commands in the / menu (own-commands.js), read for the chat on screen. */
+const OWNCMD = createOwnCommands({read: id => BR && BR.commandList ? BR.commandList(id) : {supported: false},
+  render: body => BR && BR.commandRender ? BR.commandRender(body) : {ok: false, error: 'This app cannot run commands'}});
+function ownSlashRows() {
+  return OWNCMD.slashRows(skillContextKey(), SLASH, SK.workingDir ? (SK.rows || []).filter(row => row.enabled).map(row => row.name) : []);
+}
+function refreshOwnCommands() { OWNCMD.refresh(skillContextKey(), skillSessionId()).then(() => { if (S.slash) refreshSlash(); }); }
 /* ATO-1250: "Trust this folder?" — asked once per folder, for the chat's own
    folder (renderer/project-trust.js). Read again whenever the catalog's
    context moves (another chat, another folder, a new agent); an agent
@@ -5855,6 +6636,45 @@ async function projectTrustAct(v) {
     kind === 'trust' ? 'Its project skills and instructions load from the next message' : 'Nothing from this folder is loaded'); }
   else if (res && res.conflict) toast('The folder changed', 'Something new appeared in it; the question shows what is there now');
 }
+/* ATO-1461: "Local model is set as your last-resort fallback. Keep it?" —
+   asked once by the agent for people who had the switch on before v0.7.0
+   (renderer/append-local-question.js). Read when an agent connects; an
+   agent without /api/fallback/local-question shows nothing. */
+const ALQ = createAppendLocalQuestion({
+  read: () => BR && BR.appendLocalQuestion ? BR.appendLocalQuestion() : {supported: false},
+  answer: (a) => BR && BR.appendLocalQuestionAnswer ? BR.appendLocalQuestionAnswer(a) : {supported: false},
+});
+async function appendLocalQuestionCheck() {
+  ALQ.reset();
+  await ALQ.check();
+  if (ALQ.state.question) renderOverlays();
+}
+/* Waits like the folder-trust dialog, and behind it. */
+function alqOnScreen() {
+  return !!ALQ.state.question && !S.overlay && !S.alert && !SEL.open && !WIZ.phase && !OB.open && !S.settings;
+}
+function appendLocalQuestionHTML() {
+  const q = ALQ.state.question;
+  const busy = ALQ.state.busy ? ' disabled' : '';
+  return '<div class="sheetwrap alertwrap ptrustwrap"><div class="alertbox ptrust" role="alertdialog" aria-label="' + esc(q.question) + '">'
+    + '<span class="alertmark">' + MARK_COLOR.replace('width="16" height="16"', 'width="44" height="44"') + '</span>'
+    + '<div class="ttl">' + esc(q.question) + '</div>'
+    + (q.detail ? '<p class="alertmsg">' + esc(q.detail) + '</p>' : '')
+    + (ALQ.state.error ? '<p class="alertmsg tuierr">' + esc(ALQ.state.error) + '</p>' : '')
+    + '<div class="alertacts">'
+      + '<button class="btn btn-s" data-act="alq:off"' + busy + '>Turn off</button>'
+      + '<button class="btn btn-df" data-act="alq:keep"' + busy + ' autofocus>Keep</button></div></div></div>';
+}
+async function appendLocalQuestionAct(v) {
+  if (v === 'later') { ALQ.dismiss(); render(); return; }
+  const pending = ALQ.answer(v);
+  render();
+  const res = await pending;
+  if (res && res.ok && v === 'off') await refreshLiveConfig();
+  render();
+  if (res && res.ok) toast(v === 'keep' ? 'Local fallback kept' : 'Local fallback turned off',
+    v === 'keep' ? 'When your cloud model fails, the chat switches to your local model' : 'A cloud failure no longer switches the chat to your local model');
+}
 /* ATO-1144: Settings › Privacy › Approval rules (renderer/approval-rules.js).
    Read on every entry to Privacy, for the chat's own folder; an agent
    without /api/approval-rules says to update it. */
@@ -5883,9 +6703,98 @@ async function approvalRulesAct(v) {
   render();
   if (res && res.ok) toast('Rule deleted', 'Forgeworks AI will ask about it again');
 }
+/* ATO-2528 / ATO-2529: Settings › Privacy › Known hosts and Security rules (renderer/security-settings.js). */
+const SECSET = createSecuritySettings({
+  guardRules: () => BR && BR.guardRules ? BR.guardRules() : null,
+  guardRulesOpen: () => BR && BR.guardRulesOpen ? BR.guardRulesOpen() : null,
+  config: () => LIVE_CONFIG,
+  saveHosts: async (list) => { const res = await configPatchOr({agent:{security:{knownHosts:list}}}, () => BR.configSetPath('agent.security.knownHosts', list)); await refreshLiveConfig(); return res; },
+  inputValue: () => { const el = document.getElementById('khosts-new'); return el ? el.value : ''; },
+  render: () => render(), repaint: () => { if (approvalRulesShown()) render(); }, toast: (t, d) => toast(t, d),
+});
+/* ATO-1087: Settings › Privacy › Offline mode (renderer/offline-mode.js).
+   Read on entry to Privacy and every 5 s while it is open, so the "sent out"
+   line is the agent's live counter; an agent without /api/offline-mode gets
+   a disabled switch that says to update it. */
+const OFFM = createOfflineMode({
+  read: () => BR && BR.offlineMode ? BR.offlineMode() : {supported: false},
+  set: (on) => BR && BR.offlineModeSet ? BR.offlineModeSet(on) : {supported: false},
+});
+let OFFM_GEN = null;
+let OFFM_TIMER = null;
+function offlineModeKey() { const o = OFFM.state; return JSON.stringify([o.supported, o.enabled, o.egress, o.error, o.busy]); }
+async function offlineModeLoad() {
+  if (OFFM_GEN !== AGENT_GEN) { OFFM_GEN = AGENT_GEN; OFFM.reset(); }
+  const before = offlineModeKey();
+  await OFFM.load();
+  // Only a change repaints: the 5 s re-read must not redraw an unchanged pane.
+  if (approvalRulesShown() && offlineModeKey() !== before) render();
+  if (!OFFM_TIMER && approvalRulesShown() && OFFM.state.supported !== false) {
+    OFFM_TIMER = setTimeout(() => { OFFM_TIMER = null; if (approvalRulesShown()) offlineModeLoad(); }, 5000);
+  }
+}
+async function offlineModeAct(v) {
+  if (v === 'reload') { offlineModeLoad(); return; }
+  if (v !== 'toggle') return;
+  const pending = OFFM.toggle();
+  render();
+  const res = await pending;
+  render();
+  if (res && res.ok) toast(res.enabled ? 'Offline mode on' : 'Offline mode off', res.enabled ? 'The agent blocks requests to other hosts' : 'The agent can reach the network again');
+}
+// ATO-1082: Settings › Privacy › Privacy Shield; the logic lives in renderer/privacy-shield.js.
+const SHIELD = createPrivacyShield({read: () => BR && BR.privacyShield ? BR.privacyShield() : {supported: false}, set: (on) => BR && BR.privacyShieldSet ? BR.privacyShieldSet(on) : {supported: false}, setNames: (on) => BR && BR.privacyShieldNamesSet ? BR.privacyShieldNamesSet(on) : {supported: false}}, {render: () => render(), toast: (t, d) => toast(t, d), shown: () => approvalRulesShown(), gen: () => AGENT_GEN});
+/* ATO-445: Settings › Tasks › Webhooks (renderer/webhooks.js). Read on
+   every entry to the pane; an agent without /api/webhooks says to update it. */
+const WHK = createWebhooks({
+  read: () => BR && BR.webhooks ? BR.webhooks() : {supported: false},
+  create: (body) => BR && BR.webhookCreate ? BR.webhookCreate(body) : {supported: false},
+  remove: (name) => BR && BR.webhookDelete ? BR.webhookDelete(name) : {supported: false},
+});
+let WHK_GEN = null;
+function webhooksShown() { return !!S.settings && settingsPaneId(S.settingsPane) === 'webhooks'; }
+async function webhooksLoad() {
+  if (WHK_GEN !== AGENT_GEN) { WHK_GEN = AGENT_GEN; WHK.reset(); }
+  const pending = WHK.load();
+  if (webhooksShown()) render();
+  await pending;
+  if (webhooksShown()) render();
+}
+function webhooksSection() { return webhooksHTML(WHK.state, {esc, ic, logo: logoHTML}); }
+async function webhooksAct(v) {
+  const st = WHK.state;
+  const arg = (p) => v.slice(p.length);
+  if (v === 'reload') { webhooksLoad(); return; }
+  if (v === 'new') WHK.openForm('github');
+  else if (v === 'cancel') WHK.closeForm();
+  else if (v.indexOf('preset:') === 0) WHK.setPreset(arg('preset:'));
+  else if (v === 'done') WHK.dismissCreated();
+  else if (v === 'keep') WHK.cancelDelete();
+  else if (v.indexOf('del:') === 0) WHK.askDelete(arg('del:'));
+  else if (v === 'copysecret') { if (st.created && st.created.secret) copyText(st.created.secret, 'Secret copied'); return; }
+  else if (v.indexOf('copyurl:') === 0) {
+    const name = arg('copyurl:');
+    const w = (st.data && st.data.webhooks.find((x) => x.name === name)) || null;
+    const url = st.created && st.created.name === name ? st.created.url : w ? whkPublicUrl(st, w) : '';
+    if (url) copyText(url, 'Address copied');
+    return;
+  } else if (v === 'create') {
+    const pending = WHK.create();
+    render();
+    const res = await pending;
+    if (res && res.ok) toast('Webhook added', 'Copy its secret now: it is not shown again');
+  } else if (v.indexOf('delyes:') === 0) {
+    const pending = WHK.remove(arg('delyes:'));
+    render();
+    const res = await pending;
+    if (res && res.ok) toast('Webhook deleted', 'Its address stops answering');
+  } else return;
+  render();
+}
 async function refreshSkillList() {
   if (!BR || !BR.skillList) return;
   projectTrustCheck();
+  SKD.refresh(SKP.listRefreshing); // ATO-67: at most every 15 s, at once on Refresh
   const key = skillContextKey();
   if (SK.for !== key) {
     SK.for = key; SK.rows = null; SK.err = null; SK.workingDir = null; SK.errors = []; SKILLS.length = 0;
@@ -5899,7 +6808,7 @@ async function refreshSkillList() {
   const res = answer.result, before = JSON.stringify([SK.rows, SK.err, SK.projectSkillsEnabled]);
   const oldDetail = SK.rows && SK.rows.find(row => row.name === SKP.detailName);
   if (res && res.ok && Array.isArray(res.rows)) {
-    SK.rows = res.rows; SK.err = null; SK.at = Date.now();
+    SK.rows = skillRowsWithoutDrafts(res.rows); SK.err = null; SK.at = Date.now();
     SK.workingDir = res.workingDir || null; SK.projectSkillsEnabled = res.projectSkillsEnabled !== false;
     SK.errors = res.errors || [];
     SKILLS.length = 0;
@@ -5935,21 +6844,39 @@ function settingsPaneEntered(opened) {
   if (['general', 'privacy'].includes(settingsPaneId(S.settingsPane)) && privacyEffective() === null && !PRIV.effectiveBusy) privacyRefresh();
   // ATO-1144: the saved approval rules, read again on every entry to Privacy.
   if (settingsPaneId(S.settingsPane) === 'privacy') approvalRulesLoad();
+  // ATO-1087: offline mode and its outbound counter, read again on every entry to Privacy.
+  if (settingsPaneId(S.settingsPane) === 'privacy') offlineModeLoad();
+  if (settingsPaneId(S.settingsPane) === 'privacy') SHIELD.refresh(); // ATO-1082
+  if (settingsPaneId(S.settingsPane) === 'privacy') SECSET.load();   // ATO-2529
+  // ATO-445: the webhook routes, read again on every entry to the pane.
+  if (settingsPaneId(S.settingsPane) === 'webhooks') webhooksLoad();
   // Item 7 part B: the Skills / Memory / MCP tabs start their own 5 s poll and first load on entry.
   const pane = settingsPaneId(S.settingsPane);
   if (pane === 'skills') skillsTabEntered();
   else if (pane === 'memory') memoryTabEntered();
   else if (pane === 'mcp') mcpTabEntered();
   else if (pane === 'plugins') pluginsTabEntered();
+  else if (pane === 'myfiles') myFilesTabEntered();   // ATO-1626 (my-files.js)
+  else if (pane === 'myapps') myAppsTabEntered();   // ATO-2383 (my-apps.js)
+  else if (pane === 'usage') usageTabEntered();   // ATO-2442 (usage-tab.js)
+  else if (pane === 'meetings') meetingsTabEntered();   // ATO-2514 (settings-meetings.js)
+  else if (pane === 'logbook') logbookTabEntered();   // ATO-2526 (logbook-settings.js)
   // Item 7 part C: the LLM / Telegram / Import tabs' first load on entry.
   else if (pane === 'llm') llmTabEntered();
   else if (pane === 'telegram') telegramTabEntered();
+  else if (pane === 'discord') discordTabEntered();
+  else if (pane === 'linear') linearTabEntered();   // ATO-2464
+  else if (pane === 'push') phonePushTabEntered();   // ATO-1129 (phone-push.js)
+  else if (pane === 'phone') phoneTabEntered();   // ATO-2493 (phone-connect.js)
   else if (pane === 'composio') composioTabEntered();
+  else if (pane === 'monid') monidTabEntered();   // ATO-1630 (monid.js)
   else if (pane === 'import') importTabEntered();
   // ATO-720: the Model row reads `models status`; ask once on entry when the route uses a local model server.
   else if (pane === 'diagnostics' && BR && (engfRouteLocal() || selBackend() === 'custom')) llmRefreshStatus(true).then(diagRepaint);
   // ATO-328: General's Exa key row says whether a key is saved; read the names on every entry.
-  if (pane === 'general') exaKeyRefresh();
+  if (pane === 'general') { exaKeyRefresh(); quickEntryRefresh(); }   // ATO-523: and the quick entry shortcut's state
+  if (pane === 'general') dictateAnywhereRefresh();   // ATO-1064 (dictate-anywhere-settings.js)
+  if (pane === 'general') petSettingsRefresh();   // ATO-2741 (pet-settings.js)
 }
 
 function settingsPane() {
@@ -5957,6 +6884,7 @@ function settingsPane() {
   if (p === 'general') return generalPane();
   if (p === 'diagnostics') return diagnosticsPane();
   if (p === 'tasks') return tasksTab();
+  if (p === 'webhooks') return webhooksSection();
   if (p === 'privacy') return privacyPane();
   // Item 7 part B: the Skills, Memory and MCP tabs.
   if (p === 'skills') return skillsTab();
@@ -5964,10 +6892,20 @@ function settingsPane() {
   if (p === 'mcp') return mcpTab();
   // ATO-954: Settings › Plugins (renderer/plugins-pane.js).
   if (p === 'plugins') return pluginsTab();
+  if (p === 'myfiles') return myFilesTab();   // ATO-1626 (my-files.js)
+  if (p === 'myapps') return myAppsTab();   // ATO-2383 (my-apps.js)
+  if (p === 'usage') return usageTab();   // ATO-2442 (usage-tab.js)
+  if (p === 'meetings') return meetingsTab();   // ATO-2514 (settings-meetings.js)
+  if (p === 'logbook') return logbookTab();   // ATO-2526 (logbook-settings.js)
   // Item 7 part C: the LLM, Telegram and Import tabs.
   if (p === 'llm') return llmTab();
   if (p === 'telegram') return telegramTab();
+  if (p === 'discord') return discordTab();
+  if (p === 'linear') return linearTab();   // ATO-2464
+  if (p === 'push') return pushTab();
+  if (p === 'phone') return phoneTab();   // ATO-2493
   if (p === 'composio') return composioTab();
+  if (p === 'monid') return monidTab();
   if (p === 'import') return importTab();
   return comingNote(SETTINGS_TABS.find((t) => t[0] === p)[1]);
 }
@@ -5982,6 +6920,18 @@ function setSwitchHTML(o) {
   return (o.busy ? '<span class="tk-spin" aria-hidden="true"></span>' : '')
     + '<button class="tk-switch' + (o.on ? ' on' : '') + '" role="switch" aria-checked="' + !!o.on + '" aria-label="' + esc(o.label) + '"'
     + ' data-act="' + esc(o.act) + '"' + (o.busy ? ' aria-busy="true"' : '') + (o.disabled ? ' disabled' : '') + ' title="' + esc(o.title) + '"></button>';
+}
+/* The analytics switch's copy, the same in General and Privacy. Checked in code:
+   off stops PostHog and Sentry in the agent (toggle-runtime-telemetry.ts) and in
+   the desktop shell (analytics/core.ts sendingAllowed, sentry/client.ts); the one
+   event that still goes is `analytics_disabled`, sent as the switch goes off. */
+const ANALYTICS_TITLE = 'Share anonymous usage data';
+const ANALYTICS_SENT = ['an install id', 'coarse counters', 'crash reports', 'button and menu usage (action names only)', 'download and startup timings'];
+const ANALYTICS_NEVER = ['message content', 'file paths', 'tool arguments', 'your IP address'];
+const ANALYTICS_OFF_LINE = 'When off, nothing is sent, apart from one last event saying it was turned off.';
+function analyticsLinesHTML() {
+  const line = (label, items) => '<p class="set-privline"><b>' + esc(label) + ':</b> ' + esc(items.join(', ')) + '.</p>';
+  return line('When on, Atomic Agent sends', ANALYTICS_SENT) + line('Never sent', ANALYTICS_NEVER);
 }
 /* Calm (S5) › General: what is general about the app today — the theme
    (the same `theme:*` act and atag.theme key as the palette and View ›
@@ -6010,6 +6960,10 @@ function generalPane() {
         + '<button class="btn btn-s sm" data-act="workspace:choose"' + (BR ? '' : ' disabled') + '>Change…</button>'
       + '</div>'
       + tpNotifyRowHTML()
+      // ATO-523: the global hotkey's box and its combo (quick-entry-settings.js).
+      + quickEntryRowHTML(QE, {esc, setSwitchHTML})
+      + dictateAnywhereRowHTML(DA, {esc, setSwitchHTML})   // ATO-1064 (dictate-anywhere-settings.js)
+      + petSettingsRowHTML(PETSET, {esc, setSwitchHTML})   // ATO-2741 (pet-settings.js)
       // ATO-464: finished turns fold their steps into one line unless this is on.
       + '<div class="tk-setrow">'
         + '<div class="body"><div class="t">Always show steps</div>'
@@ -6017,17 +6971,19 @@ function generalPane() {
         + setSwitchHTML({on: STEPS.always, act: 'steps:always', label: 'Always show steps', title: 'Turn always showing steps ' + (STEPS.always ? 'off' : 'on')})
       + '</div>'
       + '<div class="tk-setrow">'
-        + '<div class="body"><div class="t">Anonymous usage analytics</div>'
-          + '<div class="d">Crash reports and coarse usage counts (including which buttons and menus are used, by action name only, and download and startup timings), tied only to an install id. Your messages, paths and tool arguments are never sent with analytics. '
-            + '<button class="set-link" data-act="settings:privacy">What is sent</button></div>'
+        + '<div class="body"><div class="t">' + ANALYTICS_TITLE + '</div>'
+          + '<div class="d">' + analyticsLinesHTML() + '</div>'
+          + '<div class="tk-help">' + esc(ANALYTICS_OFF_LINE) + ' <button class="set-link" data-act="settings:privacy">Privacy settings</button></div>'
           + (!known && !pending ? '<div class="tk-help tk-help--warn">Couldn’t read this setting from the agent.</div>' : '')
         + '</div>'
         + setSwitchHTML({on, busy: PRIV.busy || pending, disabled: !known || PRIV.busy, act: 'privacy:analytics',
-          label: 'Anonymous usage analytics', title: 'Turn analytics ' + (on ? 'off' : 'on')})
+          label: ANALYTICS_TITLE, title: 'Turn usage data sharing ' + (on ? 'off' : 'on')})
       + '</div>'
       + nameChatsRowHTML()
+      + nextStepRowHTML()   // ATO-1096 (next-step.js)
+      + (typeof widgetSendRowHTML === 'function' ? widgetSendRowHTML({esc, setSwitchHTML}) : '')   // ATO-2457 (widget-send.js)
       // ATO-328: the Exa key for web search, the field the chat card offers too (exa-key.js).
-      + exaKeySettingsRowHTML(exaKeyState('settings'), {esc, ic})
+      + exaKeySettingsRowHTML(exaKeyState('settings'), {esc, ic, logo: logoHTML})
       // ATO-229: automatic update checks, the version, Check now (app-update.js).
       + appUpdRowsHTML()
     + '</div>'
@@ -6075,6 +7031,7 @@ function diagnosticsPane() {
     ['App', BUILD ? BUILD.version + (BUILD.build ? ' (' + BUILD.build + ')' : '') + ' · ' + BUILD.platform + ' ' + BUILD.arch : ''],
     ['Agent', S.live.binary ? short(S.live.binary) : 'not started', S.live.binary || ''],
     ...diagAgentRows(),
+    ...bugRepDiagRows(),   // ATO-1466: Support ID, with its Copy button
     ['State folder', short(sd), sd, sd],
     // Chat review (Д29): written as the chat and Settings › General write it.
     ['Working folder', workingDirLabel(wd), wd, wd],
@@ -6105,15 +7062,17 @@ function diagnosticsPane() {
           : '<span class="set-copybtn" aria-hidden="true"></span>') + '</div>').join('')
     + '</div>'
     + '<div class="set-diagacts">'
-      + '<button class="btn btn-p sm" data-act="dump">' + ic('download') + 'Save report for support</button>'
+      + '<button class="btn btn-p sm" data-act="dump"' + supportReportBusyAttr() + '>' + ic('download') + 'Save report for support</button>'
       + '<button class="btn btn-s sm" data-act="diag:copyall">' + ic('copy') + 'Copy details</button>'
       + '<button class="btn btn-s sm" data-act="diag:agentlog"' + (DIAG.agentLog && BR && BR.openPath ? '' : ' disabled') + ' title="' + esc(DIAG.agentLog || 'The state folder is not known yet') + '">' + ic('log') + 'Open agent log</button>'
     + '</div>'
     + '<p class="set-cap set-diagwhat">Saves a text file to your Downloads folder with the app version, your settings with keys, tokens and passwords taken out, and the end of the agent’s log. That log can include parts of your recent chats and file paths. It is not sent anywhere: attach it when you write to us on '
       // ATO-535: where to write, opened in the browser by the [data-url] click handler (BR.openExternal).
-      + '<a class="msglink" href="#" data-url="https://discord.gg/kXWDFSJpMW">Discord</a> or in a '
+      + '<a class="msglink" href="#" data-url="' + DISCORD_URL + '">Discord</a> or in a '
       + '<a class="msglink" href="#" data-url="https://github.com/AtomicBot-ai/atomic-agent/issues/new">GitHub issue</a>.</p>'
     + doctorDataHTML(DOCD, {esc, ic})
+    + traceViewHTML(TRV, {esc, ic, sessionId: S.agentSession || ''})   // ATO-639 (trace-view.js)
+    + allSettingsHTML(ALLSET, {esc, ic})   // ATO-41 (all-settings.js)
     + diagLogHTML()
     + '</div>';
 }
@@ -6161,10 +7120,12 @@ function diagEngineRow(backend) {
   }
   if (ENGF.f) {
     return Object.assign(row, {tone:'bad', value:ENGF.f.why, title:ENGF.f.detail || ENGF.f.why,
-      fix: ENGF.f.retryable === false ? null : {act:'engf:retry', label:'Download again'}});
+      fix: engfModelFix() || (ENGF.f.retryable === false ? null : {act:'engf:retry', label:'Download again'})});
   }
   if (DWATCH && DWATCH.kind === 'gave_up') {
-    return Object.assign(row, {tone:'bad', value:'The local model server keeps stopping', fix:{act:'diag:startModel', label:'Start model'}});
+    // ATO-1751: the reason and Restart, as VS Code's "terminated unexpectedly 3 times" notice.
+    const value = 'The local model server stopped ' + (DWATCH.deaths || 3) + ' times: ' + (DWATCH.why || 'no reason found in its log');
+    return Object.assign(row, {tone:'bad', value, title:DWATCH.fault || value, fix:{act:'diag:startModel', label:'Restart model server'}});
   }
   if (DWATCH && (DWATCH.kind === 'restarting' || DWATCH.kind === 'restart_failed')) {
     return Object.assign(row, {tone:'wait', value:'Restarting the local model server…'});
@@ -6179,7 +7140,7 @@ function diagModelRow(backend) {
   const health = st ? String(st.health || '').trim().toLowerCase() : '';
   const reach = SET.health && typeof SET.health.llamaReachable === 'boolean' ? SET.health.llamaReachable : null;
   const name = (st && st.activeModel) || (backend === 'local' ? activeModel() : '');
-  const fix = external ? {act:'settings:llm', label:'Open Models settings'} : {act:'diag:startModel', label:'Start model'};
+  const fix = external ? {act:'settings:llm', label:'Open Models settings'} : engfModelFix() || {act:'diag:startModel', label:'Start model'};
   if (LLMP.daemonPhase === 'starting') return Object.assign(row, {tone:'wait', value:'Starting…'});
   // ATO-852 (agent with #721): the server answers but refuses the model's key; Settings › Models restarts it.
   if (st && st.daemonRunning && (st.keyRejected === true || /^key rejected\b/.test(health))) {
@@ -6461,9 +7422,12 @@ function privacyPane() {
   const pending = !known && (PRIV.effectiveBusy || (BR && PRIV.effective === null && !PRIV.lastError));
   const scope = readScopeValue();
   // What is and is not sent: the analytics sentence, split into its parts.
-  const sentLine = (label, items) => '<p class="set-privline"><b>' + esc(label) + ':</b> ' + esc(items.join(', ')) + '.</p>';
   return '<div class="set-pane set-privacy">'
     + '<div class="tk-list set-setlist">'
+      // ATO-1087: offline mode, drawn only from what the agent reports (offline-mode.js).
+      + offlineModeHTML(OFFM.state, {esc})
+      + privacyShieldHTML(SHIELD.state, {esc}) // ATO-1082
+      + privacyNamesHTML(SHIELD.state, {esc}) // ATO-2527
       /* B3: `agent.readScope` (agent 0.6.3). The agent reads it through its
          config cache, which a CLI write does not reset in a running
          `atag serve` (checked live: a write with the chat open still asked),
@@ -6479,21 +7443,22 @@ function privacyPane() {
       + '</div>'
       // The same switch as General's (privacy:analytics → privacyToggle), drawn from the same value.
       + '<div class="tk-setrow set-privan">'
-        + '<div class="body"><div class="t">Anonymous usage analytics</div>'
+        + '<div class="body"><div class="t">' + ANALYTICS_TITLE + '</div>'
           /* Said about analytics, not about the Mac: "never leaves this Mac" read as
              a promise the app does not make (a cloud model is sent the messages).
              The agent swaps the IP for 0.0.0.0 before an event goes out. */
-          + sentLine('Sent with analytics', ['an install id', 'coarse counters', 'crash reports', 'button and menu usage (action names only)', 'download and startup timings'])
-          + sentLine('Never sent with analytics', ['message content', 'paths', 'tool arguments', 'IP address'])
+          + analyticsLinesHTML()
+          + '<div class="tk-help">' + esc(ANALYTICS_OFF_LINE) + '</div>'
           + (!known && !pending ? '<div class="tk-help tk-help--warn">Couldn’t read this setting from the agent.</div>' : '')
         + '</div>'
         // A spinner only while the value is still being read; PRIV.busy is shared with the read-scope write.
         + (pending ? '<span class="set-state" aria-hidden="true"><span class="tk-spin"></span></span>' : '')
-        + '<button class="tk-switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-label="Anonymous usage analytics" data-act="privacy:analytics"'
-          + (!known || PRIV.busy ? ' disabled' : '') + ' title="Turn analytics ' + (on ? 'off' : 'on') + '"></button>'
+        + '<button class="tk-switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-label="' + ANALYTICS_TITLE + '" data-act="privacy:analytics"'
+          + (!known || PRIV.busy ? ' disabled' : '') + ' title="Turn usage data sharing ' + (on ? 'off' : 'on') + '"></button>'
       + '</div>'
     + '</div>'
     + approvalRulesSection()
+    + SECSET.html({esc})   // ATO-2528 / ATO-2529
     + '<p class="set-cap set-privnote">With a cloud model, your messages go to that provider.</p>'
     + privacyNoticesHTML()
     + '</div>';
@@ -6600,7 +7565,10 @@ function toastHTML(t) {
   return '<span class="tk-ico tk-ico--sm ' + (bad ? 'tk-ico--red' : info ? 'tk-ico--blue' : 'tk-ico--green') + '">'
     + ic(bad ? 'alert' : info ? 'download' : 'check') + '</span>'
     + '<span class="toast-body"><span class="toast-t">' + esc(t.t) + '</span>'
-    + (t.s ? '<span class="toast-s">' + esc(t.s) + '</span>' : '') + '</span>'
+    + (t.s ? '<span class="toast-s">' + esc(t.s) + '</span>' : '')
+    + (typeof toastActionHTML === 'function' ? toastActionHTML(t) : '') + '</span>'   // ATO-2478: one button, "Open" (toast-actions.js)
+    // ATO-2747: an optional action (Undo), as Finder's and Slack's: toastact runs it and dismisses the toast.
+    + (t.action ? '<button class="btn btn-s sm toast-act" data-act="toastact:' + t.id + '">' + esc(t.action.label) + '</button>' : '')
     // r2: every toast can be dismissed before its 6 s are up. Icon only, so
     // the toast's textContent (what the drivers read) is unchanged.
     + '<button class="iconbtn sm toast-x" data-act="toastx:' + t.id + '" aria-label="Dismiss" title="Dismiss">' + ic('x') + '</button>';
@@ -6674,16 +7642,19 @@ function toastsClearCard() {
   const live = all.filter((n) => !n.dataset.upd);
   const card = document.getElementById('dlcard');
   if (!card || card.hidden || live.length < 2) return;
-  const limit = card.getBoundingClientRect().top - DLC_GAP;
+  // ATO-1185: the list opens under the sidebar header, left of the toast column; nothing to step aside for.
+  const cr = card.getBoundingClientRect();
+  if (live.every((n) => n.getBoundingClientRect().left >= cr.right)) return;
+  const limit = cr.top - DLC_GAP;
   for (let i = 0; i < live.length - 1 && live[live.length - 1].getBoundingClientRect().bottom > limit; i++) {
     live[i].hidden = true;
   }
 }
-function toast(t, s, kind) {
+function toast(t, s, kind, action) {
   const id = ++S.toastId;
-  S.toasts.push({id, t, s, kind});
+  S.toasts.push({id, t, s, kind, action});
   renderToasts();
-  setTimeout(() => { S.toasts = S.toasts.filter((x) => x.id !== id); renderToasts(); }, 6000);
+  setTimeout(() => { S.toasts = S.toasts.filter((x) => x.id !== id); renderToasts(); }, action ? 10000 : 6000);
 }
 /* ATO-186: a toast about the chat on screen ("Window cleared") is that
    chat's: it goes when another chat is opened (openSession) or a new chat is
@@ -6719,10 +7690,17 @@ function copyText(text, okTitle, okSub) {
 /* ============================================================
    behaviour
    ============================================================ */
+/** ATO-1465: Help › Join Discord, the palette row and the sidebar button (help.discord). */
+function openDiscord() {
+  if (BR && BR.openExternal) BR.openExternal(DISCORD_URL);
+}
+
 /** Help › Report an issue (the menu, the palette, /report): a prefilled issue in the browser and a
     support report saved beside it. ATO-279: the native menu reaches it through `help.report` too, so
     it is counted, and it works over first-run setup (which lets this act through). */
 function helpReport() {
+  // ATO-1466: a sheet first (text, support ID, log tail); first-run setup keeps the direct link.
+  if (!OB.open && typeof bugRepOpen === 'function') { bugRepOpen(); return; }
   const b2 = BUILD || {};
   const body = [
     'What happened:', '', '', 'What I expected:', '', '',
@@ -6732,17 +7710,13 @@ function helpReport() {
   const url = 'https://github.com/AtomicBot-ai/atomic-agent/issues/new'
     + '?title=' + encodeURIComponent('[desktop] ')
     + '&body=' + encodeURIComponent(body);
-  if (BR && BR.debugBundle) {
-    BR.debugBundle('report').then((res) => {
-      if (res && res.ok) toast('Report saved', res.path + ' — attach it if you want to');
-    }).catch(() => {});
-  }
+  saveSupportReport('report');   // ATO-2745: the same save as Diagnostics (support-report.js)
   if (BR && BR.openExternal) BR.openExternal(url);
 }
 
 function act(a) {
   if (a === 'project-sources') {
-    const current = () => SK.workingDir || workingDir();
+    const current = () => ProjectModels.folderOf(S.agentSession || null, workingDir());
     if (!current()) { act('workspace:choose'); return; }
     const session = S.agentSession;
     ForgeworksSources.open(current(), () => act('workspace:choose'), (context, folder) => {
@@ -6782,33 +7756,64 @@ function act(a) {
   if (a === 'voice' || a.indexOf('voice:') === 0) { voiceAct(a); return; }
   // ATO-532: File › Attach App Window… opens the composer's window picker (window-snapshot.js).
   if (a === 'attach:window') { close(); render(); wsnapOpen(); return; }
+  if (k === 'meeting') { close(); render(); meetingAct(v || ''); return; }   // ATO-2333: File › Record a Meeting (meeting-panel.js)
   if (a === 'close') { close(); render(); if (menuWas) chatMenuFocusBack(menuWas); return; }
+  if (k === 'apbx') { if (typeof apbDismiss === 'function') apbDismiss(v); render(); return; }   // the approval banner's × (approval-banner.js)
   if (k === 'toastx') { S.toasts = S.toasts.filter((x) => String(x.id) !== v); renderToasts(); return; }
+  if (k === 'toastact') { const t = S.toasts.find((x) => String(x.id) === v); S.toasts = S.toasts.filter((x) => x !== t); renderToasts(); if (t && t.action) act(t.action.act); return; }   // ATO-2747
   // ATO-568: one Fusion worker's Stop / Steer (fusion-panel.js).
   if (k === 'fzp') { fzpAct(v); return; }
+  // ATO-594: a page's Publish… and its confirm (publish-site.js).
+  if (k === 'pubsite' || k === 'pubsitego') { publishSiteAct(k, v); return; }
+  if (a === 'incogleave:go') { incognitoLeaveGo(BR); return; }   // ATO-2748: Delete chat on the incognito leave question
   // ATO-229: the update toast and Settings › General's update rows (app-update.js).
   if (k === 'appupd') { appUpdAct(v); return; }
   // Backlog 18: the download card's verbs (dlCardAct).
   if (k === 'dlc') { dlCardAct(v); return; }
   // ATO-1250: the folder-trust dialog and Settings › Skills' switch.
   if (k === 'ptrust') { projectTrustAct(v || ''); return; }
+  if (k === 'alq') { appendLocalQuestionAct(v || ''); return; }
+  if (k === 'pro') { proAct(v || ''); return; }   // ATO-4569/4570 (post-reply-offer.js)
   if (k === 'arules') { approvalRulesAct(v || ''); return; }
+  if (k === 'khosts' || k === 'guard') { SECSET.act(k, v || ''); return; }   // ATO-2528 / ATO-2529
+  if (k === 'offline') { offlineModeAct(v || ''); return; }
+  if (k === 'shield') { SHIELD.act(v || ''); return; } // ATO-1082
+  if (k === 'whk') { webhooksAct(v || ''); return; }
   // ATO-1156: Continue from Claude Code / Codex (handoff.js). Opening it takes every other overlay
   // and the settings window down first, so Escape and the scrim close the sheet itself.
   if (k === 'handoff') { if (v === 'open') { close(); S.settings = null; } handoffAct(v || ''); render(); return; }
+  if (k === 'houtopen' || k === 'hout') { if (k === 'houtopen') { close(); S.settings = null; } handoffOutAct(k, v || ''); render(); return; }   // ATO-1014 (handoff-out.js)
+  if (k === 'hub') { if (v === 'open') { close(); S.settings = null; } hubAct(v || ''); render(); return; }   // ATO-1157 (agent-hub.js)
+  if (k === 'board') { if (v === 'open') close(); boardAct(v || ''); return; }   // ATO-2257 (workboard.js)
+  // ATO-556: the atomicagent:// link card's Install (deeplink.js); Cancel is `close`.
+  if (k === 'dlink') { deeplinkAct(v || ''); return; }
+  // ATO-1492: an MCP server's question (mcp-elicitation.js); closing the sheet is `close`.
+  if (k === 'mcpelicit') { mcpElicitAct(v || ''); return; }
+  // ATO-1056/1058: Roll back here, Edit, Fork from here (chat-rewind.js).
+  if (k === 'rewind') { rewindAct(v || ''); return; }
   if (a === 'palette') { close(); S.overlay = 'palette'; render(); if (SK.workingDir) refreshSkillList(); return; }
   if (a === 'palette:slash') { close(); S.overlay = 'palette'; S.q = ''; render(); toast('Slash commands', 'Type / in the composer for the in-context list'); return; }
   if (a === 'shortcuts') { close(); S.overlay = 'shortcuts'; render(); return; }
   if (a === 'context') { close(); S.overlay = 'context'; render(); return; }
+  if (a === 'session') { close(); S.overlay = 'session'; render(); return; }   // ATO-2545
   if (a === 'context:compact') { close(); render(); compactNow(); return; }
   if (a === 'modes') { close(); S.overlay = 'modes'; render(); return; }
-  if (a === 'sel:add') { WIZ.phase = 'pick_kind'; WIZ.alone = false; WIZ.row = null; WIZ.apiKey = ''; WIZ.baseUrl = ''; WIZ.error = null; WIZ.softError = null; WIZ.errorKind = null; WIZ.forId = null; SEL.err = null; SEL.addOpen = false; render(); return; }
+  if (a === 'sel:add') { WIZ.phase = 'pick_kind'; WIZ.scope = null; WIZ.kindQ = ''; WIZ.alone = false; WIZ.row = null; WIZ.apiKey = ''; WIZ.baseUrl = ''; WIZ.error = null; WIZ.softError = null; WIZ.errorKind = null; WIZ.forId = null; SEL.err = null; SEL.addOpen = false; render(); return; }
   /* Chat review (Д21): Where it runs › Add provider. Settings › Models on its
      cloud providers, with the provider setup started — what that pane's own
      Add provider button does (llm:add). */
   if (a === 'sel:addProvider') { closeSelector(); act('settings:llm'); act('llm:add'); return; }
+  // ATO-1372: the picker's Get vision files chip.
+  if (a.startsWith('sel:vision:')) { selVisionFetch(a.slice('sel:vision:'.length)); return; }
+  // ATO-2169: a model row's star (model-favorites.js); the picker stays open.
+  if (a.startsWith('sel:fav:')) { if (typeof modelFavToggle === 'function') modelFavToggle(a.slice('sel:fav:'.length), render); render(); return; }
   if (a === 'wiz:subRecheck') { wizSubRecheck(WIZ.row); return; }
-  if (a === 'wiz:back') { WIZ.phase = WIZ.phase === 'pick_model' ? 'configure' : WIZ.phase === 'configure' ? 'pick_kind' : null; WIZ.error = null; WIZ.uncheckedFor = null; WIZ.acceptUnchecked = false; WIZ.forId = null; render(); return; }
+  if (a === 'wiz:subLogin') { wizSubLogin(WIZ.row); return; }
+  if (a === 'wiz:subCopy') { wizSubCopy(WIZ.row); return; }
+  if (a === 'wiz:chatgptOauth') { wizChatgptOauthStart(WIZ.row); return; }   // ATO-1747
+  if (a === 'wiz:chatgptOauthCancel') { chatgptOauthCancel(BR, true); render(); return; }
+  if (a === 'wiz:chatgptOauthReopen') { chatgptOauthRestart(BR, render); return; }   // ATO-2739
+  if (a === 'wiz:back') { wizBack(WIZ); render(); return; }   // ATO-3938: the edited entry survives Back from the model step (wiz-back.js)
   if (a === 'wiz:next') { wizNext(); return; }
   /* The second of the two buttons an unchecked key offers. It is the
      same path as Next, with the user's decision carried into it, so nothing
@@ -6816,6 +7821,12 @@ function act(a) {
      were allowed to claim the key works. */
   if (a === 'wiz:saveUnchecked') { WIZ.acceptUnchecked = true; wizNext(); return; }
   if (a === 'help.report' || a === 'report') { close(); render(); helpReport(); return; }
+  if (a === 'help.discord') { close(); render(); openDiscord(); return; }   // ATO-1465
+  // ATO-1467: Help › Talk to the team, and the sidebar card's three buttons.
+  if (a === 'help.feedback') { close(); render(); interviewOpen('menu'); return; }
+  if (a === 'interview:card' || a === 'interview:later' || a === 'interview:never') { interviewCardAct(a.slice('interview:'.length)); return; }
+  if (a.startsWith('idea:') && typeof ideaCardsAct === 'function') { ideaCardsAct(a.slice('idea:'.length)); return; }   // ATO-458
+  if (k === 'bugrep') { bugRepAct(v || ''); return; }   // ATO-1466 (bug-report.js)
   /* Run mode — every route to it lands here or in fzSlash: the native menu's
      Run › Where it runs…, the Settings › LLM cards and worker count, the
      composer's ⇄, and the palette row. One switch path per verb, shared with
@@ -6826,6 +7837,7 @@ function act(a) {
     if (rest === 'swap') { fzSwap(); return; }
     if (rest === 'status') { fzStatus(); return; }
     if (rest.startsWith('workers:')) { fzSetWorkers(Number(rest.slice('workers:'.length))); return; }
+    if (rest.startsWith('reasoning:')) { fzrSet(rest.slice('reasoning:'.length)); return; }   // ATO-606 (fusion-reasoning.js)
     if (rest === 'local' || rest === 'cloud' || rest === 'fusion') { fzActivateBackend(rest); return; }
     return;
   }
@@ -6861,7 +7873,11 @@ function act(a) {
     close(); S.settings = null; S.room = 'chat'; S.draft = '/' + name + ' '; S.slash = false;
     FOCUS.entry = true; render(); return;
   }
-  if (a === 'session:new') { close();
+  if (a === 'session:incognito') { if (incognitoLeaveAsk(null, () => act('session:incognito'), close)) return;   // ATO-2748: ask before deleting one with messages
+                                   act('session:new'); incognitoArm(BR).then(render); return; }   // ATO-586
+  if (a === 'session:new') { close(); if (incognitoLeaveAsk(null, () => act('session:new'))) return;   // ATO-2748
+                             incognitoLeave(BR);   // ATO-586: leaving an incognito chat deletes it
+                             if (typeof ideaCardsRefresh === 'function') ideaCardsRefresh();   // ATO-458: suggested tasks, asked again on each new chat
                              stashQueue();   // Backlog 26: what was queued in the chat being left waits for it, read before the view goes
                              liveLeave();    // Item 38: and a turn running there keeps its view for when it is opened again
                              S.log = []; S.history = []; S.agentSession = null; S.busy = false;
@@ -6869,6 +7885,7 @@ function act(a) {
                              clearPlanOffer();   // Item 1: the plan belonged to the thread being left (see openSession)
                              S.room = 'chat';
                              S.sessionId = '';   // item 6: a fresh thread has no row of its own yet, so no row is highlighted
+                             chatModeReset(); loadCodingMode();   // ATO-4205: a new chat starts at the default mode
                              /* r5 item 6: the settings window is a full-bleed dim backdrop over the
                                 composer, so a new chat started from ⌘N or the palette with it open
                                 would put the caret behind it. `room:chat` already clears it for the
@@ -6890,7 +7907,8 @@ function act(a) {
                            agent keeps this chat and opening it again brings it back. An empty
                            new chat has nothing for the agent to remember, so it says only that. */
                         const kept = !!(S.agentSession || S.busy);
-                        S.log = liveClearedLog(); S.history = []; render(); chatToast('Window cleared', kept ? 'The agent still remembers this chat' : ''); return; }
+                        clearTranscriptNow();   // ATO-1420: notes the questions the agent still has
+                        render(); chatToast('Window cleared', kept ? 'The agent still remembers this chat' : ''); return; }
   if (a === 'stop') { close(); abort(); return; }
   if (a === 'sessmodel:apply') { applySessionModelStamp(); return; }
   /* Item 7C — the menu's `Steer the running turn`. There is no separate
@@ -6907,6 +7925,7 @@ function act(a) {
   }
   if (a === 'send') { close(); submit(); return; }
   if (a === 'turn:continue') { close(); continueTurn(); return; }
+  if (a === 'turn:resume') { close(); void continueInterruptedTurn(); return; }
   /* r5 item 4: this verb used to toast "Retrying last turn" and retry nothing.
      It is an orphan — no palette row, menu node, slash entry or markup reaches
      it — but shipping a real retry button beside a fake retry verb is not
@@ -6927,11 +7946,7 @@ function act(a) {
      the agent log, the config with every secret removed, and the build. */
   if (a === 'dump') {
     close(); render();
-    if (!BR || !BR.debugBundle) { toast('Save report for support', 'not available in this build', 'bad'); return; }
-    BR.debugBundle('dump').then((res) => {
-      if (res && res.ok) { toast('Report saved', res.path); if (BR.openPath) BR.openPath(res.path); }
-      else toast('Could not save the report', (res && res.error) || '', 'bad');
-    });
+    saveSupportReport('dump');   // ATO-2745: support-report.js (one at a time, busy state, shown in the folder)
     return;
   }
   /* Item 09: `/tools`, the palette's List built-in tools and Help › List built-in
@@ -6965,7 +7980,12 @@ function act(a) {
   if (a === 'privacy:analytics') { close(); privacyToggle(); return; }
   if (a === 'notify:toggle') { close(); tpNotifyToggle(); return; }
   if (a === 'names:toggle') { close(); nameChatsSet(!nameChatsOn()); return; }
+  if (a === 'nextstep:toggle') { close(); nextStepSet(!nextStepOn()); return; }
+  if (a === 'widgets:sendnow') { close(); widgetSendNowSet(!widgetSendNowOn()); render(); return; }   // ATO-2457 (widget-send.js)
   // ATO-464: Settings › General › Always show steps (turn-summary.js).
+  if (a.startsWith('quickentry:')) { quickEntryAct(a.slice('quickentry:'.length)); return; }   // ATO-523 (quick-entry-settings.js)
+  if (a.startsWith('dictate:')) { dictateAnywhereAct(a.slice('dictate:'.length)); return; }   // ATO-1064 (dictate-anywhere-settings.js)
+  if (a.startsWith('petset:')) { close(); petSettingsAct(a.slice('petset:'.length)); return; }   // ATO-2741 (pet-settings.js)
   if (a === 'steps:always') { close(); stepsAlwaysSet(!STEPS.always); render(); return; }
   if (a === 'privacy:refresh') { close(); privacyRefresh(); return; }
   if (a.startsWith('privacy:readscope:')) { close(); readScopeSet(a.slice(18)); return; }
@@ -7001,14 +8021,28 @@ function act(a) {
   if (k === 'mcp') { close(); mcpAct(a.slice(4)); return; }
   // ATO-954: Settings › Plugins' verbs (renderer/plugins-pane.js).
   if (k === 'plugins') { close(); pluginsAct(a.slice(8)); return; }
+  if (k === 'myfiles') { close(); myFilesAct(a.slice(8)); return; }   // ATO-1626
+  if (k === 'myapps') { close(); myAppsAct(a.slice(7)); return; }   // ATO-2383 (my-apps.js)
+  if (k === 'usage') { close(); usageAct(a.slice(6)); return; }   // ATO-2442 (usage-tab.js)
+  if (k === 'meetings') { close(); meetingsAct(a.slice(9)); return; }   // ATO-2514 (settings-meetings.js)
+  if (k === 'logbook') { close(); logbookAct(a.slice(8)); return; }   // ATO-2526 (logbook-settings.js)
   // Item 7 part C: the LLM / Telegram / Import tabs' verbs.
   if (k === 'llm') { close(); llmAct(a.slice(4)); return; }
   if (k === 'telegram') { close(); telegramAct(a.slice(9)); return; }
+  if (k === 'discord') { close(); discordAct(a.slice(8)); return; }
+  if (k === 'linear') { close(); linearAct(a.slice(7)); return; }   // ATO-2464
+  if (k === 'push') { close(); phonePushAct(a.slice(5)); return; }
+  if (k === 'phone') { close(); phoneConnectAct(a.slice(6)); return; }   // ATO-2493 (phone-connect.js)
   if (k === 'composio') { close(); composioAct(a.slice(9)); return; }
+  if (k === 'monid') { close(); monidAct(a.slice(6)); return; }
   // ATO-328: Save on the Exa key card or its Settings row. No close(): the card is in the chat, the row in Settings.
   if (k === 'exakey') { exaKeyAct(v); return; }
   // ATO-577 / ATO-579: Diagnostics' Doctor and Data buttons (doctor-data.js).
   if (k === 'doctor') { doctorDataAct(v, BR, () => location.reload()); return; }
+  // ATO-639: Diagnostics' Timeline (trace-view.js), the open chat's trace from main.
+  if (k === 'trace') { traceViewAct(v, BR, {stateDir: (LIVE_CAPS && LIVE_CAPS.paths && LIVE_CAPS.paths.stateDir) || '', sessionId: S.agentSession || '', repaint: diagRepaint}); return; }
+  // ATO-41: Diagnostics' All settings (all-settings.js); a value is written like every other setting (config-patch.js).
+  if (k === 'allset') { allSettingsAct(v, BR, {write: (key, value, patch) => configPatchOr(patch, () => BR.configSet(key, String(value), 'settings')), unset: (key) => BR.configUnset(key)}); return; }
   if (k === 'import') { close(); importAct(a.slice(7)); return; }
   if (a === 'na') return;
 
@@ -7046,6 +8080,9 @@ function act(a) {
   if (k === 'settings')  { close(); const opened = !S.settings; S.settings = 1; S.settingsPane = settingsPaneId(v); LLMP.logsBack = null; render(); settingsPaneEntered(opened); return; }
   // ATO-1046: View › Read Replies Aloud (tts.js).
   if (a === 'tts:auto' && typeof ttsSetAuto === 'function') { ttsSetAuto(!TTS.auto); return; }
+  // ATO-494 / ATO-1047: View › Reading Voice and Speed… (tts-settings.js), conversation mode (converse.js).
+  if (a === 'tts:settings' && typeof ttsSettingsOpen === 'function') { ttsSettingsOpen(); return; }
+  if (a === 'conv:toggle' && typeof convToggle === 'function') { convToggle(); return; }
   if (k === 'theme')     { close(); S.theme = v;
                            if (v === 'system') document.documentElement.removeAttribute('data-theme');
                            else document.documentElement.setAttribute('data-theme', v);
@@ -7054,7 +8091,7 @@ function act(a) {
                            syncChromeTheme(); syncWindowGround(); render(); syncWindowGroundSoon(); return; }
   if (k === 'cards')     { close(); S.log.forEach((m) => { if (m.k === 'tool') m.open = v === 'expand'; });
                            // ATO-464: and the finished turns folded into a line open (or fold) with them.
-                           if (v === 'expand') turnFoldsOf(S.log, {runningId: S.turnId ? S.streamId : null}).forEach((f) => TURN_OPEN.add(f.replyId));
+                           if (v === 'expand') turnFoldsWithLive(S.log, {runningId: S.turnId ? S.streamId : null}).forEach((f) => TURN_OPEN.add(f.replyId));
                            else TURN_OPEN.clear();
                            render(); return; }
   if (k === 'ses')       { close(); openSession(v); return; }
@@ -7073,7 +8110,8 @@ function act(a) {
   }
   if (k === 'delask')    { const ss = SESSIONS.find((x) => x.id === v); if (!ss) return;
                            if (deleteRefused(v)) { render(); return; }   // Backlog 25: before the question, not after it
-                           S.alert = {title:'Delete “' + ss.t + '”?', msg:'The transcript, its tool calls and its work log are removed from this machine. This cannot be undone.', ok:'Delete', act:'del:' + v};
+                           // ATO-2332: Delete… moves the chat to Trash (chat-trash.js); Delete forever is Trash's.
+                           S.alert = {title:'Move “' + ss.t + '” to Trash?', msg:'You can restore it from Trash at the bottom of the sidebar for ' + TRASH_DAYS + ' days. After that it is deleted for good.', ok:'Move to Trash', act:'del:' + v};
                            render(); return; }
   // item 6: a real delete. The old branch only spliced the array, so the row
   // came back on the next load — DELETE /api/sessions/{id} removes it for good
@@ -7081,14 +8119,15 @@ function act(a) {
   if (k === 'del')       { if (!BR || !BR.deleteSession) return;
                            // Backlog 25: and here, for a turn that started while the question was up.
                            if (deleteRefused(v)) { close(); render(); return; }
-                           BR.deleteSession(v).then((res) => {
-                             if (!res || !res.ok) { close(); render(); toast('Could not delete the session', (res && res.error) || ''); return; }
+                           chatTrashPut(v).then((res) => {   // ATO-2332: to Trash, not the agent's DELETE
+                             if (!res || !res.ok) { close(); render(); toast('Could not move the chat to Trash', (res && res.error) || '', 'bad'); return; }
                              const i = SESSIONS.findIndex((x) => x.id === v);
                              const gone = i >= 0 ? SESSIONS[i].t : v;
                              if (i >= 0) SESSIONS.splice(i, 1);
                              forgetQueue(v);   // Backlog 26: nothing queued in it is sent anywhere else
                              liveForget(v);    // Item 38: nor is a failed turn kept for it
                              PREFS.pinned = PREFS.pinned.filter((x) => x !== v);
+                             PREFS.archived = archiveSet(PREFS.archived, v, false);   // ATO-1150
                              delete PREFS.seen[v];
                              savePrefs();
                              if (folderForget(FOLDERS.state, v)) saveFolders();   // ATO-1034
@@ -7102,17 +8141,29 @@ function act(a) {
                              const wasOpen = S.sessionId === v;
                              if (wasOpen) { S.sessionId = ''; S.agentSession = null; S.log = []; S.history = []; S.busy = false;
                                             forgetApprovalCard(); clearPlanOffer(); S.room = 'chat'; FOCUS.entry = true; }
-                             close(); render(); toast('Session deleted', gone);
-                             if (wasOpen) { refreshContext(); refreshSkillList(); }
+                             close(); render(); toast('Moved to Trash', gone, '', {label: 'Undo', act: 'trash:restore:' + v});   // ATO-2747
+                             if (wasOpen) { refreshContext(); refreshSkillList(); chatModeReset(); loadCodingMode(); }   // ATO-4205: the new chat's own mode
                            });
                            return; }
   // ATO-455: the row menu's Rename opens the inline box over the row's name (chat-rename.js).
   if (k === 'rename')    { close(); renameStart(v, 'row'); return; }
+  if (k === 'export')    { close(); render(); chatExport(v); return; }   // ATO-1054 (chat-export.js)
+  if (k === 'popout')    { close(); render(); chatPopoutOpen(v); return; }   // ATO-561 (chat-popout.js)
+  if (k === 'share')     { close(); render(); chatShare(v); return; }    // ATO-581 (chat-share.js)
+  if (k === 'recipe')    { recipeAct(v || '', close); return; }   // ATO-1072: Save as recipe and the Recipes gallery (chat-recipe.js)
   /* ATO-1034: folders (chat-folders.js). Folder ids never hold a colon, so
      `fput:<folder>:<chat>` splits at its first one; an empty folder is "no folder". */
   if (k === 'ftoggle')   { const f = folderById(FOLDERS.state, v); if (!f) return;
                            f.collapsed = !f.collapsed; saveFolders(); render(); nameVisibleSessions(); return; }
   if (k === 'fnew')      { close(); folderCreate(v || null); return; }
+  // ATO-1146: projects (chat-projects.js): New project, fold, remove.
+  if (k === 'pnew' || k === 'ptoggle' || k === 'pdelask' || k === 'pdel' || k === 'pedit' || k === 'psave' || k === 'pmore' || k === 'pchat') { close(); projectAct(k, v); return; }
+  // W2 QA: the New project sheet's own buttons keep it open.
+  if (k === 'pnewpick' || k === 'pnewclear' || k === 'pnewsave') { projectAct(k, v); return; }
+  // ATO-576: a project's chat in its own branch, and Remove in Edit project's worktree list (chat-worktree.js).
+  if (k === 'pwtnew' || k === 'pwtrm') { if (k === 'pwtnew') { close(); render(); } worktreeAct(k, v); return; }
+  if (k === 'pworkers' || k === 'pwstart' || k === 'pwfill') { pworkersAct(k, v || ''); return; }   // ATO-1173 (project-workers.js)
+  if (k === 'bgchat') { if (typeof bgChatFromPalette === 'function') bgChatFromPalette(); return; }   // ATO-2309 (background-chat.js)
   if (k === 'fautosort') { FOLDERS.state.autoSort = !FOLDERS.state.autoSort; saveFolders(); foldersAfterSessions(); render(); return; }
   if (k === 'frename')   { close(); render(); renameStart(v, 'folder'); return; }
   if (k === 'fdel')      { close(); const f = folderById(FOLDERS.state, v);
@@ -7125,12 +8176,16 @@ function act(a) {
                            return; }
   if (k === 'fput')      { const cut = v.indexOf(':'); const fid = v.slice(0, cut), sid = v.slice(cut + 1);
                            close();
-                           if (cut >= 0 && folderPut(FOLDERS.state, sid, fid || null)) {
-                             saveFolders();
+                           // W2 QA: `fid` is a project's, of the store (p…) or a chat folder (f…), chat-projects.js.
+                           if (cut >= 0 && projectPutChat(sid, fid)) {
                              // A pinned chat is drawn under Pinned only: filed, it leaves Pinned, or it would seem to go nowhere.
                              if (fid && PREFS.pinned.includes(sid)) { PREFS.pinned = PREFS.pinned.filter((x) => x !== sid); savePrefs(); }
                            }
                            render(); nameVisibleSessions(); return; }
+  // ATO-1150: archive / unarchive, the Archived section's toggle, the search field's clear (chat-search.js).
+  if (chatArchiveAct(k, v, close)) return;
+  if (typeof chatTrashViewAct === 'function' && chatTrashViewAct(k, v, close)) return;   // ATO-2474: open a chat in Trash to read it (chat-trash-view.js)
+  if (chatTrashAct(k, v, close)) return;   // ATO-2332: Trash's Restore, Delete forever, Empty Trash (chat-trash.js)
   // item 6: pin / unpin, and the two lists' pagination.
   if (k === 'pin')       { if (!PREFS.pinned.includes(v)) PREFS.pinned.unshift(v); savePrefs(); render(); nameVisibleSessions(); return; }
   if (k === 'unpin')     { PREFS.pinned = PREFS.pinned.filter((x) => x !== v); savePrefs(); render(); nameVisibleSessions(); return; }
@@ -7152,6 +8207,7 @@ function act(a) {
   if (k === 'unread')    { delete PREFS.seen[v]; ATTN.delete(v); savePrefs(); render(); return; }
   // ATO-165: the menu's other half — stamp the chat read without opening it (markSeen, as opening does).
   if (k === 'read')      { if (chatById(v)) markSeen(v); render(); return; }
+  if (k === 'more' && v === 'folders') { FOLDERS.showAll = FOLDERS.showAll !== true; render(); nameVisibleSessions(); return; }   // W2 QA: the long folder list
   if (k === 'more')      { if (PAGE[v] != null) PAGE[v]++; render(); nameVisibleSessions(); return; }
   // Opening a task = reading it. The Tasks tab is the only place with a task
   // detail on this tree, so the row lands there with that task selected.
@@ -7223,6 +8279,7 @@ async function steerOrQueueRun(text, post, typedIn) {
     asked = true;
     const res = await send(sid, text);
     steered = !!(res && res.ok && res.steered);
+    if (!steered) steerNowNoteRefusal(text, res);   // ATO-1183: no "Steer now" loop on a 409
   }
   /* Review fix: the POST above is a round trip, and the user can click
      another chat inside it. openSession replaces S.log and clears
@@ -7319,6 +8376,28 @@ async function submitSkillCommand(text) {
   } finally { SK_SUBMITTING = false; }
 }
 
+/* ATO-2441: `/name args` for one of your own commands. The agent renders it,
+   running its shell lines (each asks through the approval card); the draft
+   stays in the box until the text comes back, and nothing is sent when a line
+   was not allowed or the chat or the box changed meanwhile. */
+async function submitOwnCommand(text) {
+  if (OWNCMD.state.running || openHoldsComposer()) return;
+  const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
+  const name = match && ownCommandResolve(ownSlashRows(), match[1]);
+  if (!name) return;
+  const key = skillContextKey(), draft = S.draft, row = OWNCMD.row(name);
+  S.slash = false; render();
+  if (row && row.runsShell) toast('Running /' + name, 'Its shell lines ask for your approval as usual. Nothing is sent until they finish');
+  const res = await OWNCMD.run(name, (match[2] || '').trim(), skillSessionId());
+  if (!res.ok) { toast('/' + name + ' was not sent', res.why, 'bad'); return; }
+  if (key !== skillContextKey()) { toast('/' + name + ' was not sent', 'You opened another chat while it ran', 'bad'); return; }
+  if (draft !== S.draft) { toast('/' + name + ' was not sent', 'The message box changed while it ran. Your text stays there', 'bad'); return; }
+  // ATO-2285: its `model:` runs this one message (startLiveTurn reads OWNCMD.turnModelFor), or why it cannot.
+  if (res.modelRefused) toast('/' + name + ' runs on the current model', 'It asks for model ' + (res.model || '') + ', which cannot be used: ' + res.modelRefused, 'bad');
+  else if (res.turnModel) toast('/' + name + ' runs on ' + res.turnModel.providerId + '/' + res.turnModel.model, 'For this message only');
+  submit(res.text);
+}
+
 function submit(preparedSkillText, opts) {
   // Item 2 (voice input): Enter, the Send button and Ctrl+Enter all land
   // here. While the microphone is open they stop the recording and insert
@@ -7332,18 +8411,27 @@ function submit(preparedSkillText, opts) {
   // promises it will not: post the pre-dictation draft and land the
   // transcript in an empty composer afterwards. So Enter waits.
   if (VOICE.state === 'finishing') return;
+  if (typeof chatTrashHoldsSend === 'function' && chatTrashHoldsSend()) return;   // ATO-2474: nothing is sent into a chat in Trash (chat-trash-view.js)
   // ATO-1042: the starter model is still on its way; the draft stays and the line above says how far it is.
   if (typeof starterHoldsSend === 'function' && starterHoldsSend()) { toast('The model is still downloading', 'Your message stays here; send it once the line above says Ready.', 'bad'); return; }
+  // ATO-1091: a model test has the local model server; the draft stays (fit-test.js fitHoldsSend).
+  if (typeof fitHoldsSend === 'function' && fitHoldsSend()) { toast(FIT_HOLD_TITLE, FIT_HOLD_TEXT, 'bad'); return; }
   const e = $('#entry');
   const typed = typeof preparedSkillText === 'string' ? preparedSkillText : (e ? e.value : S.draft).trim();
+  // ATO-2457: a widget's text left as it was in the box is a message, never a /command or !command (widget-send.js).
+  const widgetPlain = typeof preparedSkillText !== 'string' && typeof widgetSubmitPlain === 'function' && widgetSubmitPlain(typed, opts, e);
+  // ATO-1238: `!command` opens Terminal in the chat's folder with it typed, not run (bang-command.js).
+  if (!widgetPlain && typeof preparedSkillText !== 'string' && typeof bangCommandOf === 'function' && bangTerminalOk() && bangCommandOf(typed)) { bangOpen(bangCommandOf(typed), typed, workingDir()); S.draft = ''; if (e) { e.value = ''; autosize(e); } S.slash = false; ctxDraftChanged(); render(); return; }
   /* ATO-405: files in the composer ride in the message itself, as the
      `[attachments]` block the channels send (attachments.js). A slash command
      typed with files waiting runs alone; the chips stay for the next message. */
-  const rawSlash = typeof preparedSkillText !== 'string' && typed.startsWith('/');
+  const rawSlash = !widgetPlain && typeof preparedSkillText !== 'string' && typed.startsWith('/');
   // Continue and the plan hand-off send their own fixed words (`plain`): the chips wait for a message of the person's.
   const withFiles = !rawSlash && !(opts && opts.plain);
   if (withFiles && attPreparing()) { toast('Attachments are still being prepared', 'Send once every chip is ready. Your message stays in the box', 'bad'); return; }
-  const text = withFiles ? attComposeMessage(typed) : typed;
+  // ATO-4206: quotes taken from a reply go ahead of the typed words (quote-reply.js).
+  const text = withFiles ? attComposeMessage(typeof qrComposeMessage === 'function' ? qrComposeMessage(typed) : typed) : typed;
+  if (typeof preparedSkillText === 'string' && text !== typed && typeof OWNCMD !== 'undefined') OWNCMD.rekeyTurnModel(typed, text);   // ATO-2285: an attachment chip keeps the command's model
   if (!text) return;
   // Lane B — backend switch: a turn is waiting on the local gate's disk
   // snapshot; the draft stays where it is until that one has been decided.
@@ -7353,8 +8441,9 @@ function submit(preparedSkillText, opts) {
      the model, so holding them for the 3-11 s of a switch (with a toast
      whose words are about a message staying in the box) was wrong copy for
      the wrong thing. They go through untouched. */
-  if (text.startsWith('/') && SK.workingDir && !preparedSkillText && !SLASH.some(row => row[0] === text.slice(1).split(/\s+/)[0] || (row[3] || []).includes(text.slice(1).split(/\s+/)[0]))) { submitSkillCommand(text); return; }
-  if (text.startsWith('/')) { runSlash(text.slice(1).split(/\s+/)); S.draft = ''; if (e) { e.value = ''; autosize(e); } S.slash = false; ctxDraftChanged(); render(); return; }
+  if (!widgetPlain && text.startsWith('/') && !preparedSkillText && ownCommandResolve(ownSlashRows(), text.slice(1).split(/\s+/)[0])) { submitOwnCommand(text); return; }   // ATO-2441
+  if (!widgetPlain && text.startsWith('/') && SK.workingDir && !preparedSkillText && !SLASH.some(row => row[0] === text.slice(1).split(/\s+/)[0] || (row[3] || []).includes(text.slice(1).split(/\s+/)[0]))) { submitSkillCommand(text); return; }
+  if (!widgetPlain && text.startsWith('/') && typeof preparedSkillText !== 'string') { runSlash(text.slice(1).split(/\s+/)); S.draft = ''; if (e) { e.value = ''; autosize(e); } S.slash = false; ctxDraftChanged(); render(); return; }
   /* Backlog 24 — Enter while the chat on screen is still opening, or after
      it failed to. The draft STAYS in the box, as it does for a switch below:
      nothing here knows yet which session the message would go with, and
@@ -7363,6 +8452,8 @@ function submit(preparedSkillText, opts) {
      not sent by itself when the chat lands: the person sees the transcript
      first and presses Enter again. The toast is the refusal kind, as "A turn
      is already running" is: nothing went out. */
+  // ATO-1125: a version the update feed lists as broken starts no new chat (app-update.js); an open chat goes on.
+  if (typeof updHoldsNewChat === 'function' && updHoldsNewChat(S.log.length, S.busy || S.pending)) { toast('Update required', 'This version has a known problem. Update to start a new chat. Your message stays in the box', 'bad'); return; }
   if (openHoldsComposer()) {
     if (OPENING.failed) toast('This chat did not open', 'Your message is still in the box. Open the chat again, or start a new one', 'bad');
     else toast('This chat is still loading', 'Your message is still in the box. Send it once the chat has loaded', 'bad');
@@ -7381,7 +8472,7 @@ function submit(preparedSkillText, opts) {
     }
     S.queued.push(text); DRAIN_OWED = true;
     S.draft = ''; if (e) { e.value = ''; autosize(e); }
-    if (withFiles) attClearSent();
+    if (withFiles) { attClearSent(); if (typeof qrClearSent === 'function') qrClearSent(); }
     ctxDraftChanged(); S.slash = false;
     toast('Message sent', SWX.sendError || 'The model is switching, so the reply may take longer');
     render(); drainOwed(); return;
@@ -7404,7 +8495,7 @@ function submit(preparedSkillText, opts) {
     return;
   }
   S.draft = ''; if (e) { e.value = ''; autosize(e); }
-  if (withFiles) attClearSent();
+  if (withFiles) { attClearSent(); if (typeof qrClearSent === 'function') qrClearSent(); }
   ctxDraftChanged(); // Lane B — item 3: the sent draft leaves the projection
   S.slash = false;
   // 13: with the box empty the button beside it is Stop again while a turn
@@ -7587,7 +8678,7 @@ function apprChordOf(e, k) {
    underneath. */
 function apprOnScreen() {
   const req = S.pending;
-  if (!approvalOpen(req) || S.settings || S.overlay || ptOnScreen()) return null;
+  if (!approvalOpen(req) || S.settings || S.overlay || ptOnScreen() || alqOnScreen()) return null;
   if (S.alert || SEL.open || WIZ.phase || S.menuOpen !== null || OB.open) return null;
   const card = document.querySelector('#scroller .appr[data-appr-id="' + CSS.escape(req.approvalId || '') + '"]');
   return card ? req : null;
@@ -7595,7 +8686,7 @@ function apprOnScreen() {
 /* ATO-224: whether a dialog, a popover, a sheet, Settings or the menu is
    open over the chat — the layers ⌘↩ must not send the composer from under. */
 function layerOverChat() {
-  return !!(S.overlay || S.settings || S.alert || SEL.open || WIZ.phase || S.menuOpen !== null || OB.open || ptOnScreen());
+  return !!(S.overlay || S.settings || S.alert || SEL.open || WIZ.phase || S.menuOpen !== null || OB.open || ptOnScreen() || alqOnScreen());
 }
 /** 05.10: the keys named on the card's buttons and in the shortcuts sheet. */
 function apprKeyLabel(which) {
@@ -7647,6 +8738,8 @@ function deleteRefused(id) {
   return true;
 }
 
+/* ATO-431 U-38: the line a stopped turn leaves, whichever way it was stopped (Esc, the Stop button, Cmd+., Run › Stop, /abort). */
+const STOPPED_LINE = 'Stopped. Everything so far is kept.';
 function abort() {
   clearTimeout(timer); clearInterval(ticker);
   if (!S.busy && !S.pending) return;
@@ -7675,7 +8768,7 @@ function abort() {
   if (cardStopped) stoppedCard(card);
   if (!card || cardStopped || (!asker && !notOurs)) dropPendingApproval();
   if (!stopping && notOurs) { render(); return; }
-  S.log.push({id:nid(), k:'system', sev:'stop', text:'Stopped. Everything so far is kept.'});
+  S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});
   render();
 }
 
@@ -7704,7 +8797,7 @@ function runSlash(parts) {
     theme:'palette:theme', sessions:'session:switch', new:'session:new', clear:'clear', abort:'stop',
     session:'session:id', dump:'dump', tools:'tools', quit:'quit', help:'palette', debug:'toggle:console',
     expand:'cards:expand', collapse:'cards:collapse', mode:'modes', context:'context', sidebar:'toggle:sidebar',
-    onboarding:'onboarding', setup:'onboarding'};
+    onboarding:'onboarding', setup:'onboarding', report:'help.report', bug:'help.report'};
   if (name === 'runmode') { fzSlash(parts.slice(1).join(' ')); return; }
   // Item 7: `/privacy [analytics <verb>]` and `/analytics <verb>` as
   // slash-command-handler.ts dispatchPrivacySub / dispatchAnalyticsSub.
@@ -7714,10 +8807,16 @@ function runSlash(parts) {
     S.log.push({id:nid(), k:'system', text:'usage: /privacy | /privacy analytics on|off|status'}); render(); return;
   }
   if (name === 'analytics') { analyticsSlash(rest); return; }
+  if (name === 'feedback') { interviewSlash(rest); return; }   // ATO-1467
   if (name === 'telegram' && rest[0] === 'pair') { act('settings:telegram'); telegramAct('pair'); return; } // ATO-426
+  if (name === 'btw') { const said = btwAsk(rest, {bridge: BR, sessionId: S.agentSession, paint: render}); if (said) { S.log.push({id:nid(), k:'system', text: esc(said)}); render(); } return; }   // ATO-1152
+  if (name === 'council') { const said = councilAsk(rest, {bridge: BR, paint: render}); if (said) { S.log.push({id:nid(), k:'system', text: esc(said)}); render(); } return; }   // ATO-2432
+  if (name === 'incognito') { act('session:incognito'); return; }   // ATO-586
+  if (name === 'research') { const r = researchCommandFrom(rest); if (!r.ok) { S.log.push({id:nid(), k:'system', text: esc(r.error)}); render(); } else submit(r.text, {plain: true}); return; }   // ATO-2507 (research-card.js)
   if (name === 'compact') {
-    if (rest.length) { S.log.push({id:nid(), k:'system', text:'usage: /compact'}); render(); return; }
-    compactNow(); return;
+    const keep = compactInstructionsFrom(rest);   // ATO-661: `/compact <what to keep>`
+    if (!keep.ok) { S.log.push({id:nid(), k:'system', text: esc(keep.error)}); render(); return; }
+    compactNow(keep.text); return;
   }
   // ATO-965: a snapshot of the turn running in the chat on screen, as a
   // system row. Read here, at the press: nothing keeps it up to date.
@@ -7726,7 +8825,7 @@ function runSlash(parts) {
     S.log.push({id:nid(), k:'system', text: statusSnapshotHTML(snap, esc)}); render(); return;
   }
   if (nav[name]) { act(nav[name]); return; }
-  S.log.push({id:nid(), k:'system', text:'unknown command /' + esc(name) + ' — ⌘K lists everything'});
+  S.log.push({id:nid(), k:'system', text:'Unknown command /' + esc(name) + '. ' + kbd('⌘K') + ' lists every command.'});
   render();
 }
 
@@ -7796,7 +8895,24 @@ document.addEventListener('click', (e) => {
   // ATO-666: Copy in a code block's header copies that block's code, as written.
   // ATO-728: a CRLF reply's lines go out as plain \n, with no stray \r at their ends.
   const mdc = t.closest('[data-mdcopy]');
+  // ATO-1136: Preview / Hide on a ```html block, beside its Copy.
+  const artp = t.closest('[data-artprev]');
+  if (artp) { e.preventDefault(); const code = artp.closest('.mdblock')?.querySelector('pre code'); chatArtifactToggleCode(artp.dataset.artprev, code ? code.textContent : ''); return; }
   if (mdc) { e.preventDefault(); const code = mdc.closest('.mdblock')?.querySelector('pre code'); copyText(code ? code.textContent.replace(/\r\n?/g, '\n').replace(/\n$/, '') : '', 'Code copied'); return; }
+  // ATO-1426: the same text to Terminal, in the folder the chip names.
+  const mdterm = t.closest('[data-mdterm]');
+  if (mdterm) {
+    e.preventDefault();
+    const code = mdterm.closest('.mdblock')?.querySelector('pre code');
+    const text = code ? code.textContent.replace(/\r\n?/g, '\n').replace(/\n$/, '') : '';
+    const fail = (why) => toast("Couldn't open Terminal", typeof why === 'string' ? why : '', 'bad');
+    if (!text || !BR || typeof BR.terminalOpenWithCommand !== 'function') { fail(); return; }
+    // ATO-1424 answers {ok:true, cwd, usedHome} or {ok:false, error, message}.
+    // ATO-2782: Windows shows the button on PowerShell blocks only (ATO-2742), so ask for a PowerShell tab, not the default profile.
+    Promise.resolve().then(() => BR.terminalOpenWithCommand({ command: text, cwd: workingDir() || null, shell: 'powershell' }))
+      .then((r) => { if (r && r.detail) console.warn('[terminal]', r.detail); if (!r || r.ok !== true) fail(r && r.message); else if (typeof r.hint === 'string') toast('Terminal opened', r.hint); }, () => fail());
+    return;
+  }
   // ATO-1251: a table's Copy (TSV, pastes into a spreadsheet) and Markdown, read off the drawn cells.
   const mdt = t.closest('[data-mdtcopy]');
   if (mdt) {
@@ -7807,8 +8923,20 @@ document.addEventListener('click', (e) => {
     copyText(rows.length ? mdTableText(rows, aligns, mdt.dataset.mdtcopy) : '', 'Table copied', mdt.dataset.mdtcopy === 'md' ? 'as markdown' : 'paste it into a spreadsheet');
     return;
   }
+  // ATO-563: a reply's file diff (Changes) and its Revert (diff-review.js).
+  if (typeof diffReviewClick === 'function' && diffReviewClick(t)) return;
   // a real control always wins over the dismiss-on-scrim handler behind it
-  const a = t.closest('[data-act]'); if (a) { e.preventDefault(); act(a.dataset.act); return; }
+  const a = t.closest('[data-act]');
+  if (a) {
+    e.preventDefault();
+    /* Settings › Models: a card is the run-mode switch AND the setup switch
+       (llmCardClick); a list says which of the Local view's two lists the
+       click is in, so its row indexes resolve against that list. */
+    if (a.dataset.llmCard && typeof llmCardClick === 'function') { llmCardClick(a.dataset.llmCard); return; }
+    const scope = a.closest('[data-llm-scope]');
+    if (scope && typeof llmScope === 'function') llmScope(scope.dataset.llmScope);
+    act(a.dataset.act); return;
+  }
   // Item 1 (plan hand-off): checked BEFORE the dismiss-on-scrim line below, so
   // the bar keeps working if it ever renders inside something that carries
   // [data-close]. It is not in a scrim today; the ordering is one line.
@@ -7880,13 +9008,14 @@ document.addEventListener('click', (e) => {
   // Still loading: it opens as the file it is, through the chip's path below.
   if (cimg && openImageViewer(cimg.dataset.imgOpen)) return;
   const fchip = t.closest('[data-file]');
+  if (fchip && S.overlay === 'session') { S.overlay = null; render(); }   // ATO-2556: a chip in the Session popover closes it
   // Chat review (Д23): a chip from a reply's text opens through main's own check again (openReplyPath).
   /* ATO-1053: a click previews the file beside the chat (file-preview.js); the
      panel's Open goes through the same opener as before. ⌘/Ctrl-click, or a
      build without the preview, opens it in its default app straight away. */
   if (fchip && BR && !(e.metaKey || e.ctrlKey) && typeof filePreviewOpen === 'function'
       && filePreviewOpen(fchip.dataset.file, {reply: !!fchip.dataset.reply})) return;
-  if (fchip && BR) { (fchip.dataset.reply ? openReplyPath(fchip.dataset.file) : openFilePath(fchip.dataset.file.replace(/^~/, homeDir() || '~'))).then((r) => { if (r && r.ok === false) toast('Could not open', r.error || ''); }); return; }
+  if (fchip && BR) { (fchip.dataset.reply ? openReplyPath(fchip.dataset.file) : openFilePath(fchip.dataset.file.replace(/^~/, homeDir() || '~'))).then((r) => { if (r && r.ok === false) toast('Could not open', r.error || '', 'bad'); }); return; }
   const mlink = t.closest('[data-url]');
   if (mlink && BR) { e.preventDefault(); BR.openExternal(mlink.dataset.url); return; }
   /* Calm (S4): the approval card's Details is a native <details>; the click
@@ -7905,6 +9034,8 @@ document.addEventListener('click', (e) => {
   // ATO-1145: the "Auto-approved N actions" list under a turn's summary line.
   const tsauto = t.closest('[data-tsauto]');
   if (tsauto) { const id = tsauto.dataset.tsauto; if (TURN_AUTO_OPEN.has(id)) TURN_AUTO_OPEN.delete(id); else TURN_AUTO_OPEN.add(id); if (!repaintTranscript()) render(); return; }
+  const tssec = t.closest('[data-tssec]');   // ATO-2529: the turn's "Security: N checks" list (approval-security.js)
+  if (tssec) { const id = tssec.dataset.tssec; if (TURN_SEC_OPEN.has(id)) TURN_SEC_OPEN.delete(id); else TURN_SEC_OPEN.add(id); if (!repaintTranscript()) render(); return; }
   // ATO-486: the plan bar folds to its "Plan 3/7" chip and back.
   const ptog = t.closest('[data-plan-toggle]');
   if (ptog) { planToggle(ptog.dataset.planToggle); render(); return; }
@@ -7912,6 +9043,8 @@ document.addEventListener('click', (e) => {
   // Scroll-stable cards: no S.stick = false, no render() — repaintEntry swaps the
   // one entry and recomputes stick from geometry.
   if (tg) { const m = S.log.find((x) => x.id === tg.dataset.toggle); if (m) { m.open = !m.open; repaintEntry(m, m.k === 'tool' ? '.cardhead' : '.disc'); } return; }
+  const fb = t.closest('[data-fzbrief]');   // ATO-1754: a Fusion worker's "What it was told" (fusion-brief.js)
+  if (fb) { const m = S.log.find((x) => x.id === fb.dataset.fzbrief); if (m) { m.fzbOpen = !m.fzbOpen; repaintEntry(m, '.fzb-t'); } return; }
   const sd = t.closest('[data-sysdet]');   // ATO-380: a failed turn's Details (sysDetailHTML)
   if (sd) { const m = S.log.find((x) => x.id === sd.dataset.sysdet); if (m) { m.detOpen = !m.detOpen; repaintEntry(m, '.sys-det-t'); } return; }
   const go = t.closest('[data-goto]');
@@ -7926,12 +9059,18 @@ document.addEventListener('click', (e) => {
   // ATO-1046: the speaker under a reply.
   const sp = t.closest('[data-speak]'); if (sp) { e.preventDefault(); const m = S.log.find((x) => x.id === sp.dataset.speak); if (m) ttsToggle(m.id, m.text); return; }
   const rs = t.closest('[data-resend]'); if (rs) { e.preventDefault(); resendUser(rs.dataset.resend); return; }
+  // ATO-1300 / ATO-1301: Regenerate under the last reply; a failed turn's Try again carries data-regen-fail.
+  const rg = t.closest('[data-regen]'); if (rg) { e.preventDefault(); regenerateReply(rg.dataset.regen, rg.hasAttribute('data-regen-fail')); return; }
   const es = t.closest('[data-engine-start]'); if (es) { e.preventDefault(); deadEngineStart(es.dataset.engineStart); return; }
   const fill = t.closest('[data-fill]');
-  if (fill) { S.draft = fill.dataset.fill; render(); const en = $('#entry'); if (en) { en.focus(); autosize(en); } return; }
+  if (fill) { S.draft = fill.dataset.fill; render(); const en = $('#entry'); if (en) { en.focus(); en.setSelectionRange(en.value.length, en.value.length); autosize(en); } return; }
   const pr = t.closest('[data-palrow]'); if (pr) { activatePal(+pr.dataset.palrow); return; }
   const sl = t.closest('[data-slash]'); if (sl) { acceptSlash(sl.dataset.slash); return; }
+  const fmr = t.closest('[data-fm-row]'); if (fmr) { e.preventDefault(); fmAccept(+fmr.dataset.fmRow); return; }   // ATO-1596
+  const sn = t.closest('[data-steernow]'); if (sn) { ANX.messageAction('steer'); steerQueuedNow(+sn.dataset.steernow); return; }
   const uq = t.closest('[data-unqueue]'); if (uq) { ANX.messageAction('unqueue'); unqueueMessage(+uq.dataset.unqueue); return; }
+  const qe = t.closest('[data-qedit]'); if (qe) { qeditClick(qe.dataset.qedit); return; }   // ATO-2132: Edit, Save, Cancel on a queued chip
+  const qn = t.closest('[data-qnext]'); if (qn) { queueSendNext(+qn.dataset.qnext); return; }   // ATO-2476: Send next on a queued chip
   const rv = t.closest('[data-revoke]'); if (rv) { S.grants.splice(+rv.dataset.revoke, 1); render(); toast('Grant revoked'); return; }
   const ask = t.closest('[data-ask]'); if (ask) { const q = S.q; act('close'); S.draft = q; render(); submit(); return; }
   const selOpen = t.closest('[data-sel-open]');
@@ -7976,6 +9115,8 @@ document.addEventListener('click', (e) => {
   }
   const ctxStep = t.closest('[data-ctx-step]');
   if (ctxStep) { ctxAdjust(ctxStep.dataset.ctxStep); return; }
+  const ctxExp = t.closest('[data-ctx-expand]');   // ATO-2453: list or fold an MCP server's tools
+  if (ctxExp) { ctxToggleServer(ctxExp.dataset.ctxExpand); render(); return; }
   const modeRow = t.closest('[data-mode]');
   if (modeRow) { setCodingMode(modeRow.dataset.mode); return; }
   const sk = t.closest('[data-skill]');
@@ -8017,17 +9158,26 @@ document.addEventListener('compositionend', (e) => {
 document.addEventListener('input', (e) => {
   // ATO-455: the rename box's text is drawn from RENAME.draft, so a repaint mid-typing keeps it.
   if (e.target.id === 'chat-rename') { RENAME.draft = e.target.value; return; }
+  if (e.target.id === 'tg-token') { tgTokenTyped(e.target); return; }   // ATO-426 U-77: Save waits for text; the token stays in the field
+  // ATO-445: the webhook form's fields are drawn from WHK's state, so a repaint keeps them.
+  if (e.target.dataset && e.target.dataset.whkField) { WHK.type(e.target.dataset.whkField, e.target.value); return; }
   // ATO-568: a worker's Steer field keeps its text across repaints.
   if (typeof fzpInput === 'function' && fzpInput(e)) return;
+  if (typeof qeditInput === 'function' && qeditInput(e)) return;   // ATO-2132: the queued message being edited
+  if (typeof deeplinkRecipeInput === 'function' && deeplinkRecipeInput(e)) return;   // ATO-1615: a recipe card's fields (deeplink.js)
+  if (typeof mcpElicitInput === 'function' && mcpElicitInput(e)) return;   // ATO-1492
+  if (typeof allSettingsInput === 'function' && allSettingsInput(e, esc)) return;   // ATO-41
   if (e.target.id === 'entry') {
     S.draft = e.target.value; autosize(e.target);
+    nextStepTyped(e.target);   // ATO-1094: typing puts the suggestion away
     // Lane B — item 3: the draft's estimate moves the projected chip only
     // (a 150 ms chip-only repaint — a render() here would reset the
     // textarea from S.draft in afterChat() and move the caret).
     ctxDraftChanged();
+    if (typeof fmOnInput === 'function') fmOnInput(e.target);   // ATO-1596: `@word` opens the file list
     const wasSlash = S.slash;
     S.slash = S.draft.startsWith('/');
-    if (S.slash) { S.slashCur = 0; refreshSlash(); if (!wasSlash && SK.workingDir) refreshSkillList(); }
+    if (S.slash) { S.slashCur = 0; refreshSlash(); if (!wasSlash && SK.workingDir) refreshSkillList(); if (!wasSlash) refreshOwnCommands(); }
     else if (wasSlash) render();
     else refreshSend();
     return;
@@ -8045,6 +9195,16 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'skp-hubq') { SKP.hubQuery = e.target.value; return; }
   // ATO-510: the server name in the add box's review block.
   if (e.target.id === 'mcp-name') { if (MCP.addModal) { MCP.addModal.name = e.target.value; MCP.addModal.error = null; } return; }
+  // W2 QA: the add box's catalog search and a server's fields; only their part repaints, so the caret stays.
+  if (e.target.id === 'mcp-cat-q') { if (MCP.addModal) MCP.addModal.q = e.target.value; const box = $('#mcp-cat-list'); if (box) box.innerHTML = mcpCatalogGridHTML(e.target.value); return; }
+  if (e.target.dataset && e.target.dataset.mcpin !== undefined) {
+    const m = MCP.addModal; const en = m && m.catalogId ? mcpCatalogEntry(m.catalogId) : null; const inp = en && en.inputs[+e.target.dataset.mcpin];
+    if (!inp) return;
+    m.vals = m.vals || {}; m.vals[inp.placeholder] = e.target.value; m.error = null;
+    const go = $('[data-act="mcp:catalogConnect"]'); if (go) go.disabled = !!m.submitting || mcpCatalogMissing(m.catalogId, m.vals).length > 0;
+    const cfg = $('#mcp-cat-cfg'); if (cfg) cfg.textContent = mcpCatalogPreview(m.catalogId, m.vals);
+    return;
+  }
   if (e.target.id === 'mcp-json') {
     if (MCP.addModal) { MCP.addModal.json = e.target.value; MCP.addModal.error = null; }
     // ATO-510: only the review block repaints (the caret stays in the box).
@@ -8054,7 +9214,9 @@ document.addEventListener('input', (e) => {
     return;
   }
   // Item 7 part C: the LLM filter / URL prompt, the Telegram token prompt and the Import form edit state in place.
-  if (e.target.id === 'llm-filter') { LLMP.filter = e.target.value; LLMP.cursor.cloud = llmCloudSectionStart(); llmRepaintList(); return; }
+  // 13.11: the provider list's search; only the list repaints, so the caret stays.
+  if (e.target.id === 'wiz-kind-q') { WIZ.kindQ = e.target.value; const box = $('#wiz-kind-list'); if (box) box.innerHTML = wizKindListHTML(); return; }
+  if (e.target.id === 'llm-filter') { llmScope(LLMP.mode === 'local' ? 'external' : LLMP.mode); LLMP.filter = e.target.value; LLMP.cursor[llmProvTabNow()] = llmCloudSectionStart(llmProvTabNow()); llmRepaintList(); return; }
   // Item 7A: editing the reference clears its error (local-models-reducer.ts:101-110).
   // Nothing else repaints on a keystroke — a full render would drop the caret.
   if (e.target.id === 'llm-hf-ref') {
@@ -8065,6 +9227,11 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'llm-hf-mirror') { hfMirrorTyped(e.target.value, llmHfMirrorRepaint, 'llm-hf-mirror'); return; }
   if (e.target.id === 'llm-url') { LLMP.externalDraft = e.target.value; if (LLMP.externalInvalid) { LLMP.externalInvalid = false; llmRepaint(); const n = $('#llm-url'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } } return; }
   if (e.target.id === 'tg-token') { if (TG.token.error) { TG.token.error = null; } return; }
+  // ATO-516: the Discord owner id field keeps its draft so a repaint does not wipe it; the token field keeps nothing.
+  if (e.target.id === 'dc-owner') { DC.setDraftId(e.target.value); return; }
+  // ATO-2464: the Linear owner id and handle fields keep their drafts; the key fields keep nothing.
+  if (e.target.id === 'ln-owner') { LN.setDraftId(e.target.value); return; }
+  if (e.target.id === 'ln-mention') { LN.setDraftMention(e.target.value); return; }
   // Composio: the key field keeps its draft in memory only (composioKeyRestore puts it back after a repaint).
   if (e.target.id === 'cmp-key') { CMP.draft = e.target.value; if (CMP.keyError) CMP.keyError = null; return; }
   // ATO-328: the Exa key fields keep their draft in memory only (exaKeyRestore puts it back after a repaint).
@@ -8141,7 +9308,7 @@ function refreshMic() {
   // Same reason as above: .micbtn.rec carries the recording pulse, and this
   // ran on every audio chunk. Nothing but these four fields reaches
   // micButton(), so anything else is a repaint with no new pixels.
-  const key = VOICE.state + '|' + VOICE.available + '|' + VOICE.reason + '|' + VOICE.locales.join(',');
+  const key = VOICE.state + '|' + VOICE.available + '|' + VOICE.reason + '|' + VOICE.locales.join(',') + '|' + (VOICE.installing === 'whisper' ? Math.round(VOICE.installFraction * 100) : '');
   if (key === VOICE_MIC_KEY) return;
   VOICE_MIC_KEY = key;
   b.outerHTML = micButton();
@@ -8165,6 +9332,8 @@ function voiceProbe() {
     VOICE.speechLocales = d.speech || [];
     VOICE.dictationLocales = d.dictation || [];
     VOICE.offMachine = !!d.offMachine;
+    VOICE.batch = !!d.batch;   // whisper.cpp (ATO-1049): the text comes after the take
+    VOICE.canDownload = !!d.canDownload;   // decision 75: a press downloads what is missing
     if (d.ok) {
       VOICE.available = true; VOICE.code = ''; VOICE.reason = ''; VOICE.detail = '';
       const chosen = (d.chosen || []).filter((id) => VOICE.supported.indexOf(id) >= 0);
@@ -8173,7 +9342,7 @@ function voiceProbe() {
     } else {
       VOICE.available = false;
       VOICE.code = d.reason || 'voice-helper-failed';
-      VOICE.reason = VOICE_REASONS[VOICE.code] || VOICE_REASONS['voice-helper-failed'];
+      VOICE.reason = (VOICE.code === 'voice-whisper-missing' && VOICE.canDownload ? VOICE_REASONS['voice-whisper-download'] : VOICE_REASONS[VOICE.code]) || VOICE_REASONS['voice-helper-failed'];
       VOICE.detail = d.detail || '';
     }
     refreshVoice();
@@ -8252,6 +9421,23 @@ function voiceInstall(id) {
   });
 }
 
+/** Windows/Linux first use (decision 75): the agent downloads whisper.cpp
+    and the speech model; the microphone's tooltip carries the percentage,
+    and a fresh probe decides whether it is ready. */
+function voiceSetupWhisper() {
+  if (VOICE.installing) return;
+  VOICE.installing = 'whisper'; VOICE.installFraction = 0; VOICE.installErr = null;
+  toast('Voice input', 'Downloading the speech engine and model once. The microphone shows the progress.');
+  refreshVoice();
+  const end = (msg) => {
+    VOICE.installing = null; VOICE.installFraction = 0;
+    if (msg) toast('Voice input did not install', msg, 'bad');
+    voiceProbe().then(() => { if (!msg && VOICE.available) toast('Voice input is ready', 'Press the microphone to dictate'); });
+  };
+  voiceInstallBridge('whisper').then((r) => end(r && r.ok ? '' : String((r && r.error) || 'unknown')))
+    .catch((e) => end(String((e && e.message) || e)));
+}
+
 /** Hold-to-talk and click/click, decided on the press. See VOICE_HOLD_MS. */
 function voiceMouseDown(e) {
   const b = e.target.closest && e.target.closest('[data-mic]');
@@ -8277,6 +9463,7 @@ function voiceMouseUp() {
 
 function voiceToggle() {
   // Chat review (Д24): a press on a microphone that cannot work says why.
+  if (VOICE.available === false && VOICE.canDownload) { voiceSetupWhisper(); return; }
   if (VOICE.available === false) { toast('Voice input is off', VOICE.reason || VOICE_REASONS['voice-helper-failed'], 'bad'); return; }
   if (VOICE.available !== true) return;   // still checking: nothing to start yet
   if (VOICE.state === 'idle' || VOICE.state === 'error') voiceStart();
@@ -8428,7 +9615,7 @@ function voiceStop() {
       // claimable until the next take starts — see VOICE.lateTake.
       VOICE.lateTake = VOICE.seq;
       voiceSettle();
-    }, 2500);
+    }, VOICE.batch ? 120000 : 2500);
   }).then(() => voiceInsert());
 }
 function voiceSettle() {
@@ -8451,6 +9638,7 @@ function voiceInsert() {
     toast('Voice input', 'Nothing was heard' + (heard.length ? ' in ' + heard.map(voiceLangName).join(' or ') : ''));
     return '';
   }
+  if (typeof qrVoiceTake === 'function' && qrVoiceTake(text)) { refreshVoice(); return text; }   // ATO-4206: dictated into a quote's comment box
   const e = $('#entry');
   const at = e && typeof e.selectionStart === 'number' ? e.selectionStart : S.draft.length;
   const before = S.draft.slice(0, at);
@@ -8531,6 +9719,7 @@ function voiceEvent(o) {
       voiceFail(String(o.message || o.code || 'the speech helper failed'));
       return;
     }
+    else if (o.code === 'whisper') toast('Voice input', String(o.message || 'whisper.cpp failed'), 'bad');
   }
   else if (t === 'done') { voiceSettle(); }
   else if (t === 'closed') {
@@ -8640,7 +9829,7 @@ function dwatchApply(n) {
   if (n.kind === 'restarting') appSay('The local model server stopped — starting it again', 'caution');
   else if (n.kind === 'restarted') appSay('The local model server is back');
   else if (n.kind === 'restart_failed') appSay('The local model server did not come back' + (n.fault ? ': ' + n.fault : '') + ' — trying again', 'caution');
-  else if (n.kind === 'gave_up') appSay('The local model server stopped ' + (n.deaths || 3) + ' times within a minute of starting — automatic restarts are off until you start it again', 'caution');
+  else if (n.kind === 'gave_up') appSay('The local model server stopped ' + (n.deaths || 3) + ' times within a minute of starting' + (n.why ? ': ' + n.why : '') + ' — automatic restarts are off until you restart it', 'caution');
   render();
   if (llmVisible()) llmRepaint();
 }
@@ -8682,7 +9871,7 @@ function cpuNoticeHTML() {
    Settings › Models, each with the one way out: download the engine again.
    llama.cpp is never offered here (support-only CLI). Never a spinner left
    turning. */
-const ENGF_TITLE = 'The local engine isn\u2019t ready';
+/* ENGF_TITLE and the per-reason titles: engine-failure-title.js (ATO-2515). */
 /** Nadya's wording (ATO-374), the same in Settings › Models and in the error card. */
 const CPUFB_LINE = 'The model couldn\u2019t load on your graphics card. Switched to the CPU build, it will be slower.';
 function cpufbApply(n) {
@@ -8692,6 +9881,11 @@ function cpufbApply(n) {
     appSay(CPUFB_LINE, 'caution');
   }
   if (llmVisible()) llmRepaint();
+}
+function quantwApply(n) {
+  if (!n || typeof n !== 'object' || typeof n.text !== 'string' || !(Number(n.at) > 0) || QUANTW.said === Number(n.at)) return;
+  QUANTW.said = Number(n.at);
+  appSay(n.text, 'caution');
 }
 /* ATO-858: after the switch the agent keeps `localModels.managed.backendVariant: "cpu"`,
    so later starts run the CPU build with no switch in their output and main's word
@@ -8717,8 +9911,8 @@ function engfApply(f) {
   ENGF.f = f && typeof f === 'object' && typeof f.why === 'string' ? f : null;
   if (ENGF.f && ENGF.said !== ENGF.f.at) {
     ENGF.said = ENGF.f.at;
-    appSay('The local engine is not ready: ' + (ENGF.f.detail || ENGF.f.why), 'caution');
-    toast(ENGF_TITLE, ENGF.f.why, 'bad');
+    appSay(engfSayLine(ENGF.f), 'caution');
+    toast(engfTitleOf(ENGF.f), ENGF.f.why, 'bad');
   }
   render();
   if (llmVisible()) llmRepaint();
@@ -8734,18 +9928,25 @@ function engfRouteLocal() {
 function engfShown() {
   return !!ENGF.f && ENGF.dismissed !== ENGF.f.at && engfRouteLocal();
 }
+/** ATO-1745: a damaged or missing model file (main's `reason`): the way out is this model's own download, not Start or the engine. */
+function engfModelFix() {
+  const r = ENGF.f && ENGF.f.reason;
+  return r === 'model_file_corrupt' || r === 'model_file_missing' ? {act:'engf:redownload', label:'Download model again'} : null;
+}
 /** The one way out: Download again runs the engine install. None when the failure is one it cannot change (main's `retryable: false`): `why` says what to do instead. */
 function engfActsHTML(size) {
-  if (ENGF.f && ENGF.f.retryable === false) return '';
+  const mf = engfModelFix();
+  if (!mf && ENGF.f && ENGF.f.retryable === false) return '';
   const busy = typeof LLMP !== 'undefined' && (LLMP.busy || !!LLMP.pulling);
   const dis = busy ? ' disabled' : '';
+  if (mf) return '<button class="btn btn-s ' + size + '" data-act="' + mf.act + '"' + dis + ' title="Download this model again from the catalogue">' + mf.label + '</button>';
   return '<button class="btn btn-s ' + size + '" data-act="engf:retry"' + dis + ' title="Download and install the local engine again">Download again</button>';
 }
 function engfNoticeHTML() {
   const f = ENGF.f;
   return '<div class="statusstrip engfail" role="alert">'
     + '<span class="ss-ic err">' + ic('alert') + '</span>'
-    + '<span class="ss-text" title="' + esc(f.detail || '') + '"><b class="ss-title">' + esc(ENGF_TITLE) + '</b>' + esc(f.why) + (f.cpuFallback ? ' ' + esc(CPUFB_LINE) : '') + '</span>'
+    + '<span class="ss-text" title="' + esc(f.detail || '') + '"><b class="ss-title">' + esc(engfTitleOf(f)) + '</b>' + esc(f.why) + (f.cpuFallback ? ' ' + esc(CPUFB_LINE) : '') + '</span>'
     + engfActsHTML('xs')
     + '<button class="iconbtn sm" data-act="engf:dismiss" aria-label="Dismiss" title="Dismiss">' + ic('x') + '</button></div>';
 }
@@ -8754,7 +9955,7 @@ function engfCardHTML() {
   const f = ENGF.f;
   if (!f) return '';
   return '<div class="tk-notice tk-notice--red llm-engfail" role="alert">' + ic('alert')
-    + '<span class="grow"><b>' + esc(ENGF_TITLE) + '</b><span class="llm-note">' + esc(f.why) + '</span>'
+    + '<span class="grow"><b>' + esc(engfTitleOf(f)) + '</b><span class="llm-note">' + esc(f.why) + '</span>'
     + engfCpuLineHTML(f)
     + (f.detail ? '<span class="llm-note llm-engfail-detail">' + esc(f.detail) + '</span>' : '') + '</span>'
     + '<span class="llm-engfail-acts">' + engfActsHTML('sm') + '</span></div>';
@@ -8790,6 +9991,12 @@ function engfSetupRuntime() {
 }
 async function engfAct(verb) {
   if (verb === 'dismiss') { if (ENGF.f) ENGF.dismissed = ENGF.f.at; render(); return; }
+  if (verb === 'redownload') {
+    // ATO-1745: the model the failure named (main's `modelId`), through Settings › Models' own download (llmPull); main deletes a damaged file first.
+    const id = ENGF.f && ENGF.f.modelId;
+    if (id && engfModelFix()) llmPull('chat', id, true);
+    return;
+  }
   if (verb === 'retry' && ENGF.f && ENGF.f.retryable === false) return;
   const setup = engfSetupRuntime();
   // `fresh`: main forgets the active Core's install record first, so a broken copy is downloaded again rather than kept.
@@ -8974,6 +10181,8 @@ document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   // ATO-568: Enter and Escape in a worker's Steer field are that field's.
   if (typeof fzpKeydown === 'function' && fzpKeydown(e)) return;
+  if (typeof qeditKeydown === 'function' && qeditKeydown(e)) return;   // ATO-2132: Enter saves, Escape cancels a queued message's edit
+  if (typeof qorderKeydown === 'function' && qorderKeydown(e)) return;   // ATO-2476: Alt+arrow moves a focused queued chip
   const k = e.key;
   /* ATO-226: the key the chords and the ⌘ shortcuts below match on, by the
      physical key on a non-Latin layout (shortcutKey). `k` stays the typed
@@ -8982,6 +10191,7 @@ document.addEventListener('keydown', (e) => {
   const inText = e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT';
   // Item 7: the TUI's ctrl+g menu chords, live everywhere as in the TUI.
   if (chordKey(e, sk)) return;
+  if (typeof modelFavKeydown === 'function' && modelFavKeydown(e, sk)) return;   // ATO-2500: ⌘P / ⇧⌘P favorites, ⌘D star (model-favorites-keys.js)
 
   // Item 2 (voice input): Escape cancels a live recording BEFORE anything
   // else looks at it. Five later Escape branches return first — a pending
@@ -9094,8 +10304,13 @@ document.addEventListener('keydown', (e) => {
   if (mod && k === 'Enter' && e.target.id === 'mcp-json') { e.preventDefault(); mcpAddSubmit(e.target.value); return; }
   // ATO-510: Enter in the review block's name field adds too.
   if (k === 'Enter' && e.target.id === 'mcp-name' && MCP.addModal) { e.preventDefault(); mcpAddSubmit(MCP.addModal.json); return; }
+  // ATO-2309: ⌘↩ in the ⌘K palette starts its text in a new background chat (background-chat.js);
+  // APPR_CHORD_AT drops the menu's Send copy of the chord (Windows), which would send the composer once the palette closed.
+  if (mod && !e.shiftKey && !e.altKey && k === 'Enter' && S.overlay === 'palette' && !S.scope && typeof bgChatFromPalette === 'function') { e.preventDefault(); APPR_CHORD_AT = Date.now(); ANX.via('palette'); bgChatFromPalette(); return; }
   // ATO-328: Enter in an Exa key field saves it, in the chat card and in Settings alike, through act() as the Save click does (ui_action exakey:save:*).
   if (k === 'Enter' && !mod && e.target.dataset && e.target.dataset.exaKey) { e.preventDefault(); ANX.via('key'); act('exakey:save:' + e.target.dataset.exaKey); return; }
+  // ATO-2010: Enter in the small provider window's address or key field is its Next (first run has its own, obCloudKey).
+  if (k === 'Enter' && !mod && !e.shiftKey && !e.isComposing && (e.target.id === 'wiz-url' || e.target.id === 'wiz-key') && !OB.open && WIZ.phase === 'configure') { e.preventDefault(); if (!WIZ.stepping) act('wiz:next'); return; }
   /* ATO-226: by `sk`, so ⌘K, ⌘N, ⌘. and the rest work on a Russian layout
      too. ⌘N, ⌘\, ⌘1-4, ⌘, and ⌘/ are also menu accelerators, which macOS
      and Windows already match on a Russian layout; with the page taking
@@ -9148,6 +10363,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (typeof fmKeydown === 'function' && fmKeydown(e)) return;   // ATO-1596: the @ file list owns ↑↓ Tab Enter Esc while open
   // slash completion owns the arrows while open
   /* A line that already carries arguments (`/runmode status`, `/model use x`)
      is a command to RUN, not a name to complete: Enter used to be swallowed
@@ -9164,12 +10380,15 @@ document.addEventListener('keydown', (e) => {
     if (k === 'Escape') { e.preventDefault(); S.slash = false; render(); return; }
   }
 
+  if (nextStepKey(e)) return;   // ATO-1094: Tab takes the grey suggestion, Escape puts it away (next-step.js)
   if (k === 'Enter' && !e.shiftKey && !e.altKey && e.target.id === 'entry') { e.preventDefault(); submit(); return; }
 
   if (k === 'Escape') {
     e.preventDefault();
     // ATO-1250: Escape is "not now" on the folder-trust dialog: nothing recorded, asked again at the next start.
     if (ptOnScreen()) { act('ptrust:later'); return; }
+    // ATO-1461: the same "not now" on the last-resort fallback question.
+    if (alqOnScreen()) { act('alq:later'); return; }
     /* ATO-167 review: with Done gone from the model and mode popovers, Escape
        is a keyboard way out of them — so an open popover closes FIRST, before
        the scroll-to-bottom and before Escape's stop of a running turn (which
@@ -9291,6 +10510,8 @@ function applyStatus(st) {
     AGENT_GEN++;
     appSay('Connected · ' + S.live.workingDir);
     loadResources();
+    appendLocalQuestionCheck();   // ATO-1461
+    if (typeof ProjectModels !== 'undefined') ProjectModels.load(BR).then((ok) => { if (ok) render(); });   // ATO-1148
     drainOwed();   // Backlog 26: a queue owed while the agent was down
   }
   if (S.live.state === 'missing-binary' || S.live.state === 'error') {
@@ -9308,8 +10529,15 @@ function autoRestartApply(n) {
   if (!n || typeof n !== 'object') return;
   if (n.kind === 'restarted') {
     S.log.push({id:nid(), k:'system', text: esc(AGENT_RESTARTED_LINE)});
+    if (typeof offerResumeAfterRestart === 'function') void offerResumeAfterRestart({S, BR, offerFor: interruptedTurnOffer, render});   // ATO-2768
   } else if (n.kind === 'gave_up') {
-    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', text: esc(AGENT_GAVE_UP_LINE)});
+    /* ATO-1285: the cause, when the agent's last lines named one (main's lastErrorSentence),
+       and Collect logs beside Restart agent, so a crash at start-up has a way out other than relaunching. */
+    const cause = typeof n.cause === 'string' && n.cause ? ' ' + esc(n.cause) : '';
+    /* ATO-2769: a setting the agent refused gets Repair settings and Open settings (main/config-repair-ipc.ts). */
+    const cfgField = typeof n.configField === 'string' ? n.configField : '';
+    const cfgRepair = n.configRepair !== false;   // ATO-3959: a clash or a value the file does not hold gets only Open settings
+    S.log.push({id:nid(), k:'system', tone:'red', icon:'refresh', act:'restart-agent', cfgField, cfgRepair, text: esc(AGENT_GAVE_UP_LINE) + cause});
   } else return;
   render();
 }
@@ -9416,8 +10644,13 @@ function applySessions(res, askedAt) {
       turnCount:x.turnCount || 0,
       // ATO-1253: the folder the chat ran in; an imported Claude Code chat is filed under its project by it.
       workingDir:typeof x.workingDir === 'string' ? x.workingDir : null,
+      // ATO-1150: the agent's archive flag; an agent from before it sends no field (chat-search.js falls back to prefs.json).
+      archived:x.archived === true, archivedKnown:typeof x.archived === 'boolean',
+      trashed:typeof x.trashed === 'boolean' ? x.trashed : undefined,   // ATO-2474: the agent's Trash mark (chat-trash-view.js)
     });
   });
+  if (typeof chatTrashFollowAgent === 'function') chatTrashFollowAgent(SESSIONS);   // ATO-2474: a chat the agent has in Trash is on no list either (chat-trash-view.js)
+  chatTrashHide(SESSIONS);   // ATO-2332: a chat in Trash is on no list (chat-trash.js)
   settlePendingChats();
   // Q60 review: a kept request of a turn not running here ends with its chat's turn (approvalOver).
   for (const sid of [...PENDING_APPROVALS.keys()]) {
@@ -9426,6 +10659,7 @@ function applySessions(res, askedAt) {
   }
   sessionsRead();   // B01 QA: requests kept while the list was not known yet
   foldersAfterSessions();   // ATO-1034: imported chats find their folder
+  archivesAfterSessions();  // ATO-1150: prefs.json archive ids move to the agent
   return true;
 }
 
@@ -9477,14 +10711,16 @@ async function loadPrefs() {
   if (res && res.ok && res.data) {
     PREFS.pinned = Array.isArray(res.data.pinned) ? res.data.pinned.slice() : [];
     PREFS.seen = res.data.seen && typeof res.data.seen === 'object' ? Object.assign({}, res.data.seen) : {};
+    PREFS.archived = Array.isArray(res.data.archived) ? res.data.archived.slice() : [];   // ATO-1150; absent in an older prefs.json
   }
   PREFS.loaded = true;
+  archivesAfterSessions();   // ATO-1150
   render();
 }
 function savePrefs() {
   if (!BR || !BR.prefsSet) return;
-  BR.prefsSet({pinned:PREFS.pinned.slice(), seen:Object.assign({}, PREFS.seen)}).then((res) => {
-    if (res && res.ok === false) toast('Could not save the sidebar state', res.error || '');
+  BR.prefsSet({pinned:PREFS.pinned.slice(), seen:Object.assign({}, PREFS.seen), archived:PREFS.archived.slice()}).then((res) => {
+    if (res && res.ok === false) toast('Could not save the sidebar state', res.error || '', 'bad');
   });
 }
 /** Opening a chat is reading it: the dot goes empty and stays empty. */
@@ -9540,13 +10776,16 @@ function startLiveTurn(text) {
   const live = {text, asked, item:streaming, log:S.log, startedAt:S.turnStartedAt, planMode:PLAN.startedMode, prior:livePriorAsks(asked)};
   // Item 27: with no session yet, this message opens a new chat, and the
   // chat's row goes on the list when the stream names its session.
-  const opensChat = !S.agentSession;
+  const opensChat = !S.agentSession && !incognitoArmed();   // ATO-586: an incognito chat never gets a row
   // The agent holds the session, so a turn sends the new message and the
   // session id — not a replay of everything said so far.
   // Backlog 25: read once. The person can open another chat before the
   // agent answers, and the turn still runs in the session it was sent with.
-  const session = S.agentSession || undefined;
-  BR.chat([{role:'user', content:text}], session).then((res) => {
+  const session = S.agentSession || incognitoSessionForNewChat() || undefined;
+  // ATO-1146: a new chat New project opened says its project, so main files it there before the turn.
+  // ATO-490: the chat's reasoning level rides along (absent for Auto); ATO-1148: so does its project's cloud model.
+  const forProject = session ? undefined : projectForNewTurn();
+  BR.chat([{role:'user', content:text}], session, forProject, reasoningTurnLevel(session), projectTurnModel(session, forProject), OWNCMD.turnModelFor(text), chatModeForNewTurn()).then((res) => {   // ATO-2285: an own command's model
     if (!res || !res.ok) {
       S.busy = false; clearInterval(ticker);
       S.log.push({id:nid(), k:'system', text:'could not start the turn: ' + esc((res && res.error) || 'unknown error')});
@@ -9563,6 +10802,7 @@ function startLiveTurn(text) {
     // item 6: the sidebar's running dot follows the stream, not S.busy.
     RUNNING.set(res.turnId, session || null);
     if (opensChat) FIRST_TURNS.set(res.turnId, text);
+    projectNoteTurn(res.turnId, forProject);   // W2 QA: a new chat in a project with no disk folder is filed once it has an id
     liveTurnStarted(res.turnId, live, session || null);   // Item 38
     renderSidebar();
   });
@@ -9946,7 +11186,7 @@ function liveFailureRows(rec, ev, wait) {
   try {
     return (wait ? [tpWaitGaveUpEntry(wait)] : []).concat([{id:nid(), k:'system', sev:'err',
       ...turnFailure(ev), tried: tpFallbackFailures(ev.payload), open: false,
-      act: providerFailure(ev) ? 'switch-provider' : null, ...deadEngineRow(ev)}]);
+      ...turnFailureAct(ev), ...deadEngineRow(ev)}]);
   } finally {
     S.turnStartedAt = keep;
   }
@@ -10127,9 +11367,13 @@ function turnFailure(ev) {
     const id = selActiveProviderId();
     const wrong = localWrongServerLine(ev, id);
     if (wrong) return {text: esc(wrong), detail: String(ev.error)};
+    // ATO-1673: a cloud refusal says which one (provider-refusal-line.js); the status stays under Details.
+    const refused = providerRefusalLine(ev, id ? providerWord(id) : '', (LIVE_CONFIG && !LIVE_CONFIG.llm) || (!!id && waitIsLocalServer(id)));
+    if (refused) return {text: esc(refused), detail: String(ev.error)};
     return {text: esc("Couldn't get a reply from " + (id ? providerWord(id) : 'the provider') + '.'
       + (turnWaited() ? ' The turn gave up' + turnWaited() + '.' : '')), detail: String(ev.error)};
   }
+  if (turnEmptyTwice(ev)) return {text: esc(String(ev.payload.failure.phrase || 'The model sent back an empty answer twice. Try another model.')), detail: String(ev.error || '')};
   const cat = String((ev && ev.category) || '');
   return {text: esc((cat === 'empty' || cat === 'model' ? "The model didn't give a usable answer" : 'This turn could not be completed') + turnWaited() + '.'),
     detail: String((ev && ev.error) || '') || 'the agent gave no reason'};
@@ -10269,13 +11513,29 @@ function turnFailureLine(ev) {
      at once, not after a wait, so no "gave up after". */
   const billing = billingFailureLine(ev, id);
   if (billing) return esc(billing);
+  /* ATO-1544: our own daily spend ceiling (ATO-649) refused the cloud call
+     before it was sent. Said at once and in plain words: how much, what the
+     limit is, and where to change it. */
+  const capped = dailyLimitLine(ev);
+  if (capped) return esc(capped);
+  /* W2 QA (16.11): offline mode refused the request before it left the Mac.
+     The agent says so (offlineTurnSentence, src/llm/offline-network.ts);
+     "OpenRouter is not answering" sent the person to their network. */
+  const offline = offlineTurnLine(ev);
+  if (offline) return esc(offline);
   /* Backlog 29: the agent names a key it could not use or that the provider
      refused ("… can't use its API key: …", "… rejected the API key (401) …").
      That sentence is the reason; "not answering" would send the person to
      their network. The TUI's "Providers panel" is Settings › Models here. */
   const said = String((ev && ev.error) || '');
-  if (/can't use its API key|rejected the API key|needs an API key and none is set/i.test(said)) {
+  if (/can't use its API key|rejected the API key|did not accept your API key|needs an API key and none is set/i.test(said)) {
     return esc(said.replace(/the Providers panel/g, 'Settings › Models') + (waited ? ' The turn gave up' + waited + '.' : ''));
+  }
+  /* ATO-1458: the agent's own verdict (`failure`, ATO-384) says the key was
+     refused, though its sentence is not one of the above. */
+  const verdict = (ev && ev.payload && ev.payload.failure) || {};
+  if (verdict.cause === 'auth_rejected') {
+    return esc((id ? providerWord(id) : 'The provider') + ' did not accept the API key.' + (waited ? ' The turn gave up' + waited + '.' : ''));
   }
   if (providerFailure(ev) && !providerReplied(ev)) {
     const host = providerHost(entry);
@@ -10286,6 +11546,64 @@ function turnFailureLine(ev) {
      agent's sentence is raw (codes, stack words), so the row says one short
      phrase and keeps the sentence under Details (turnFailure). */
   return null;
+}
+/** The agent's offline-mode sentence out of a failed turn, or null. */
+function offlineTurnLine(ev) {
+  const said = String((ev && ev.error) || '');
+  const m = /Offline mode is on, so [^\n]*?Settings › Privacy\./.exec(said);
+  if (m) return m[0];
+  // An agent that words it otherwise: the switch this window turned on, and a request that never got an answer.
+  if (typeof OFFM !== 'undefined' && OFFM.state && OFFM.state.enabled === true && providerFailure(ev) && !providerReplied(ev)) {
+    const id = selActiveProviderId();
+    const entry = (selProviders() || []).find((p) => p.id === id);
+    const host = providerHost(entry) || (id ? providerWord(id) : 'the provider');
+    // A server on this Mac is allowed offline: its silence is its own.
+    if (/^(?:localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(host) || !id || (typeof rmNow === 'function' && rmNow().effective === 'local')) return null;
+    return 'Offline mode is on, so ' + host + " can't be reached. Pick a local model, or turn offline mode off in Settings › Privacy.";
+  }
+  return null;
+}
+/** ATO-1544: the turn ended on the daily cloud spending limit
+    (`llm.costTracking.dailyLimitUsd`, ATO-649). The agent marks it with
+    `failure.cause: "daily_limit_reached"` and says 'Daily cloud limit
+    reached: $1.20 of $1.00. Cloud calls are paused until tomorrow. Raise
+    llm.costTracking.dailyLimitUsd …' (spend-limit-error.ts). The window has
+    no field for the limit, so the line names the key in config.json. ''
+    for any other failure. */
+function dailyLimitLine(ev) {
+  const said = String((ev && ev.error) || '');
+  const f = (ev && ev.payload && ev.payload.failure) || {};
+  const m = /Daily cloud limit reached: (\$\d[\d,]*(?:\.\d+)?) of (\$\d[\d,]*(?:\.\d+)?)/.exec(said);
+  if (!m && f.cause !== 'daily_limit_reached') return '';
+  return "Today's cloud spending limit is reached" + (m ? ': ' + m[1] + ' spent of ' + m[2] : '') + '.'
+    + ' Cloud calls are paused until tomorrow.'
+    + ' Pick a local model to keep going, or raise llm.costTracking.dailyLimitUsd in the agent\'s config.json.';
+}
+/** ATO-1458: the turn failed on a key: the agent's verdict (`failure.cause` /
+    `failure.action`, ATO-384), a saved key the agent would not send, or, from
+    an older agent, its sentence. */
+function turnKeyRejected(ev) {
+  const f = (ev && ev.payload && ev.payload.failure) || {};
+  if (f.cause === 'auth_rejected' || f.action === 'fix-key') return true;
+  const id = selActiveProviderId();
+  const entry = (selProviders() || []).find((p) => p.id === id);
+  if (entry && savedKeyInvalid(entry)) return true;
+  return /can't use its API key|rejected the API key|did not accept your API key|needs an API key and none is set/i.test(String((ev && ev.error) || ''));
+}
+/** ATO-1578: the agent's verdict for a cloud model that answered empty twice in a row.
+    ATO-1686: or kept calling tools that don't exist. Both: another model, its phrase as the line. */
+function turnEmptyTwice(ev) {
+  const f = (ev && ev.payload && ev.payload.failure) || {};
+  return f.cause === 'empty_response_repeated' || f.cause === 'unknown_tools_repeated';
+}
+/** The failed turn's button: Check key on a refused key, else Switch provider when the provider failed. */
+function turnFailureAct(ev) {
+  if (turnKeyRejected(ev)) return {act:'fix-key', keyFor: selActiveProviderId() || ''};
+  // ATO-1578: a cloud model answered empty twice; another model, in this chat, instead of Try again.
+  if (turnEmptyTwice(ev)) return {act:'switch-model', noRetry: true};
+  // ATO-1544: the daily limit is not the provider failing, but another (local) model is the way on.
+  if (dailyLimitLine(ev)) return {act:'switch-provider'};
+  return {act: providerFailure(ev) ? 'switch-provider' : null};
 }
 
 /* Backlog 40: a turn that ended because a provider refused for money. The
@@ -10387,16 +11705,16 @@ function compactButtonHTML() {
  * summary); the answer replaces it. Nothing is sent as a message and no
  * turn starts.
  */
-async function compactNow() {
+async function compactNow(instructions) {
   const why = compactBlocked();
   if (why) { toast("Can't compact now", why, 'bad'); return; }
   const sid = S.agentSession;
-  const row = {id:nid(), k:'system', note:true, spin:true, compact:true, text: esc(COMPACTING_LINE)};
+  const row = {id:nid(), k:'system', note:true, spin:true, compact:true, text: esc(compactingLineFor(instructions))};
   S.log.push(row);
   COMPACT.manual = sid;
   render();
   let r;
-  try { r = await BR.compactSession(sid); }
+  try { r = await BR.compactSession(sid, instructions || undefined); }
   catch (err) { r = {ok:false, supported:true, error: String((err && err.message) || err)}; }
   COMPACT.manual = null;
   if (r && r.supported === false) COMPACT.supported = false;
@@ -10457,6 +11775,7 @@ function onChatEvent(ev) {
       // Backlog 26: a new chat's queue, waiting under its first turn, now goes by the chat's session.
       moveQueue('turn:' + ev.turnId, sid);
       noteFirstPrompt(ev.turnId, sid);   // item 27: a new chat is on the list from here
+      projectFileNewChat(ev.turnId, sid);
       renderSidebar();
     }
     if (ev.kind === 'done' || ev.kind === 'aborted' || ev.kind === 'error') {
@@ -10465,7 +11784,11 @@ function onChatEvent(ev) {
       queueTurnEnded(sid, ev.turnId);   // Backlog 26
       FIRST_TURNS.delete(ev.turnId);   // item 27: a turn that ended before its stream named a session
       if (sid) notePendingEnded(sid);  // item 27: its stand-in waits for the agent to store the turn
+      if (sid && typeof goalTurnEnded === 'function') void goalTurnEnded(sid);  // ATO-1040: a pause / clear asked of its goal has landed
+      if (sid && typeof workerTurnEnded === 'function') workerTurnEnded(sid, ev.kind);  // ATO-1173: a worker chat's badge
+      if (typeof bgChatTurnEnded === 'function') bgChatTurnEnded(ev.turnId, sid, ev.kind);  // ATO-2309: a background chat's toast
       if (ev.kind === 'error' && sid) ATTN.add(sid);
+      nextStepTurnEnded(sid, ev.kind);   // ATO-1094: retire the old suggestion; a finished turn asks for a new one
       const endedSince = (LIVE_TURNS.get(ev.turnId) || {}).startedAt || 0;   // B01: closeChatApprovals, read before liveTurnEnded drops it
       const endedTools = turnToolNames(LIVE_TURNS.get(ev.turnId));          // ATO-203: and the calls it made
       liveTurnEnded(ev, sid);          // item 38: a failed or stopped turn is kept for its chat
@@ -10509,6 +11832,12 @@ function onChatEvent(ev) {
   if (ev && ev.kind === 'plan_updated') {
     const sid = pick(ev.payload, 'session_id', 'sessionId') || turnSid;
     if (planSet(sid, ev.payload && ev.payload.plan) && sid === S.sessionId) render();
+    return;
+  }
+  // ATO-1040: the running goal's status and marks, per chat (goal-card.js).
+  if (ev && ev.kind === 'goal_progress') {
+    const sid = pick(ev.payload, 'session_id', 'sessionId') || turnSid;
+    if (typeof goalSet === 'function' && goalSet(sid, ev.payload && ev.payload.goal) && sid === S.sessionId) render();
     return;
   }
   // Item 38: what a turn draws while its rows are not on screen waits for its chat to be opened.
@@ -10556,6 +11885,7 @@ function onChatEvent(ev) {
     if (S.log.some((m) => m.id === S.streamId)) {
       S.agentSession = pick(ev.payload, 'sessionId', 'session_id', 'id');
       S.sessionId = S.agentSession;
+      reasoningAdoptDraft(S.agentSession);   // ATO-490: a new chat's reasoning pick is its own now
       // Q60 review: a request this turn raised before it said its session waited for it (approvalOnScreen).
       if (showKeptApproval(S.agentSession)) render();
     }
@@ -10607,17 +11937,36 @@ function onChatEvent(ev) {
   }
   /* ATO-483: the person's fallback provider answered instead of the one they
      picked. The agent words it ("OpenRouter is rate-limited, switched to
-     Gemini (gemini-2.5-flash)."); one line in the transcript, before the
+     Gemini (gemini-3.5-flash-lite)."); one line in the transcript, before the
      reply, so a switch is never silent. An agent without a `notice` (none
      sends this frame yet) is worded here from the ids. */
   if (ev.kind === 'provider_switched') {
     const p = ev.payload || {};
     const line = providerSwitchedLine(p);
-    if (line && item) S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'system', note:true, text: esc(line)});
+    if (line && item) S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'system', note:true, text: esc(line), ...providerSwitchedAct(p)});
     if (line && !LIVE_REPLAY) appSay(line);
     render();
     return;
   }
+  /* ATO-1417: the model server refused one tool's JSON schema (LM Studio and
+     llama.cpp do this for some MCP schemas), and the agent resent the request
+     without it, so the model cannot use that tool this turn. The agent words
+     it and sends it once per tool per turn; one line in the transcript,
+     before the reply. An agent without this frame never sends it. */
+  if (ev.kind === 'tool_disabled') {
+    const line = toolDisabledLine(ev.payload || {});
+    if (line && item) S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'system', note:true, text: esc(line)});
+    render();
+    return;
+  }
+  // ATO-2005: the loop guard stopped the turn; the reply it ends with gets the dim note (stopped-reply.js).
+  if (ev.kind === 'loop_stopped') { if (markLoopStopped(item, ev.payload)) render(); return; }
+  // ATO-42: the agent cut the chat's project instructions to fit (project-instructions-line.js).
+  if (ev.kind === 'project_instructions') { if (projectInstructionsDraw(ev.payload, S.log, item, nid, esc)) render(); return; }
+  // ATO-2523: the Claude Code / Codex CLI is older than the agent supports (cli-outdated-line.js).
+  if (ev.kind === 'cli_outdated') { if (typeof cliOutdatedDraw === 'function' && cliOutdatedDraw(ev.payload, S.log, item, nid, esc)) render(); return; }
+  // ATO-2443: a path-scoped project rule joined the prompt (path-rule-line.js).
+  if (ev.kind === 'path_rule_attached') { if (pathRuleDraw(ev.payload, S.log, item, nid, esc)) render(); return; }
   /* Run mode — Fusion. One leg of a fan-out started, ran a tool, ended or was
      cut short (`event: fusion_worker`, agent ≥ desktop/fusion-stream). The
      live list under the composer says what is happening; the transcript
@@ -10640,13 +11989,19 @@ function onChatEvent(ev) {
       tokens: typeof p.tokens === 'number' && p.tokens > 0 ? p.tokens : undefined,
       spentUsd: typeof p.spent_usd === 'number' && Number.isFinite(p.spent_usd) ? p.spent_usd : undefined,
     };
+    // ATO-1754 (fusion-brief.js): on `started`, what the worker was told and
+    // why it is not on the model it asked for. An older agent sends neither.
+    const fzb = e.phase === 'started' && typeof fzbFromPayload === 'function' ? fzbFromPayload(p) : {brief: null, modelNote: null};
+    if (fzb.modelNote) e.modelNote = fzb.modelNote;
+    if (typeof fzpNoteStarted === 'function') fzpNoteStarted(FZP, e, FZ.live);   // ATO-1329: reads the row as it was
     FZ.live = fzReduceLive(FZ.live, e);
     if (typeof fzpNoteFrame === 'function') fzpNoteFrame(e);
     tpFzEnsureTick();
     // `usage` (agent with the worker token counts) only moves the live row's
     // context size: one transcript line per completion per worker would bury
     // the lines that say what happened, as the TUI's reducer keeps it off its feed.
-    if (item && e.phase !== 'usage') S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'system', note:true, fusion:true, text: esc(fzWorkerLine(e))});
+    if (item && e.phase !== 'usage') S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'system', note:true, fusion:true, fzModel: e.model || null, text: esc(fzWorkerLine(e)),
+      ...(fzb.brief ? {fzBrief: fzb.brief, fzNote: fzb.modelNote, fzbOpen: false} : {})});
     render();
     return;
   }
@@ -10691,6 +12046,8 @@ function onChatEvent(ev) {
       callId: typeof callId === 'string' && callId ? callId : null,
       doneLine: typeof doneLine === 'string' && doneLine ? doneLine.slice(0, 200) : null};
     S.log.splice(S.log.indexOf(item), 0, card);
+    // ATO-1379: the call ends the step; reply text from here on is the next step's.
+    item.stepFrom = item.text.length;
     /* ATO-207: the call ends the step its reasoning was for. The next
        reasoning is a row of its own under this card, as a reopened chat
        draws it (one per stored call); it used to grow the turn's first row
@@ -10711,6 +12068,24 @@ function onChatEvent(ev) {
     const card = toolResultCard(p, ev.turnId);
     if (!card) return;   // reply / finish draw no card
     toolSettle(card, p, ev.at || Date.now());
+    // ATO-1136: the page an ok canvas.render wrote (`canvas` on the frame, ATO-1137) runs in the reply, sandboxed (chat-artifact.js).
+    if (p.canvas && item && typeof chatArtifactCanvas === 'function') chatArtifactCanvas(item, p, S.sessionId, S.log);
+    // ATO-1010: an MCP tool's app page (`mcp_app` on the frame) runs in the same sandboxed frame (mcp-app.js).
+    if (p.mcp_app && item && typeof chatMcpApp === 'function') chatMcpApp(item, p, S.sessionId, S.log);
+    // ATO-2457: a ui.render card (`ui` on the frame), drawn by this window (ui-render.js).
+    if (p.ui && item && typeof chatUiRender === 'function') chatUiRender(item, p);
+    // ATO-1187: a write/edit's lines added/removed go on the turn's "Changed files" card (changed-files.js).
+    // ATO-1702: a fusion.delegate's `diffstats` (its workers' files) go on the same card.
+    if (item) for (const changedFile of changedFilesOfFrame(p)) item.changed = changedFilesAdd(item.changed, changedFile);
+    // ATO-2507: an ok research.deep's report card goes under the reply (research-card.js).
+    if (item && typeof researchCardAttach === 'function') researchCardAttach(item, card, p);
+    // ATO-2409: an Office writer (docx, xlsx, pptx) sends no diffstat; its ok call is a "created"/"updated" row from the call's path (chat-files.js cfOfficeWrite).
+    // ATO-2518: the agent's own `office_file` first; the label is the fallback for an older agent.
+    const officeFrame = card.ok === true ? changedFileOfOfficeFrame(p) : null;
+    if (officeFrame) card.officeFile = {path: officeFrame.path, change: officeFrame.office};
+    if (item && officeFrame) item.changed = changedFilesAdd(item.changed, officeFrame);
+    const officeWrite = item && !officeFrame && card.ok === true && typeof cfOfficeWrite === 'function' ? cfOfficeWrite(card.name, toolArgsObj(card.args)) : null;
+    if (officeWrite) item.changed = changedFilesAdd(item.changed, changedFileOfOfficeWrite(officeWrite, cfAbsolute(officeWrite.path, workingDir(), homeDir())));
     render();
     return;
   }
@@ -10721,12 +12096,27 @@ function onChatEvent(ev) {
     const card = toolUpdateTarget(S.log, ev.payload, ev.turnId);
     if (!card) return;
     toolUpdateApply(card, ev.payload, ev.at || Date.now());
+    if (typeof slideThumbsAdd === 'function') slideThumbsAdd(card, ev.payload);   // ATO-2444: a deck's slide, as a thumbnail
     render();
     return;
   }
   if (ev.kind === 'delta') {
     if (item) { item.text += ev.text; streamPaint('chat'); }   // 13/14: the transcript, once per frame
     if (ev.text) waitOverByOutput(item);   // ATO-428
+    return;
+  }
+  /* ATO-1379: the agent cleaned the reply that ends the turn ("Hope this
+     helps!" off) after its deltas streamed (`event: reply_polished`, ATO-967).
+     The clean text is that one step's reply, the step's deltas as the agent
+     counts them (`stepStreamed`, reset at each step), and it is what the store
+     keeps. So only the text since this step began is swapped: an earlier
+     step's words (an intro before a tool call) stay. */
+  if (ev.kind === 'reply_polished') {
+    const text = pick(ev.payload, 'text');
+    if (typeof text !== 'string' || !text || !item) return;
+    const from = Math.min(item.stepFrom || 0, item.text.length);
+    item.text = item.text.slice(0, from) + text;
+    streamPaint('chat');
     return;
   }
   /* ATO-408: the files the reply that ends the turn delivers (agent with
@@ -10754,6 +12144,7 @@ function onChatEvent(ev) {
     const text = String(pick(ev.payload, 'text') || '');
     if (!text.trim() || !item) return;
     item.text = stripStreamedNote(item.text, text);
+    item.stepFrom = item.text.length;   // ATO-1379: the note's step is over
     S.log.splice(S.log.indexOf(item), 0, {id:nid(), k:'interim', text});
     render();
     return;
@@ -10797,6 +12188,18 @@ function onChatEvent(ev) {
     render();
     return;
   }
+  // ATO-631: each step's KV-cache share; the last step's is shown beside tok/s (kv-cache-share.js).
+  if (ev.kind === 'step_speed') {
+    const kv = typeof stepCacheOf === 'function' ? stepCacheOf(ev.payload) : null;
+    if (item && kv) item.kvCache = kv;
+    return;
+  }
+  // ATO-1186: the turn's timed generation (agent with ATO-1186; none from an older one, and no speed is shown).
+  if (ev.kind === 'usage') {
+    const speed = typeof replySpeedOf === 'function' ? replySpeedOf(ev.payload) : null;
+    if (item && speed) item.speed = speed;
+    return;
+  }
   if (ev.kind === 'done' || ev.kind === 'finish' || ev.kind === 'aborted' || ev.kind === 'error') {
     /* B5: the finish reason is kept on the reply. `length` is how the agent
        ends a task it PAUSED (step or time ceiling, no progress, out of
@@ -10814,6 +12217,7 @@ function onChatEvent(ev) {
     if (item && S.turnStartedAt && !item.workedMs) item.workedMs = Math.max(0, (ev.at || Date.now()) - S.turnStartedAt);
     S.turnId = null; clearInterval(ticker);
     S.reasonId = null;
+    if (typeof fzpForgetRows === 'function') fzpForgetRows(FZP, FZ.live);   // ATO-1329: this turn's rows, while they are still here
     FZ.live = [];   // the fan-out readout belongs to the turn that is over
     if (typeof FZP !== 'undefined') { FZP.open = null; FZP.draft = ''; }
     /* Item 1 (plan hand-off): finishTurn's rule, restated —
@@ -10829,6 +12233,8 @@ function onChatEvent(ev) {
        the bar could honestly attach to. */
     // ATO-1046: View › Read Replies Aloud reads a finished reply of the chat on screen.
     if (ev.kind === 'done' && item && typeof ttsTurnEnded === 'function') ttsTurnEnded(item);
+    // ATO-1047: a stopped or failed turn has no reply to read; conversation mode stops.
+    if ((ev.kind === 'aborted' || ev.kind === 'error') && item && typeof convTurnFailed === 'function') convTurnFailed();
     if (ev.kind === 'done' && PLAN.startedMode === 'plan' && item && String(item.text || '').trim()) {
       PLAN.on = true; PLAN.itemId = item.id; PLAN.sessionId = S.agentSession;
     }
@@ -10861,13 +12267,13 @@ function onChatEvent(ev) {
     if (ev.kind === 'done' && item) tpDropWaitNotes(item.id);   // ATO-185: the answer came; its wait lines go (tui-parity.js)
     else if (item) tpDropRecoveredNote(item.id);   // ATO-204: failed or stopped, it did not "continue" (tui-parity.js)
     // ATO-721: a turn the provider failed (or refused the key on) is that provider's last error, in the agent's words.
-    if (ev.kind === 'error' && item && !LIVE_REPLAY && (providerFailure(ev) || /can't use its API key|rejected the API key/i.test(String(ev.error || '')))) {
+    if (ev.kind === 'error' && item && !LIVE_REPLAY && (providerFailure(ev) || /can't use its API key|rejected the API key|did not accept your API key/i.test(String(ev.error || '')))) {
       diagNoteProviderError(selActiveProviderId(), WAIT && WAIT.cause ? waitCauseWords(WAIT.cause, WAIT.providerId) || String(ev.error || '') : String(ev.error || ''));
     }
     if (ev.kind === 'error' && item) S.log.push({id:nid(), k:'system', sev:'err',
       ...turnFailure(ev),
       tried: tpFallbackFailures(ev.payload), open: false,
-      act: providerFailure(ev) ? 'switch-provider' : null, ...deadEngineRow(ev)});
+      ...turnFailureAct(ev), ...deadEngineRow(ev)});
     // A turn ended: the steer watermark belongs to the turn that is over
     // (chat-orchestrator.ts resets steeredAhead with the queue). The
     // sent-and-not-yet-echoed list goes with it — a `steer_applied` for this
@@ -10899,6 +12305,8 @@ function onChatEvent(ev) {
     const idle = !ownQueue && !S.busy && !queueChatRunning(queueKey());
     if (ownQueue || idle) STEER.ahead = 0;
     STEER.mine.length = 0;
+    steerNowTurnEnded();   // ATO-1183: the next turn may be asked again
+    if (item && typeof proTurnDone === 'function') proTurnDone(ev.kind, item, S.queued.length > 0);   // ATO-4569/4570 (post-reply-offer.js)
     if ((ownQueue || idle) && S.queued.length) {
       /* Backlog 24: not from under a loading line (or a failed open's
          error). That transcript is replaced when the answer lands, and until
@@ -10915,9 +12323,12 @@ function onChatEvent(ev) {
 /** The next queued message, as the next turn of the chat on screen, whose
     queue S.queued is (Backlog 26). */
 function drainQueued() {
+  if (qeditHoldsDrain()) { DRAIN_OWED = true; render(); return; }   // ATO-2132: the head of the queue is being edited; Save or cancel runs it
   if (!S.queued.length) { DRAIN_OWED = false; return; }
   if (swxWaitsForRoute() || S.live.state !== 'connected' || openHoldsComposer()) { DRAIN_OWED = true; return; }
   if (SWX.sendError) { DRAIN_OWED = true; return; }
+  // ATO-1545: a model test has the local server; queued messages wait for it like typed ones (fit-test.js).
+  if (typeof fitHoldsSend === 'function' && fitHoldsSend()) { DRAIN_OWED = true; return; }
   const gate = localTurnGate();
   if (gate.kind === 'pending') { DRAIN_OWED = true; bswSnapshot().then(() => { if (localTurnGate().kind !== 'pending') drainOwed(); }); return; }
   if (gate.kind === 'block') {
@@ -10926,7 +12337,7 @@ function drainQueued() {
     render(); return;
   }
   DRAIN_OWED = false;
-  const q = S.queued.shift();
+  const q = S.queued.shift(); qeditShift(0);   // ATO-2132
   if (gate.kind === 'notice') S.log.push({id:nid(), k:'system', text: esc(gate.text)});
   S.log.push({id:nid(), k:'user', text:q}); startLiveTurn(q);
 }
@@ -11004,6 +12415,7 @@ function mergeQueue(key, q) {
 /** The chat being left (another chat opened, or a new one) takes the queue
     on screen with it. Read before the view changes: queueKey() reads it. */
 function stashQueue() {
+  qeditLeave();   // ATO-2132: a message being edited goes back first, as typed
   const q = {queued:S.queued.splice(0), ahead:STEER.ahead, owed:DRAIN_OWED};
   STEER.ahead = 0; DRAIN_OWED = false;
   if (!q.queued.length) return;
@@ -11060,9 +12472,27 @@ function drainOwed() {
   if (DRAIN_OWED && S.queued.length && !S.busy && !S.pending && !openHoldsComposer()
       && S.live.state === 'connected' && !swxWaitsForRoute()) drainQueued();
 }
+/** ATO-1183: whether queued `text` shows "Steer now" (steer-now.js): this
+    chat runs a turn that has a session to ask and has not refused it. */
+function steerNowShown(text) {
+  return steerNowAvailable(text, {running: queueChatRunning(queueKey()), sid: S.agentSession,
+    canSteer: !!(BR && BR.steer), refused: STEER_NOW.refused});
+}
+/** ATO-1183: "Steer now" on a queued chip. Out of the queue as unqueueMessage
+    takes it (its files stay: the message still goes), then the path a message
+    typed under the turn takes. A refusal parks it again, without the button. */
+function steerQueuedNow(at) {
+  const text = S.queued[at];
+  if (typeof text !== 'string' || !steerNowShown(text)) return;
+  STEER.ahead = steerNowTake(S.queued, at, STEER.ahead);   qeditShift(at);   // ATO-2132
+  if (!S.queued.length) DRAIN_OWED = false;
+  render();
+  return steerOrQueue(text, {sid:S.agentSession, key:queueKey(), card: approvalOpen(S.pending)});
+}
 /** Cancel a locally accepted message, including an unsaved chat's last one. */
 function unqueueMessage(at) {
   const gone = S.queued.splice(at, 1)[0]; if (at < STEER.ahead) STEER.ahead -= 1;
+  qeditShift(at);   // ATO-2132: a message being edited behind it keeps its place
   attForgetMessage(gone);   // ATO-405: files only this queued message named
   if (!S.queued.length) {
     DRAIN_OWED = false;
@@ -11076,6 +12506,8 @@ function unqueueMessage(at) {
 }
 /** A deleted chat's queue goes with it, sent nowhere. */
 function forgetQueue(sid) {
+  qeditDrop(sid);   // ATO-2132
+  if (typeof qrForgetChat === 'function') qrForgetChat(sid);   // ATO-4206
   QUEUES.delete(sid);
   if (sid && sid === queueKey()) { S.queued.length = 0; STEER.ahead = 0; DRAIN_OWED = false; }
 }
@@ -11195,6 +12627,7 @@ function approvalReachable(sid) {
   if (!SESSIONS_READ) return true;
   if (OPENING && OPENING.id === sid) return true;   // the chat being opened: openSession draws it when it lands
   if (SESSIONS.some((x) => x.id === sid) || PENDING_CHATS.has(sid)) return true;
+  if (typeof mchoKnows === 'function' && mchoKnows(sid)) return true;   // ATO-1063: a chat the mini window started (mini-chat-handoff.js)
   for (const s of RUNNING.values()) if (!s || s === sid) return true;
   return false;
 }
@@ -11424,6 +12857,10 @@ function onApprovalEvent(payload) {
     // ATO-1142: the agent can save an allow rule for this request, and the words it uses for it.
     canAlways: payload.canAlways === true,
     alwaysLabel: typeof payload.alwaysLabel === 'string' ? payload.alwaysLabel : '',
+    // ATO-1268: smart approval's verdict (riskNote / riskLevel / riskReason), absent from an older agent.
+    ...apprRiskFields(payload),
+    // ATO-2505 / ATO-2528: egress, securityFinding, askEveryLevel (approval-security.js), absent from an older agent.
+    ...apprSecurityFields(payload),
     affectsBase: cut >= 0 ? String(first).slice(cut + 1) : String(first),
     affectsDir: cut >= 0 ? String(first).slice(0, cut + 1) : '',
     sessionGrants: false,
@@ -11431,6 +12868,10 @@ function onApprovalEvent(payload) {
        widens its read roots to when this is approved (read-scope-approval.ts
        `affectedResources: [root]`) — allow-once over HTTP still widens it. */
     readRoot: payload.category === 'fs_read_outside' ? String(first) : '',
+    // ATO-1502: an ask_user question (category user_question) is drawn and answered as one (question-card.js).
+    question: payload.category === 'user_question' && typeof qcQuestion === 'function' ? qcQuestion(payload.question) : null,
+    // ATO-2486: a job's password the agent asked for (shell-secret-card.js).
+    secret: payload.category === 'shell_secret_input' && typeof ssPrompt === 'function' ? ssPrompt(payload.secretInput) : null,
     // item 6: which chat is waiting. The agent's ApprovalRequest carries it,
     // and it is the one attention signal that works for a turn this window did
     // not start (a scheduled task's, say).
@@ -11520,7 +12961,7 @@ function summariseArgs(args) {
 
 const CATEGORY_LABEL = {
   fs_write_workspace:'file write · workspace', fs_write_home:'file write · home',
-  fs_trash:'move to Trash', http:'HTTP request', shell:'shell command',
+  fs_trash:'move to Trash', http:'HTTP request', shell:'shell command', shell_dangerous:'dangerous shell command', shell_secret:'command · uses a secret',
   script:'skill script', proc_kill:'process kill', browser_nonweb:'browser · non-web URL',
   trust_config:'agent trust config', fusion_fanout:'fusion · fan-out', other:'uncategorised',
   // agent 0.6.0 / 0.6.3 (approval-level.ts APPROVAL_CATEGORY_LABELS, verbatim)
@@ -11528,6 +12969,16 @@ const CATEGORY_LABEL = {
   fs_read_outside:'read outside the working directory',
   // image.generate on a cloud model (agent, ATO-409)
   paid_generation:'paid generation · cloud',
+  // ATO-1393 (approval-level.ts APPROVAL_CATEGORY_LABELS, verbatim)
+  browser_commit:'browser · submit / publish / delete', browser_secret:'browser · password or payment',
+  browser_offsite:'browser · site outside the allow-list', state_secret:'agent secret file',
+  screen_control:'screen · click / type', screen_capture:'screen · screenshot',
+  local_model_restart:'local model · restart', hook_ask:'hook · confirm',
+  // Added since (approval-level.ts APPROVAL_CATEGORY_LABELS, verbatim)
+  http_write:'HTTP request · sends data', browser_site_tool:'browser · the site\'s own tool',
+  user_question:'question for you', session_cross:'another chat · read / send',
+  browser_take_over:'browser · your turn', shell_secret_input:'terminal · secret input',
+  logbook_cloud:'logbook · notes to a cloud model',
 };
 
 /* Calm (S7): why an answer to an approval did not land, in words. The
@@ -11622,6 +13073,9 @@ function apprAlwaysSavedNote(req, data) {
     text:'Rule saved: ' + (label ? esc(label) : what) + '. Forgeworks AI won\u2019t ask about it again. You can remove it in Settings, Privacy.'};
 }
 function answerLive(req, key) {
+  // ATO-1502: a question is answered with a choice, never Allow; Abort run (esc) stays as below.
+  if (req && req.question && key !== 'esc' && typeof qcKey === 'function') { qcKey(req, key); return; }
+  if (req && req.secret && key !== 'esc' && typeof ssKey === 'function') { ssKey(req, key); return; }   // ATO-2486
   const approve = key === 'y' || key === 's' || key === 'a' || key === 'c' || key === 'w';
   const inChat = key === 'c' && apprChatOk(req);
   const always = key === 'w' && apprAlwaysOk(req);
@@ -11707,10 +13161,14 @@ if (BR) {
   S.sessionId = '';
   loadPrefs();
   loadFolders();   // ATO-1034 (chat-folders.js)
+  loadProjects();   // ATO-1146 (chat-projects.js)
+  chatTrashLoad();   // ATO-2332 (chat-trash.js)
   BR.onStatus(applyStatus);
   if (BR.onAutoRestart) BR.onAutoRestart(autoRestartApply);
   BR.onChat(onChatEvent);
   BR.onApproval(onApprovalEvent);
+  deeplinkWire();   // ATO-556: a link that came in before this page loaded, and every later one (deeplink.js)
+  mcpElicitWire();   // ATO-1492: MCP servers' questions; the approval replay below reopens the stream, which replays them too
   /* B01 QA, ATO-198: the turns main is streaming are this page's from here
      (adoptLiveTurns), and only then does the agent replay the approvals still
      pending: a request then finds its chat, and is kept for it instead of
@@ -11725,6 +13183,9 @@ if (BR) {
     if ((command === 'send' || command === 'stop') && Date.now() - APPR_CHORD_AT < 600) return;
     ANX.via('menu'); act(command);
   });
+  // ATO-523: a text from the global hotkey's box starts a new chat (quick-entry-settings.js).
+  quickEntryBoot();
+  petSettingsBoot();   // ATO-2741: the desktop pet's switch and palette row (pet-settings.js)
   BR.onLog((entry) => {
     if (!entry || !entry.line) return;
     /* ATO-121: one of the agent's structured lines comes with its own level
@@ -11761,6 +13222,9 @@ if (BR) {
   // ATO-374: the agent moved the local model to the CPU build; a window opened later hears it too.
   if (BR.onEngineCpuFallback) BR.onEngineCpuFallback(cpufbApply);
   if (BR.engineCpuFallback) BR.engineCpuFallback().then((n) => { if (n) cpufbApply(n); }).catch(() => {});
+  // ATO-4601: the model's quant type is one the engine runs wrong; a window opened later hears it too.
+  if (BR.onEngineQuantWarning) BR.onEngineQuantWarning(quantwApply);
+  if (BR.engineQuantWarning) BR.engineQuantWarning().then((n) => { if (n) quantwApply(n); }).catch(() => {});
   // The launch installing Core's backend before the model starts: its bar, and a word that it is happening.
   if (BR.onEngineLaunchInstall) BR.onEngineLaunchInstall(engfLaunchInstall);
   if (BR.engineLaunchInstall) BR.engineLaunchInstall().then((st) => { if (st && st.running) engfLaunchInstall(st); }).catch(() => {});
@@ -11796,13 +13260,27 @@ if (BR) {
        approval card is on screen. */
     const stopping = a === 'stop' ? screenTurnId() : null;
     if (stopping) {
+      const wasBusy = S.busy || !!(S.pending && approvalTurnId(S.pending) === stopping);   // as abort(): an approval card holds the turn with S.busy off; a second Stop adds no second line
       BR.cancel(stopping); S.busy = false; clearInterval(ticker);
       // The card goes with the turn that asked, as in abort(): left up, its
       // buttons and the next message answered a request nobody holds.
       if (S.pending && approvalTurnId(S.pending) === stopping) { stoppedCard(S.pending); dropPendingApproval(); }
+      if (wasBusy) S.log.push({id:nid(), k:'system', sev:'stop', text:STOPPED_LINE});   // ATO-431 U-38: as Esc's abort() says it
       render(); return;
     }
     if (a === 'agent:restart') { S.log.push({id:nid(), k:'system', text:'restarting the agent…'}); LLMP.tune.msg = null; BR.restart().then(applyStatus); return; }
+    if (a === 'agent:openConfig') { BR.openConfig(); return; }   // ATO-2769
+    if (a.startsWith('agent:repairConfig:')) {   // ATO-2769: the field is the one the agent refused; main checks it again
+      if (S.cfgRepairing) return;   // one repair at a time: a second click waits for the first answer
+      S.cfgRepairing = true; document.querySelectorAll('.agent-cfgfix-btn').forEach((b) => { b.disabled = true; });
+      BR.repairConfig(a.slice('agent:repairConfig:'.length)).then((r) => {
+        S.cfgRepairing = false;
+        if (r && r.reason === 'busy') { render(); return; }
+        S.log.push({id:nid(), k:'system', text: r && r.ok ? esc('Removed the invalid setting and kept the previous file as ' + r.backup + '.') : r && r.reason === 'changed' ? esc('The settings file changed since the error; nothing was removed. Restart to re-check.') : esc('Could not repair the settings file (' + ((r && r.reason) || 'error') + '). Open it to fix it by hand.')});
+        if (r && r.ok && r.status) applyStatus(r.status); else render();
+      }).catch(() => { S.cfgRepairing = false; render(); });
+      return;
+    }
     if (a === 'workspace' || a === 'workspace:choose') {
       /* ATO-729: a new folder restarts the agent, which would end a running
          turn. The chip, Settings › Change… and the menu all land here, so the
@@ -11835,6 +13313,8 @@ function applyWorkspaceChoice(dir) {
   if (live) dir = dir.dir;
   const cloud = !!SK.workingDir;
   WORKSPACE = dir;
+  // ATO-1148: the chat on screen moved, and with it into that folder's project.
+  if (live && S.agentSession && typeof ProjectModels !== 'undefined') ProjectModels.noteChatFolder(S.agentSession, dir);
   if (cloud) act('session:new');
   S.log.push({id:nid(), k:'system', text:'workspace → ' + esc(dir) + (live ? ' · this chat works there now' : ' · the agent is restarting there')});
   render();
@@ -11921,7 +13401,9 @@ function activeModel() {
     if (managed.modelId) return managed.modelId;
     return '';
   }
-  return liveBackend() === 'local' ? S.localModel : S.cloudModel;
+  if (liveBackend() === 'local') return S.localModel;
+  const project = projectTurnModel(S.agentSession);   // ATO-1148
+  return project ? project.model : S.cloudModel;
 }
 
 /* ============================================================
@@ -12033,10 +13515,25 @@ function needsOnboarding(cfg, readyIds) {
    file size by 1.6 and called the product a RAM requirement. That guess
    said "fits this Mac" for a 22 GB model on a 36 GB machine the
    catalogue itself rates at 36 GB recommended, and it had no way at all
-   to say that a model does not run here. The 1.6× heuristic survives in
+   to say that a model does not run here. A size estimate survives in
    one place only — a `custom-…` model added from Hugging Face, which no
-   catalogue describes — and it is labelled as an estimate there.
+   catalogue describes — and it is labelled as an estimate there. Since
+   ATO-1410 that estimate is the agent's own size rule
+   (ramEstimateFromSize, a copy of estimateRamGbFromFileSize in
+   model-memory-words.ts), so the terminal and this window give an added
+   model the same figure; the old 1.6× guess is gone.
    ============================================================ */
+
+/**
+ * ATO-1410: the agent's size rule for a model no catalogue describes
+ * (src/local-llm/catalog/model-memory-words.ts estimateRamGbFromFileSize,
+ * also desktop/main/model-memory-words.ts). Kept in step by
+ * desktop/test/model-catalog-drift.test.mjs.
+ */
+function ramEstimateFromSize(gb) {
+  const g = Number.isFinite(gb) && gb > 0 ? gb : 0;
+  return {minRamGb: Math.max(1, Math.ceil(g * 1.2)), recommendedRamGb: Math.max(2, Math.ceil(g * 1.5) + 2)};
+}
 
 /** The catalogue's 4B class, by its own recommendedRamGb. */
 const SMALL_MODEL_RAM_GB = 8;
@@ -12088,16 +13585,17 @@ function fitFor(model, ram) {
   // No catalogue entry (a model added from Hugging Face). Say so, and say
   // that the figure is an estimate rather than dressing it as a fact.
   const gb = sizeStringGb(model && model.size);
-  const needed = Math.ceil(gb * 1.6);
-  if (!needed || !have) {
+  if (!gb || !have) {
     return {v:'comfortable', rank:0, known:false, caution:null,
       label:'not in the catalogue — no RAM guidance', short:'no RAM guidance'};
   }
+  const est = ramEstimateFromSize(gb);
+  const needed = est.recommendedRamGb;
   if (needed <= have) {
     return {v:'comfortable', rank:0, known:false, caution:null,
       label:'about ' + needed + ' GB to run (estimated from its size)', short:'about ' + needed + ' GB (estimated)'};
   }
-  if (needed <= have * 1.4) {
+  if (est.minRamGb <= have) {
     return {v:'tight', rank:1, known:false, caution:TIGHT_FIT_CAUTION,
       label:'tight on ' + have + ' GB (about ' + needed + ' GB estimated)', short:'tight on ' + have + ' GB (estimated)'};
   }
@@ -12184,7 +13682,8 @@ function modelRamWarning(model, models, ram) {
   if (fit.v !== 'over' || !fit.known) return null;
   const alt = bestModelFor((models || []).filter((m) => m && m.id !== model.id), have);
   return {title: 'Not enough memory for this model',
-    text: 'This model needs ' + min + ' GB of memory. ' + THIS_MACHINE_CAP + ' has ' + have + ' GB.'
+    // ATO-1410: the same "needs" figure as every other row and the terminal; min only decides that it will not run.
+    text: 'This model needs ' + (Number(model.recommendedRamGb) || min) + ' GB of memory. ' + THIS_MACHINE_CAP + ' has ' + have + ' GB.'
       + (alt ? ' ' + llmModelName(alt) + ' runs here.' : ''),
     alt};
 }
@@ -12351,6 +13850,8 @@ function obAfterStep() {
     obStampOnce('localSetupSeenAt');
   }
   if (OB.step === 'local_pick' && !OB.models.length && !OB.busy) obLoadModels();
+  // Asked on the way in (the Local / Cloud choice) too, so the list is there when Local opens.
+  if ((OB.step === 'choose' || OB.step === 'local_pick') && OB_FOUND.models === null) obFoundLoad(false);
   // ATO-507: a fresh free-space reading for the screens that start a download.
   if (OB.step === 'local_pick' || OB.step === 'local_hf_pick') diskSpaceRefresh(BR, true);
   if (OB.step === 'finished') { obSettleSlowArm(); obSettle(); }
@@ -12417,13 +13918,19 @@ function obFooter() {
  *  was a lowercase `atomic` over `setup · step 1 of 2` in grey 11px — the
  *  product's name was wrong and the step indicator was the smallest thing on
  *  a 1470px screen. */
+/** ATO-431 U-13: the model (and the engine) are on disk, so the download step only starts it. */
+function obNothingToDownload() {
+  return !!(DL.weights && DL.weights.state === 'done' && DL.runtime && DL.runtime.state === 'done');
+}
 function obHeadHTML() {
   /* Soft Tactile moved the lockup and the phase row onto the rail
      (obRailHTML); the step column's head is the screen's own title. The
      cloud step's key and model screens title themselves with the provider
      (the wizard's `.ob-h`), so the step title is left off there rather than
      saying "Connect a cloud provider" over a screen that is no longer that. */
-  const title = OB_TITLES[OB.step] || OB_SUBTITLES[OB.step] || '';
+  const title = (OB.step === 'cloud' && OB_WIZ_ROUTE === 'custom' ? 'Choose what you already run'
+    : OB.step === 'local_download' && obNothingToDownload() ? 'Starting your model'   // ATO-431 U-13
+    : OB_TITLES[OB.step]) || OB_SUBTITLES[OB.step] || '';
   const wizTitled = OB.step === 'cloud' && WIZ.phase !== 'pick_kind' && !!WIZ.row;
   return '<div class="ob-head">'
     + (title && !wizTitled ? '<h2 class="ob-title">' + esc(title) + '</h2>' : '')
@@ -13178,17 +14685,49 @@ function dlOnPull(ev) {
  * The rate is the slope between two REAL samples, smoothed the way
  * useTransferRate smooths it (SMOOTHING 0.3) — nothing else. `holder` keeps
  * {rate, last, samples}: DL for the setup queue, XPULL for the other pulls.
+ *
+ * ATO-1342: `models pull` writes a line for every progress tick while the
+ * percent is a multiple of 5, with the bytes rounded to 0.01 GB. A slope
+ * between two lines of one such burst is 0 or far above the real speed,
+ * and the estimate swung with it. So `last` stays put until the bytes have
+ * moved and a few seconds have passed, and the slope spans that whole stretch.
+ * The cost: the first estimate comes a few seconds later.
  */
+const DL_RATE_MIN_SECONDS = 3;
+/* Lines still coming, bytes not, for this long: the old rate says nothing now.
+   Review: the CLI prints bytes in 0.01 GB steps, so on a slow link (100 KB/s)
+   the counter sits still for over a minute between steps. A 60 s reset blanked
+   the estimate every step, and moving `last` to the reset made the next slope
+   twice the real speed. So the wait is longer, and `last` keeps the moment the
+   counter first showed those bytes: the next slope spans the whole step. */
+const DL_RATE_STALL_SECONDS = 300;
+/* Review: the first line of a burst can show bytes rounded half a step up, so
+   a slope over one 0.01 GB step a few seconds later can read many times the
+   real speed. A slope spans at least four steps, and the rounding is then a
+   small share of it. */
+const DL_RATE_MIN_BYTES = 4 * 0.01 * 1024 * 1024 * 1024;
 function dlRateStep(holder, bytes) {
   const now = Date.now();
-  if (holder.last && bytes >= holder.last.bytes) {
-    const seconds = (now - holder.last.at) / 1000;
-    if (seconds > 0) {
-      const sample = (bytes - holder.last.bytes) / seconds;
-      holder.rate = holder.rate === null ? sample : holder.rate + 0.3 * (sample - holder.rate);
-      holder.samples = (holder.samples || 0) + 1;   // how many rate samples are behind the estimate
-    }
+  const last = holder.last;
+  const seconds = last ? (now - last.at) / 1000 : 0;
+  // The counter went back (the download restarted): measure afresh.
+  if (last && bytes < last.bytes) {
+    holder.rate = null;
+    holder.samples = 0;
+    holder.last = {bytes, at: now};
+    return;
   }
+  // Sat still too long: the estimate goes, the first sight of those bytes stays.
+  if (last && bytes === last.bytes && seconds >= DL_RATE_STALL_SECONDS) {
+    holder.rate = null;
+    holder.samples = 0;
+    return;
+  }
+  if (!last) { holder.last = {bytes, at: now}; return; }
+  if (bytes === last.bytes || seconds < DL_RATE_MIN_SECONDS || bytes - last.bytes < DL_RATE_MIN_BYTES) return;
+  const sample = (bytes - last.bytes) / seconds;
+  holder.rate = holder.rate === null ? sample : holder.rate + 0.3 * (sample - holder.rate);
+  holder.samples = (holder.samples || 0) + 1;   // how many rate samples are behind the estimate
   holder.last = {bytes, at: now};
 }
 
@@ -13215,22 +14754,22 @@ function dlEtaFrom(done, total, rate, samples) {
 /* ====================================================================
    Backlog 18 — the download card.
 
-   Atomic Chat's DownloadPanel, in this window: a card floating in the
-   bottom-right corner of the agent window, one row per download — the
+   ATO-1185 (ATO-1032 item 4): it no longer floats in the bottom-right
+   corner. The sidebar header carries a downloads icon with the count
+   (dlCardBadgeHTML, dlIndicatorPaint) and the card below is its popover,
+   under the header (dlCardPlace). A new run of downloads opens it by itself;
+   the icon or the card's chevron closes it.
+
+   Atomic Chat's DownloadPanel, in this window: one row per download — the
    model's own name, a 6px bar, "2.5 of 6.2 GB · 41% · 3 min left" and a
    Cancel (×). It replaced the #dlbar strip, a flex child between the
    toolbar and the chat that pushed the whole chat down ~46px when a
    download started and let it jump back up when it ended. The card floats:
    nothing under it moves.
 
-   It stands above the composer whenever the two share a column, so the send
-   button and the chips are never under it, above the console drawer when
-   that is open, and to the left of the inspector panel when that is open.
-   How far it reaches up over the transcript is published as --dlcard-chat:
-   a conversation takes that as room under its last message, so its end —
-   the newest reply, an approval's buttons — scrolls clear of the card (the
-   empty chat's greeting is left as it is). The toast column stops above it
-   (toastsClearCard).
+   Up under the sidebar header it is clear of the composer, the console, the
+   inspector and the toast column, so --dlcard-chat (the room a conversation
+   once kept under its last message for the corner card) stays 0.
 
    Rows: the setup queue (DL — the llama.cpp runtime and the weights, and the
    moment between Download and the queue starting), the one other pull
@@ -13263,6 +14802,11 @@ function dlCardRows() {
   }
   // F8: a vision projector waiting for its turn (dlProjectorPark). Its × takes it off.
   DL.projectorQueue.forEach((p) => rows.push({src:'dl', kind:'projector', id: p.id, state:'queued', cancel:'dlc:drop:projector:' + p.id}));
+  // ATO-1373: the serving model's projector landed; a restart makes it read images.
+  const vr = VISION.restart;
+  if (vr && !rows.some((r) => r.kind === 'weights' && r.id === vr.id)) {
+    rows.push({src:'restart', kind:'weights', id: vr.id, state: vr.busy ? 'restarting' : 'restart', error: vr.error});
+  }
   // Backlog 18: landed while the agent was on another model; it waits for a Switch.
   if (DL.ready && !rows.some((r) => r.kind === 'weights' && r.id === DL.ready.id)) {
     rows.push({src:'ready', kind:'weights', id: DL.ready.id, state:'ready'});
@@ -13272,7 +14816,7 @@ function dlCardRows() {
     if (rows.some((r) => r.kind === f.kind && r.id === f.id)) return;
     rows.push({src:'failed', kind: f.kind, id: f.id, state:'failed', error: f.error, n: f.n});
   });
-  return rows;
+  return typeof dlPauseMark === 'function' ? dlPauseMark(rows) : rows;   // ATO-1503 (dl-pause.js)
 }
 
 /** Whose pull the XPULL slot follows — never the setup queue's own. */
@@ -13327,10 +14871,13 @@ function dlCardPercent(r) {
 function dlCardLine(r) {
   if (r.state === 'failed') return r.error;
   if (r.state === 'ready') return 'Downloaded. The agent stays on its current model until you switch.';
+  if (r.state === 'restart') return r.error || 'Restart the model to read images.';
+  if (r.state === 'restarting') return 'Restarting the model…';
   const lead = r.kind === 'projector' ? 'Vision projector · ' : '';
   if (r.state === 'queued') return lead + 'Queued';
   if (r.state === 'cancelling') return 'Cancelling…';
   if (r.state === 'starting') return lead + 'Starting…';
+  if (r.state === 'paused' || r.state === 'pausing') return lead + dlPausedLine(r, dlCardPercent(r), dlBytesPair);
   const t = r.track;
   const parts = [];
   if (t.totalBytes > 0) parts.push(dlBytesPair(t.transferredBytes, t.totalBytes));
@@ -13341,6 +14888,17 @@ function dlCardLine(r) {
 
 function dlCardRowHTML(r, i) {
   const name = dlCardName(r);
+  if (r.state === 'restart' || r.state === 'restarting') {
+    // ATO-1373: no bar, the files are on disk. The restart is the person's to press.
+    const busy = r.state === 'restarting';
+    return '<li class="dlc-row is-ready" data-dlc-row="' + i + '">'
+      + '<div class="dlc-top"><span class="dlc-name" title="' + esc(r.id) + '">' + esc('Vision files for ' + name + ' are ready') + '</span>'
+      + '<button class="btn btn-t xs dlc-switch" data-act="dlc:visionRestart"' + (busy ? ' disabled' : '')
+      + ' title="Restart ' + esc(name) + ' so it reads images">' + (busy ? 'Restarting…' : 'Restart model') + '</button>'
+      + (busy ? '' : '<button class="iconbtn sm dlc-x" data-act="dlc:visionLater" aria-label="Dismiss, and restart later"'
+        + ' title="Later: the next start reads images">' + ic('x') + '</button>') + '</div>'
+      + '<p class="dlc-line">' + esc(dlCardLine(r)) + '</p></li>';
+  }
   if (r.state === 'ready') {
     // No bar: there is nothing left to move. Switch is the start it did not get by itself.
     return '<li class="dlc-row is-ready" data-dlc-row="' + i + '">'
@@ -13356,7 +14914,8 @@ function dlCardRowHTML(r, i) {
     ? '<button class="btn btn-t xs dlc-retry" data-act="dlc:retry:' + r.n + '">' + ic('retry') + 'Retry</button>'
       + '<button class="iconbtn sm dlc-x" data-act="dlc:dismiss:' + r.n + '" aria-label="Dismiss" title="Dismiss">' + ic('x') + '</button>'
     : r.state === 'cancelling' ? ''
-    : '<button class="iconbtn sm dlc-x" data-act="' + esc(r.cancel) + '" aria-label="Cancel the download of ' + esc(name) + '"'
+    : (typeof dlPauseBtnHTML === 'function' ? dlPauseBtnHTML(r, name, ic, esc) : '')
+      + '<button class="iconbtn sm dlc-x" data-act="' + esc(r.cancel) + '" aria-label="Cancel the download of ' + esc(name) + '"'
       + ' title="Cancel download">' + ic('x') + '</button>';
   const line = dlCardLine(r);
   return '<li class="dlc-row is-' + r.state + '" data-dlc-row="' + i + '">'
@@ -13366,17 +14925,22 @@ function dlCardRowHTML(r, i) {
     + '</li>';
 }
 
+/** A row whose bytes are still coming: not failed, not landed, not a restart offer (ATO-1373). */
+function dlRowMoving(r) {
+  return r.state !== 'failed' && r.state !== 'ready' && r.src !== 'restart';
+}
+
 /** Open: a header with the count and the fold, the rows, the cloud offer. */
 function dlCardHTML(rows) {
-  const moving = rows.some((r) => r.state !== 'failed' && r.state !== 'ready');
+  const moving = rows.some((r) => dlRowMoving(r));
   const failed = rows.some((r) => r.state === 'failed');
-  const ready = rows.some((r) => r.state === 'ready');
+  const ready = rows.some((r) => r.state === 'ready' || r.src === 'restart');
   const n = rows.length;
   /* The setup screen's "set up a cloud model meanwhile" offer moved here with
      the download it was about. Not for an embedding model: nothing waits on it.
      Not beside a ready row alone either: that model landed while the agent was
      already on another one. */
-  const offer = (moving || failed) && rows.some((r) => r.kind !== 'embedding' && r.state !== 'ready');
+  const offer = (moving || failed) && rows.some((r) => r.kind !== 'embedding' && r.state !== 'ready' && r.src !== 'restart');
   const title = moving ? 'Downloading' : failed && ready ? 'Downloads' : failed ? 'Download failed' : 'Download complete';
   const glyph = moving ? ic('download') : failed ? ic('alert') : ic('check');
   return '<section class="dlc" role="region" aria-label="Downloads">'
@@ -13384,20 +14948,22 @@ function dlCardHTML(rows) {
       + '<span>' + title + '</span>'
       // A pill, not part of the sentence — the DownloadPanel's own choice.
       + (n > 1 ? '<span class="dlc-count">' + n + '</span>' : '') + '</span>'
-      + '<button class="iconbtn sm dlc-fold" data-act="dlc:fold" aria-label="Collapse downloads" aria-expanded="true"'
-      + ' title="Collapse">' + ic('chevD') + '</button></div>'
+      + '<button class="iconbtn sm dlc-fold" data-act="dlc:fold" aria-label="Hide downloads" aria-expanded="true"'
+      + ' title="Hide">' + ic('chevU') + '</button></div>'
     + '<ul class="dlc-list">' + rows.map(dlCardRowHTML).join('') + '</ul>'
     + (offer ? '<button class="dlc-cloud" data-act="dlc:cloud">'
       + (moving ? 'Set up a cloud model meanwhile' : 'Set up a cloud model instead') + '</button>' : '')
     + '</section>';
 }
 
-/** Folded: a round button that is still a live count. Red when one failed. */
-function dlCardBadgeHTML(rows) {
+/** The downloads icon in the sidebar header (ATO-1185): a live count, red when one failed.
+    A press opens the list under the header, or closes it. */
+function dlCardBadgeHTML(rows, open) {
   const failed = rows.some((r) => r.state === 'failed');
-  const moving = rows.some((r) => r.state !== 'failed' && r.state !== 'ready');
-  return '<button class="dlc-badge' + (failed ? ' has-failed' : '') + '" data-act="dlc:unfold" aria-expanded="false"'
-    + ' aria-label="Show downloads (' + rows.length + ')" title="'
+  const moving = rows.some((r) => dlRowMoving(r));
+  return '<button class="dlc-badge' + (failed ? ' has-failed' : '') + (moving ? ' is-moving' : '') + '" data-act="dlc:' + (open ? 'fold' : 'unfold') + '"'
+    + ' aria-expanded="' + (open ? 'true' : 'false') + '"'
+    + ' aria-label="' + (open ? 'Hide' : 'Show') + ' downloads (' + rows.length + ')" title="'
     + (failed ? 'A download failed' : moving ? 'Downloading' : 'Download complete') + '">'
     + ic('download') + '<span class="dlc-n">' + rows.length + '</span></button>';
 }
@@ -13413,15 +14979,22 @@ function renderDlcard() {
      Settings) needs no Switch any more. */
   if (DL.ready && liveBackend() === 'local'
       && (((LIVE_CONFIG && LIVE_CONFIG.localModels) || {}).managed || {}).modelId === DL.ready.id) DL.ready = null;
+  /* ATO-1373: the offer is done with once that model stopped or started
+     again some other way (a new server pid): it reads the projector now. */
+  const vr = VISION.restart;
+  if (vr && !vr.busy) {
+    const st = LLMP.status;
+    if (!modelServingNow(vr.id) || (vr.pid && st && st.daemonRunning && st.daemonPid && st.daemonPid !== vr.pid)) VISION.restart = null;
+  }
   const rows = OB.open ? [] : dlCardRows();
   if (!rows.length) {
     // Nothing downloading or waiting: the card's corner is free for a launch's model.
+    dlIndicatorPaint(null);
     const spot = modelSpotlightNow();
     if (spot) { modelSpotlightPaint(el, spot); return; }
     if (!el.hidden || el.innerHTML) { el.hidden = true; el.innerHTML = ''; }
     DLC.shape = null;
     DLC.had = false;
-    DLC.openRoom = null;
     dlCardFollow(null);
     dlCardPublish(0);
     return;
@@ -13431,11 +15004,19 @@ function renderDlcard() {
   DLC.had = true;
   const shape = (DLC.collapsed ? 'c|' : 'o|') + rows.map((r) =>
     [r.src, r.kind, r.id, r.state, r.n || '', r.error || '', r.cancel || '', dlCardName(r)].join('~')).join('|');
+  dlIndicatorPaint(rows);
+  // ATO-1185: closed, the list is away and the header icon is all there is.
+  if (DLC.collapsed) {
+    if (!el.hidden || el.innerHTML) { el.hidden = true; el.innerHTML = ''; }
+    DLC.shape = shape;
+    dlCardPublish(0);
+    return;
+  }
   const appearing = el.hidden;
   if (DLC.shape !== shape) {
     DLC.shape = shape;
-    el.innerHTML = DLC.collapsed ? dlCardBadgeHTML(rows) : dlCardHTML(rows);
-  } else if (!DLC.collapsed) {
+    el.innerHTML = dlCardHTML(rows);
+  } else {
     const nodes = el.querySelectorAll('.dlc-row');
     rows.forEach((r, i) => {
       if (r.state !== 'active' || !nodes[i]) return;
@@ -13450,89 +15031,59 @@ function renderDlcard() {
   dlCardShow(el, appearing);
 }
 
+/** ATO-1185: the header icon, redrawn only when what it says changes (rows null: none). */
+function dlIndicatorPaint(rows) {
+  const n = rows ? rows.length : 0;
+  const open = !DLC.collapsed;
+  const key = dlIndicatorKey(n, n && rows.some((r) => r.state === 'failed'), n && rows.some((r) => dlRowMoving(r)), open);
+  if (key === DLC.indKey) return;
+  DLC.indKey = key;
+  DLC.ind = n ? dlCardBadgeHTML(rows, open) : '';
+  const slot = document.querySelector('#sidebar .sb-head .sb-dl');
+  if (slot && slot.getAttribute('data-k') !== key) { slot.setAttribute('data-k', key); slot.innerHTML = DLC.ind; }
+}
+
 function dlCardShow(el, appearing) {
   el.hidden = false;
   dlCardPlace(el);
   if (appearing && typeof el.animate === 'function') {
     el.animate(reducedMotion() ? [{opacity: 0}, {opacity: 1}]
-      : [{opacity: 0, transform: 'translateY(8px)'}, {opacity: 1, transform: 'translateY(0)'}],
+      // ATO-1185: it hangs from the sidebar header, so it drops into place rather than rising.
+      : [{opacity: 0, transform: 'translateY(-6px)'}, {opacity: 1, transform: 'translateY(0)'}],
       {duration: OVM.IN_MS, easing: OVM.EASE_OUT});
   }
 }
 
 /**
- * Where the card stands: the window's right edge — or the inspector's left
- * edge while that panel is open, so it covers none of it — and above
- * whatever it would otherwise cover in that column: the composer (from the
- * top of its dock, so the status line and the queue above the card stay
- * clear too) and the console drawer. The list gets what is left under the
- * toolbar and scrolls rather than pushing the card over it.
+ * ATO-1185: where the list stands — under the sidebar header it opens from
+ * (beside the icon rail when the sidebar is folded), as a popover
+ * (dlPopoverSpot, dl-indicator.js). Up there it covers none of the composer,
+ * its picker or the toast column, and the conversation takes no room for it.
+ * The list gets what is left down to the window's bottom and scrolls.
  */
 function dlCardPlace(el) {
   const win = document.getElementById('window');
   if (!win || el.hidden) return;
-  const w = win.getBoundingClientRect();
-  let right = DLC_EDGE;
-  const insp = document.getElementById('inspector');
-  const ir = insp ? insp.getBoundingClientRect() : null;
-  if (ir && ir.width > 0 && ir.height > 0) right = Math.max(right, Math.round(w.right - ir.left + DLC_GAP));
-  if (el.style.right !== right + 'px') el.style.right = right + 'px';
-  const width = el.getBoundingClientRect().width;
-  const from = w.right - right - width, to = w.right - right;
-  let bottom = DLC_EDGE;
-  const clear = (across, top) => {
-    if (!across || !(across.width > 0) || across.right <= from || across.left >= to) return;
-    bottom = Math.max(bottom, Math.round(w.bottom - top + DLC_GAP));
-  };
-  const wrap = document.querySelector('#content .composerwrap');
-  const comp = wrap && wrap.querySelector('#composer');
-  if (comp) clear(comp.getBoundingClientRect(), wrap.getBoundingClientRect().top);
-  const con = document.getElementById('console');
-  if (con && !con.classList.contains('hide')) { const r = con.getBoundingClientRect(); clear(r, r.top); }
-  if (el.style.bottom !== bottom + 'px') el.style.bottom = bottom + 'px';
-  const tb = document.getElementById('toolbar');
-  const top = tb ? tb.getBoundingClientRect().bottom : w.top;
-  const room = Math.max(120, Math.round(w.bottom - bottom - top - DLC_GAP)) + 'px';
+  const rect = (n) => (n ? n.getBoundingClientRect() : null);
+  const sb = document.getElementById('sidebar');
+  const spot = dlPopoverSpot(win.getBoundingClientRect(), rect(sb), rect(sb && sb.querySelector('.sb-head')),
+    rect(document.getElementById('toolbar')), DLC_GAP, DLC_EDGE);
+  if (el.style.left !== spot.left + 'px') el.style.left = spot.left + 'px';
+  if (el.style.top !== spot.top + 'px') el.style.top = spot.top + 'px';
+  const room = spot.room + 'px';
   if (el.style.getPropertyValue('--dlc-room') !== room) el.style.setProperty('--dlc-room', room);
-  dlCardPublish(bottom + el.offsetHeight + DLC_GAP, dlCardOverChat(el));
-  dlCardFollow(wrap);
+  // In a narrow window the chat column starts close to the sidebar: the card
+  // narrows (down to 220px) so it never reaches over the chat's approval.
+  const col = rect(document.querySelector('#scroller > .col720'));
+  const winLeft = win.getBoundingClientRect().left;
+  const fit = col && col.width > 0 ? Math.floor(col.left - winLeft - spot.left - DLC_GAP) : DLI_POP_W;
+  const w = Math.max(220, Math.min(DLI_POP_W, fit)) + 'px';
+  if (el.style.getPropertyValue('--dlc-w') !== w) el.style.setProperty('--dlc-w', w);
+  dlCardPublish(0, 0);
+  dlCardFollow(sb);
 }
 
-/**
- * Backlog 18 review: how far the card reaches up over the conversation —
- * from the transcript's bottom edge to the card's top, and a gap — when it
- * crosses the column the messages are drawn in. Under it sat the newest reply
- * and an approval's right-aligned "Abort run". The empty chat has no column
- * and keeps the overlap it has.
- */
-function dlCardOverChat(el) {
-  const sc = document.getElementById('scroller');
-  const col = sc && sc.querySelector(':scope > .col720');
-  const face = el.firstElementChild;
-  if (!col || !face) return 0;
-  /* Chat review (Д19): a chat too short to scroll takes the room too, so a
-     newest reply or an approval's buttons that reach down to the card lift
-     clear of it when the card comes and settle back when it goes (since
-     06.10 the transcript starts at the top, so a short one rarely does). Folded to its
-     badge, the card keeps the room it took open, so folding and opening
-     move nothing (T18c). */
-  if (DLC.collapsed && DLC.openRoom !== null) return DLC.openRoom;
-  const s = sc.getBoundingClientRect(), c = col.getBoundingClientRect(), f = face.getBoundingClientRect();
-  const cs = getComputedStyle(col);
-  const left = c.left + (parseFloat(cs.paddingLeft) || 0), right = c.right - (parseFloat(cs.paddingRight) || 0);
-  /* The card's top as laid out (its own `bottom` and height in the window),
-     not as drawn: it arrives sliding up from 8px lower, and room measured off
-     that slide would be short by as much until the card is next drawn —
-     moving the chat again then. */
-  const win = document.getElementById('window');
-  const top = win ? win.getBoundingClientRect().bottom - (parseFloat(el.style.bottom) || 0) - el.offsetHeight : f.top;
-  const room = !(f.width > 0) || f.right <= left || f.left >= right || top >= s.bottom ? 0
-    : Math.max(0, Math.round(s.bottom - top + DLC_EDGE));
-  if (!DLC.collapsed) DLC.openRoom = room;
-  return room;
-}
-
-/** The composer grows as it is typed into without a render: follow it. */
+/** The sidebar folds and unfolds without a full render: follow it. */
 function dlCardFollow(wrap) {
   if (DLC.anchor === wrap || typeof ResizeObserver === 'undefined') return;
   if (!DLC.ro) {
@@ -13647,7 +15198,8 @@ function modelSpotlightCardHTML(m) {
   // Back after an interruption the weights are here: the full size is not what the button costs.
   const line = m.downloaded ? modelBlurb(m) : modelBlurb(m) + ' · ' + modelSizeWord(m);
   return '<section class="dlc" role="region" aria-label="New model">'
-    + '<div class="dlc-head"><span class="dlc-ttl">' + ic('download')
+    // ATO-1633: the model's family mark where it has one, else the download icon.
+    + '<div class="dlc-head"><span class="dlc-ttl">' + (logoHTML(modelLogoKey(m.id), 'xs', 'download') || ic('download'))
       + '<span title="' + esc(m.id) + '">' + esc('New: ' + llmModelName(m)) + '</span></span>'
     + '<button class="iconbtn sm dlc-x" data-act="dlc:spotlightNo" aria-label="Dismiss" title="Dismiss">' + ic('x') + '</button></div>'
     + '<ul class="dlc-list"><li class="dlc-row"><p class="dlc-line" title="' + esc(line) + '">' + esc(line) + '</p>'
@@ -13693,15 +15245,21 @@ function dlCardAct(verb) {
   }
   if (v === 'fold' || v === 'unfold') {
     const el = document.getElementById('dlcard');
-    const hadFocus = !!(el && el.contains(document.activeElement));
+    const a = document.activeElement;
+    const hadFocus = !!(a && ((el && el.contains(a)) || (a.closest && a.closest('.sb-dl'))));
     DLC.collapsed = v === 'fold';
     renderDlcard();
-    // The control that was pressed is gone with the face it was on; the other face's takes the focus.
-    const next = hadFocus && el ? el.querySelector(DLC.collapsed ? '.dlc-badge' : '.dlc-fold') : null;
+    // ATO-1185: the header icon is redrawn with its new state; focus goes back to it, or into the list.
+    const next = !hadFocus ? null : DLC.collapsed ? document.querySelector('#sidebar .sb-dl .dlc-badge')
+      : el && el.querySelector('.dlc-fold');
     if (next) next.focus();
     return;
   }
   if (v === 'cancel') { dlCancel(); return; }
+  if (v === 'pause' || v === 'resume') { dlPauseAct(v, BR, renderDlcard); return; }   // ATO-1503
+  // ATO-1373: the serving model's projector landed. Restart on a press only; Later leaves it for the next start.
+  if (v === 'visionRestart') { void visionRestart(); return; }
+  if (v === 'visionLater') { VISION.restart = null; render(); return; }
   /* Backlog 18: the ready row. Switch is exactly the start the model did not
      get by itself — obActivateLocal, through the same switch funnel as the
      composer's picker (swxRun), waiting for a running turn to end as it
@@ -13941,7 +15499,7 @@ function obProgressHTML() {
   // weights bar: the model download below it is still running.
   // A Core failure (main's engine:failure) is said plainly, with its two ways out.
   const runtimeErr = DL.runtimeError && ENGF.f
-    ? '<div class="ob-err ob-engfail">' + ic('alert') + '<span><b>' + esc(ENGF_TITLE) + '</b> ' + esc(ENGF.f.why) + '</span>'
+    ? '<div class="ob-err ob-engfail">' + ic('alert') + '<span><b>' + esc(engfTitleOf(ENGF.f)) + '</b> ' + esc(ENGF.f.why) + '</span>'
       + '<span class="ob-engfail-acts">' + engfActsHTML('xs') + '</span></div>'
     : DL.runtimeError
     ? '<div class="ob-err">' + ic('alert') + '<span>' + esc(DL.runtimeError) + '</span></div>' : '';
@@ -13984,13 +15542,20 @@ function obModelLabel() {
  *  model ready" only once the model really started (OB.localStart). A pick
  *  whose start was not seen says it is selected; a start that failed says so
  *  (the reason is in the transcript, bswReport). */
+/* ATO-816: a model set up from the Custom list (Ollama, LM Studio, Atomic
+   Chat, a URL) is not a cloud model, so it does not say so. */
+function obCloudReadyLabel() {
+  return OB_WIZ_ROUTE === 'custom' ? 'Model ready' : OB_COPY.cloudReadyLabel;
+}
 function obConfiguredLabel() {
+  const found = typeof lsvObConfiguredLabel === 'function' ? lsvObConfiguredLabel(OB.outcome) : '';   // ATO-2489
+  if (found) return found;
   if (OB.outcome === 'local') {
     if (OB.localStart === 'started') return 'Local model ready';
     if (OB.localStart === 'failed') return 'Local model selected, but it did not start';
     return 'Local model selected';
   }
-  if (OB.outcome === 'cloud') return OB_COPY.cloudReadyLabel;
+  if (OB.outcome === 'cloud') return obCloudReadyLabel();
   return 'Backend ready';
 }
 
@@ -14060,18 +15625,106 @@ function obChooseHTML() {
     /* Calm (S6): a click picks the card (tick); Continue, Enter or a double
        click opens it. The digit chord stays and moves to the tooltip. */
     return obRow(i, OB.cursor === i, esc(choice.label),
-      esc(choice.detail[0]) + (choice.detail[1] ? '<br>' + esc(choice.detail[1]) : ''), '',
+      esc((typeof lsvChoiceDetail === 'function' && lsvChoiceDetail(choice)) || choice.detail[0]) + (choice.detail[1] ? '<br>' + esc(choice.detail[1]) : ''), '',   // ATO-2489: what runs here
       ' title="' + esc(choice.label + ' · press ' + (i + 1)) + '"',
       '<span class="tk-ico tk-ico--lg' + l[1] + '">' + ic(l[0]) + '</span>',
       OB.cursor === i ? obTickHTML() : '');
   }).join('');
+  /* ATO-816: the ATO-442 hint ("Already run Ollama or LM Studio? Use it
+     instead") is gone. Those apps are under Custom now, named on its card. */
   return '<div class="ob-explain">' + esc(OB_COPY.chooseExplainer.join(' ')) + '</div>'
-    + '<div class="ob-list ob-routes">' + rows + '</div>'
-    /* ATO-442: an Ollama or LM Studio owner reads "Local models" as theirs and
-       lands on a 20 GB download. Their apps live in the Cloud models list
-       ("Local on this Mac"), so say so here and open that list. */
-    + '<button class="ob-offer ob-offer-inline ob-routehint" data-obact="route:apps">'
-    + esc('Already run Ollama or LM Studio? Use it instead') + '</button>';
+    + '<div class="ob-list ob-routes">' + rows + '</div>';
+}
+
+/* ATO-1402: the way in under the Local models list for someone who already
+   has a model file: a .gguf on disk. A button of its own, not a list row:
+   the list's row numbers are positions (obRowClick), and this is not a
+   model. Tab reaches it after the list. The apps that serve a model
+   (Atomic Chat, Ollama, LM Studio) are not here: they are under Custom
+   (ATO-816, Local / Cloud / Custom). */
+const OB_GGUF_LABEL = 'Use a .gguf file I already have';
+function obWayInHTML(act, label, detail, icon) {
+  return '<button class="ob-wayin" data-obact="' + act + '">'
+    + '<span class="tk-ico">' + ic(icon) + '</span>'
+    + '<span class="ob-wayin-t"><span class="ob-wayin-l">' + esc(label) + '</span>'
+    + '<span class="ob-wayin-d">' + esc(detail) + '</span></span>'
+    + '<span class="ob-chev" aria-hidden="true">' + ic('chevR') + '</span></button>';
+}
+function obLocalWaysInHTML() {
+  if (!(BR && BR.ggufPick)) return '';
+  return '<div class="ob-wayins">'
+    + obWayInHTML('local:gguf', OB_GGUF_LABEL, 'Runs it from where it is. No model download', 'file')
+    + '</div>';
+}
+
+/* "If some model was downloaded before, it should just get picked up."
+   The GGUF models already on this computer (BR.discoverLocalModels: our own
+   store, the default ~/.atomic-agent one under another state dir, LM Studio,
+   the Hugging Face cache, Jan, llama.cpp), as LM Studio and Jan list what is
+   in their folders before they offer a download. They lead the Local step;
+   the download list stays under them. A model the app already knows is in
+   that list already (on disk, first), so only the ones it does not know are
+   here. Use registers the file where it lies and hands the id to the same
+   pull a .gguf pick uses (obGgufPick), which finds the weights present. */
+function obFoundLoad(fresh) {
+  if (!BR || !BR.discoverLocalModels || OB_FOUND.busy) return;
+  OB_FOUND.busy = true;
+  Promise.resolve(BR.discoverLocalModels({fresh: fresh === true}))
+    .then((res) => { OB_FOUND.models = res && Array.isArray(res.models) ? res.models : []; })
+    .catch(() => { OB_FOUND.models = []; })
+    .finally(() => { OB_FOUND.busy = false; render(); });
+}
+function obFoundRows() {
+  return (OB_FOUND.models || []).filter((m) => m && typeof m.path === 'string' && m.registered !== true);
+}
+function obFoundDetail(m) {
+  const gb = (Number(m.sizeBytes) || 0) / (1024 * 1024 * 1024);
+  return [gb > 0 ? obGbWord(gb) : '', m.quant || '', FOUND_SOURCE_WORDS[m.source] || FOUND_SOURCE_WORDS.other]
+    .filter(Boolean).join(' · ');
+}
+function obFoundHTML() {
+  const rows = obFoundRows();
+  if (!rows.length || !(BR && BR.useLocalModel)) return '';
+  const head = IS_MAC ? 'You already have models on this Mac' : 'You already have models on this computer';
+  const items = rows.map((m, i) => {
+    const using = OB_FOUND.using === m.path;
+    return '<button class="ob-wayin ob-found-row" data-obact="local:found:' + i + '"'
+      + (OB_FOUND.using ? ' disabled' : '') + ' title="' + esc(m.path) + '">'
+      + '<span class="tk-ico">' + ic('file') + '</span>'
+      + '<span class="ob-wayin-t"><span class="ob-wayin-l">' + esc(m.name || m.path) + '</span>'
+      + '<span class="ob-wayin-d">' + esc(obFoundDetail(m)) + '</span></span>'
+      + '<span class="ob-found-use">' + (using ? '<span class="tk-spin" aria-hidden="true"></span>' : esc('Use this')) + '</span></button>';
+  }).join('');
+  return '<div class="ob-found">'
+    + '<div class="ob-found-h">' + esc(head) + '</div>'
+    + '<div class="ob-explain">' + esc('They run from where they are. No download.') + '</div>'
+    + '<div class="ob-found-list">' + items + '</div>'
+    + '<div class="ob-found-or">' + esc('Or download a model') + '</div>'
+    + '</div>';
+}
+async function obFoundUse(index) {
+  const m = obFoundRows()[index];
+  if (!m || !BR || !BR.useLocalModel || OB_FOUND.using) return;
+  if (dlBusy() || DL.projector || SEL.pulling || LLMP.pulling) {
+    obDispatch({type:'onboarding_error_set', error:'a download is already running'});
+    return;
+  }
+  OB_FOUND.using = m.path;
+  render();
+  let res;
+  try { res = await BR.useLocalModel(m.path, {registerOnly: true}); }
+  catch (e) { res = {ok: false, error: String(e && e.message || e)}; }
+  finally { OB_FOUND.using = null; }
+  if (!OB.open || OB.step !== 'local_pick') return;
+  if (!res || res.ok !== true || !res.id) {
+    // A file gone since the scan: look again, so the list stops offering it.
+    obFoundLoad(true);
+    obDispatch({type:'onboarding_error_set', error: (res && res.error) || 'could not use that model'});
+    return;
+  }
+  OB_FOUND.models = null;   // registered now: the next visit asks again
+  OB.pendingMmproj = null;
+  obDownloadAndHandOver(res.id);
 }
 
 function obLocalPickHTML() {
@@ -14117,14 +15770,16 @@ function obLocalPickHTML() {
   const order = lifted
     ? 'Models already on ' + yours + ' come first, then the rest ordered for its ' + OB.ram + ' GB of memory.'
     : 'Ordered for ' + yours + '’s ' + OB.ram + ' GB of memory.';
-  return (OB.ram ? '<div class="ob-explain">' + esc(order) + '</div>' : '')
+  return obFoundHTML()
+    + (OB.ram ? '<div class="ob-explain">' + esc(order) + '</div>' : '')
     /* The out-of-reach block lives INSIDE the scroller, not beside it.
        Beside it, it collapsed the list to nothing: an `overflow-y:auto` flex
        item next to a sibling that cannot shrink absorbs every pixel of
        shrinkage and renders 0px tall — rows present in the DOM, readable by
        script, and invisible on screen. `min-height` on `.ob-models` is the
        second belt. */
-    + '<div class="ob-list ob-models ob-scroll">' + body + obOutOfReachHTML() + '</div>' + hf;
+    + '<div class="ob-list ob-models ob-scroll">' + body + obOutOfReachHTML() + '</div>' + hf
+    + obLocalWaysInHTML();
 }
 
 /** The selected row's tick, at its right end (the provider list's `.prow-tick`). */
@@ -14166,16 +15821,63 @@ function obGbWord(gb) { return (Math.round(gb * 10) / 10).toFixed(1).replace(/\.
  * nothing; the line above the list already says what it is ordered for.
  */
 function obModelRowLabel(model, isBest, noteId) {
+  const use = modelPurpose(model);
   return '<span class="ob-nm">' + esc(obModelName(model)) + '</span>'
+    + (use ? '<span class="ob-badge ob-badge-use ob-use-' + use.id + '" data-use="' + use.id + '">' + esc(use.word) + '</span>' : '')
     + (isBest ? '<span class="ob-badge ob-badge-best">Recommended</span>' : '')
     + obModelNoteBadge(model, noteId);
+}
+
+/* ATO-492 (Nadya, 15.10, as in Atomic Chat): what a model is for, in four
+   words a person chooses on, first on the name line. The catalogue's
+   `purpose` (desktop/main/model-catalog.ts); a model without one (anything
+   added from Hugging Face) gets no chip rather than a guess. */
+const MODEL_PURPOSES = {
+  everyday: 'Everyday use',
+  vision: 'Vision & knowledge',
+  coding: 'Coding',
+  reasoning: 'Math & reasoning',
+};
+function modelPurpose(model) {
+  const id = model && model.purpose;
+  return id && MODEL_PURPOSES[id] ? {id, word: MODEL_PURPOSES[id]} : null;
+}
+/* ATO-492: the facts an enthusiast reads, as small grey chips on their own
+   line: how much it can read at once, whether it reads images, and whether
+   only part of it works at a time (a mixture of experts, `-A3B` / `-A4B`,
+   which is why it stays quick for its size). Plain words, the engineering
+   term in the tooltip. */
+/* ATO-492: a mixture-of-experts model. The catalogue says so (`moe`); a
+   model from elsewhere (Hugging Face, a .gguf) is read by its "-A3B" style
+   suffix in the id OR the name, since the id does not always carry it
+   ("qwen-3.5-35b" is "Qwen 3.5 35B-A3B"). */
+function modelIsMoe(model) {
+  if (!model) return false;
+  if (model.moe === true) return true;
+  const suffix = /(?:^|[-_\s])a\d+(?:\.\d+)?b(?:$|[-_\s.])/i;
+  return suffix.test(String(model.id || '')) || suffix.test(String(model.name || ''));
+}
+function modelTechChips(model) {
+  if (!model) return [];
+  const out = [];
+  const ctx = String(model.context || model.contextLabel || '').trim();
+  if (ctx && ctx !== '-') out.push({word: ctx + ' context', title: 'How much text it can read at once: ' + ctx + ' tokens.'});
+  if (model.vision) out.push({word: 'Reads images', title: 'It can look at pictures and screenshots.'});
+  if (modelIsMoe(model)) out.push({word: 'MoE', title: 'Mixture of experts: only part of the model works on each word, so it stays quick for its size.'});
+  // ATO-3986: how its weights are stored, and the engine it runs in (model-quant-quality.js).
+  if (typeof modelQuantChips === 'function') out.push(...modelQuantChips(model, {localEngine: modelRunsOnLocalEngine(llmLocalModels())}));
+  return out;
+}
+function modelTechChipsHTML(model, cls) {
+  return modelTechChips(model).map((c) => '<span class="' + cls + '" title="' + esc(c.title) + '">' + esc(c.word) + '</span>').join('');
 }
 
 /** The one caution a row may carry, or null: its badge word, its sentence and its tone. */
 function obModelNote(model) {
   const note = modelPickNote(model, OB.ram);
   if (!note || note.v === 'over') return null;
-  const word = note.v === 'tight' ? 'Tight fit' : note.text === SMALL_MODEL_CAUTION ? 'Small model'
+  // ATO-492: the badge says it in plain words; the sentence stays the tooltip.
+  const word = note.v === 'tight' ? 'Slow on ' + OB.ram + ' GB' : note.text === SMALL_MODEL_CAUTION ? 'Simple tasks'
     : note.text === UNCENSORED_NOTE ? UNCENSORED_WORD : note.text;
   return {word, text: note.text, warn: note.v === 'tight' || !!model.uncensored};
 }
@@ -14200,7 +15902,11 @@ function obModelNoteBadge(model, noteId) {
 function obModelRowDetail(model) {
   const facts = [modelBlurb(model), modelSizeWord(model), model.downloaded ? 'already on ' + THIS_MACHINE : '']
     .filter(Boolean).join(' · ');
-  return '<span>' + esc(facts) + '</span>';
+  /* ATO-492: the grey tech chips, a second line on every card (a <div>, so
+     the facts line stays the one `.d > span`). Every catalogue row has a
+     context, so the cards stay one height. */
+  return '<span>' + esc(facts) + '</span>'
+    + '<div class="ob-tech">' + modelTechChipsHTML(model, 'ob-techchip') + '</div>';
 }
 
 /* Calm (S7, U19): the words the wizard's local list says about a model, in
@@ -14226,6 +15932,53 @@ function modelDiskFit(model) {
   if (!model || model.downloaded) return {ok: true};
   return diskFit(obDownloadGb(model) * DISK_GIB, diskSpaceNow(BR));
 }
+/* ATO-1370 / ATO-1372: a catalogue vision model on disk without its vision
+   projector (projectorMissing, read off the disk by main) can fetch the
+   projector alone. It is the usual pull: the agent skips the weights already
+   there, and main puts the bar on the projector's size (ATO-1369). The model
+   stays a choice for text meanwhile; this is a second action, not its row's. */
+function visionFetchable(model) {
+  return !!model && model.downloaded === true && model.projectorMissing === true;
+}
+function visionFetchLabel(model) {
+  const gb = Number(model && model.mmprojSizeGb) || 0;
+  return 'Get vision files' + (gb ? ' \u00b7 ' + obGbWord(gb) : '');
+}
+/* ATO-1373: whether `id` is the model the local server is running now. The
+   status poll's word when there is one, else the live config's local pick. */
+function modelServingNow(id) {
+  const st = LLMP.status;
+  if (st && typeof st.daemonRunning === 'boolean') return st.daemonRunning === true && st.activeModel === id;
+  return liveBackend() === 'local' && (((LIVE_CONFIG && LIVE_CONFIG.localModels) || {}).managed || {}).modelId === id;
+}
+/* ATO-1373: a pull of the model that is serving can only have brought its
+   projector (the weights were there to serve). Offer the restart that makes
+   it read images, and no Switch: it is already the current model. True when
+   the offer was made. If the model is not running, nothing: its next start
+   picks the projector up by itself. */
+function visionLanded(id) {
+  if (!id || !modelServingNow(id)) return false;
+  const st = LLMP.status;
+  VISION.restart = {id, pid: st && st.daemonRunning ? st.daemonPid || null : null, busy: false, error: null};
+  return true;
+}
+async function visionRestart() {
+  const r = VISION.restart;
+  if (!r || r.busy) return;
+  const held = await llmTurnsRunning();
+  if (held) { r.error = llmStopRefusal(held); render(); return; }
+  r.busy = true; r.error = null; render();
+  const ok = await llmRestartModel();
+  if (VISION.restart !== r) return;
+  if (ok) { VISION.restart = null; toast('Model restarted', dlCardName({kind: 'weights', id: r.id}) + ' reads images now', 'info'); }
+  else { r.busy = false; r.error = LLMP.msg && /^! /.test(LLMP.msg.text) ? LLMP.msg.text.slice(2) : LLMP.statusErr || 'The restart did not finish. Try again.'; }
+  render();
+}
+/* Its own disk check: modelDiskFit waves a downloaded model through, and a
+   projector is up to 2 GB. */
+function projectorDiskFit(model) {
+  return diskFit((Number(model && model.mmprojSizeGb) || 0) * DISK_GIB, diskSpaceNow(BR));
+}
 /* A Hugging Face file's fit: its size in GB as the lookup gave it. */
 function hfDiskFit(choice) {
   const gb = Number(choice && choice.fileSizeGb) || 0;
@@ -14234,11 +15987,14 @@ function hfDiskFit(choice) {
 // A new reading that could change a verdict repaints whatever shows one.
 DISK.onChange = () => render();
 DOCD.onChange = () => diagRepaint();   // ATO-577 / ATO-579
+ALLSET.onChange = () => diagRepaint();   // ATO-41
+/* W2: the ATO-1186 status line under the composer is gone (owner feedback), and its repaint timer with it. */
 /** @returns {{v: 'over'|'tight'|'caution', text: string}|null} */
 function modelPickNote(model, ram) {
   const fit = fitFor(model, ram);
   if (fit.v === 'over') {
-    const need = fit.known && model.minRamGb ? 'Needs ' + model.minRamGb + ' GB' : fit.short.replace(/^will not run — n/, 'N').replace(/^n/, 'N');
+    // ATO-1410: "Needs N GB" is the one figure the terminal prints too, the catalogue's recommendedRamGb.
+    const need = fit.known && model.recommendedRamGb ? 'Needs ' + model.recommendedRamGb + ' GB' : fit.short.replace(/^will not run — n/, 'N').replace(/^n/, 'N');
     return {v:'over', text: need + (ram ? '. ' + THIS_MACHINE_CAP + ' has ' + ram + ' GB.' : '.')};
   }
   if (fit.v === 'tight') return {v:'tight', text:'Tight fit on ' + ram + ' GB. It will run slowly.'};
@@ -14279,7 +16035,7 @@ function obOutOfReachHTML() {
     + '<div class="ob-out-list" id="ob-out-list"' + (open ? '' : ' hidden') + '>' + out.map((model) =>
       '<div class="ob-out">' + modelMark(model.id, 'xs')
       + '<span class="t">' + esc(obModelName(model)) + '</span>'
-      + '<span class="ob-fit ob-fit-over">' + esc(model.minRamGb ? 'Needs ' + model.minRamGb + ' GB' : fitFor(model, OB.ram).short) + '</span></div>').join('')
+      + '<span class="ob-fit ob-fit-over">' + esc(model.recommendedRamGb ? 'Needs ' + model.recommendedRamGb + ' GB' : fitFor(model, OB.ram).short) + '</span></div>').join('')
     + '</div>';
 }
 
@@ -14361,7 +16117,7 @@ function obHfPickHTML() {
           + '" aria-selected="' + (on ? 'true' : 'false') + '">'
           + '<span class="mk"></span><span class="tk-radio' + (on ? ' on' : '') + '" aria-hidden="true"></span>'
           + '<span class="ob-rbody"><span class="t">' + esc(choice.filename) + '</span></span>'
-          + '<span class="ob-size">' + esc(choice.sizeLabel) + '</span></button>';
+          + '<span class="ob-size">' + esc(choice.sizeLabel) + '</span>' + hfChoiceBadgesHTML(choice) + '</button>';
       }).join('')
     + '</div>'
     + (repo && repo.hidden ? '<div class="ob-help">' + esc(String(repo.hidden).trim()) + '</div>' : '')
@@ -14380,6 +16136,8 @@ function obUrlHTML(kind) {
       + esc(chat ? OB.chatUrl : OB.embeddingUrl) + '"' + (OB.busy ? ' disabled' : '') + '>'
       + (OB.busy ? '<span class="tk-spin" aria-hidden="true"></span>' : '') + '</div>'
     + obInlineErrHTML()
+    // ATO-2012: a server with no model is accepted, with this note first (llama-model-warning.js).
+    + (OB.urlWarned && OB.urlWarned.step === OB.step && !OB.error && !OB.busy ? '<div class="ob-warn ob-note is-amber">' + ic('alert') + '<span>' + esc(OB.urlWarned.text + ' ' + LLAMA_WARN_CONTINUE) + '</span></div>' : '')
     + '<div class="ob-explain ob-help">' + esc(chat ? OB_COPY.urlChatPortNote : OB_COPY.urlEmbeddingNote) + '</div>'
     + (OB.busy ? '<div class="ob-explain ob-help">' + esc(OB_COPY.urlProbing) + '</div>' : '');
 }
@@ -14454,7 +16212,7 @@ function obWaitOrJumpHTML() {
     '<span class="tk-ico">' + ic('retry') + '</span>',
   ];
   const cursor = OB.cursor % rows.length;
-  return obReadyHTML(OB_COPY.cloudReadyLabel)
+  return obReadyHTML(obCloudReadyLabel())
     + (status === 'running'
         ? '<div class="ob-explain">' + esc('Still downloading ' + label + ' — it keeps running whichever row you pick.') + '</div>' : '')
     + (status === 'ready' ? obReadyHTML(label + ' downloaded — the local model is ready too') : '')
@@ -14648,8 +16406,13 @@ function obWizRows() {
   /* Calm (S6): in the order they are drawn, so the arrows walk the screen
      top to bottom — the two one-key services, the model apps on this Mac,
      then every other cloud provider (the custom URL row last). */
-  const all = KIND_ROWS.map((k, i) => ({k, i}));
-  const group = ({k}) => OB_WIZ_TOP.has(k.id) ? 0 : k.local ? 1 : k.custom ? 3 : 2;
+  /* ATO-816: the Cloud card lists keys only; the Custom card lists the apps
+     on this Mac, then a llama.cpp server, then any URL. */
+  const custom = OB_WIZ_ROUTE === 'custom';
+  const all = KIND_ROWS.map((k, i) => ({k, i}))
+    .filter(({k}) => custom ? (k.local || k.custom) : !(k.local || k.custom));
+  if (custom) all.push({k: OB_WIZ_LLAMA_ROW, i: KIND_ROWS.length});
+  const group = ({k}) => OB_WIZ_TOP.has(k.id) ? 0 : k.local ? 1 : k.llamaServer ? 2 : k.custom ? 3 : 2;
   const ordered = all.slice().sort((a, b) => (group(a) - group(b))
     || (group(a) === 1 ? OB_WIZ_LOCAL.indexOf(a.k.id) - OB_WIZ_LOCAL.indexOf(b.k.id) : a.i - b.i));
   const q = (WIZ.q || '').trim().toLowerCase();
@@ -14785,16 +16548,20 @@ function obWizardHTML() {
       '<button class="prow' + (n === cur ? ' on' : '') + '"'
       + ' data-obwiz="' + n + '" tabindex="' + (n === cur ? '0' : '-1')
       + '" aria-selected="' + (n === cur ? 'true' : 'false') + '">'
-      + providerMark(k.custom ? '' : k.id)
+      + wizKindMark(k)
       + '<span class="col"><span class="nm">' + esc(k.label.split(' (')[0]) + '</span>'
       + '<span class="ds">' + esc(OB_WIZ_BLURB[k.id] || (k.baseUrl ? hostOf(k.baseUrl) : k.kind)) + '</span></span>'
       + (k.id === 'atomic-chat' && OB_ATOMIC_CHAT.running ? '<span class="ann lit">Running</span>' : '')
+      + (typeof lsvRunningBadge === 'function' ? lsvRunningBadge(k.id) : '')   // ATO-2489: Ollama / LM Studio found running
       + (taken[k.id] ? '<span class="ann lit">Configured</span>' : '')
       + (n === cur ? '<span class="prow-tick" aria-hidden="true">' + ic('check') + '</span>' : '')
       + '</button>';
     const top = rows.filter(({k}) => OB_WIZ_TOP.has(k.id));
     const local = rows.filter(({k}) => k.local);
     const rest = rows.filter(({k}) => !OB_WIZ_TOP.has(k.id) && !k.local);
+    /* ATO-816: on the Custom list the second group is a server you run
+       yourself (llama.cpp, any URL), not "more providers". */
+    const restTitle = OB_WIZ_ROUTE === 'custom' ? 'A server you run' : 'More providers';
     const at = (r) => rows.indexOf(r);
     const group = (title, list) => !list.length ? ''
       : (title ? '<div class="prow-more">' + esc(title) + '</div>' : '')
@@ -14803,11 +16570,11 @@ function obWizardHTML() {
     return '<div class="ob-wiz">'
       + (WIZ.q === null ? ''
           : '<div class="ob-field ob-search">' + ic('search')
-            + '<input class="ob-inp" id="wiz-q" placeholder="Search providers" value="' + esc(WIZ.q) + '"></div>')
+            + '<input class="ob-inp" id="wiz-q" placeholder="' + (OB_WIZ_ROUTE === 'custom' ? 'Search' : 'Search providers') + '" value="' + esc(WIZ.q) + '"></div>')
       + '<div class="ob-wizlist">'
         + group('', top)
-        + group('Local on ' + THIS_MACHINE, local)
-        + group(top.length || local.length ? 'More providers' : '', rest)
+        + group('Apps on ' + THIS_MACHINE, local)
+        + group(top.length || local.length ? restTitle : '', rest)
       + '</div>'
       // Esc is the TUI's way out of the list; the desktop needs a control
       // for it too, and it routes through the same action. Continue presses
@@ -14824,18 +16591,27 @@ function obWizardHTML() {
      screen. The desktop's add-provider wizard has neither phase, so those
      two titles have nowhere honest to go and are NOT rendered. */
   if (WIZ.phase === 'pick_model') return wizModelStepHTML(true);
+  if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
+    chatgptOauthAskSupported(BR, render);
+    return '<div class="ob-wiz"><div class="ob-kicker">Subscription</div><div class="ob-h">' + wizKindMark(k) + esc(wizKindName(k)) + '</div>'
+      + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, false, 'is-warn', verifying, WIZ.error)
+      + '<div class="ob-foot"><button class="btn btn-g" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>' + ic('chevL') + 'Back</button><span class="grow"></span></div></div>';
+  }
   if (k.subscriptionCli) {
     return '<div class="ob-wiz">'
       + '<div class="ob-kicker">Subscription</div>'
-      + '<div class="ob-h">' + providerMark(k.id) + esc(wizService(k)) + '</div>'
+      + '<div class="ob-h">' + wizKindMark(k) + esc(wizService(k)) + '</div>'
       + wizSubscriptionLines(k).map((l) => wizSubLineHTML(l, 'div', 'is-warn')).join('')
+      + wizChatgptOauthHTML(k, false)
       + (WIZ.error ? '<div class="ob-err">' + ic('alert') + '<span>' + esc(WIZ.error) + '</span></div>'
           + (wizErrDetail() ? '<details class="ob-errmore"><summary>Details</summary><span>' + esc(wizErrDetail()) + '</span></details>' : '') : '')
       + '<div class="ob-foot"><button class="btn btn-g" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>'
         + ic('chevL') + 'Back</button><span class="grow"></span>'
         + '<button class="btn btn-s" data-act="wiz:subRecheck"' + (verifying ? ' disabled' : '') + '>Check again</button>'
-        + '<button class="btn btn-p" data-act="wiz:next"' + (verifying || !wizSubReady(k) ? ' disabled' : '') + '>'
-        + (verifying ? 'Adding…' : esc(wizSubButton(k)) + ic('arrowR')) + '</button></div>'
+        + (wizSubNeedsLogin(k) && !verifying
+          ? '<button class="btn ' + wizSubLoginCls(k) + '" data-act="wiz:subLogin"' + (WIZ_SUB_POLL.opening ? ' disabled' : '') + '>' + esc(wizSubLoginButton(k)) + ic('arrowR') + '</button></div>'
+          : '<button class="btn ' + wizSubNextCls(k) + '" data-act="wiz:next"' + (verifying || !wizSubReady(k) ? ' disabled' : '') + '>'
+            + (verifying ? 'Adding…' : esc(wizSubButton(k)) + ic('arrowR')) + '</button></div>')
       + '</div>';
   }
   /* B.4 — one label, not three: "API key" once as the kicker, the provider
@@ -14855,12 +16631,13 @@ function obWizardHTML() {
   return '<div class="ob-wiz">'
     + '<div class="ob-kicker">API key</div>'
     + '<div class="ob-h">' + providerMark(k.custom ? '' : k.id) + esc(service) + '</div>'
-    + (k.custom ? '<label class="ob-flabel" for="wiz-url">API base URL</label>'
-        + '<input class="ob-inp" id="wiz-url" placeholder="https://host/v1" value="' + esc(WIZ.baseUrl) + '">' : '')
+    + (wizAsksUrl(k) ? '<label class="ob-flabel" for="wiz-url">' + (k.lan ? 'Address of the other computer' : k.perAccount ? 'Your endpoint URL' : 'API base URL') + '</label>'
+        + '<input class="ob-inp" id="wiz-url" placeholder="' + esc(k.lan ? '192.168.1.20:8080' : k.perAccount ? k.baseUrl : 'https://host/v1') + '" value="' + esc(wizUrlValue(k)) + '">'
+        + (k.perAccount ? '<div class="ob-help">' + esc(k.perAccount.hint) + '</div>' : '') : '')
     + '<div class="ob-field' + tone + '">' + ic('key')
       + '<input class="ob-inp" id="wiz-key" type="password" autocomplete="off" spellcheck="false"'
       + ' aria-label="API key for ' + esc(service) + '"'
-      + ' placeholder="' + esc(k.local ? 'Leave blank — a server on ' + THIS_MACHINE + ' needs no key' : k.env && (!WIZ.keyPresent || WIZ.keyPresent.includes(k.env)) ? 'Paste your key, or leave blank to use ' + k.env : 'Paste your key') + '"'
+      + ' placeholder="' + esc(k.local ? 'Leave blank — a server on ' + THIS_MACHINE + ' needs no key' : k.lan ? 'Leave blank unless the server asks for one' : k.env && (!WIZ.keyPresent || WIZ.keyPresent.includes(k.env)) ? 'Paste your key, or leave blank to use ' + k.env : 'Paste your key') + '"'
       + ' value="' + esc(WIZ.apiKey) + '">'
       + (verifying ? '<span class="tk-spin" aria-hidden="true"></span>' : '')
     + '</div>'
@@ -15023,6 +16800,7 @@ function obHTML() {
   else if (OB.step === 'local_hf_pick') body = obHfPickHTML();
   else if (OB.step === 'local_download') body = obDownloadHTML();
   else if (OB.step === 'cloud') body = obWizardHTML();
+  else if (OB.step === 'found_server' && typeof lsvObHTML === 'function') body = lsvObHTML();   // ATO-2489
   else if (OB.step === 'custom_chat_url') body = obUrlHTML('chat');
   else if (OB.step === 'custom_embedding_url') body = obUrlHTML('embedding');
   else if (OB.step === 'propose_second') body = obProposeHTML();
@@ -15039,6 +16817,7 @@ function obHTML() {
       + (OB.settleSlow ? '<div class="ob-explain ob-help">This is taking longer than usual. You can open the app now and finish setup later.</div>' : '');
   }
   else body = '<div class="ob-explain">' + esc(OB_SUBTITLES[OB.step] || '') + '</div>';
+  if (OB.step === 'import_pick' && typeof ifactEntryHTML === 'function') body += ifactEntryHTML(LIVE_CAPS, 'ob');   // ATO-1061: Move from ChatGPT (import-facts.js)
   /* r6 UX: an error belongs beside the control that produced it. The two
      URL steps and the Hugging Face reference draw their own, directly
      under the field that was rejected; for every other step the surface
@@ -15109,6 +16888,7 @@ function obKey(input, key) {
     case 'import_preview': return obImportPreviewKey(input, key);
     case 'import_done': return obImportDoneKey(input, key);
     case 'cloud': return obCloudKey(input, key);
+    case 'found_server': return typeof lsvObKey === 'function' ? lsvObKey(input, key) : false;   // ATO-2489
     case 'finished': return obFinishedKey(input, key);
     default: return false;
   }
@@ -15139,7 +16919,9 @@ function obChooseKey(input, key) {
 /** pickBackend (onboarding-step-keys.ts:95-115). */
 function obPickBackend(choice) {
   if (choice === 'cloud') { obOpenCloudWizard(); obDispatch({type:'onboarding_step_set', step:'cloud'}); return; }
-  if (choice === 'custom') { obDispatch({type:'onboarding_step_set', step:'custom_chat_url'}); return; }
+  // ATO-816: Custom opens its own list (apps on this Mac, llama.cpp, any URL).
+  if (choice === 'custom' && typeof lsvObOffer === 'function' && lsvObOffer()) return;   // ATO-2489: a server runs here
+  if (choice === 'custom') { obOpenCloudWizard('custom'); obDispatch({type:'onboarding_step_set', step:'cloud'}); return; }
   // Managed mode is recorded NOW so a quit mid-download does not lose
   // the choice; the model id follows when the pull completes. The promise
   // is kept because `models update` refuses outside managed mode.
@@ -15414,6 +17196,12 @@ function obCloudKey(input, key) {
     if (key.return) {
       const picked = rows[rows.length ? WIZ.cur % rows.length : 0];
       if (!picked) return true;
+      // ATO-816: the llama.cpp row is the old Custom endpoint screen.
+      if (picked.k.llamaServer) {
+        WIZ.phase = null; WIZ.q = null;
+        obDispatch({type:'onboarding_step_set', step:'custom_chat_url'});
+        return true;
+      }
       // Same rule as the popover's row: a new provider starts with an empty field.
       WIZ.row = picked.k; WIZ.phase = 'configure'; WIZ.error = null; ANX.providerStarted(WIZ.row);
       WIZ.apiKey = ''; WIZ.baseUrl = picked.k.custom ? WIZ.baseUrl : '';
@@ -15429,7 +17217,34 @@ function obCloudKey(input, key) {
 
 /* ---------------- effects ---------------- */
 
-function obOpenCloudWizard() {
+/* ATO-1402: "Use a .gguf file I already have". main registers the file where
+   it lies (cli:ggufPick); then it is the same hand-over as a curated pick's
+   Download, whose pull finds the weights present and starts the model.
+   The card is drawn while the catalogue is still loading (OB.busy), and it
+   works then too: the file dialog does not need the list. Only a dialog
+   already open is a reason to do nothing. */
+let OB_GGUF_PICKING = false;
+async function obGgufPick() {
+  if (!BR || !BR.ggufPick || OB_GGUF_PICKING) return;
+  if (dlBusy() || DL.projector || SEL.pulling || LLMP.pulling) {
+    obDispatch({type:'onboarding_error_set', error:'a download is already running'});
+    return;
+  }
+  OB_GGUF_PICKING = true;
+  let res;
+  try { res = await BR.ggufPick(); } finally { OB_GGUF_PICKING = false; }
+  if (!OB.open || OB.step !== 'local_pick') return;
+  if (!res || res.ok !== true) {
+    if (res && res.cancelled) return;
+    obDispatch({type:'onboarding_error_set', error: (res && res.error) || 'could not add the file'});
+    return;
+  }
+  OB.pendingMmproj = null;
+  obDownloadAndHandOver(res.id);
+}
+
+function obOpenCloudWizard(route) {
+  OB_WIZ_ROUTE = route === 'custom' ? 'custom' : 'keys';
   OB_ATOMIC_CHAT.running = null;   // re-asked on this visit to the list
   WIZ.phase = 'pick_kind'; WIZ.row = null; WIZ.apiKey = ''; WIZ.baseUrl = ''; WIZ.error = null; WIZ.forId = null;
   WIZ.cur = 0; WIZ.q = null;
@@ -15539,7 +17354,7 @@ async function obActivateLocal(id) {
      (restartStopsTurn) — the restart stops them all. */
   if (restartStopsTurn()) {
     DL.deferred = id;
-    toast('Not while a turn is running', id + ' is downloaded — it starts when the turn ends');
+    toast('Not while a turn is running', id + ' is downloaded. It starts when the turn ends.', 'info');
     render();
     return;
   }
@@ -15555,7 +17370,7 @@ async function obActivateLocal(id) {
      re-parks the id rather than dropping the pick. */
   const res = await swxRun('starting ' + id + '…', {backend:'local', model:id},
     () => SWXBR.selectLocalModel(id),
-    () => { DL.deferred = id; toast('Not while a turn is running', id + ' is downloaded — it starts when the turn ends'); render(); });
+    () => { DL.deferred = id; toast('Not while a turn is running', id + ' is downloaded. It starts when the turn ends.', 'info'); render(); });
   if (res && res.superseded) return;
   if (!res || !res.ok) {
     if (res && res.error === 'a turn is running') return;   // re-parked above
@@ -15655,7 +17470,8 @@ function obPullFinished(job, ev) {
      obFetchProjector's failure is. The weights stay; Retry fetches the projector. */
   if (ev.projectorSkipped === true) {
     DL.landed = null;
-    DL.error = 'the vision projector did not download — the model was not started: it would serve text only';
+    // ATO-1371: still a choice for text. Added after the old words, which t18c.ts and model-spotlight.test.mjs read.
+    DL.error = 'the vision projector did not download — the model was not started: it would serve text only. You can still pick this model for text.';
     dlFail({kind: 'projector', id: job.id}, DL.error, () => dlRequeue(job));
     bswSnapshot();
     render();
@@ -16018,7 +17834,7 @@ function obFetchProjector(id, pending) {
       // The daemon would serve a vision model text-only; say so and
       // do not activate behind the operator's back.
       DL.error = ((res && res.error) || 'the vision projector did not download')
-        + ' — the model was not started: it would serve text only';
+        + ' — the model was not started: it would serve text only. You can still pick this model for text.';   // ATO-1371
       dlFail({kind:'projector', id}, DL.error, () => obFetchProjector(id, pending));
       render();
       dlProjectorNext();
@@ -16123,10 +17939,15 @@ async function obUrlSubmit() {
   const probe = res && res.probe;
   if (!res || !res.ok || !probe || !probe.reachable) {
     // describeLlamaHealthFailure's own sentence, from main.
+    OB.urlWarned = null;
     obDispatch({type:'onboarding_error_set',
       error: (probe && probe.message) || (res && res.error) || 'that URL did not answer GET /health'});
     return;
   }
+  // ATO-2012: no model in the server: say so on this Enter, go on with the next one on the same address.
+  const warn = llamaModelWarning(probe, res.url || value);
+  if (warn && !llamaWarnAcknowledged(OB.urlWarned, from, value)) { OB.urlWarned = {step: from, url: value, text: warn}; render(); return; }
+  OB.urlWarned = null;
   if (chat) { obDispatch({type:'onboarding_step_set', step:'custom_embedding_url'}); return; }
   obWriteCustomEndpoint(OB.chatUrl, value);
 }
@@ -16164,12 +17985,12 @@ async function obWriteCustomEndpoint(chatUrl, embeddingUrl) {
 function obImportRegistry(id) {
   if (id === 'hermes') return [
     {id:'sessions', label:'Sessions', description:'Conversation history (state.db) -> sessions.sqlite'},
-    {id:'cron', label:'Cron jobs', description:'Scheduled jobs (cron/jobs.json) -> tasks.sqlite'},
+    {id:'cron', label:'Scheduled tasks', description:'Scheduled jobs (cron/jobs.json) -> tasks.sqlite'},
     {id:'secrets', label:'Provider key', description:'OPENROUTER_API_KEY / AIMLAPI_API_KEY -> <stateDir>/.env'},
   ];
   if (id === 'openclaw') return [
     {id:'sessions', label:'Sessions', description:'Transcript logs (agents/<agent>/sessions/*.jsonl) -> sessions.sqlite'},
-    {id:'cron', label:'Cron jobs', description:'Scheduled jobs (state/openclaw.sqlite cron_jobs) -> tasks.sqlite'},
+    {id:'cron', label:'Scheduled tasks', description:'Scheduled jobs (state/openclaw.sqlite cron_jobs) -> tasks.sqlite'},
   ];
   if (id === 'claude-code') return [
     {id:'skills', label:'Skills', description:'Skill directories (skills/*/SKILL.md) -> global skills dir'},
@@ -16193,6 +18014,14 @@ function obImportRegistry(id) {
     {id:'skills', label:'Skills', description:'Skill directories (skills/*/SKILL.md) -> global skills dir'},
     {id:'mcp', label:'MCP servers', description:'mcpServers (mcp.json) -> config.mcp.servers'},
     {id:'sessions', label:'Sessions', description:'Transcripts (sessions/*/*.jsonl) -> sessions.sqlite'},
+  ];
+  // ATO-4575: src/import/jules/import-options.ts.
+  if (id === 'jules') return [
+    {id:'memory', label:'Memory', description:'Saved memories -> memory notes'},
+    {id:'skills', label:'Setup scripts', description:'Per-repo environment setup scripts -> one skill per repo'},
+    {id:'cron', label:'Scheduled tasks', description:'Scheduled tasks -> durable tasks (cron / interval / at)'},
+    {id:'sessions', label:'Sessions', description:'Session history -> read-only chats'},
+    {id:'secrets', label:'Environment variables', description:'Repo environment variables -> <stateDir>/.env (names listed first)'},
   ];
   // The bridge's own domains. `keys` is the secret row and starts off,
   // exactly as `secrets` does everywhere else.
@@ -16504,7 +18333,7 @@ async function obSettle() {
     OB.settling = false;
     obDispatch({type:'onboarding_error_set', error: 'could not write the setup stamp: ' + (res.error || 'unknown error')});
     // ATO-820: nobody is on the closing screen to read it.
-    if (OB.leftEarly) toast('Setup was not saved', 'It opens again next launch.');
+    if (OB.leftEarly) toast('Setup was not saved', 'It opens again next launch.', 'bad');
     return;
   }
   obSettleSlowClear();
@@ -16577,13 +18406,14 @@ async function openOnboarding(at) {
   const first = at === 'choose' ? 'choose' : 'intro';
   Object.assign(OB, {
     open: true, step: first, offer: null, resumeAfterCloud: null, localModelId: null,
-    outcome: null, skipSecondOffer: false, handOver: false, cursor: 0, embeddingUrl: '', busy: false, error: null,
+    outcome: null, skipSecondOffer: false, handOver: false, cursor: 0, embeddingUrl: '', busy: false, error: null, urlWarned: null,
     hfReference: '', hfRepo: null, importAgents: [], importOptions: [], importReport: null,
     introTyped: false, settling: false, testClose: false, pendingMmproj: null, restarted: false, leftEarly: false,
     localStart: null,
   });
   // The out-of-reach models start folded again (obOutOpen decides).
   OB.outOpen = null;
+  if (typeof lsvObReset === 'function') lsvObReset();   // ATO-2489: look for running servers again
   obRailPhase = '01';
   // A new flow: any settle still out for the previous one must not touch it (obSettle).
   OB.openGen = (OB.openGen || 0) + 1;
@@ -16704,7 +18534,9 @@ function obOwnEscape() {
        had its own busy branch (it cancels the lookup); this one has no
        socket to drop — llamaProbe carries its own AbortSignal timeout. */
     if (OB.busy) return;
-    obDispatch({type:'onboarding_step_set', step: OB.step === 'custom_chat_url' ? 'choose' : 'custom_chat_url'});
+    // ATO-816: back from the URL step is the Custom list it was picked from.
+    if (OB.step === 'custom_chat_url') { obPickBackend('custom'); return; }
+    obDispatch({type:'onboarding_step_set', step:'custom_chat_url'});
     return;
   }
 }
@@ -16923,7 +18755,9 @@ function obRowClick(index, clicks) {
 function obControlClick(spec) {
   if (spec === 'key:c') { obKey('c', {}); return; }
   if (spec === 'key:s') { obKey('s', {}); return; }
-  if (spec === 'route:apps') { obPickBackend('cloud'); return; }
+  if (spec === 'route:apps') { obPickBackend('custom'); return; }
+  if (spec === 'local:gguf') { obGgufPick(); return; }
+  if (spec.startsWith('local:found:')) { obFoundUse(Number(spec.slice('local:found:'.length))); return; }
   /* r6 cloud item 1: the hint strip's `esc` chord, clickable. The split is
      obKeydown's own — a step that owns its keyboard answers Escape through
      obOwnEscape, everything else through the key table — so the button and
@@ -16983,9 +18817,11 @@ if (BR) {
   /* The one pull subscriber the flow needs. The LLM pane keeps its own —
      `dlOnPull` is inert unless this flow started the download. */
   BR.onPull((ev) => { if (ev) dlOnPull(ev); });
+  if (typeof dlPauseInit === 'function') dlPauseInit(BR, renderDlcard);   // ATO-1503
   // ATO-1042: the starter model's download and arrival (starter-chat.js).
   if (BR.onStarterModel) BR.onStarterModel((ev) => starterOnEvent(ev));
   if (typeof starterCatchUp === 'function') starterCatchUp();
+  if (typeof ideaCardsRefresh === 'function') ideaCardsRefresh();   // ATO-458: suggested tasks, asked once at start
   BR.onPull((ev) => { if (typeof starterOnPull === 'function') starterOnPull(ev); });
   // ATO-1044: the best model for this computer, after the starter (upgrade-chat.js).
   if (BR.onUpgradeModel) BR.onUpgradeModel((ev) => upgradeOnEvent(ev));
@@ -17059,7 +18895,7 @@ if (BR) {
        nothing at all until they were listed. Same shape as the defect the
        operator once reported as "when I click on next, nothing happens". */
     if (OB.open && OB.step === 'cloud'
-        && (a === 'wiz:model' || a === 'wiz:useDefault' || a === 'wiz:saveUnchecked' || a === 'wiz:subRecheck')) {
+        && (a === 'wiz:model' || a === 'wiz:useDefault' || a === 'wiz:saveUnchecked' || a === 'wiz:subRecheck' || a === 'wiz:subLogin' || a === 'wiz:subCopy' || a === 'wiz:chatgptOauth' || a === 'wiz:chatgptOauthCancel' || a === 'wiz:chatgptOauthReopen')) {
       return prevAct(a);
     }
     if (OB.open && OB.step === 'cloud' && (a === 'wiz:cancel' || a === 'wiz:back')) {
@@ -17081,6 +18917,7 @@ if (BR) {
     /* ATO-279: Help › Report an Issue… still opens over setup, as it did when
        the menu went straight to the browser; without close(), which would
        drop a provider wizard in progress. */
+    if (OB.open && a === 'help.discord') { openDiscord(); return; }   // ATO-1465: the same over setup
     if (OB.open && a === 'help.report') { helpReport(); return; }
     if (OB.open) return;
     return prevAct(a);
@@ -17248,6 +19085,7 @@ async function mpSaveProvider() {
   if (res && res.ok === false) { MP.err = res.error || 'could not save the provider'; render(); return; }
   MP.addOpen = false;
   toast('Provider added', preset.label + ' · pick a model with Models…');
+  keyFallbackToast(res, toast);   // ATO-2745: the keychain is on, but the key stayed in the settings file
   refreshLiveConfig();
 }
 
@@ -17271,7 +19109,7 @@ async function refreshLiveConfig() {
   llmRefreshKeyNames();
   extRefreshModel();
   llmNoteRoute();
-  if (selActiveProviderId() + '\n' + activeModel() !== ctxWas) { refreshContext(); refreshSkillList(); }
+  if (selActiveProviderId() + '\n' + activeModel() !== ctxWas) { refreshContext(); refreshSkillList(); reasoningRefresh(); }
 }
 
 /**
@@ -17628,7 +19466,7 @@ async function swxHoldIfBusy(label, want, seq) {
     SWX.hold = hold;
     hold.timer = setTimeout(look, SWX_HOLD.pollMs);
     // Settings and setup cover the composer, where the line and its buttons are.
-    if (S.settings || OB.open) toast('Waiting to switch', swxHoldLine() + '. The way out is under the message box.');
+    if (S.settings || OB.open) toast('Waiting to switch', swxHoldLine() + (S.settings ? '. Switch now or cancel under the cards in Models.' : '. The way out is under the message box.'));
     render();
   });
 }
@@ -17692,13 +19530,13 @@ function restartStopsLine(held) {
 }
 /** The refusal toast every restarting switch shows (Backlog 28). */
 function restartRefusedToast(held) {
-  toast('Not while a turn is running', restartStopsLine(held) || undefined);
+  toast('Not while a turn is running', restartStopsLine(held) || undefined, 'bad');
 }
 /** ATO-435: whether any chat holds queued messages, including a new chat that
  *  has no session id yet (its queue is keyed `turn:` or not keyed at all, and
  *  queuesSnapshot leaves both out because main cannot keep them). */
 function anyChatQueued() {
-  if (S.queued.length) return true;
+  if (S.queued.length || QEDIT.open) return true;   // ATO-2476: a message being edited is still queued
   for (const q of QUEUES.values()) if (q.queued.length) return true;
   return false;
 }
@@ -17736,7 +19574,9 @@ async function swxExecute(label, want, run, refuse, current) {
   /* Backlog 28: a running turn in ANY chat (restartStopsTurn), and the chat
      on screen keeps its words. The coding mode (`route:false`) restarts
      nothing, so it keeps the old rule. */
-  const held = want && want.route === false ? (S.busy ? {here:true, title:''} : null) : restartStopsTurn();
+  /* ATO-1184: nor is it held by a turn of this chat any more. The agent's
+     POST /api/coding-mode takes it mid-turn and the next tool call reads it. */
+  const held = want && want.route === false ? null : restartStopsTurn();
   if (held) {
     if (refuse) refuse(held); else restartRefusedToast(held);
     return {ok:false, error:'a turn is running'};
@@ -17748,6 +19588,7 @@ async function swxExecute(label, want, run, refuse, current) {
      so a confirm that happened before the click cannot satisfy it. */
   const gen0 = AGENT_GEN;
   const seq = ++SWX.seq;
+  if (!(want && want.route === false)) SWX.routeSeq = (SWX.routeSeq || 0) + 1;   // ATO-3919: only a route switch outdates a parked provider
   SWX.route = null;
   SWX.since = t0;
   SWX.label = label;
@@ -17785,7 +19626,15 @@ async function swxExecute(label, want, run, refuse, current) {
         return res;
       }
     }
-    res = await run();
+    /* W2 QA (16.11): main's switch could leave its answer out for good, and
+       the watchdog never releases a queued switch, so messages sent meanwhile
+       waited forever. Past the switch's own limit it is given up: the queue
+       moves on and keeps those messages (swxMessageOutcome); a late answer
+       is ignored by the seq / current() checks. */
+    const limit = swxStartsModel(want) ? SWX_START_MAX_MS : SWX_MAX_MS * 2;
+    let giveUp = null;
+    res = await Promise.race([run(), new Promise((r) => { giveUp = setTimeout(() => r({ok:false, error:'the switch did not finish in time'}), limit); })]);
+    clearTimeout(giveUp);
     // The IPC has resolved. That is one of three things, not the end.
     await swxSettle(res, gen0);
     // A newer choice owns all completion feedback.
@@ -17901,7 +19750,65 @@ function selProviders() {
 function selActiveProviderId() {
   // r5 item 10: the operator's choice paints first. See swxRun.
   if (SWX.want && SWX.want.providerId) return SWX.want.providerId;
+  // ATO-1148: the chat's project has its own cloud model.
+  const project = projectTurnModel(S.agentSession);
+  if (project) return project.providerId;
   return LIVE_CONFIG && LIVE_CONFIG.llm && LIVE_CONFIG.llm.activeTextProvider;
+}
+/* ATO-1148: the project cloud model a turn of this chat runs on, or null
+   for the agent's own (renderer/project-model.js). The chat's folder is its
+   own when the window knows it, else the window's (a new chat opens there). */
+function projectTurnModel(sessionId, projectId) {
+  if (typeof ProjectModels === 'undefined' || !BR) return null;
+  // ATO-2411: the empty chat New project (or the plus) opened in a project runs on that project's folder's model, not the window's.
+  const pending = !sessionId && typeof projectPendingFolder === 'function' ? projectPendingFolder(projectId) : '';
+  return ProjectModels.turnModel(ProjectModels.folderOf(sessionId || null, pending || workingDir()), llmProviders(), liveBackend());
+}
+/* ATO-1148: a cloud model picked in the switcher is remembered for the
+   chat's folder, and no global switch runs: other chats keep their model and
+   nothing waits for them. False when it does not apply (not a single cloud
+   route, a remote agent, a local provider), and the old global pick runs. */
+async function pickProjectModel(providerId, model, opts) {
+  if (typeof ProjectModels === 'undefined' || !BR || !BR.setProjectModel || !ProjectModels.state.loaded || ProjectModels.state.remote) return false;
+  if (liveBackend() !== 'cloud' || !projectCloudEntry(llmProvider(providerId))) return false;
+  const folder = projectSwitcherFolder();
+  if (!folder) return false;
+  if (!(opts && opts.stay)) closeSelector();
+  // ATO-3981: listedFor names whose model list the pick came from; main refuses it under another provider.
+  const res = await ProjectModels.set(BR, folder, opts && opts.listedFor ? {providerId, model, listedFor: opts.listedFor} : {providerId, model});
+  if (!res || !res.ok) { toast('Could not select the model', (res && res.error) || '', 'bad'); render(); return true; }
+  S.log.push({id:nid(), k:'system', text: esc('Model for this project (' + workingDirLabel(folder) + '): ' + stampWords(providerId, model) + '. Other projects keep theirs.')});
+  render();
+  if (typeof refreshContext === 'function') refreshContext();
+  return true;
+}
+/* ATO-2411: picked in the empty chat of a project, the model is the project folder's, the one the turn reads. */
+function projectSwitcherFolder() {
+  const pending = !S.agentSession && typeof projectPendingFolder === 'function' ? projectPendingFolder() : '';
+  return ProjectModels.folderOf(S.agentSession || null, pending || workingDir());
+}
+/* ATO-3981: in a chat whose project has its own model, a provider picked in
+   the composer is that project's, as the chip shows it: the pin moves to the
+   provider with its own model, and its model list opens to change it. A
+   provider with no model yet (or not a cloud one) drops the pin, and the
+   global pick runs and is what the chip and the turn use. False when no pin
+   applies or it was dropped: the global pick runs as before. */
+async function pickProjectProvider(providerId) {
+  const pinned = projectTurnModel(S.agentSession);
+  if (!pinned) return false;
+  // The pinned provider again: its model stays, its list opens to change it.
+  if (pinned.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); return true; }
+  const entry = llmProvider(providerId);
+  const model = entry ? String(entry.defaultChatModel || entry.model || '') : '';
+  if (projectCloudEntry(entry) && BSW.readyLoaded && !BSW.readyIds.includes(providerId)) { bswOpenKey(providerId, savedKeyInvalid(entry)); return true; }
+  if (model && await pickProjectModel(providerId, model, {stay: true})) {
+    const now = projectTurnModel(S.agentSession);
+    if (now && now.providerId === providerId) { SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render(); selLoadModels(providerId); }
+    return true;
+  }
+  const folder = projectSwitcherFolder();
+  if (folder) await ProjectModels.set(BR, folder, null);
+  return false;
 }
 
 function openSelector(kind) {
@@ -17916,6 +19823,7 @@ function openSelector(kind) {
   SEL.open = true; SEL.kind = selHasKind(want) ? want : 'backend'; SEL.cursor = 0; SEL.filter = ''; SEL.err = null;
   render();
   if (SEL.kind === 'model' || SEL.kind === 'workers') selEnterModelPane();
+  if (typeof modelFavSync === 'function') modelFavSync((changed) => { if (changed && SEL.open) render(); });   // ATO-2500: a star set in the terminal
   if (SEL.kind === 'backend' && selBackend() !== 'cloud' && !SEL.local.length) selLoadLocal();
   // ATO-507: a fresh free-space reading for the model list's Download chips.
   if (SEL.kind === 'model' && selBackend() !== 'cloud') diskSpaceRefresh(BR, true);
@@ -18136,10 +20044,23 @@ function selRows() {
   }
   // A local orchestrator has no cloud catalogue: the TUI's modelRows lists nothing there.
   if (selBackend() === 'fusion' && !selProviders().some((p) => p.id === selActiveProviderId())) return [];
-  const pid = selActiveProviderId();
+  const pid = selCloudListProvider();   // ATO-3981: the rows are the models of whoever's list is loaded
   const entry = selProviders().find((p) => p.id === pid);
-  const rows = selCloudRows(pid, SEL.models, entry && entry.defaultChatModel);
+  const project = projectTurnModel(S.agentSession);   // ATO-1148: the project's own model is the chosen row
+  const rows = selCloudRows(pid, SEL.models, project && project.providerId === pid ? project.model : entry && entry.defaultChatModel);
   return selBackend() === 'cloud' ? selGroupedRows(pid, rows) : rows;
+}
+
+/* ATO-3981: whose catalogue SEL.models is, so a model row is never stored
+   under another provider (the chip can trail the list while a switch lands). */
+function selCloudListProvider() {
+  const loaded = SEL.modelsFor;
+  return loaded && selProviders().some((p) => p.id === loaded) ? loaded : selActiveProviderId();
+}
+/* Whose list a model row is from as it stands now: another group's own, or
+   the loaded one, so a row drawn from a list since replaced is refused in main. */
+function selModelRowListedFor(row) {
+  return row.listedFor || selCloudListProvider();
 }
 
 /* The local model rows, ordered for this Mac (selRows' local branch). */
@@ -18151,9 +20072,13 @@ function selLocalRows(custom) {
       const note = modelPickNote(m, ram);
       // ATO-507: a download with no room for it on this disk has no Download chip, and says why.
       const disk = modelDiskFit(m);
+      // ATO-1372: the picker says text only too, and offers the projector on its own chip.
+      const vision = visionFetchable(m);
       return {type:'localModel', id:m.id, label:llmModelName(m), downloaded:m.downloaded, active:m.active,
-        detail: [modelBlurb(m), modelSizeWord(m), m.downloaded ? 'on ' + THIS_MACHINE : custom ? 'not downloaded' : '']
+        detail: [modelBlurb(m), modelSizeWord(m), m.downloaded ? 'on ' + THIS_MACHINE : custom ? 'not downloaded' : '',
+          vision ? modelVisionFact(m) : '', typeof ProjectModels !== 'undefined' ? ProjectModels.localNote() : '']
           .filter(Boolean).join(' · '),
+        projectorMissing: vision, visionLabel: vision ? visionFetchLabel(m) : null,
         note, noRoom: disk.ok ? null : disk.text};
     });
 }
@@ -18208,12 +20133,13 @@ function selGroupedRows(current, currentRows) {
       // Another route's local models: only the downloaded ones, none of them current.
       : g.id === LOCAL_GROUP ? selLocalRows(false).filter((r) => r.downloaded).map((r) => Object.assign(r, {active: false}))
       : selCloudRows(g.id, (SEL_GROUPS.get(g.id) || {}).models, null);
-    for (const r of rows) { r.group = g.id; out.push(r); }
+    for (const r of rows) { r.group = g.id; if (g.id !== current) r.listedFor = g.id; out.push(r); }
   }
-  SEL.groups = groups;
+  const pin = typeof modelFavPin === 'function' ? modelFavPin(groups, out) : {groups, rows: out};   // ATO-2169: Favorites first
+  SEL.groups = pin.groups;
   // A provider whose key turned good after the list opened has not been asked yet.
   if (groups.some((g) => g.id !== current && g.id !== LOCAL_GROUP && !SEL_GROUPS.has(g.id))) queueMicrotask(selLoadGroups);
-  return out;
+  return pin.rows;
 }
 /* Every other group's catalogue, each on its own. A list already in hand is
    kept for the session (a live one from selLoadModels first); a group that
@@ -18302,6 +20228,7 @@ async function selActivate(row) {
     return;
   }
   if (row.type === 'provider') {
+    if (await pickProjectProvider(row.id)) return;   // ATO-3981: the project's own model follows the provider picked
     SEL.busy = true; SEL.err = null; BSW.line = 'switching…'; render();
     // r5 item 10: the provider chip names row.id from this frame on; the
     // model comes with it, because activating a provider selects its own.
@@ -18323,6 +20250,7 @@ async function selActivate(row) {
       SEL.kind = 'model'; SEL.cursor = 0; SEL.filter = ''; render();
       selLoadModels(row.id);
     }
+    if (typeof subSwitchCheck === 'function') subSwitchCheck(row.id);   // ATO-2463: an expired Claude Code / Codex sign-in shows now
     return;
   }
   if (row.type === 'cloudModel') {
@@ -18333,6 +20261,8 @@ async function selActivate(row) {
        is locked until the switch is live. */
     // ATO-730: a row from another provider's group is that provider's model.
     const pid = row.provider || selActiveProviderId();
+    // ATO-1148: on a cloud route the pick is this chat's project's own, for this folder only.
+    if (await pickProjectModel(pid, row.id, {listedFor: selModelRowListedFor(row)})) return;
     /* r5 item 10. This row was ALREADY optimistic — and wrongly so: it
        mutated the live provider entry in place (`entry.defaultChatModel =
        row.id`) and never awaited, so the operator could send a message at
@@ -18348,8 +20278,8 @@ async function selActivate(row) {
     // ATO-732: a model from another provider's group whose key is missing or
     // refused opens that provider's key window, as picking the provider does.
     if (res && res.needsKey) { bswOpenKey(pid, res.keyInvalid); return; }
-    if (!res || !res.ok) toast('Could not select the model', (res && res.error) || '');
-    else bswReport(res, 'Selected chat model ' + pid + '/' + row.id + '.');
+    if (!res || !res.ok) toast('Could not select the model', (res && res.error) || '', 'bad');
+    else { bswReport(res, 'Selected chat model ' + pid + '/' + row.id + '.'); if (typeof subSwitchCheck === 'function') subSwitchCheck(pid); }   // ATO-2463
     return;
   }
   if (row.type === 'localModel') {
@@ -18377,23 +20307,37 @@ async function selActivate(row) {
     // A composer download lands here (selPull's listener), maybe under a provider setup opened meanwhile.
     closeSelectorUnlessSetup(res.selectorView);
     bswReport(res);
-    if (res.daemon === 'start-failed') toast('Local daemon did not start', daemonFail(res.error).line);
+    if (res.daemon === 'start-failed') toast('Local daemon did not start', daemonFail(res.error).line, 'bad');
     // r5 item 10: the live config is already re-read inside swxRun.
   }
 }
 
 /** How the composer's pull ended. No Switch for a model that lost its projector: it stays a choice in the list. */
-function selPullFinished(id, ev) {
-  if (ev.ok && ev.projectorSkipped === true) { bswSnapshot(); toast('Downloaded without vision', projectorSkippedText(), 'bad'); }
-  else if (ev.ok) { DL.ready = {id}; bswSnapshot(); toast('Model downloaded', 'Choose Switch on the download card when you want to use it'); }
-  else toast('Download stopped', ev.error || 'The download did not finish', 'bad');
+async function selPullFinished(id, ev) {
+  if (ev.ok && ev.projectorSkipped === true) { bswSnapshot(); toast('Downloaded without vision', projectorSkippedText(), 'bad'); return; }
+  if (!ev.ok) { toast('Download stopped', ev.error || 'The download did not finish', 'bad'); return; }
+  /* ATO-1373 review: LLMP.status is refreshed only by Settings, its poll and
+     Diagnostics. Read it now, as llmAfterPull does, so a switch made in the
+     picker since then does not answer for the model that is serving. */
+  try { await llmRefreshStatus(true); } catch (e) { /* the live config stands in (modelServingNow) */ }
+  if (visionLanded(id)) { bswSnapshot(); render(); return; }   // the serving model got its projector
+  DL.ready = {id}; bswSnapshot(); toast('Model downloaded', 'Choose Switch on the download card when you want to use it');
+  render();
 }
 
+/* ATO-1372: the picker's chip. The usual pull: main fetches the projector alone. */
+function selVisionFetch(id) {
+  const model = (SEL.local || []).find((m) => m && m.id === id);
+  if (!visionFetchable(model)) return false;
+  return selPull(id);
+}
 function selPull(id) {
   // false: refused. A Retry keeps its row on that (dlRetry); the other callers do not read it.
   if (xpullOwner() || dlChipBusy()) { toast('A download is already running', 'You can keep using the app while it finishes', 'info'); return false; }
   // ATO-507: no room on the models disk for it: say so instead of a pull that fails an hour in.
-  const disk = modelDiskFit((SEL.local || []).find((m) => m && m.id === id));
+  // ATO-1372: a model on disk fetching its projector alone needs room for the projector.
+  const model = (SEL.local || []).find((m) => m && m.id === id);
+  const disk = visionFetchable(model) ? projectorDiskFit(model) : modelDiskFit(model);
   if (!disk.ok) { toast('Not enough disk space', disk.text, 'info'); return false; }
   SEL.pulling = id; SEL.pullLine = 'starting…'; SEL.err = null;
   closeSelector(); render();
@@ -18512,12 +20456,21 @@ function selectorHTML() {
           + (r.setup ? '<span class="tk-chip tk-chip--sm selsetup">Set up</span>' : '')
           + (r.type === 'backend' && !r.addProvider && !r.setup ? '<span class="radio' + (r.active ? ' on' : '') + '"></span>' : '')
           + (r.type === 'localModel' && !r.downloaded && !r.noRoom ? '<span class="tk-chip tk-chip--sm tk-chip--blue seldl">' + ic('download') + 'Download</span>' : '')
+          /* ATO-1372: its own act, so the chip fetches the projector and a
+             click on the rest of the row still picks the model for text. */
+          + (r.type === 'localModel' && r.projectorMissing && SEL.pulling !== r.id
+            ? '<span role="button" tabindex="-1" class="tk-chip tk-chip--sm tk-chip--blue seldl selvision" data-act="sel:vision:' + esc(r.id) + '"'
+              + ' title="Download the vision projector so this model reads images">' + ic('download') + esc(r.visionLabel) + '</span>' : '')
           /* An unlit cell, not a lit one: this is a state we could not
              confirm, not a fault we found. It goes out when a turn succeeds. */
-          + (r.unverified ? '<span class="ann caution">Unverified</span>' : '');
+          + (r.unverified ? '<span class="ann caution">Unverified</span>' : '')
+          + (groups && typeof modelFavStarHTML === 'function' ? modelFavStarHTML(r, {esc, ic}) : '');   // ATO-2169
         const name = selRowName(r);
-        return (r.type === 'action' && i > 0 ? '<div class="tk-sep selsep"></div>' : '')
-          + '<button class="modelrow' + (r.active ? ' on' : '') + (r.type === 'localBusy' ? ' off" aria-disabled="true' : '') + '" data-sel-row="' + i + '" data-id="' + esc(r.id) + '">'
+        /* ATO-2500: the Download row leads its group, not the list, once Favorites is drawn above it. */
+        const leads = r.type === 'action' && (i === 0 || (groups && rows[i - 1] && rows[i - 1].group !== r.group));
+        return (r.type === 'action' && !leads ? '<div class="tk-sep selsep"></div>' : '')
+          /* ATO-2500: a Favorites copy carries data-fav-id, so data-id stays one row's (the drivers read it). */
+          + '<button class="modelrow' + (r.active ? ' on' : '') + (r.type === 'localBusy' || r.disabled ? ' off" aria-disabled="true' : '') + '" data-sel-row="' + i + '" ' + (r.favCopy ? 'data-fav-id' : 'data-id') + '="' + esc(r.id) + '">'
           + selRowLead(r)
           + '<span class="col"><span class="nm">'
           + (model ? selHilite(name, SEL.filter) : esc(name)) + '</span><span class="cap">' + esc(r.detail || '') + '</span>'
@@ -18527,13 +20480,15 @@ function selectorHTML() {
           + (right ? '<span class="selr">' + right + '</span>' : '')
           + '</button>'
           // ATO-167: a leading action row (Download more models…) is set off from the models under it.
-          + (r.type === 'action' && i === 0 && rows.length > 1 ? '<div class="tk-sep selsep"></div>' : '');
+          + (leads && i + 1 < rows.length ? '<div class="tk-sep selsep"></div>' : '');
       };
   /* ATO-730: grouped, each group carries its own heading and its own loading
      or error line; ungrouped, the one list keeps its lines on top. */
   /* The current route's group (first) keeps the list's own lines, the ones
      the drivers read; the other groups' lines are their own. */
-  const groupsHTML = groups ? groups.map((g, gi) => {
+  const favLead = groups && groups[0] && groups[0].fav ? 1 : 0;   // ATO-2169: Favorites is not the route's own group
+  const groupsHTML = groups ? groups.map((g, gAt) => {
+    const gi = gAt - favLead;
     const own = [];
     rows.forEach((r, i) => { if (r.group === g.id) own.push(rowHTML(r, i)); });
     const bare = gi > 0 && !own.length && !g.busy && !g.err;
@@ -18573,13 +20528,13 @@ function selShell(title, body, foot, lead) {
     || document.querySelector('.modelchip') || document.querySelector('.modechip');
   const width = WIZ.phase ? 460 : SEL.addOpen ? 440 : SEL.pulling || SEL.kind === 'model' || SEL.kind === 'workers' ? 520
     : SEL.kind === 'provider' ? 420 : 440;
-  /* ATO-1235: opened from Settings › Models' Add provider, the list hangs off
-     that button over a dimmed Settings, not off the composer chip under it,
-     where it lay on top of the cards with nothing between. */
-  const fromSettings = S.settings && WIZ.phase ? document.querySelector('.setwin [data-act="llm:add"]') : null;
-  if (fromSettings) {
+  /* ATO-1235, 13.11: opened over Settings, the provider setup is a dialog
+     in the middle of the window over a dimmed Settings (as Claude, ChatGPT
+     and Raycast open theirs), up to 560 px wide and the window's width less
+     its margins on a narrow one; its list scrolls inside it. */
+  if (S.settings && WIZ.phase) {
     return '<div class="scrim selscrim--settings" data-close="1">'
-      + '<div class="popover selpop selpop--settings tk-pop" style="' + settingsAnchorStyle(fromSettings, width) + '">'
+      + '<div class="popover selpop selpop--settings tk-pop" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">'
       + '<div class="selhead">' + (lead || '') + '<span class="selttl">' + esc(title) + '</span>'
       + (SEL.busy ? '<span class="cap selbusy"><span class="tk-spin"></span>' + esc(BSW.line || 'saving…') + '</span>' : '') + '</div>'
       + body
@@ -18820,7 +20775,9 @@ async function refreshContext(stateDirOverride) {
       usage = {tokens:u.tokens, source:'measured', stablePrefix:sec('prompt scaffold'),
         tail: typeof u.conversationTokens === 'number' ? u.conversationTokens : sec('conversation'),
         cacheHitTokens:null, modelId:null, baseline:null, sections:u.sections || [],
+        parts:u.parts || null, toolSearchActive:!!u.toolSearchActive,
         pairsCap: u.conversationPairsCap || 0, reserved:0, replyCap:0,
+        agentReserve: typeof u.replyReserve === 'number' ? u.replyReserve : null,
         builtWindow: u.contextWindow > 0 ? u.contextWindow : null};
     }
   }
@@ -18836,14 +20793,16 @@ async function refreshContext(stateDirOverride) {
       const sec = (label) => { const s = (r.usage.sections || []).find((x) => x.label === label); return s ? s.tokens : 0; };
       usage = {tokens:r.usage.tokens, source:'built', stablePrefix:sec('prompt scaffold'), tail:sec('conversation'),
         cacheHitTokens:null, modelId:null, baseline:null, sections:r.usage.sections || [],
+        parts:r.usage.parts || null, toolSearchActive:!!r.usage.toolSearchActive,
         pairsCap:r.pairsCap || r.usage.conversationPairsCap || 0, reserved:r.reservedForReply || 0, replyCap:r.replyCap || 0,
+        agentReserve: typeof r.usage.replyReserve === 'number' ? r.usage.replyReserve : null,
         builtWindow:r.contextWindow > 0 ? r.contextWindow : null};
     }
   }
   // (c) this session's trace, once a turn has run.
   if (!usage && S.agentSession && stateDir) {
     const r = await BR.traceUsage(stateDir, S.agentSession);
-    if (r && r.ok && r.usage) usage = Object.assign({}, r.usage, {baseline:null, sections:null, pairsCap:ctxPairsCap(), reserved:0, replyCap:0, builtWindow:null});
+    if (r && r.ok && r.usage) usage = Object.assign({}, r.usage, {baseline:null, sections:null, parts:null, toolSearchActive:false, pairsCap:ctxPairsCap(), reserved:0, replyCap:0, builtWindow:null});
   }
   // (d) the projection: the last scaffold this agent built here + the draft.
   if (!usage && stateDir && BR.traceBaseline) {
@@ -18853,7 +20812,7 @@ async function refreshContext(stateDirOverride) {
     if (r && r.ok && r.baseline) {
       const b = r.baseline;
       usage = {tokens:b.stablePrefix + CTX.draftTokens, source:'projected', stablePrefix:b.stablePrefix, tail:0,
-        cacheHitTokens:null, modelId:b.modelId, baseline:b, sections:null, pairsCap:ctxPairsCap(), reserved:0, replyCap:0, builtWindow:null};
+        cacheHitTokens:null, modelId:b.modelId, baseline:b, sections:null, parts:null, toolSearchActive:false, pairsCap:ctxPairsCap(), reserved:0, replyCap:0, builtWindow:null};
     }
   }
   if (seq !== CTX.seq) return; // a newer refresh is on its way
@@ -18865,10 +20824,10 @@ async function refreshContext(stateDirOverride) {
   if (!usage) {
     // Nothing measured and no trace to project from: the TUI's own
     // "not measured yet" state — chip hidden, never a zero.
-    Object.assign(CTX, {tokens:0, source:null, stablePrefix:0, tail:0, cacheHitTokens:null, modelId:null, baseline:null, sections:null, pairsCap:0, reserved:0, replyCap:0});
+    Object.assign(CTX, {tokens:0, source:null, stablePrefix:0, tail:0, cacheHitTokens:null, modelId:null, baseline:null, sections:null, parts:null, toolSearchActive:false, pairsCap:0, reserved:0, replyCap:0, agentReserve:null});
   } else {
     const builtWindow = usage.builtWindow; delete usage.builtWindow;
-    Object.assign(CTX, usage);
+    Object.assign(CTX, {agentReserve:null}, usage); // ATO-2495: never a stale agent reserve
     if (builtWindow) { CTX.window = builtWindow; CTX.windowLabel = 'prompt window'; }
   }
   // The window resolves off the critical path: a cached catalogue answer
@@ -18897,7 +20856,7 @@ async function refreshContext(stateDirOverride) {
  * session:new and when a slow catalogue answer lands seconds later.
  */
 function paintContext() {
-  if (S.overlay === 'context') { render(); return; }
+  if (S.overlay === 'context' || S.overlay === 'session') { render(); return; }   // ATO-2545: the Session popover shows the same figure
   repaintContextChip();
 }
 
@@ -18921,13 +20880,11 @@ function scheduleChipRepaint() {
   CTX.chipTimer = setTimeout(repaintContextChip, 150);
 }
 function repaintContextChip() {
-  // ATO-569: the usage chip rides with the ring, so it is redrawn with it.
+  // ATO-569: the usage chip, redrawn in place (W2: the ring it rode with is gone).
   document.querySelectorAll('.cfoot .usagechip').forEach((n) => n.remove());
-  const el = document.querySelector('.cfoot .ctxbtn');
   const html = contextChip();
-  if (el) { if (html) el.outerHTML = html; else el.remove(); return; }
   if (!html) return;
-  const next = document.querySelector('.cfoot .cmodechip');
+  const next = document.querySelector('.cfoot .cmodepick') || document.querySelector('.cfoot .cmodechip');
   if (next) next.insertAdjacentHTML('beforebegin', html);
 }
 
@@ -18952,38 +20909,23 @@ function usageFrame(payload) {
 }
 
 function contextChip() {
-  return ringChip() + usageChip();
+  /* W2 (owner feedback): the context ring is no longer drawn in the composer
+     row. The figures live on (CTX, the context panel, ctxChipTip below); only
+     the usage chip (cost, plan limits) stays here when the chat has figures. */
+  return usageChip();
 }
 
-function ringChip() {
-  if (!CTX.tokens) return '';
+/**
+ * What the ring's tooltip said: "7.5k of 131k", projected "~7.4k of 256k ·
+ * projected", or "… used · window size unknown"; null before anything is
+ * measured. Kept for the drivers (window.__ctxChip) and the panel.
+ */
+function ctxChipTip() {
+  if (!CTX.tokens) return null;
   const proj = CTX.source === 'projected';
-  const pct = CTX.window ? Math.min(100, (CTX.tokens / CTX.window) * 100) : 0;
-  /* Calm (S2): the chip is the ring alone; the figure is its tooltip
-     ("7.5k of 131k", projected "~7.4k of 256k · projected") and the exact
-     numbers stay in the popover. The ring fills to the same percentage:
-     amber above 70%, red above 85%. With no known window it is the empty
-     disc — the tooltip says the window is unknown. */
-  const tone = pct > 85 ? ' crit' : pct > 70 ? ' warn' : '';
-  const tip = (proj ? '~' : '') + tokensWord(CTX.tokens)
+  return {proj, label: (proj ? '~' : '') + tokensWord(CTX.tokens)
     + (CTX.window ? ' of ' + tokensWord(CTX.window) : ' used · window size unknown')
-    + (proj ? ' · projected' : '');
-  /* ATO-166: a donut, as Claude draws it (Danya: the filled pie read as a
-     clock). It was a thin arc once, and a thin blue arc at 10-25% read as a
-     spinner that never stopped — so this one is thick (3px) on a full grey
-     track, starts at 12 o'clock, and never moves. Circumference of r 7.5 is
-     47.12. */
-  const ring = '<svg class="ctxring' + tone + '" viewBox="0 0 20 20" aria-hidden="true"><circle class="bg" cx="10" cy="10" r="7.5"/>'
-    + (CTX.window ? '<circle class="fg" cx="10" cy="10" r="7.5" stroke-dasharray="' + (47.12 * pct / 100).toFixed(2) + ' 47.12" transform="rotate(-90 10 10)"/>' : '')
-    + '</svg>';
-  /* ATO-481: from half full the ring carries its figure, so a filling
-     window reads as a gauge at a glance. ATO-1025: below that too — a low
-     arc alone still read as a spinner that never stops ("Ask first" with an
-     endless empty spinner, review of 25.10), so the figure is always there
-     once the window is known. */
-  const fig = CTX.window ? '<span class="ctxpct">' + Math.max(1, Math.round(pct)) + '%</span>' : '';
-  return '<button class="cchip ctxbtn' + (proj ? ' proj' : '') + (fig ? ' haspct' : '') + tone + cchipOpen('context') + '" data-act="context"'
-    + ' title="' + esc(tip) + '" aria-label="Context: ' + esc(tip) + '">' + ring + fig + '</button>';
+    + (proj ? ' · projected' : '')};
 }
 
 /* ============================================================
@@ -19031,7 +20973,7 @@ function codingModeChip() {
     : look.word + ' — ' + look.detail;
   return '<button class="cchip cmodechip' + tone + cchipOpen('modes') + '" data-act="modes" data-id="' + esc(look.id) + '"'
     + ' title="' + esc(title) + '" aria-label="Mode: ' + esc(look.word) + '">'
-    + ic('shield') + esc(look.word) + ic('chevD', 'chev') + '</button>';
+    + ic('shield') + '<span class="cval">' + esc(look.word) + '</span>' + ic('chevD', 'chev') + '</button>';   // ATO-3943: .cval lets a narrow row draw the shield alone (composer-fit.css)
 }
 
 function modesHTML() {
@@ -19127,7 +21069,7 @@ function cancelModeReassert() {
 function loadCodingMode() {
   if (!BR) return Promise.resolve();
   const seq = ++MODE.seq;
-  return BR.codingMode().then((res) => {
+  return chatModeRead(BR, chatModeTarget(S), MODE).then((res) => {   // ATO-4205: the open chat's own mode
     if (!res) return;
     if (seq !== MODE.seq || (res && res.superseded)) return;
     MODE.supported = res.supported;
@@ -19139,7 +21081,7 @@ function loadCodingMode() {
     // The stance is process state in the agent, and the desktop restarts
     // the agent on a backend switch — so re-assert what this window last
     // chose rather than showing the boot stance as if it were the choice.
-    if (res.ok && LAST_MODE && res.mode !== LAST_MODE) reassertCodingMode(LAST_MODE);
+    if (res.ok && LAST_MODE && res.mode !== LAST_MODE && chatModeReassertHere(CCM.lastSid, chatModeTarget(S))) reassertCodingMode(LAST_MODE);
   });
 }
 
@@ -19162,7 +21104,7 @@ function reassertCodingMode(id) {
   // POST for a stance the window has moved on from.
   cancelModeReassert();
   const seq = ++MODE.seq;
-  BR.codingMode(id).then((res) => {
+  chatModePost(BR, id, chatModeTarget(S), MODE).then((res) => {
     // cancelModeReassert only cancels a re-assert still waiting for a turn;
     // this is the same guard for one already in flight. An explicit click
     // that landed while this POST was travelling owns the stance now, and
@@ -19187,7 +21129,9 @@ function reassertCodingMode(id) {
    "came back !ok" branch through it, rather than patching window.atomic,
    which the contextBridge freezes. Nothing else passes it. */
 async function setCodingMode(id, post, anxViaGiven) {
-  if (S.busy) { toast('Not while a turn is running'); return; }
+  // ATO-1184: no longer refused while a turn runs; the agent applies it from the next tool call (mode-mid-turn.js).
+  const midTurn = !!(S.busy || approvalOpen(S.pending));
+  const line = (entry) => (S.busy || approvalOpen(S.pending)) ? placeInLiveTurn(entry) : S.log.push(entry);   // inside a running turn, not under its reply
   const anxFrom = MODE.current, anxVia = anxViaGiven || ANX.modeVia();   // analytics: a caller that knows says so; else the marker
   // An explicit click outranks anything the reconnect path is still waiting
   // to re-assert: without this a queued re-assert would land after the turn
@@ -19216,7 +21160,7 @@ async function setCodingMode(id, post, anxViaGiven) {
       : 'could not change the mode: ' + ((res && res.error) || '');
     // An empty chat keeps its start screen here too (see the success path below).
     if (!S.log.length) toast('The mode did not change', why, 'bad');
-    else S.log.push({id:nid(), k:'system', text: esc(why)});
+    else line({id:nid(), k:'system', text: esc(why)});
     render();
     return;
   }
@@ -19245,8 +21189,9 @@ async function setCodingMode(id, post, anxViaGiven) {
      take the start screen ("What should we work on?", the suggestions, the
      folder) off the screen with it. Say it in a toast there instead; inside a
      conversation the line stays, where it records when the stance changed. */
-  if (!S.log.length) toast('Mode changed to ' + (look ? look.word : res.mode), summary);
-  else S.log.push({id:nid(), k:'system', text: esc(summary)});
+  const note = modeChangeNote(summary, {midTurn, cardWaiting: approvalOpen(S.pending)});   // ATO-1184
+  if (!S.log.length) toast('Mode changed to ' + (look ? look.word : res.mode), note);
+  else line({id:nid(), k:'system', text: esc(note)});
   render();
 }
 
@@ -19346,7 +21291,7 @@ function planHandoffHTML() {
  */
 async function executePlan(mode) {
   if (!PLAN.on || PLAN.busy) return;
-  if (S.busy || S.pending) { toast('Not while a turn is running'); return; }
+  if (S.busy || S.pending) { toast('Not while a turn is running', '', 'bad'); return; }
   ANX.planHandoff(mode === 'bypass' ? 'bypass' : 'auto'); ANX.via('plan_bar');
   PLAN_TRACE.length = 0;
   PLAN.busy = true; render();
@@ -19462,29 +21407,7 @@ function pausedSentence(m) {
   const head = (/^\(paused: ([^)]*)\)/.exec(t) || [, 'the task stopped before it finished'])[1].replace(/\.$/, '');
   return 'Paused: ' + head + '.';
 }
-/* The same for the loop guard's stop (src/agent/loop-detector.ts
-   formatForcedLoopReply): "(stopped: stuck in a no-progress loop on
-   `os.fs.list` after 5 blocked attempts). I could not make further progress
-   \u2026". Nothing is paused, so there is nothing to continue; sending again
-   starts over. '' when the reply is not one of those. */
-function stoppedSentence(m) {
-  if (!m || m.k !== 'assistant' || m.placeholder) return '';
-  const t = String(m.text || '').trim();
-  let mt;
-  if ((mt = /^\(stopped: stuck in a no-progress loop on `([^`]+)` after (\d+) blocked attempts\)/.exec(t))) {
-    return 'Stopped: the agent kept repeating the same step without getting anywhere (' + mt[2] + ' tries). The task may be incomplete.';
-  }
-  // v0.6.6 wording: "(stopped: `tool` kept returning the same no-progress
-  // outcome, and the same call was refused N times in a row …)" or "… and
-  // this call was not run)".
-  if ((mt = /^\(stopped: `([^`]+)` kept returning the same no-progress outcome(?:, and the same call was refused (\d+) times? in a row)?/.exec(t))) {
-    return 'Stopped: the agent kept repeating the same step without getting anywhere' + (mt[2] ? ' (' + mt[2] + ' tries)' : '') + '. The task may be incomplete.';
-  }
-  if ((mt = /^\(stopped: `([^`]+)` hit the limit on different arguments/.exec(t))) {
-    return 'Stopped: the agent kept trying variations of the same step. The task may be incomplete.';
-  }
-  return '';
-}
+/* The loop guard's stop: stoppedSentence and friends live in stopped-reply.js (ATO-2005). */
 function stoppedRowHTML(m) {
   return '<div class="sysrow warn"><span class="sys-ic warn">' + ic('alert') + '</span>'
     + '<span class="sys-tx" title="' + esc(String(m.text || '')) + '">' + esc(stoppedSentence(m)) + '</span></div>';
@@ -19500,7 +21423,7 @@ function pausedRowHTML(m) {
     + '</div>';
 }
 function continueTurn() {
-  if (S.busy || S.pending) { toast('Not while a turn is running'); return; }
+  if (S.busy || S.pending) { toast('Not while a turn is running', '', 'bad'); return; }
   ANX.messageAction('continue');
   if (VOICE.state === 'recording' || VOICE.state === 'starting' || VOICE.state === 'finishing') {
     toast('The microphone is open', 'finish or cancel the dictation, then continue', 'bad');
@@ -19515,6 +21438,69 @@ function continueTurn() {
   }
   S.draft = 'continue';
   if (e) { e.value = 'continue'; autosize(e); }
+  submit(undefined, {plain:true});
+}
+
+/* ATO-448: a chat whose last turn a restart cut off (a crash, a kill, an
+   update; ATO-1688: a quit) gets one row with a Continue button. Nothing continues by itself:
+   only the click asks the agent (POST /api/sessions/{id}/resume) for the
+   continuing message, a note telling the model to check what already ran
+   before repeating anything with side effects, then the cut-off request,
+   and sends it as a normal turn. The agent offers it once. */
+const INTERRUPTED_TURN_ERROR = 'turn interrupted: the agent stopped before it finished';
+const RESUME = {pending: false};
+/** The offer row for a chat the agent recorded as cut off by a restart, or null. */
+function interruptedTurnOffer(data, live) {
+  if (live || !data || data.status !== 'cancelled' || data.lastError !== INTERRUPTED_TURN_ERROR) return null;
+  if (!(BR && BR.resumeInterruptedTurn)) return null;
+  return {id:nid(), k:'system', text:'The last reply was cut off before it finished: the app quit or the agent restarted.', act:'resume-turn'};
+}
+function dropInterruptedTurnOffer() {
+  const at = S.log.findIndex((x) => x.k === 'system' && x.act === 'resume-turn');
+  if (at >= 0) S.log.splice(at, 1);
+}
+async function continueInterruptedTurn() {
+  if (RESUME.pending) return;   // a second click while the first is out
+  const sid = S.agentSession;
+  if (!sid || !(BR && BR.resumeInterruptedTurn)) return;
+  if (S.busy || S.pending) { toast('Not while a turn is running', '', 'bad'); return; }
+  if (VOICE.state === 'recording' || VOICE.state === 'starting' || VOICE.state === 'finishing') {
+    toast('The microphone is open', 'finish or cancel the dictation, then continue', 'bad');
+    return;
+  }
+  const e = $('#entry');
+  if (String((e ? e.value : S.draft) || '').trim()) {
+    toast('Your draft is in the way', 'send or clear the composer, then continue', 'bad');
+    if (e) e.focus();
+    return;
+  }
+  RESUME.pending = true;
+  let r;
+  try { r = await BR.resumeInterruptedTurn(sid); }
+  catch (err) { r = {ok: false, supported: true, error: String((err && err.message) || err)}; }
+  finally { RESUME.pending = false; }
+  if (!r || !r.ok || typeof r.text !== 'string') {
+    if (r && r.code === 'turn_in_progress') { toast('Not while a turn is running', '', 'bad'); return; }
+    dropInterruptedTurnOffer();
+    render();
+    toast("Couldn't continue", r && r.supported === false
+      ? 'This agent cannot continue a reply a restart cut off. Send your message again instead.'
+      : r && r.code === 'nothing_to_resume' ? 'There is nothing left to continue in this chat.'
+      : (r && r.error) || 'The agent gave no reason.', 'bad');
+    return;
+  }
+  /* The person moved on while the agent answered, or something now holds the
+     composer: nothing is sent over it, and the agent offers the turn again. */
+  const e2 = $('#entry');
+  if (S.agentSession !== sid || S.busy || S.pending || String((e2 ? e2.value : S.draft) || '').trim()) {
+    void BR.resumeInterruptedTurn(sid, true);
+    if (S.agentSession === sid) toast('Not continued', 'Something else is in the composer. Click Continue again when it is free.', 'bad');
+    return;
+  }
+  ANX.messageAction('continue');
+  dropInterruptedTurnOffer();
+  S.draft = r.text;
+  if (e2) { e2.value = r.text; autosize(e2); }
   submit(undefined, {plain:true});
 }
 
@@ -19598,6 +21584,16 @@ async function selChooseBackend(id) {
      replaces it the moment the switch lands. */
   const predicted = bswPredictedModel(id);
   const want = predicted ? {backend:id, model:predicted} : {backend:id};
+  /* W2 QA (16.11): the provider chip read the config being left, so a switch
+     to Cloud showed "Cloud · local-llama" until it landed. Main's rule
+     (backend-switch.ts pickCloudProvider): the active cloud provider, else
+     the first with a key, else the first. */
+  if (id === 'cloud') {
+    const cloud = selProviders().filter((p) => p && p.kind !== 'llama-server');
+    const cfg = LIVE_CONFIG && LIVE_CONFIG.llm ? LIVE_CONFIG.llm : {};
+    const pick = cloud.find((p) => p.id === cfg.activeTextProvider) || cloud.find((p) => BSW.readyIds.includes(p.id)) || cloud[0];
+    if (pick) want.providerId = pick.id;
+  }
   const res = await swxRun(BSW.line, want, () => SWXBR.switchBackend(id));
   if (res && res.superseded) return res;
   SEL.busy = false; BSW.line = '';
@@ -19607,13 +21603,13 @@ async function selChooseBackend(id) {
     if (res && res.needsProvider) { if (!SEL.open) openSelector('provider'); SEL.kind = 'provider'; act('sel:add'); return res; }
     if (res && res.needsKey) { bswOpenKey(res.providerId, res.keyInvalid); return res; }
     SEL.err = (res && res.error) || 'could not switch to ' + id;
-    toast('Could not switch to ' + id, SEL.err);
+    toast('Could not switch to ' + id, SEL.err, 'bad');
     render();
     await refreshLiveConfig();
     return res;
   }
   bswReport(res);
-  if (res.daemon === 'start-failed') toast('Local daemon did not start', daemonFail(res.error).line);
+  if (res.daemon === 'start-failed') toast('Local daemon did not start', daemonFail(res.error).line, 'bad');
   // r5 item 10: swxRun re-read the live config before it resolved, so the
   // rows below are drawn from the file the switch just wrote.
   if (res.needsModel) {
@@ -19694,16 +21690,16 @@ function rmNow() { return rmResolve(LIVE_CONFIG); }
 function rmDegradationLine(d) {
   if (d.reason === 'no-cloud-provider') {
     return d.requested === 'fusion'
-      ? 'Fusion needs a cloud orchestrator — no cloud provider is configured. Staying on local. Add one in Manage → LLM → Cloud (or /llm).'
-      : 'Cloud mode needs a cloud provider — none is configured. Staying on local. Add one in Manage → LLM → Cloud (or /llm).';
+      ? "Fusion needs a cloud model to plan the work. You don't have one yet, so answers come from the local model."
+      : "Cloud mode needs a cloud model. You don't have one yet, so answers come from the local model.";
   }
   return 'Fusion needs two providers — one to orchestrate and one to run the workers. Only one is configured. Add another in Manage → LLM (or /llm).';
 }
 /* ATO-261 / ATO-305: the resolved run mode as Settings › Models states it
-   under the run-mode cards: the seats in words (fzSeatWord), models as their
+   under the run-mode cards: the seats in words (fzProviderWord), models as their
    ids, and no dashes. `/runmode status` keeps the TUI's body (rmDescribe). */
 function rmSettingsLine(rm) {
-  const seat = (id, model) => fzSeatWord(id) + (model ? ' (' + model + ')' : '');
+  const seat = (id, model) => fzProviderWord(id) + (model ? ' (' + model + ')' : '');
   const undash = (t) => String(t).replace(/\s+\u2014\s+/g, ': ');
   const parts = [];
   if (rm.effective === 'fusion') {
@@ -19711,7 +21707,7 @@ function rmSettingsLine(rm) {
     parts.push('Fusion. Orchestrator: ' + seat(rm.orchestratorProviderId, rm.orchestratorModel)
       + '. Workers (' + rm.workers + '): ' + seat(rm.workerProviderId, rm.workerModel));
   } else {
-    parts.push((rm.effective === 'cloud' ? 'Cloud' : 'Local') + ': ' + fzSeatWord(rm.primaryProviderId));
+    parts.push((rm.effective === 'cloud' ? 'Cloud' : 'Local') + ': ' + fzProviderWord(rm.primaryProviderId));
   }
   if (rm.degraded) parts.push(undash(rmDegradationLine(rm.degraded)));
   else if (rm.stored !== null && rm.stored !== rm.effective) {
@@ -19812,7 +21808,7 @@ function fzSwapWaitsFor() {
   if (SWX.pending > 0) return 'switch';
   if (S.pending) return 'approval';
   if (S.busy || RUNNING.size > 0) return 'turn';
-  if (S.queued.length > 0) return 'queue';
+  if (S.queued.length > 0 || qeditOn()) return 'queue';   // ATO-2792: the one being edited is still queued
   if (OB.open) return 'setup';
   return null;
 }
@@ -19872,10 +21868,10 @@ function fzChipsHtml() {
   const label = fzSeats().works.label;
   // Item 11: a queued swap says what it waits for, and that a second press takes it back.
   const queued = FZ.swapQueued
-    ? 'Seats swapped — this takes effect once ' + fzQueuedWhen() + '. Press again to swap back' : '';
+    ? 'Seats swapped. This takes effect once ' + fzQueuedWhen() + '. Press again to swap back' : '';
   // ATO-136: a local model planning is the slow way round, said where the swap is.
   const slow = fzLocalPlannerHint();
-  const tip = (queued || 'Swap the seats — the orchestrator runs the workers and back') + (slow ? '. ' + slow : '');
+  const tip = (queued || 'Swap the seats: the orchestrator and the workers trade places') + (slow ? '. ' + slow : '');
   return '<button class="cchip fzswap' + (queued ? ' is-queued' : '') + '" data-act="runmode:swap"'
       + ' title="' + esc(tip) + '"'
       + ' aria-label="' + esc(queued || 'Swap orchestrator and workers') + '">'
@@ -19912,18 +21908,21 @@ function fzSeatId(label) {
   return at >= 0 && at < s.length - 1 ? s.slice(at + 1) : s;
 }
 
-/* ATO-261: a Fusion seat in words. The local seat is "Local models", as the
+/* ATO-261: a Fusion seat's provider in words. The local seat is "Local models", as the
    composer's seat chip says (composer-engines.js), never `local-llama`; a
-   cloud seat is its preset's name ("AI/ML API", "DashScope"), never its id. */
-function fzSeatWord(providerId) {
+   cloud seat is its preset's name ("AI/ML API", "DashScope"), never its id.
+   ATO-1540: this takes a provider id and is not fzSeatWord, which names a seat's
+   model on its chip. Both used to share one name, so this one silently replaced
+   the chip word and the chips showed provider names instead of models. */
+function fzProviderWord(providerId) {
   if (!providerId) return null;
   return providerId === 'local-llama' ? composerEngineName() : providerWord(providerId);
 }
 /** fusion-intro.ts describeFusionIntro — one paragraph is the desktop's (see main/run-mode.ts).
-    A seat with no model pinned is named in words (fzSeatWord). ATO-305: no dashes in the copy. */
+    A seat with no model pinned is named in words (fzProviderWord). ATO-305: no dashes in the copy. */
 function fzIntroParagraphs(rm) {
-  const orchestrator = rm.orchestratorModel ?? fzSeatWord(rm.orchestratorProviderId) ?? 'your cloud provider';
-  const worker = rm.workerModel ?? fzSeatWord(rm.workerProviderId) ?? 'the local model';
+  const orchestrator = rm.orchestratorModel ?? fzProviderWord(rm.orchestratorProviderId) ?? 'your cloud provider';
+  const worker = rm.workerModel ?? fzProviderWord(rm.workerProviderId) ?? 'the local model';
   return [
     'Fusion splits the work between two models: one decides, the other does.',
     'Right now, ' + orchestrator + ' plans. It reads enough to choose an approach, breaks the job into self-contained parts, writes the brief for each, then reads what comes back, judges it, and sends anything weak out again.'
@@ -19970,6 +21969,12 @@ function fzParse(rawArgs) {
     if (n < 1 || n > 8) return {openSwitch:false, error:'workers must be 1-8 — ' + RUN_MODE_USAGE};
     return {openSwitch:false, workers:n};
   }
+  // ATO-606: the workers' reasoning level (fusion-reasoning.js); desktop only, the TUI has no such verb yet.
+  const r = /^reasoning(?:\s+(.+))?$/.exec(args);
+  if (r) {
+    if (!r[1] || !['low', 'medium', 'high', 'default'].includes(r[1])) return {openSwitch:false, error:'reasoning must be low, medium, high or default — ' + RUN_MODE_USAGE};
+    return {openSwitch:false, reasoning:r[1]};
+  }
   if (['local', 'cloud', 'fusion'].includes(args)) return {openSwitch:false, mode:args};
   return {openSwitch:false, error:'unknown run mode "' + String(rawArgs || '').trim() + '" — ' + RUN_MODE_USAGE};
 }
@@ -20010,6 +22015,8 @@ function fzAfter(res, before) {
   }
   bswReport(res);
   if (res.runMode && res.runMode.line) appSay(res.runMode.line);
+  // ATO-1489: the subscription-CLI worker warning. The switch went ahead; this only says what it costs.
+  if (res.notice) { appSay(res.notice, 'caution'); toast(res.notice); }
   const now = rmNow();
   const entered = res.runMode ? !!res.runMode.enteredFusion : (now.effective === 'fusion' && before !== 'fusion');
   if (entered) fzIntro(now);
@@ -20141,6 +22148,7 @@ function fzSlash(args) {
   if (cmd.error) { S.log.push({id:nid(), k:'system', text: esc(cmd.error)}); render(); return cmd; }
   if (cmd.openSwitch) { S.settings = null; openSelector('backend'); return cmd; }
   if (cmd.workers !== undefined) { fzSetWorkers(cmd.workers); return cmd; }
+  if (cmd.reasoning !== undefined) { fzrSet(cmd.reasoning, true); return cmd; }
   if (cmd.swap) { fzSwap(true); return cmd; }
   if (cmd.status) { fzStatus(); return cmd; }
   fzActivateBackend(cmd.mode);
@@ -20182,7 +22190,8 @@ function fzLiveLine(w) {
 function fzWorkerLine(e) {
   const model = e.model ? ' · ' + e.model : '';
   const who = e.role === 'orchestrator' ? 'orchestrator' + model : 'worker ' + e.title + model;
-  if (e.phase === 'started') return who + ': started';
+  // ATO-1754: a task that asked for a role or model and landed on another says so where it starts.
+  if (e.phase === 'started') return who + ': started' + (e.modelNote ? ' (' + e.modelNote + ')' : '');
   if (e.phase === 'tool') {
     return e.role === 'orchestrator'
       ? who + ' — ' + (e.tool ?? 'working') + ' (' + e.title + ')'
@@ -20210,7 +22219,7 @@ function fzLiveHTML() {
   const now = Date.now();
   return '<div class="fzlive" role="group" aria-label="Fusion workers">' + FZ.live.map((w) =>
     '<div class="fzw' + (w.done ? ' done' : '') + (w.phase === 'failed' ? ' failed' : w.phase === 'cancelled' ? ' cancelled' : '') + '">'
-    + '<span class="fzdot"></span><span class="fzt">' + esc(fzLiveLine(w)) + '</span>'
+    + '<span class="fzdot"></span>' + logoHTML(modelLogoKey(w.model), 'xs', 'cpu') + '<span class="fzt">' + esc(fzLiveLine(w)) + '</span>'
     + (panel ? fzpRowExtrasHTML(w, FZ.live, FZP, now) : '') + '</div>'
     + (panel ? fzpSteerFieldHTML(w, FZP) + fzpNoteHTML(w, FZP, now) : '')).join('') + '</div>';
 }
@@ -20242,7 +22251,8 @@ if (typeof window !== 'undefined') {
       // Calm (S2): the id each chip stands for is its data-id; its text is the human word.
       const chips = Array.from(tpl.content.querySelectorAll('.cfoot [data-sel-open]')).map((b) => [b.dataset.selOpen, b.dataset.id || '']);
       const set = document.createElement('template');
-      set.innerHTML = llmRunModeHTML();
+      // 13.11: the cards, and the Fusion card's setup (the status line, the worker count) under them.
+      set.innerHTML = llmRunModeHTML() + llmFusionHTML();
       const on = set.content.querySelector('.llm-rm.on');
       return {
         backend: selBackend(), kinds: selKinds(), chips,
@@ -20252,8 +22262,9 @@ if (typeof window !== 'undefined') {
           workers: selHasKind('workers') ? rows('workers') : null},
         settings: {active: on ? on.dataset.act : null,
           status: (set.content.querySelector('.llm-rm-status') || {}).textContent || '',
-          workersOn: (set.content.querySelector('.llm-workerseg .on') || {}).textContent || '',
-          workerButtons: set.content.querySelectorAll('.llm-workerseg button').length},
+          // ATO-606 (#1299): the worker reasoning segment wears .llm-workerseg too; the count is the workers' own group.
+          workersOn: (set.content.querySelector('.llm-workerseg[aria-label="Fusion workers"] .on') || {}).textContent || '',
+          workerButtons: set.content.querySelectorAll('.llm-workerseg[aria-label="Fusion workers"] button').length},
       };
     } finally {
       LIVE_CONFIG = keep.cfg; BSW.readyIds = keep.ids; BSW.readyLoaded = keep.rl; BSW.localLoaded = keep.ll;
@@ -20302,20 +22313,23 @@ if (typeof window !== 'undefined') {
 function sessionTurnsToLog(turns) {
   const log = [];
   const named = [];   // ATO-408: the files the replies deliver, looked at again below
+  const cards = [];   // ATO-3037 / ATO-3038: stored canvas / ui rows waiting for their reply (history-cards.js)
   (Array.isArray(turns) ? turns : []).forEach((t) => {
     if (!t || typeof t !== 'object') return;
+    if (t.kind === 'user' && !t.steered) cards.length = 0;   // a steer joins the running turn
     // B4: a stored steer (agent ≥ 0.6.3 `steered: true`) keeps its caption.
     if (t.kind === 'user') { log.push(t.steered ? {id:nid(), k:'user', text:t.text || '', steered:true} : {id:nid(), k:'user', text:t.text || ''}); return; }
     // ATO-233: the agent's stop marker (`stopped: true`) is a note for the model, not a reply: the
     // reopened chat draws the same "(stopped)" placeholder the live turn showed.
-    if (t.kind === 'assistant_reply' && t.stopped) { log.push({id:nid(), k:'assistant', text:'(stopped)', placeholder:true}); return; }
+    if (t.kind === 'assistant_reply' && t.stopped) { log.push({id:nid(), k:'assistant', text:'(stopped)', placeholder:true}); if (typeof historyCardsAttach === 'function') historyCardsAttach(log[log.length - 1], cards, S.sessionId, log); return; }
     // B1: a progress note (`progressNote`) is an interim row, never a reply.
     if (t.kind === 'assistant_reply') {
-      const entry = {id:nid(), k: t.progressNote ? 'interim' : 'assistant', text:t.text || ''};
+      const entry = {id:nid(), k: t.progressNote ? 'interim' : 'assistant', text:t.text || '', storedAt: t.at};   // ATO-2114: orders answer versions
       // ATO-408: the files the reply delivered (`reply.attachments`), drawn under it.
       const files = t.progressNote ? [] : replyFilesOf(t.attachments);
       if (files.length) { entry.replyFiles = files; named.push(...files); }
       log.push(entry);
+      if (!t.progressNote && typeof historyCardsAttach === 'function') historyCardsAttach(entry, cards, S.sessionId, log);
       return;
     }
     if (t.kind === 'assistant_tool_call') {
@@ -20323,10 +22337,20 @@ function sessionTurnsToLog(turns) {
       log.push({id:nid(), k:'tool', name:t.tool || 'tool',
         arg: summariseArgs(t.args), args: JSON.stringify(t.args ?? {}, null, 2),
         argsKey: JSON.stringify(t.args ?? {}), at: t.at,   // item 4: what the trace merge matches on
-        where:'local', ok:null, open:false});
+        where:'local', ok:null, open:false,
+        /* ATO-1382: the agent's words for the call, as the live card got them
+           from `tool_progress.done_line`; the history route builds the same
+           line from the stored args. An older agent sends none: the table's
+           own wording stays. */
+        doneLine: typeof t.done_line === 'string' && t.done_line ? t.done_line.slice(0, 200) : null});
+      // ATO-3039: a deck's slides come back from its stored arguments (slide-thumbs.js); the store keeps no tool_update.
+      const slides = t.tool === 'os.fs.write_pptx' && typeof slideThumbsOfArgs === 'function' ? slideThumbsOfArgs(t.args) : [];
+      if (slides.length) { log[log.length - 1].slides = slides; log[log.length - 1].slideCount = slides.find(Boolean).count; }
       return;
     }
     if (t.kind === 'tool_result') {
+      const shown = typeof historyCardOf === 'function' ? historyCardOf(t) : null;
+      if (shown) cards.push(shown);
       // Pair it with the call that is still open, so a loaded session
       // shows what the tool actually returned — which the live stream
       // does not carry.
@@ -20346,13 +22370,15 @@ function sessionTurnsToLog(turns) {
         log.push(card);
       }
       const receipts = (Array.isArray(t.approvals) ? t.approvals : [])
-        .filter((a) => a && (a.verdict === 'approved' || a.verdict === 'denied'))
+        .filter(apprIsPersonAnswer)   // ATO-2529: a refusal by the security rules is not "Denied by you"
         .map((a) => ({id:nid(), k:'approval', stored:true, tool:t.tool || 'tool',
           cat:a.category || 'other', kind:CATEGORY_LABEL[a.category] || a.category || 'action',
           state:a.verdict, at: Number.isFinite(a.at) ? new Date(a.at).toTimeString().slice(0, 8) : ''}));
       // ATO-1145: what the agent allowed by itself (a rule, a chat grant, the risk check), for the turn's summary line.
       const auto = autoApprovedOf(t.approvals);
       if (auto.length) card.autoApproved = auto;
+      const sec = securityRecordsOf(t.approvals);   // ATO-2505 / ATO-2529: checks and rule refusals, for the summary
+      if (sec.length) card.security = sec;
       // ATO-237: the last answer's time, so the card is timed from it (toolTook). An auto-approval is not an answer.
       const answered = (Array.isArray(t.approvals) ? t.approvals : []).filter((a) => a && a.verdict !== 'auto-approved').map((a) => a && a.at).filter(Number.isFinite);
       if (answered.length) card.apprAt = Math.max(...answered);
@@ -20365,6 +22391,7 @@ function sessionTurnsToLog(turns) {
   });
   // ATO-408: a picture read earlier whose file changed, or that failed, is read again.
   if (named.length) void revalidateChatImages(named);
+  if (typeof researchCardsLink === 'function') researchCardsLink(log);   // ATO-2507: report cards from the stored summaries
   return log;
 }
 
@@ -20380,6 +22407,8 @@ let OPEN_SEQ = 0;
 let OPEN_CLEARED = 0;
 async function openSession(id) {
   if (!BR || !id) return;
+  if (incognitoLeaveAsk(id, () => openSession(id))) return;   // ATO-2748: asks first when it has messages
+  incognitoLeave(BR, id);   // ATO-586: opening another chat deletes the incognito one
   // item 6: is a turn of this session streaming into this window right now?
   const live = [...RUNNING.values()].includes(id);
   // The TUI's switchSession is a no-op ("already on session <id>") for the
@@ -20409,6 +22438,7 @@ async function openSession(id) {
   liveLeave();   // Item 38: a turn whose rows are on screen keeps its view for when its chat is back
   if (S.sessionId !== id) dropChatToasts();   // ATO-186: "New session" and the like were about the chat being left
   S.sessionId = id;
+  chatModeReset(); loadCodingMode();   // ATO-4205: the chip shows this chat's own mode
   refreshSkillList();
   // Backlog 24: and until the answer lands, the composer holds what is sent here.
   const opening = {id, failed:false};
@@ -20463,6 +22493,8 @@ async function openSession(id) {
   const data = res.data;
   // ATO-486: the plan the agent stored with the chat (behind the stream while its turn runs).
   planRestore(id, data.plan, live);
+  // ATO-1040: the chat's stored goal (an agent without goal routes stores none).
+  if (typeof goalRestore === 'function') goalRestore(id, data.goal, live);
   const turns = Array.isArray(data.turns) ? data.turns : [];
   const log = sessionTurnsToLog(turns);
   /* Item 38: the stored transcript has nothing of a turn that is running
@@ -20480,7 +22512,9 @@ async function openSession(id) {
     S.streamId = null;
   }
   // ATO-131: cleared while this loaded: as Clear leaves a chat that is open (its running turn's own rows stay).
-  if (OPEN_CLEARED === seq) { OPEN_CLEARED = 0; S.log = rebuilt ? liveClearedLog() : []; }
+  const clearedWhileLoading = OPEN_CLEARED === seq;
+  if (clearedWhileLoading) OPEN_CLEARED = 0;
+  rollbackOnSessionOpened(id, clearedWhileLoading, rebuilt);   // ATO-1420: the whole chat is drawn again
   // item 6: a turn of this session is still running, but its stream is not in
   // this log any more (the user left and came back). The desktop cannot replay
   // a stream, so it shows the stored snapshot and says what is still happening
@@ -20491,10 +22525,15 @@ async function openSession(id) {
   S.busy = live;
   // ATO-164: plain words, not "a turn is still running here — the reply lands when it finishes".
   if (live && !rebuilt) S.log.push({id:nid(), k:'system', text:LIVE_ELSEWHERE_LINE});
+  { const offer = interruptedTurnOffer(data, live); if (offer) S.log.push(offer); }   // ATO-448
+  // ATO-1148: the chat's own folder picks its project's model.
+  if (typeof ProjectModels !== 'undefined') ProjectModels.noteChatFolder(id, data && data.workingDir);
   // Anything sent from here continues that session rather than starting a new one.
   S.agentSession = id;
   S.history = [];
   markSeen(id);   // item 6: opening a chat is reading it
+  rollbackStashBack(id);   // ATO-1300: a question taken back while this chat was not on screen
+  if (typeof pworkersStashBack === 'function') pworkersStashBack(id);   // ATO-1173: worker results owed to this chat
   /* Item 38: not under a turn running on screen again. It runs on the model
      the window is on, and the notice would land below its reply, saying the
      session ran on the model of the turn before it. */
@@ -20593,6 +22632,7 @@ async function recoverParkedSteers(id, probe) {
   }
   if (list.length) {
     S.queued.unshift.apply(S.queued, list.map((u) => String((u && u.text) || '')));
+    qeditShiftInsert(0, list.length);   // ATO-2132: a message being edited moves down with the rest
     STEER.ahead += list.length;
     S.log.push({id:nid(), k:'system', note:true, text: list.length + ' message' + (list.length === 1 ? '' : 's')
       + ' arrived too late for the last turn here — sending ' + (list.length === 1 ? 'it' : 'them') + ' next'});
@@ -20630,7 +22670,10 @@ function noteSessionModelStamp(data) {
      matched on the basename only, so `openai/gpt-4.1` and `azure/gpt-4.1`
      read as the same model and a real difference was suppressed. */
   const liveEntry = llmProvider(liveProvider);
-  const liveModel = liveEntry ? (liveEntry.defaultChatModel || liveEntry.model || '') : '';
+  // ATO-1148: a chat in a project with its own cloud model runs on that one.
+  const project = projectTurnModel(S.agentSession);
+  const liveModel = project && project.providerId === liveProvider ? project.model
+    : liveEntry ? (liveEntry.defaultChatModel || liveEntry.model || '') : '';
   // The display label stays the chip's — except the local route's "download model" prompt, which is not a model.
   const shownLabel = activeModel();
   const shownModel = (shownLabel && shownLabel !== DOWNLOAD_MODEL_LABEL ? shownLabel : '') || liveModel;
@@ -20692,7 +22735,7 @@ async function applySessionModelStamp() {
       ? SWXBR.selectCloudModel(stamp.providerId, stamp.chatModel)
       : SWXBR.activateProvider(stamp.providerId)));
   if (swxSaid(res)) return;
-  if (!res || res.ok === false) { toast('Could not switch', (res && res.error) || ''); return; }
+  if (!res || res.ok === false) { toast('Could not switch', (res && res.error) || '', 'bad'); return; }
   bswReport(res);
   CTX055.stamp = null;
   // r5 item 10: swxRun re-read the live config before it resolved.
@@ -20719,7 +22762,7 @@ async function ctxAdjust(spec) {
   if (next === current) return;
   // Write first, then repaint from what the config actually took.
   const res = await BR.configSet(key, String(next));
-  if (res && res.ok === false) { toast('Could not change it', res.error || ''); return; }
+  if (res && res.ok === false) { toast('Could not change it', res.error || '', 'bad'); return; }
   await refreshLiveConfig();
 }
 if (typeof window !== 'undefined') {
@@ -20747,26 +22790,119 @@ function modelMatches(id, tags, query) {
    Add-provider wizard — pick_kind → configure → verifying
    ============================================================ */
 
+/* 13.11: the provider list's words. Each provider is its plain name and one
+   line on what it is, from what the preset is (its label, its kind, its
+   subscription), with no ids and no addresses. KIND_ROWS' own labels stay
+   the TUI's; they are what the setup screens and the drivers quote. */
+const WIZ_KIND_WORDS = {
+  openrouter:['OpenRouter', 'Hundreds of models with one key'],
+  aimlapi:['AI/ML API', '1000+ models with one key'],
+  gemini:['Gemini', 'Google’s models, with a key from Google AI Studio'],
+  'claude-cli':['Claude Code subscription', 'Uses your Claude plan, no API key'],
+  'codex-cli':['Codex subscription', 'Uses your ChatGPT plan, no API key'],
+  'chatgpt-sub':['ChatGPT (subscription)', 'Your ChatGPT plan, signed in in the browser, no Codex CLI'],
+  anthropic:['Anthropic', 'Claude models with an Anthropic API key'],
+  groq:['Groq', 'Open models, served fast'],
+  deepseek:['DeepSeek', 'DeepSeek’s own models'],
+  mistral:['Mistral', 'Mistral’s own models'],
+  cerebras:['Cerebras', 'Open models, served fast'],
+  together:['Together AI', 'Open models in the cloud'],
+  wandb:['W&B Inference', 'Open models on CoreWeave'],
+  fireworks:['Fireworks AI', 'Open models in the cloud'],
+  xai:['xAI', 'Grok models'],
+  moonshot:['Moonshot AI', 'Kimi models'],
+  perplexity:['Perplexity', 'Sonar models that search the web'],
+  dashscope:['DashScope', 'Qwen models from Alibaba Cloud'],
+  nous:['Nous Research', 'Hermes models'],
+  novita:['Novita AI', 'Open models in the cloud'],
+  openuncensored:['OpenUncensored', 'Uncensored open models'],
+  'atomic-chat':['Atomic Chat', 'The app on this computer, no key'],
+  ollama:['Ollama', 'The app on this computer, no key'],
+  lmstudio:['LM Studio', 'The app on this computer, no key'],
+  lemonade:['Lemonade', 'AMD’s server on this computer, no key'],
+  custom:['Other server', 'Any OpenAI-compatible address'],
+  lan:['Another computer', 'A model server on your network'],
+};
+const WIZ_KIND_POPULAR = ['openrouter', 'gemini', 'aimlapi', 'anthropic'];
+function wizKindKey(k) { return !k ? '' : k.lan ? 'lan' : k.custom ? 'custom' : k.id; }
+/** A provider row's mark: a subscription wears its CLI's (Claude Code, Codex), a custom address the server icon. */
+function wizKindMark(k, size) {
+  const sub = subscriptionLogoKey(k);
+  if (sub) return logoHTML(sub, size, 'server');
+  return providerMark(!k || k.custom ? '' : k.id, size);
+}
+/** A provider row's plain name ("OpenRouter", "Claude Code subscription"). */
+function wizKindName(k) {
+  const w = WIZ_KIND_WORDS[wizKindKey(k)];
+  return w ? w[0] : k ? String(k.word || k.label || k.id || '').split(' (')[0] : '';
+}
+/** Its one line, by row or by id. */
+function wizKindHint(k) {
+  const row = typeof k === 'string' ? KIND_ROWS.find((r) => r.id === k && !r.custom) : k;
+  const w = WIZ_KIND_WORDS[wizKindKey(row)];
+  return w ? w[1] : row && row.local ? 'An app on this computer' : 'Models with an API key';
+}
+/* The groups, as KIND_ROWS indexes. From Cloud (`cloud`) the cloud providers
+   only; from Local's Add app (`local`) the apps and servers you run, your own
+   llama.cpp server among them; from the composer all of them. */
+function wizKindGroups(scope) {
+  const idx = KIND_ROWS.map((k, i) => i);
+  const isApp = (k) => !!(k.local || k.custom || k.lan);
+  const popular = WIZ_KIND_POPULAR.map((id) => KIND_ROWS.findIndex((k) => k.id === id && !k.custom)).filter((i) => i >= 0);
+  const subs = idx.filter((i) => KIND_ROWS[i].subscriptionCli || KIND_ROWS[i].oauthService);
+  const more = idx.filter((i) => !popular.includes(i) && !subs.includes(i) && !isApp(KIND_ROWS[i]));
+  const apps = idx.filter((i) => isApp(KIND_ROWS[i]));
+  const groups = [];
+  if (scope !== 'local') groups.push({title:'Popular', ids:popular}, {title:'Use your subscription', ids:subs}, {title:'More', ids:more});
+  if (scope !== 'cloud') groups.push({title:'Apps you already run', ids:apps, own: scope === 'local'});
+  return groups;
+}
+/** The list under the search field, filtered by what is typed in it. */
+function wizKindListHTML() {
+  const taken = new Set(selProviders().map((p) => p.id));
+  const q = String(WIZ.kindQ || '').trim().toLowerCase();
+  const hit = (words) => !q || q.split(/\s+/).every((t) => words.toLowerCase().includes(t));
+  const row = (i) => {
+    const k = KIND_ROWS[i];
+    const added = !k.custom && taken.has(k.id);
+    return '<button class="modelrow' + (added ? ' dim' : '') + '" data-wiz-kind="' + i + '">'
+      + wizKindMark(k, 'sm')
+      + '<span class="col"><span class="nm">' + esc(wizKindName(k)) + '</span>'
+      + '<span class="cap">' + esc(wizKindHint(k)) + '</span></span>'
+      + (added ? '<span class="tk-chip tk-chip--sm tk-chip--line">Added</span>' : '') + '</button>';
+  };
+  const own = '<button class="modelrow" data-act="llm:ownServer">' + markFallbackHTML('server', 'sm')
+    + '<span class="col"><span class="nm">Your own llama.cpp server</span><span class="cap">A server you run, by its address</span></span></button>';
+  const html = wizKindGroups(WIZ.scope).map((g) => {
+    const ids = g.ids.filter((i) => hit(wizKindName(KIND_ROWS[i]) + ' ' + wizKindHint(KIND_ROWS[i]) + ' ' + KIND_ROWS[i].id));
+    const withOwn = g.own && hit('your own llama.cpp server address');
+    if (!ids.length && !withOwn) return '';
+    return '<div class="wizgrp" role="presentation">' + esc(g.title) + '</div>' + ids.map(row).join('') + (withOwn ? own : '');
+  }).join('');
+  return html || '<p class="selnote cap">No provider matches.</p>';
+}
+
 function wizardHTML() {
-  if (WIZ.phase === 'pick_kind') {
-    const taken = new Set(selProviders().map((p) => p.id));
-    return selShell('Add a provider',
-      '<div class="selbody"><div class="sellist">' + KIND_ROWS.map((k, i) =>
-        '<button class="modelrow' + (taken.has(k.id) ? ' dim' : '') + '" data-wiz-kind="' + i + '">'
-        + providerMark(k.custom ? '' : k.id, 'sm')
-        + '<span class="col"><span class="nm">' + esc(k.label) + '</span>'
-        + '<span class="cap">' + (k.custom ? esc('you supply the URL') : k.subscriptionCli ? esc('no API key') : '<span class="mono">' + esc(k.baseUrl || k.kind) + '</span>')
-        + (taken.has(k.id) ? ' \u00b7 already configured' : '') + '</span></span></button>').join('')
-      + '</div></div>',
+  /* ATO-1281: a step that is not the list needs its row. With none (the
+     wizard was left and opened again while a step still awaited the network)
+     the list is drawn, as the setup wizard's own copy does, not a TypeError. */
+  if (WIZ.phase === 'pick_kind' || !WIZ.row) {
+    /* 13.11: a search field, then the providers in groups (Popular · Use your
+       subscription · More, and the apps you already run), each a clean name
+       and one plain line on what it is: no ids, no addresses. */
+    return selShell(WIZ.scope === 'local' ? 'Add an app you already run' : 'Add a provider',
+      '<div class="selsearch"><label class="tk-inpwrap">' + ic('search') + '<input id="wiz-kind-q" placeholder="Search providers" value="' + esc(WIZ.kindQ || '')
+        + '" spellcheck="false" autocomplete="off" aria-label="Search providers"></label></div>'
+      + '<div class="selbody"><div class="sellist wizkinds" id="wiz-kind-list">' + wizKindListHTML() + '</div></div>',
       '<button class="btn btn-g xs" data-act="wiz:cancel">Cancel</button>');
   }
   const k = WIZ.row;
-  const lead = providerMark(k.custom ? '' : k.id, 'sm');
+  const lead = wizKindMark(k, 'sm');
   const verifying = WIZ.phase === 'verifying';
   const unchecked = WIZ.uncheckedFor;
   /* Soft Tactile (MP-06…09): the field takes the tone of the line under it —
      red for an error, amber for a key that could not be checked. */
-  const urlBad = !!(k.custom && WIZ.error && !/^https?:\/\/\S+$/.test(WIZ.baseUrl));
+  const urlBad = !!(WIZ.error && ((k.custom && !/^https?:\/\/\S+$/.test(WIZ.baseUrl)) || wizPerAccountUrlError(k, wizUrlValue(k))));
   /* ATO-161: a request for a key leaves the field unlit \u2014 only a failure lights it. */
   const soft = wizErrSoft();
   const tone = WIZ.error && !soft && !wizErrUnreachable() ? (unchecked ? ' is-warn' : ' is-error') : '';
@@ -20775,14 +22911,16 @@ function wizardHTML() {
      gives way to whatever the step has to say. */
   const envNote = k.env && !k.local && !WIZ.error && !verifying
     ? '<p class="ob-help wiz-envnote">Leave it empty to use ' + esc(k.env) + ' from this computer\u2019s environment.</p>' : '';
-  const fields = (k.custom
-      ? '<label class="tk-lbl" for="wiz-url">Base URL</label>'
+  const fields = (wizAsksUrl(k)
+      ? '<label class="tk-lbl" for="wiz-url">' + (k.lan ? 'Address of the other computer' : k.perAccount ? 'Your endpoint URL' : 'Base URL') + '</label>'
         + '<span class="tk-inpwrap' + (urlBad ? ' is-error' : '') + '">' + ic('globe')
-        + '<input id="wiz-url" placeholder="https://host/v1" value="' + esc(WIZ.baseUrl) + '" spellcheck="false"></span>'
+        + '<input id="wiz-url" placeholder="' + esc(k.lan ? '192.168.1.20:8080' : k.perAccount ? k.baseUrl : 'https://host/v1') + '" value="' + esc(wizUrlValue(k)) + '" spellcheck="false"></span>'
+        + (k.perAccount ? '<p class="ob-help">' + esc(k.perAccount.hint) + '</p>'
+          : typeof lanfHTML === 'function' ? lanfHTML('wiz-url') : '')   // ATO-1067: find it on the network, check it
       : '')
-    + '<label class="tk-lbl" for="wiz-key">API key' + (k.local ? ' (optional)' : '') + '</label>'
+    + '<label class="tk-lbl" for="wiz-key">API key' + (k.local || k.lan ? ' (optional)' : '') + '</label>'
     + '<span class="tk-inpwrap' + (urlBad ? '' : tone) + '">' + ic('key')
-    + '<input id="wiz-key" type="password" value="' + esc(WIZ.apiKey) + '" placeholder="' + esc(k.local ? 'Only if the server asks for one' : 'Paste the key from your ' + wizService(k) + ' account') + '" spellcheck="false">'
+    + '<input id="wiz-key" type="password" value="' + esc(WIZ.apiKey) + '" placeholder="' + esc(k.local || k.lan ? 'Only if the server asks for one' : 'Paste the key from your ' + wizService(k) + ' account') + '" spellcheck="false">'
     + (verifying ? '<span class="tk-spin"></span>' : '') + '</span>'
     + envNote;
   /* The popover is a flex column with a fixed max-height, and `.selbody` is
@@ -20794,15 +22932,23 @@ function wizardHTML() {
     return selShell(WIZ.savedLabel || 'Choose a model',
       '<div class="selbody">' + wizModelStepHTML(false) + '</div>', wizModelStepFoot(), lead);
   }
+  if (k.oauthService) {   // ATO-1738 (chatgpt-oauth-kind.js)
+    chatgptOauthAskSupported(BR, render);
+    return selShell(wizKindName(k), '<div class="selbody selwiz">' + chatgptKindBodyHTML(CHATGPT_OAUTH, esc, true, 'tk-help--warn', verifying, WIZ.error) + '</div>',
+      '<button class="btn btn-g xs" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>Back</button><span class="grow"></span>', lead);
+  }
   if (k.subscriptionCli) {
     return selShell(wizService(k),
       '<div class="selbody selwiz">' + wizSubscriptionLines(k).map((l) => wizSubLineHTML(l, 'p', 'tk-help--warn')).join('')
+      + wizChatgptOauthHTML(k, true)
       + (WIZ.error ? '<div class="ob-err"' + (wizErrDetail() ? ' title="' + esc(wizErrDetail()) + '"' : '') + '>' + esc(WIZ.error) + '</div>' : '')
       + '</div>',
       '<button class="btn btn-g xs" data-act="wiz:back"' + (verifying ? ' disabled' : '') + '>Back</button><span class="grow"></span>'
         + '<button class="btn btn-s xs" data-act="wiz:subRecheck"' + (verifying ? ' disabled' : '') + '>Check again</button>'
-        + '<button class="btn btn-p xs" data-act="wiz:next"' + (verifying || !wizSubReady(k) ? ' disabled' : '') + '>'
-        + (verifying ? '<span class="tk-spin"></span>Adding\u2026' : esc(wizSubButton(k))) + '</button>',
+        + (wizSubNeedsLogin(k) && !verifying
+          ? '<button class="btn ' + wizSubLoginCls(k) + ' xs" data-act="wiz:subLogin"' + (WIZ_SUB_POLL.opening ? ' disabled' : '') + '>' + esc(wizSubLoginButton(k)) + '</button>'
+          : '<button class="btn ' + wizSubNextCls(k) + ' xs" data-act="wiz:next"' + (verifying || !wizSubReady(k) ? ' disabled' : '') + '>'
+            + (verifying ? '<span class="tk-spin"></span>Adding\u2026' : esc(wizSubButton(k))) + '</button>'),
       lead);
   }
   /* This is the SECOND place the app asks for an API key — the wizard's own
@@ -20918,47 +23064,77 @@ const WIZ_SUB = new Map();
 function wizSubStatus(k) {
   const cli = k && k.subscriptionCli;
   if (!cli || !BR || !BR.subscriptionStatus) return null;
-  if (WIZ_SUB.has(cli)) { const v = WIZ_SUB.get(cli); return v === 'asking' ? null : v; }
+  /* ATO-1684: laid over by the CLI's own answer, asked once (subscription-live-check.js). */
+  if (WIZ_SUB.has(cli)) { const v = WIZ_SUB.get(cli); return v === 'asking' ? null : (typeof subLiveStatus === 'function' ? subLiveStatus(cli, v) : v); }
   WIZ_SUB.set(cli, 'asking');
   Promise.resolve(BR.subscriptionStatus(cli))
     .then((r) => { WIZ_SUB.set(cli, r && r.ok && r.status ? r.status : {installed: null, signedIn: null}); if (WIZ.row && WIZ.row.subscriptionCli === cli) render(); })
     .catch(() => WIZ_SUB.set(cli, {installed: null, signedIn: null}));
   return null;
 }
-function wizSubRecheck(k) { if (k && k.subscriptionCli) WIZ_SUB.delete(k.subscriptionCli); WIZ.error = null; render(); }
+function wizSubRecheck(k) { if (k && k.subscriptionCli) { WIZ_SUB.delete(k.subscriptionCli); if (typeof subLiveForget === 'function') subLiveForget(k.subscriptionCli); } WIZ.error = null; render(); }
 /** Install steps per CLI and platform; the person runs them, the app never does. */
 function wizSubInstallCmd(cli) {
   const win = /win/i.test(navigator.platform || '');
   if (cli === 'claude') return win ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash';
   return 'npm install -g @openai/codex';
 }
+/* ATO-2788: the app drives an agent on another computer. The CLI that matters
+   is there, and a Terminal opened here signs in this computer's copy. Same
+   signal as the ChatGPT sign-in (ATO-2512): main's chatgptOauth:status says remote. */
+function wizSubRemote() {
+  if (typeof chatgptOauthAskSupported !== 'function' || typeof CHATGPT_OAUTH === 'undefined') return false;
+  chatgptOauthAskSupported(BR, render);
+  return CHATGPT_OAUTH.remote === true;
+}
+/** The sign-in command the step names: `codex login`, or `claude` (it asks to sign in, or /login). */
+function wizSubLoginCmd(cli) { return cli === 'codex' ? 'codex login' : 'claude'; }
 /** False only when the CLI is known to be missing: the step's button then waits for it. */
-function wizSubReady(k) { const st = wizSubStatus(k); return !(st && st.installed === false); }
+function wizSubReady(k) { const st = wizSubStatus(k); return wizSubRemote() || !(st && st.installed === false); }
 /** What the subscription step says, in order: what is found, what to do, then the billing warning when it applies. */
 function wizSubscriptionLines(k) {
   const st = wizSubStatus(k);
   const cli = k.subscriptionCli;
   const terminal = /win/i.test(navigator.platform || '') ? 'PowerShell' : 'Terminal';
   const lines = [];
+  if (wizSubRemote()) {
+    /* ATO-2788: no Terminal button here; this computer's CLI says nothing about that agent. */
+    lines.push({text: 'This app is connected to an agent on another computer, so it cannot sign in to ' + wizService(k) + ' from here. '
+      + 'On that computer, run the command below and sign in with your ' + k.plan + ' account, then press ' + wizSubButton(k) + '.'});
+    lines.push({code: true, copy: true, text: wizSubLoginCmd(cli)});
+    /* The live check and the billing variable below are about this computer's CLI, not that agent's. */
+    return lines;
+  }
   if (!st || st.installed === null) {
     lines.push({text: 'No API key needed. The agent runs your signed-in ' + cli
       + ' CLI on your ' + wizService(k) + ' plan, so it must be installed and signed in on ' + THIS_MACHINE + '.'});
   } else if (!st.installed) {
     lines.push({warn: true, text: wizService(k) + ' is not installed on ' + THIS_MACHINE + '. To use your ' + k.plan + ' subscription:'});
     lines.push({text: '1. Open ' + terminal + ' and run:'});
-    lines.push({code: true, text: wizSubInstallCmd(cli)});
+    lines.push({code: true, copy: true, text: wizSubInstallCmd(cli)});
     lines.push({text: '2. Run ' + cli + (cli === 'codex' ? ' login' : '') + ' once and sign in with your ' + k.plan + ' account.'});
     lines.push({text: '3. Come back here and press Check again.'});
   } else if (st.signedIn === false) {
+    /* ATO-845: the main way in is the Sign in button, which opens the
+       terminal with the command already running; the command itself is the
+       small fallback under it, with Copy. */
     lines.push({warn: true, text: 'Found ' + wizService(k) + ', but it is not signed in' + (st.apiKeyLogin ? ' with ChatGPT (it is using an API key, which bills per token)' : '') + '.'});
-    lines.push({text: '1. Open ' + terminal + ' and run:'});
-    lines.push({code: true, text: cli === 'codex' ? 'codex login' : 'claude'});
-    lines.push({text: '2. Sign in with your ' + k.plan + ' account' + (cli === 'claude' ? ' (type /login if it does not ask)' : '') + ', then press Check again.'});
+    if (WIZ_SUB_POLL.cli === cli && WIZ_SUB_POLL.opened) {
+      lines.push({text: 'A ' + terminal + ' window opened with the sign-in running. Finish signing in with your ' + k.plan + ' account in the browser'
+        + (cli === 'claude' ? ' (type /login there if it does not ask)' : '') + '. This screen moves on by itself.'});
+    } else {
+      lines.push({text: 'Press ' + wizSubLoginButton(k) + '. A ' + terminal + ' window opens with the sign-in running, you finish in the browser, and this screen moves on by itself.'});
+    }
+    if (WIZ_SUB_POLL.cli === cli && WIZ_SUB_POLL.failed) lines.push({warn: true, text: 'Could not open ' + terminal + '. Run the command below in it yourself.'});
+    lines.push({small: true, text: (WIZ_SUB_POLL.cli === cli && WIZ_SUB_POLL.failed ? '' : terminal + ' did not open? ') + 'Run this in ' + terminal + ':'});
+    lines.push({code: true, copy: true, text: wizSubLoginCmd(cli)});
   } else if (st.signedIn === true) {
     lines.push({text: 'Found ' + wizService(k) + ' and you are signed in. Press the button and the agent answers on your ' + k.plan + ' plan, no API key needed.'});
   } else {
     lines.push({text: 'Found ' + wizService(k) + '. If the first answer says you are signed out, run ' + cli + (cli === 'codex' ? ' login' : '') + ' in ' + terminal + ' and sign in with your ' + k.plan + ' account.'});
   }
+  const live = typeof subLiveLine === 'function' ? subLiveLine(st, wizService(k), cli) : null;
+  if (live) lines.push(live);
   if (wizBillingSet(k.billingEnv)) {
     lines.push({warn: true, text: k.billingEnv + ' is set on ' + THIS_MACHINE + ', so the ' + k.subscriptionCli
       + ' CLI may bill your API account per token instead of your plan. Unset it to use only your subscription.'});
@@ -20970,27 +23146,130 @@ function wizSubscriptionEntry(k) {
   /* ATO-756: a CLI found outside the app's PATH (a Dock-opened app gets a short
      one) is saved with its path, or the agent would not find it. */
   const st = wizSubStatus(k);
-  const binPath = st && st.installed && st.binPath ? st.binPath : null;
+  /* ATO-2788: not this computer's path on an agent on another computer. */
+  const binPath = !wizSubRemote() && st && st.installed && st.binPath ? st.binPath : null;
   return {id: k.id, kind: k.kind, subscriptionCli: {cli: k.subscriptionCli, ...(binPath ? {binPath} : {})}, ...(k.defaultModel ? {defaultChatModel: k.defaultModel} : {})};
 }
 /** The subscription step's main button: "Use my Claude subscription". */
 function wizSubButton(k) { return 'Use my ' + (k.plan || wizService(k)) + ' subscription'; }
 /** One line of the step, a command line drawn as code the person copies. */
 function wizSubLineHTML(l, cls, warnCls) {
-  return '<' + (cls === 'p' ? 'p' : 'div') + ' class="ob-help' + (l.warn ? ' ' + warnCls : '') + '">'
-    + (l.code ? '<code class="mono">' + esc(l.text) + '</code>' : esc(l.text)) + '</' + (cls === 'p' ? 'p' : 'div') + '>';
+  return '<' + (cls === 'p' ? 'p' : 'div') + ' class="ob-help' + (l.warn ? ' ' + warnCls : '') + (l.small ? ' wiz-sub-small' : '') + '">'
+    + (l.code ? '<code class="mono">' + esc(l.text) + '</code>' : esc(l.text))
+    + (l.code && l.copy ? ' <button class="btn btn-g xs wiz-sub-copy" data-act="wiz:subCopy">Copy</button>' : '')
+    + '</' + (cls === 'p' ? 'p' : 'div') + '>';
+}
+/* ATO-845: "Sign in with Claude". ATO-2739: Codex names the terminal, so it never reads like the browser sign-in beside it. */
+function wizSubLoginButton(k) {
+  /* Windows: subscription-cli-login.ts opens Command Prompt (cmd.exe /k), so the label names that window. */
+  if (k.subscriptionCli === 'codex') return 'Sign in with Codex in ' + (/win/i.test(navigator.platform || '') ? 'Command Prompt' : 'Terminal');
+  return 'Sign in with ' + (k.plan || wizService(k));
+}
+/* ATO-2739: the terminal sign-in steps back to a plain button when the browser one leads (chatgpt-oauth-step.js). */
+function wizSubLoginCls(k) {
+  return k.subscriptionCli === 'codex' && typeof chatgptOauthIsPrimary === 'function' && chatgptOauthIsPrimary(CHATGPT_OAUTH, wizSubStatus(k)) ? 'btn-s' : 'btn-p';
+}
+/* ATO-2739: no Codex CLI and the browser sign-in leads: the disabled "Use my ChatGPT subscription" is not a second primary. */
+function wizSubNextCls(k) {
+  return k.subscriptionCli === 'codex' && typeof chatgptOauthCliState === 'function' && chatgptOauthCliState(wizSubStatus(k)) === 'missing'
+    && chatgptOauthIsPrimary(CHATGPT_OAUTH, wizSubStatus(k)) ? 'btn-s' : 'btn-p';
+}
+/** Signed out, as far as the login file says: the step's main button is Sign in. */
+function wizSubNeedsLogin(k) { const st = wizSubStatus(k); return !wizSubRemote() && !!(st && st.installed && st.signedIn === false); }
+/* The sign-in poll. After the click the step asks main every few seconds
+   (files only, nothing is run) and moves on once the CLI is signed in; it
+   stops when the step is left, after ten minutes, or on success. */
+const WIZ_SUB_POLL = {cli: null, timer: null, until: 0, opened: false, failed: false, startedAt: 0, opening: false};
+const WIZ_SUB_POLL_MS = 3000;
+function wizSubPollStop() {
+  if (WIZ_SUB_POLL.timer) clearInterval(WIZ_SUB_POLL.timer);
+  WIZ_SUB_POLL.timer = null;
+}
+function wizSubPollTick() {
+  const k = WIZ.row;
+  const cli = WIZ_SUB_POLL.cli;
+  if (!k || k.subscriptionCli !== cli || WIZ.phase !== 'configure' || Date.now() > WIZ_SUB_POLL.until || !BR || !BR.subscriptionStatus) { wizSubPollStop(); return; }
+  Promise.resolve(BR.subscriptionStatus(cli)).then((r) => {
+    if (!WIZ_SUB_POLL.timer || WIZ_SUB_POLL.cli !== cli) return;
+    const st = r && r.ok && r.status ? r.status : null;
+    if (!st) return;
+    const before = WIZ_SUB.get(cli);
+    WIZ_SUB.set(cli, st);
+    /* ATO-1684: an expired login keeps its file; wait for the CLI itself to say yes. */
+    if (st.installed && st.signedIn === true && !(typeof subLiveHoldsSignedOut === 'function' && subLiveHoldsSignedOut(cli))) {
+      wizSubPollStop();
+      ANX.subscriptionLoginSucceeded(cli, OB.open, Math.round((Date.now() - WIZ_SUB_POLL.startedAt) / 1000));
+      /* Through act, so first run's router (obKey) takes it exactly as it takes the button. */
+      if (WIZ.row && WIZ.row.subscriptionCli === cli && WIZ.phase === 'configure' && !WIZ.stepping) { act('wiz:next'); return; }
+      render();
+      return;
+    }
+    const same = before && typeof before === 'object' && before.installed === st.installed && before.signedIn === st.signedIn;
+    if (!same) render();
+  }).catch(() => {});
+}
+/** Copy: the step's one command line (install, or sign in). */
+function wizSubCopy(k) {
+  if (!k || !k.subscriptionCli) return;
+  const line = wizSubscriptionLines(k).find((l) => l.code && l.copy);
+  if (line) copyText(line.text, 'Copied', 'paste it into the terminal and press Return');
+}
+async function wizSubLogin(k) {
+  if (!k || !k.subscriptionCli || !BR || !BR.subscriptionLogin) return;
+  if (wizSubRemote()) return;   // ATO-2788: a Terminal here would sign in the wrong computer
+  /* A second click while the terminal is still opening would open a second
+     one and start a second poll. */
+  if (WIZ_SUB_POLL.opening) return;
+  WIZ_SUB_POLL.opening = true;
+  render();
+  const cli = k.subscriptionCli;
+  ANX.subscriptionLoginClicked(cli, OB.open);
+  wizSubPollStop();
+  Object.assign(WIZ_SUB_POLL, {cli, opened: false, failed: false, startedAt: Date.now()});
+  WIZ.error = null;
+  let res = null;
+  try { res = await Promise.resolve(BR.subscriptionLogin(cli)).catch(() => null); } finally { WIZ_SUB_POLL.opening = false; }
+  const opened = !!(res && res.ok);
+  WIZ_SUB_POLL.opened = opened; WIZ_SUB_POLL.failed = !opened;
+  ANX.subscriptionTerminalOpened(cli, OB.open, opened, opened ? res.terminal : (res && res.reason));
+  /* Poll even when the terminal did not open: the person may run the
+     fallback command themselves. */
+  WIZ_SUB_POLL.until = Date.now() + 10 * 60 * 1000;
+  wizSubPollStop();
+  WIZ_SUB_POLL.timer = setInterval(wizSubPollTick, WIZ_SUB_POLL_MS);
+  render();
+}
+/* ATO-1747: the Codex row's second way in, the bundled agent's own ChatGPT
+   sign-in (chatgpt-oauth-step.js). The agent writes the entry; this only activates it. */
+function wizChatgptOauthHTML(k, compact) {
+  if (!k || k.subscriptionCli !== 'codex' || typeof chatgptOauthBlockHTML !== 'function') return '';
+  chatgptOauthAskSupported(BR, render);
+  return chatgptOauthBlockHTML(CHATGPT_OAUTH, esc, compact, wizSubStatus(k));
+}
+function wizChatgptOauthStart(k) {
+  if (!k || typeof chatgptOauthStart !== 'function') return;
+  chatgptOauthStart({br: BR, render, anx: ANX, inOnboarding: OB.open,
+    onStep: () => WIZ.row === k && WIZ.phase === 'configure',
+    activate: (id) => {
+      WIZ.phase = 'verifying'; WIZ.error = null; render();
+      wizActivate({id, kind: 'subscription-oauth', word: 'ChatGPT', label: 'ChatGPT subscription (experimental)'}, id, '', null);
+    }});
 }
 async function wizSubscriptionStep(k) {
   const id = k.id;
+  /* ATO-2463: the step a switch opened for a saved entry closes once signed in (subscription-switch-check.js). */
+  if (typeof subSwitchSignedInDone === 'function' && subSwitchSignedInDone(k)) return;
   /* The model step's second pass: the entry is saved, the choice is made. */
   if (WIZ.modelChosen) return wizActivate(k, id, WIZ.modelPick || '', null);
   /* ATO-756: Enter reaches here too; a CLI known to be missing is not saved. */
   if (!wizSubReady(k)) { render(); return; }
   WIZ.phase = 'verifying'; WIZ.error = null; WIZ.errorDetail = null; WIZ.noFundsNote = null; render();
   const res = await BR.upsertProvider(wizSubscriptionEntry(k));
+  if (wizStepLeft(k)) return;
   if (res && res.ok === false) { ANX.providerFailed('save_failed', OB.open); WIZ.phase = 'configure'; WIZ.error = res.error || 'could not save the provider'; render(); return; }
   /* Main answers this from the built-in list (subscription-cli-models.ts), never the network. */
   const listed = BR.providerModels ? await BR.providerModels(id, k.kind).catch(() => null) : null;
+  if (wizStepLeft(k)) return;
   const models = listed && listed.ok && Array.isArray(listed.models) ? listed.models : [];
   if (!models.length) return wizActivate(k, id, '', null);
   const model = models.some((m) => m.id === k.defaultModel) ? k.defaultModel : models[0].id;
@@ -20998,6 +23277,18 @@ async function wizSubscriptionStep(k) {
   WIZ.models = models; WIZ.modelPick = model; WIZ.defaultModel = model;
   WIZ.savedId = id; WIZ.savedLabel = wizService(k); WIZ.unverifiedNote = null;
   render();
+}
+
+/* ATO-1281: whether the wizard this step belongs to was left (Cancel, Esc, a
+   click outside) or opened again on another row while the step awaited. A step
+   that outlived its wizard stops: it used to set the next phase on a wizard
+   already closed, or opened afresh with no row, and the redraw threw. The
+   entry it left without a model is dropped, as leaving the wizard does. */
+function wizStepLeft(k) {
+  if (WIZ.row === k && WIZ.phase) return false;
+  WIZ.dropAfterStep = false;
+  if (WIZ.unfinishedId) { const id = WIZ.unfinishedId; WIZ.unfinishedId = null; wizRemoveIfIncomplete(id); }
+  return true;
 }
 
 async function wizNext() {
@@ -21040,6 +23331,11 @@ function wizSetupFailReason(listed) {
   const status = listed && typeof listed.status === 'number' ? listed.status : 0;
   if (status === 401 || status === 403) return 'key_rejected';
   if (status === 429 || status >= 500) return 'provider_error';
+  /* ATO-1195: list_failed split further by what happened on our side
+     (agent-cli.ts ownListFailure): the agent crashed before printing a list,
+     printed something that is not one, or there was no agent to run. */
+  const own = listed && listed.failure;
+  if (own === 'agent_crashed' || own === 'not_json' || own === 'no_binary') return own;
   const said = String((listed && listed.error) || '');
   if ((listed && listed.ok) || (said && wizSaidNoModels(said))) return 'catalog_empty';
   return 'list_failed';
@@ -21048,6 +23344,7 @@ function wizSetupFailReason(listed) {
 async function wizNextStep() {
   const k = WIZ.row; if (!k) return;
   if (k.subscriptionCli) return wizSubscriptionStep(k);
+  if (k.oauthService) return wizChatgptOauthStart(k);   // ATO-1738: Enter is the browser sign-in
   /* Read the fields only when they are ON SCREEN. wizNext runs a second time
      for the model step — the choice is made and the save is re-entered — and
      by then the key and URL inputs are gone, so an unconditional read set
@@ -21057,7 +23354,15 @@ async function wizNextStep() {
   if (key) WIZ.apiKey = cleanKeyInput(key.value);
   const url = document.getElementById('wiz-url');
   if (url) WIZ.baseUrl = url.value.trim();
+  /* ATO-1066: another computer's address as typed (192.168.1.20:8080) becomes its base URL here. */
+  if (k.lan) { const lan = lanAddressToBaseUrl(WIZ.baseUrl); if (!lan.ok) { ANX.providerFailed('bad_url', OB.open); WIZ.error = lan.reason; render(); return; } WIZ.baseUrl = lan.baseUrl; }
   if (k.custom && !/^https?:\/\/\S+$/.test(WIZ.baseUrl)) { ANX.providerFailed('bad_url', OB.open); WIZ.error = 'That does not look like a URL.'; render(); return; }
+  /* ATO-1607: an Azure resource or a Bedrock Region is the person's own: the template is refused until it is filled in. */
+  if (k.perAccount) {
+    WIZ.baseUrl = wizUrlValue(k).replace(/\/+$/, '');
+    const bad = wizPerAccountUrlError(k, WIZ.baseUrl);
+    if (bad) { ANX.providerFailed('bad_url', OB.open); WIZ.error = bad; render(); return; }
+  }
   /* Backlog 32 — a key with a character keys don't have stops here, on its
      own screen, before anything is saved or asked. It used to be saved, then
      sent to the check, whose fetch refused the header — which read as "Could
@@ -21093,6 +23398,7 @@ async function wizNextStep() {
      preset's URL wins when it has one (that is what picking that row means),
      then what the user typed, then whatever the entry already had. */
   if (k.custom) entry.baseUrl = WIZ.baseUrl;
+  else if (k.perAccount) entry.baseUrl = WIZ.baseUrl;   // ATO-1607: the endpoint typed for this account, not the template
   else if (k.baseUrl) entry.baseUrl = k.baseUrl;
   else if (existing && existing.baseUrl) entry.baseUrl = existing.baseUrl;
   if (k.env) entry.apiKeyEnvVar = k.env;
@@ -21118,12 +23424,13 @@ async function wizNextStep() {
      key, and the next screens all opened in red. A field left empty on purpose
      (the key is in the environment or .env) still goes on, as it always did.
      The model step's second pass has its key settled already. */
-  if (!WIZ.apiKey && !k.local && !WIZ.modelChosen && !(savedEntry && BSW.readyIds.includes(id)) && BR.providerKeyPresent) {
+  if (!WIZ.apiKey && !k.local && !k.lan && !WIZ.modelChosen && !(savedEntry && BSW.readyIds.includes(id)) && BR.providerKeyPresent) {
     let has = null;
     try {
       const r = await BR.providerKeyPresent({id, kind: k.kind, apiKeyEnvVar: k.env, baseUrl: entry.baseUrl});
       if (r && r.ok) has = !!r.present;
     } catch (e) { /* unknown: the check below answers it, as before */ }
+    if (wizStepLeft(k)) return;
     if (has === false) { wizAskKey(k); render(); wizFocusKey(); return; }
   }
 
@@ -21131,13 +23438,15 @@ async function wizNextStep() {
   // step, then Next again) is still this wizard's, not a pre-existing one.
   const existedBefore = WIZ.unfinishedId !== id && !!selProviders().find((p) => p.id === id);
   let res = await BR.upsertProvider(entry);
-  if (res && res.ok === false) { ANX.providerFailed('save_failed', OB.open); WIZ.phase = 'configure'; WIZ.error = res.error || 'could not save the provider'; render(); return; }
+  if (res && res.ok === false) { if (wizStepLeft(k)) return; ANX.providerFailed('save_failed', OB.open); WIZ.phase = 'configure'; WIZ.error = res.error || 'could not save the provider'; render(); return; }
   // U29: remember an entry this wizard created without a model, so leaving
   // before the model is committed removes it again (see wizDropUnfinished).
   // A different id this pass (Back, then a changed custom URL) leaves the
   // earlier entry orphaned: drop it now.
   if (WIZ.unfinishedId && WIZ.unfinishedId !== id) { const prev = WIZ.unfinishedId; WIZ.unfinishedId = null; wizRemoveIfIncomplete(prev); }
   if (!existedBefore && WIZ_NEEDS_MODEL.has(k.kind)) WIZ.unfinishedId = id;
+  if (wizStepLeft(k)) return;
+  keyFallbackToast(res, toast);   // ATO-2745: the keychain is on, but the key stayed in the settings file
 
   // The catalogue, to pick a model with. This is a LOOKUP, not a check:
   // openrouter and aimlapi answer it from a list bundled in the binary,
@@ -21155,6 +23464,7 @@ async function wizNextStep() {
     // ATO-306: nor is a refused key, a provider error or a list that failed some other way (wizSetupFailReason).
     ANX.providerFailed(wizSetupFailReason(listed), OB.open, k);
     if (!existedBefore && BR.removeProvider) await BR.removeProvider(id);
+    if (wizStepLeft(k)) return;
     WIZ.phase = 'configure';
     /* r6 UX: the provider's own words are the detail, not the whole
        message. A rejected key used to report `no searchable cloud
@@ -21180,6 +23490,7 @@ async function wizNextStep() {
     const refused = status === 401 || status === 403;
     const unreachable = !!(listed && listed.unreachable);
     const cert = listed && listed.certificate ? String(listed.certificate) : '';
+    const loadingModel = status === 503 && (!!k.local || !!k.custom) && /\bloading model\b/i.test(said);   // ATO-2011
     /* B04: a server on this machine (Ollama, LM Studio, Atomic Chat, a custom
        loopback URL) has no key, so nothing here may blame one: an empty
        field there was never a key to check. Ollama not running read "Could
@@ -21215,18 +23526,25 @@ async function wizNextStep() {
       // ATO-202: the provider answered, with its own trouble: nothing to say about the key.
       : status === 429
       ? wizService(k) + ' is limiting requests right now (429). Wait a moment, then try again.'
+      // ATO-2011: llama.cpp answers 503 "Loading model" while its model loads; that is not the server failing.
+      : loadingModel
+      ? Name + ' at ' + where + ' is still loading its model. Wait a moment, then try again.'
       : status >= 500
       ? wizService(k) + ' had a problem answering (HTTP ' + status + '). Try again in a moment.'
-      : local && wizSaidNoModels(said)
-      ? Name + ' at ' + where + ' has no models yet. ' + (k.custom ? 'Load a model into it' : 'Add one in ' + name) + ', then try again.'
+      // ATO-2011: an address of your own with no model is that, wherever it is (Tailscale, a domain), not a key to check.
+      : (local || k.custom) && wizSaidNoModels(said)
+      ? Name + ' at ' + where + (k.custom ? ' has no models loaded. Load a model into the server' : ' has no models yet. Add one in ' + name) + ', then try again.'
       : local
       ? Name + ' at ' + where + ' didn\u2019t list its models.'
       : said
       ? 'Could not check this key with ' + wizService(k) + '.'
       : wizService(k) + ' returned no models for this key.';
+    // ATO-1066: for another computer, what to check on that computer.
+    if (k.lan) WIZ.error = lanWizardError(where, unreachable, refused, !!WIZ.apiKey) || WIZ.error;
     WIZ.errorDetail = listed && listed.error ? {for: WIZ.error, text: listed.error} : null;
     // ATO-202: and for every line that is not about the key, the key field stays unlit (wizErrUnreachable).
-    const notTheKey = unreachable || cert || (listed && listed.timedOut) || status === 403 || status === 429 || status >= 500;
+    const notTheKey = unreachable || cert || (listed && listed.timedOut) || status === 403 || status === 429 || status >= 500
+      || (k.custom && !refused && wizSaidNoModels(said));   // ATO-2011: an empty server is not the key's fault
     WIZ.errorKind = notTheKey && !(refused && local && !WIZ.apiKey) ? {for: WIZ.error, kind: 'unreachable'} : null;
     render();
     return;
@@ -21250,6 +23568,7 @@ async function wizNextStep() {
     : (BR.verifyProviderKey ? await BR.verifyProviderKey(entry, model) : {ok:true, checked:false});
   if (proof && proof.checked && !proof.ok) {
     if (!existedBefore && BR.removeProvider) await BR.removeProvider(id);
+    if (wizStepLeft(k)) return;
     WIZ.phase = 'configure';
     /* Calm (S6, U14): a plain sentence; the provider's own words ("User not
        found") are the Details under it. */
@@ -21272,6 +23591,7 @@ async function wizNextStep() {
     render(); refreshLiveConfig();
     return;
   }
+  if (wizStepLeft(k)) return;
   /* Backlog 40: the provider took the key and turned the request down because
      the account has no funds (AI/ML API's 403 "You've run out of funds", a
      402). The key works: this is neither "didn't accept this key" nor "could
@@ -21309,6 +23629,7 @@ async function wizNextStep() {
   const unverified = proof && !proof.checked ? (proof.error || 'the key could not be checked') : null;
   if (unverified && BR.unverifiedSet) { try { await BR.unverifiedSet(id, true); } catch (e) { /* the badge is not worth failing the save */ } }
   if (!unverified && BR.unverifiedSet) { try { await BR.unverifiedSet(id, false); } catch (e) { /* idem */ } }
+  if (wizStepLeft(k)) return;
   WIZ.acceptUnchecked = false;
   WIZ.uncheckedFor = null;
   /* The model is a CHOICE, not something we take silently.
@@ -21332,17 +23653,36 @@ async function wizNextStep() {
   return wizActivate(k, id, model, unverified);
 }
 
+/* ATO-3919: the provider is saved and checked; a turn holds the agent. Setup keeps its old refusal (it runs its
+   own switches); anywhere else the wizard closes as a success and the switch is parked until the turn ends. */
+function wizParkActivate(k, id, model) {
+  if (OB.open || typeof provQueueSwitch !== 'function') {
+    WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); refreshLiveConfig(); return false;
+  }
+  WIZ.modelChosen = false; WIZ.unfinishedId = null; WIZ.phase = null; WIZ.forId = null;
+  closeSelector();
+  provQueueSwitch({id, model, name: wizService(k)});
+  refreshLiveConfig();
+  return true;
+}
 /* The model is chosen and the provider saved: activate it, then close the
    wizard. Shared by the key path above and the subscription path (ATO-844),
    whose Codex row has no model to name, so it activates the provider alone. */
 async function wizActivate(k, id, model, unverified) {
   WIZ.modelChosen = false;
   // Lane B — backend switch: one write for the model + the activation, then
-  // the restart main does for it. Not while a turn runs, in any chat (Backlog 28).
-  if (restartStopsTurn()) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); refreshLiveConfig(); return; }
+  // the restart main does for it. Not while a turn runs, in any chat (Backlog 28):
+  // ATO-3919: then the key stays saved, the wizard closes and the switch waits for the turn (provider-switch-queue.js).
+  if (restartStopsTurn()) { wizParkActivate(k, id, model); return; }
+  let parked = false;
   const sel = await swxRun('switching…', {providerId: id, model},
     () => model ? SWXBR.selectCloudModel(id, model) : SWXBR.activateProvider(id),
-    () => { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); });
+    // A scheduled task or Telegram reply that outlived the hold (`elsewhere`) is not a turn this window ends: say not switched.
+    (held) => {
+      if (held && held.elsewhere) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, but not activated while a turn is running'; render(); }
+      else parked = wizParkActivate(k, id, model);
+    });
+  if (parked) return;
   if (sel && sel.superseded) return;
   if (sel && sel.cancelled) { WIZ.phase = 'configure'; WIZ.error = 'saved and verified, not activated: the switch was cancelled'; render(); refreshLiveConfig(); return; }
   if (swxSaid(sel)) { refreshLiveConfig(); return; }
@@ -21402,15 +23742,18 @@ function renderItems() {
   TOOL_QUIET = quietToolFailures(items, {running: liveHere, failed: (t) => toolState(t) === 'err', worked: (t) => toolState(t) === 'ok'});
   // A same-tool run opened by a click stays open: its quiet members do not fold again.
   const openRuns = new Set();
+  const bridge = !STEPS.always;   // ATO-3935: reasoning rows between calls do not end a run (live-fold.js toolRunOf)
   for (let i = 0; i < items.length; i++) {
-    const m = items[i];
-    if (m.k !== 'tool' || (i > 0 && items[i - 1].k === 'tool' && items[i - 1].name === m.name)) continue;
-    let j = i; while (j + 1 < items.length && items[j + 1].k === 'tool' && items[j + 1].name === m.name) j++;
-    if (j - i >= 2 && OPEN_GROUPS.has(m.id)) for (let x = i; x <= j; x++) openRuns.add(items[x].id);
+    if (items[i].k !== 'tool') continue;
+    const r = toolRunOf(items, i, bridge);
+    if (r.tools.length >= 3 && OPEN_GROUPS.has(items[i].id)) r.tools.forEach((t) => openRuns.add(t.id));
+    i = r.end;
   }
   const foldsQuiet = (x) => x && x.k === 'tool' && TOOL_QUIET.has(x.id) && !openRuns.has(x.id) && !OPEN_GROUPS.has('f:' + x.id);
-  const folds = turnFoldsOf(items, {runningId: S.turnId ? S.streamId : null, always: STEPS.always,
-    failedOf: (t) => toolState(t) === 'err' && !TOOL_QUIET.has(t.id)});   // red only for what the card itself shows as an error
+  // ATO-3935: the running turn's finished steps fold too; the step still going and a failure not moved past stay rows.
+  const folds = turnFoldsWithLive(items, {runningId: S.turnId ? S.streamId : null, always: STEPS.always,
+    failedOf: (t) => toolState(t) === 'err' && !TOOL_QUIET.has(t.id),   // red only for what the card itself shows as an error
+    runningOf: (x) => (x.k === 'tool' && toolState(x) === 'run') || (x.k === 'reason' && x.id === S.reasonId)});
   const hidden = new Set();
   /* ATO-1272: only the newest part of the chat is drawn (chat-window.js); the
      rows above it are one "Show earlier" row. The folds and failures above are
@@ -21448,9 +23791,8 @@ function renderItems() {
       }
     }
     if (m.k === 'tool') {
-      let j = i; while (j + 1 < items.length && items[j + 1].k === 'tool' && items[j + 1].name === m.name) j++;
-      const run = items.slice(i, j + 1);
-      if (run.length >= 3 && !OPEN_GROUPS.has(m.id)) {
+      const {end: j, tools: run} = toolRunOf(items, i, bridge, (x) => hidden.has(x));
+      if (run.length >= 3 && !OPEN_GROUPS.has(m.id) && !openRuns.has(m.id)) {   // an opened run's tail does not regroup
         html += groupCard(run);
         const host = exaHost ? run.find((c) => c.id === exaHost) : null;
         if (host) html += exaKeyTurnHTML(host);
@@ -21469,7 +23811,9 @@ function renderItems() {
        would move it in time. */
     if (m.k === 'system') {
       let j = i;
-      while (j + 1 < items.length && items[j + 1].k === 'system' && items[j + 1].text === m.text && items[j + 1].detail === m.detail) j++;
+      while (j + 1 < items.length && items[j + 1].k === 'system' && items[j + 1].text === m.text && items[j + 1].detail === m.detail
+        // ATO-1754: two workers with the same title and model keep their own briefs.
+        && items[j + 1].fzBrief === m.fzBrief) j++;
       const times = j - i + 1;
       if (times >= 2) { html += systemRun(m, times); i = j; continue; }
     }
@@ -21551,7 +23895,7 @@ function failRunOpen(id) {
 function turnSumReveal(id) {
   const at = S.log.findIndex((x) => x.id === id);
   if (at < 0) return false;
-  for (const f of turnFoldsOf(S.log, {runningId: S.turnId ? S.streamId : null}).values()) {
+  for (const f of turnFoldsWithLive(S.log, {runningId: S.turnId ? S.streamId : null}).values()) {
     if (f.rows.includes(at) && !TURN_OPEN.has(f.replyId)) { TURN_OPEN.add(f.replyId); render(); return true; }
   }
   return false;
@@ -21578,7 +23922,7 @@ function exaKeyState(place) {
     ? (restartOwed ? 'Key saved. Web search uses it after the agent restarts.' : 'Key saved. Web search uses it.') : null;
   return {
     has: EXA.has, saving: EXA.saving, error: EXA.error[place], note: EXA.note[place] || saved,
-    restartOwed, busy: exaKeyBusy(),
+    restartOwed, busy: exaKeyBusy(), shown: !!(EXA.shown && EXA.shown[place]), errorDetail: EXA.detail ? EXA.detail[place] : null,
   };
 }
 /* The card's row, in the column the tool cards use. */
@@ -21591,7 +23935,7 @@ function exaKeyTurnHTML(m) {
   const st = exaKeyState('chat');
   st.saved = EXA.savedFor === m.id || st.restartOwed;
   return '<div class="turn tk-step exak-turn" id="exak-' + m.id + '"><div></div><div>'
-    + exaKeyCardHTML(m.keyReq, st, {esc, ic}) + '</div></div>';
+    + exaKeyCardHTML(m.keyReq, st, {esc, ic, logo: typeof logoHTML === 'function' ? logoHTML : null}) + '</div></div>';
 }
 /* Is a key there already? <stateDir>/.env and this app's environment, by name. */
 async function exaKeyRefresh() {
@@ -21633,7 +23977,7 @@ async function exaKeySave(place) {
   if (EXA.saving) return;
   const field = document.querySelector('input[data-exa-key="' + place + '"]');
   const value = exaKeyClean(field ? field.value : EXA.draft[place]);
-  EXA.error[place] = null; EXA.note[place] = null;
+  EXA.error[place] = null; EXA.note[place] = null; if (EXA.detail) EXA.detail[place] = null;
   if (value === '') {
     // ATO-132's rule for key fields: an empty field keeps the saved key.
     if (EXA.has) EXA.note[place] = 'Nothing pasted, so the saved key stays.';
@@ -21648,9 +23992,9 @@ async function exaKeySave(place) {
   try { res = await BR.dotenvSet(stateDir, EXA_KEY_ENV, value); }
   catch (e) { res = {ok:false, error: e && e.message ? e.message : String(e)}; }
   EXA.saving = false;
-  if (!res || res.ok === false) { EXA.error[place] = 'Could not save the key: ' + ((res && res.error) || 'unknown error'); render(); return; }
+  if (!res || res.ok === false) { EXA.error[place] = 'Could not save the key.'; EXA.detail = Object.assign({}, EXA.detail, {[place]: [res && res.error, res && res.detail].filter(Boolean).join('\n') || null}); render(); return; }
   EXA.draft = {chat:'', settings:''};
-  EXA.error = {chat:null, settings:null};
+  EXA.error = {chat:null, settings:null}; EXA.shown = {chat:false, settings:false};
   EXA.has = true;
   EXA.savedGen = AGENT_GEN;
   EXA.savedFor = exaKeyHost(S.log);
@@ -21660,6 +24004,7 @@ async function exaKeySave(place) {
 function exaKeyAct(what) {
   const [verb, place] = String(what || '').split(':');
   if (verb === 'save') exaKeySave(place);
+  if (verb === 'reveal' && (place === 'chat' || place === 'settings')) { EXA.shown = Object.assign({}, EXA.shown, {[place]: !(EXA.shown && EXA.shown[place])}); render(); }   // ATO-2745
 }
 
 /** One row for a run of identical system lines, with the repeat count.
@@ -21682,17 +24027,22 @@ function sysGlyph(m) {
   if (m.spin || m.text === 'loading session\u2026') return '<span class="sys-ic"><span class="tk-spin"></span></span>';
   const sev = m.sev || (m.act === 'switch-provider' ? 'err' : '');
   const name = sev === 'err' || sev === 'warn' ? 'alert' : sev === 'pause' ? 'pause' : sev === 'stop' ? 'stop' : m.fusion ? 'fusion' : 'info';
+  // ATO-1633: a Fusion worker's line wears its model's mark; an error or warning keeps its glyph.
+  const mark = name === 'fusion' && m.fzModel ? logoHTML(modelLogoKey(m.fzModel), 'xs', 'fusion') : '';
+  if (mark) return '<span class="sys-ic">' + mark + '</span>';
   return '<span class="sys-ic' + (sev ? ' ' + sev : '') + '">' + ic(name) + '</span>';
 }
 /** ATO-381: "Try again" on a failed turn's row sends the person's message
-    before it once more, through the same data-resend path as the message's
-    own "Send this message again" (resendUser). A steer is folded into the
-    turn, so it is skipped like the palette's retry. '' when there is none. */
+    before it once more. ATO-1301: through regenerateReply, so the agent
+    first takes the failed turn back; when it refuses (the turn ran a tool,
+    say) or has no such route, it falls back to resendUser, the message's own
+    "Send this message again". A steer is folded into the turn, so it is
+    skipped like the palette's retry. '' when there is none. */
 function sysRetryHTML(m) {
   const at = S.log.indexOf(m);
   for (let i = (at < 0 ? S.log.length : at) - 1; i >= 0; i--) {
     const u = S.log[i];
-    if (u.k === 'user' && !u.steered && String(u.text || '').trim()) return ' <button class="btn xs btn-s sysact" data-resend="' + esc(u.id) + '">Try again</button>';
+    if (u.k === 'user' && !u.steered && String(u.text || '').trim()) return ' <button class="btn xs btn-s sysact" data-regen="' + esc(u.id) + '" data-regen-fail="1">Try again</button>';
   }
   return '';
 }
@@ -21700,19 +24050,32 @@ function sysRowHTML(m, times) {
   const engine = m.act === 'start-model' ? deadEngineOffer(m, DWATCH ? DWATCH.kind : null).kind : '';
   const acts = (m.act === 'switch-provider'
     ? ' <button class="btn xs btn-s sysact" data-sel-open="provider">Switch provider</button>' : '')
+    // ATO-1458 / ATO-1459: a refused key, and a fallback that answered.
+    + (m.act === 'fix-key' ? ' <button class="btn xs btn-s sysact" data-act="llm:checkKey:' + esc(m.keyFor || '') + '">Check key</button>' : '')
+    + (m.act === 'switch-model' ? ' <button class="btn xs btn-s sysact" data-sel-open="model">Switch model</button>' : '')
+    + (m.act === 'fallback-settings' ? ' <button class="btn xs btn-s sysact" data-act="llm:fbOpen">Fallback settings</button>' : '')
     + (m.act === 'start-model' ? deadEngineActHTML(m) : '')
+    // ATO-448: a chat a restart cut off; continued only on this click.
+    + (m.act === 'resume-turn' ? ' <button class="btn xs btn-t sysact" data-act="turn:resume" title="Continue the reply the restart cut off; the agent checks what already ran before repeating it">' + ic('play') + 'Continue</button>' : '')
     // ATO-772: no Try again while the model is down or coming back; it would only wait on it.
-    + (m.sev === 'err' && !m.noRetry && (!engine || engine === 'back') ? sysRetryHTML(m) : '');
+    + (m.sev === 'err' && !m.noRetry && (!engine || engine === 'back') ? sysRetryHTML(m) : '')
+    + (typeof messageVersionsFailHTML === 'function' ? messageVersionsFailHTML(m) : '');   // ATO-2470: ‹ 3/3 › on a failed Regenerate (message-versions.js)
   const rep = times >= 2 ? ' <span class="sysrep" title="' + times + ' times in a row">\u00d7' + times + '</span>' : '';
   if (m.tone) return '<div class="sysrow tk-sysnotice"><span></span><div class="tk-notice tk-notice--' + m.tone + '">'
     + ic(m.icon || 'info') + '<span class="grow">' + m.text + rep + acts
     // ATO-767: the automatic restarts ran out; a full-size button, the same restart as the menu's.
-    + (m.act === 'restart-agent' ? ' <button class="btn btn-p sysact agent-restart-btn" data-act="agent:restart">Restart agent</button>' : '')
+    + (m.act === 'restart-agent' ? ' <button class="btn btn-p sysact agent-restart-btn" data-act="agent:restart">Restart agent</button>'
+      // ATO-1285: the support report (agent.log tail, settings with keys taken out), the same as Help › Save report for support.
+      + ' <button class="btn btn-s sysact agent-logs-btn" data-act="dump">Collect logs</button>'
+      + (m.cfgField ? (m.cfgRepair === false ? '' : ' <button class="btn btn-s sysact agent-cfgfix-btn" data-act="agent:repairConfig:' + esc(m.cfgField) + '"' + (S.cfgRepairing ? ' disabled' : '') + ' title="Keeps a dated copy of the settings file, removes this one value so its default applies, and starts the agent">Repair settings</button>')
+        + ' <button class="btn btn-s sysact" data-act="agent:openConfig">Open settings file</button>' : '') : '')
     + '</span></div></div>';
   // Fusion's first-switch intro is a block of its own (the tree mark, then paragraphs).
   if (m.fusionIntro) return '<div class="sysrow sys-block"><span></span><span class="sys-tx">' + m.text + rep + '</span></div>';
   return '<div class="sysrow' + (m.sev ? ' ' + m.sev : '') + '">' + sysGlyph(m)
-    + '<span class="sys-tx">' + m.text + rep + (m.detail ? sysDetailHTML(m) : '') + (m.tried ? tpTriedHTML(m) : '') + '</span>'
+    + '<span class="sys-tx">' + m.text + rep + (m.detail ? sysDetailHTML(m) : '') + (m.tried ? tpTriedHTML(m) : '')
+    // ATO-1754: a Fusion worker's started line opens onto what it was told (fusion-brief.js).
+    + (m.fzBrief && typeof fzbHTML === 'function' ? fzbHTML(m, (open) => ic(open ? 'chevD' : 'chevR')) : '') + '</span>'
     + (acts ? '<span class="sys-acts">' + acts + '</span>' : '') + '</div>';
 }
 
@@ -21740,7 +24103,7 @@ function groupCard(run) {
      members' own lines are one click away (the run unfolds in place). */
   return '<div class="turn tk-step" id="group-' + m.id + '"><div></div><div><div class="card' + (pending ? ' running' : '') + (bad ? ' err' : softBad ? ' soft' : '') + '" data-tool="' + esc(m.name) + '">'
     + '<button class="cardhead" data-group="' + m.id + '" title="' + esc(m.name) + '">'
-    + '<span class="tl-ic">' + ic(toolIcon(m.name)) + '</span>'
+    + '<span class="tl-ic">' + toolGlyphHTML(m.name) + '</span>'
     /* Calm (S7): the head takes the run's tense like a single call does —
        "Couldn't list files · 3 times" when every member failed (and then no
        separate "3 failed"), "Listing files" while one still runs. */
@@ -21815,6 +24178,8 @@ async function reconcileToolCards(attempt = 0) {
     if (result) {
       const auto = autoApprovedOf(result.approvals);
       if (auto.length) card.autoApproved = auto; else delete card.autoApproved;
+      const sec = securityRecordsOf(result.approvals);   // ATO-2505 / ATO-2529
+      if (sec.length) card.security = sec; else delete card.security;
     }
   }
   // Whatever the store still does not describe is finished, just unmeasured.
@@ -21966,6 +24331,8 @@ function renderProseFresh(text) {
     const href = core.startsWith('www.') ? 'https://' + core : core;
     return '<a class="msglink" href="#" data-url="' + href + '">' + core + '</a>' + trail;
   });
+  // ATO-2445: `src/api.py:42` opens the preview on that line (reply-line-links.js); before the path chips below.
+  if (typeof lineLinksInHtml === 'function') html = lineLinksInHtml(html, IS_WIN, (m) => '\u0001' + (chips.push(m) - 1) + '\u0001');
   // Chat review (Д23): a chip only for a file main found in the home folder; text until then.
   html = html.replace(FILE_RE_HERE, (p) => chip(p, p));
   if (IS_WIN) {
@@ -21982,7 +24349,11 @@ function renderProseFresh(text) {
     const h = md.held[+i];
     const code = /^<code class="mdcode">([\s\S]*)<\/code>$/.exec(h);
     const raw = code ? code[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim() : '';
-    return raw && codeSpanIsPath(raw) ? chip(raw, h) : h.startsWith('<pre class="mdpre"') ? codeBlockFrame(h) : h;
+    // ATO-2409: a bare name the chat wrote (`sales.docx`) is that file's chip (chat-files.js chatFilesByName; main confirms the path as ever).
+    const lnk = raw && typeof lineLinkMatch === 'function' ? lineLinkMatch(raw, IS_WIN) : null;   // ATO-2445: `src/api.py:42`
+    if (lnk) return '\u0001' + (chips.push(lineLinkChip(lnk, h)) - 1) + '\u0001';
+    const known = raw && !codeSpanIsPath(raw) && typeof chatFilesByName === 'function' ? chatFilesByName(raw) : '';
+    return raw && codeSpanIsPath(raw) ? chip(raw, h) : known ? chip(known, h) : h.startsWith('<pre class="mdpre"') ? codeBlockFrame(h) : h;
   });
   // ATO-664: the finished markup through DOMPurify too (md-render.js), behind the escaping.
   return mdSanitize(html.replace(/\u0001(\d+)\u0001/g, (m, i) => chips[+i]));
@@ -21997,9 +24368,27 @@ function codeBlockFrame(pre) {
   const lit = typeof highlightCode === 'function'
     ? pre.replace(/(<code>)([\s\S]*)(<\/code><\/pre>)$/, (m, open, code, close) => open + highlightCode(code, lang) + close)
     : pre;
-  return '<div class="mdblock"><div class="mdbar"><span class="mdlang">' + lang + '</span>'
+  // ATO-1426: a finished shell block can also go to Terminal, typed there and not run.
+  const term = !/^<pre class="mdpre"[^>]*\sdata-open="1"/.test(pre) && codeBlockTerminalOk(lang)
+    ? '<button class="mdcopy mdterm" data-mdterm title="Open in Terminal" aria-label="Open in Terminal">' + ic('term') + '<span>Open in Terminal</span></button>'
+    : '';
+  // ATO-1136: a ```html block has Preview too, which runs it under the block in a sandboxed frame (chat-artifact.js).
+  const prev = typeof chatArtifactCodeButton === 'function' ? chatArtifactCodeButton(pre, lang) : '';
+  return '<div class="mdblock"><div class="mdbar"><span class="mdlang">' + lang + '</span>' + term + prev
     + '<button class="mdcopy" data-mdcopy title="Copy code" aria-label="Copy code">' + ic('copy') + '<span>Copy</span></button></div>'
-    + lit + '</div>';
+    + lit + (prev ? chatArtifactCodeSlot(pre) : '') + '</div>';
+}
+/** ATO-1426: whether a code block in `lang` gets "Open in Terminal". The
+    platforms are one list (ATO-1430: Windows and Linux too); an older
+    preload without the bridge shows no button. ATO-2742: Windows opens
+    PowerShell, so there only a PowerShell block gets it and a bash block
+    keeps Copy alone (the block's language decides, as Copilot Chat's
+    "Insert into terminal" in VS Code matches the shell). */
+function codeBlockTerminalOk(lang) {
+  const platforms = ['darwin', 'win32', 'linux'];
+  const shell = PLATFORM === 'win32' ? /^(?:powershell|pwsh|ps1|ps)$/i : /^(?:bash|sh|zsh|shell|console)$/i;
+  return platforms.includes(PLATFORM) && shell.test(lang)
+    && !!(BR && typeof BR.terminalOpenWithCommand === 'function');
 }
 /** A code span's text that is one path and nothing else: `~/…`, `/…` (`C:\…` on Windows), not a URL. */
 function codeSpanIsPath(s) {
@@ -22160,6 +24549,9 @@ function resolveAgentPath(p, cwd) {
 /** Files a tool card wrote — the agent's own result line first, its args
     second. Only ok cards, only the four write tools. */
 function cardWrittenPaths(m, cwd) {
+  // ATO-2409: an Office writer's ok call (docx, xlsx, pptx) saved the `path` it was given (chat-files.js cfOfficeWrite).
+  const office = m.k === 'tool' && m.ok === true && !m.forced && typeof cfOfficeWrite === 'function' ? (m.officeFile || cfOfficeWrite(m.name, cardArgs(m) || {})) : null;
+  if (office) return [resolveAgentPath(office.path, cwd)];
   if (m.k !== 'tool' || m.ok !== true || m.forced || !WRITE_TOOLS.has(m.name)) return [];
   const a = cardArgs(m) || {};
   const out = String(m.out || '');
@@ -22239,6 +24631,7 @@ async function refreshAttachments(cwd) {
       }
     }
     m.attach = found;
+    if (typeof diffReviewAnnotate === 'function') diffReviewAnnotate(m, cwd);  // ATO-563
     changed = true;
   }
   return changed;
@@ -22247,11 +24640,14 @@ async function refreshAttachments(cwd) {
 /** The attachment footer: his sentence per file, then the chips. */
 function attachStrip(m) {
   // ATO-408: a file the reply delivers is drawn by replyFilesStrip, once.
-  const own = m.replyFiles || [];
+  // ATO-1187: and one on the "Changed files" card is not said again here.
+  const own = (m.replyFiles || []).concat(changedFilesPaths(m.changed));
   const files = (m.attach || []).filter((f) => !own.includes(f.path));
   if (!files.length) return '';
   const shown = files.slice(0, ATTACH_MAX_LINES);
-  const lines = shown.map((f) => '<div class="attach-label">Saved to <span class="mono">' + esc(f.path) + '</span></div>').join('')
+  // ATO-563: under each line, its diff and Revert when the turn has them (diff-review.js).
+  const lines = shown.map((f) => '<div class="attach-label">Saved to <span class="mono">' + esc(f.path) + '</span></div>'
+      + (typeof diffReviewRowHTML === 'function' ? diffReviewRowHTML(m, f) : '')).join('')
     + (files.length > shown.length ? '<div class="attach-label attach-more">…and ' + (files.length - shown.length) + ' more</div>' : '');
   // The chips are the existing .filechip with an absolute data-file, so the
   // existing click (BR.openPath) and contextmenu (BR.fileMenu) handlers work
@@ -22386,12 +24782,13 @@ function chatImage(path) {
 }
 
 /** The paths a new reply or an opened chat names: a picture whose file changed
-    since it was read is read again, one that failed is tried again. */
+    since it was read is read again, one that failed is tried again.
+    ATO-1729: two replies may name the same file, so each path is checked once. */
 async function revalidateChatImages(paths) {
-  const list = (paths || []).filter((p) => CHAT_IMG.has(p) && CHAT_IMG.get(p).state !== 'loading');
+  const list = [...new Set(paths || [])].filter((p) => CHAT_IMG.has(p) && CHAT_IMG.get(p).state !== 'loading');
   if (!list.length) return;
   let changed = false;
-  for (const p of list) if (CHAT_IMG.get(p).state === 'fail') { CHAT_IMG.delete(p); changed = true; }
+  for (const p of list) if (CHAT_IMG.get(p)?.state === 'fail') { CHAT_IMG.delete(p); changed = true; }
   const held = list.filter((p) => CHAT_IMG.has(p));
   if (held.length && BR && BR.statPaths) {
     for (let i = 0; i < held.length; i += ATTACH_STAT_CHUNK) {
@@ -22460,7 +24857,10 @@ function chatImageWhy(st, path) {
 function replyFilesStrip(m) {
   const files = m.replyFiles || [];
   const extra = (m.turnPics || []).filter((p) => !files.includes(p));
-  if (!files.length && !extra.length) return '';
+  // ATO-1136: the reply's artifacts (its pages and its .html files) run in sandboxed frames (chat-artifact.js).
+  const arts = typeof chatArtifactEventSlots === 'function' ? chatArtifactEventSlots(m, esc) : [];
+  if (typeof uiRenderSlots === 'function') arts.push(...uiRenderSlots(m));   // ATO-2457 (ui-render.js)
+  if (!files.length && !extra.length && !arts.length) return '';
   const pics = [], chips = [], shown = [];
   for (const p of extra) {
     // Drawn once main has read it: a path a reply merely names (an example, a typo) never shows an empty slot.
@@ -22474,6 +24874,8 @@ function replyFilesStrip(m) {
     // A video plays in the reply (chat-media.js); one that cannot is a chip like any file.
     const vid = chatMediaKind(p) === 'video' ? chatVideoSlotHTML(p, esc) : null;
     if (vid) { pics.push(vid); shown.push(p); continue; }
+    const art = typeof chatArtifactFileSlotHTML === 'function' ? chatArtifactFileSlotHTML(p, esc, m) : null;
+    if (art !== null) { if (art) arts.push(art); continue; }
     const st = CHAT_IMG_EXT.test(p) ? chatImage(p) : null;
     if (st && st.state !== 'fail') {
       pics.push(chatPicHTML(p, st));
@@ -22483,8 +24885,9 @@ function replyFilesStrip(m) {
         + ic(st ? 'image' : 'file') + '<span>' + esc(name) + '</span></button>');
     }
   }
-  if (!pics.length && !chips.length) return '';
+  if (!pics.length && !chips.length && !arts.length) return '';
   return '<div class="replyfiles" data-replyfiles="' + esc(m.id) + '">'
+    + (arts.length ? '<div class="replyfiles-arts">' + arts.join('') + '</div>' : '')
     + (pics.length ? '<div class="replyfiles-pics">' + pics.join('') + '</div>' : '')
     + (chips.length ? '<div class="attach-chips">' + chips.join('') + '</div>' : '')
     // Studio: the reply's pictures and clips open there, from its gallery or as "From chat" (studio/shell.js).
@@ -22546,12 +24949,12 @@ function openImageViewer(path) {
     if (what === 'save' && BR && BR.imageSaveAs) {
       Promise.resolve(BR.imageSaveAs(path)).then((r) => {
         if (r && r.ok) toast('Saved', r.path || '');
-        else if (!r || r.reason !== 'canceled') toast('Could not save', (r && r.error) || 'The picture is no longer there.');
+        else if (!r || r.reason !== 'canceled') toast('Could not save', (r && r.error) || 'The picture is no longer there.', 'bad');
       });
       return;
     }
     if (what === 'reveal' && BR && BR.imageReveal) {
-      Promise.resolve(BR.imageReveal(path)).then((r) => { if (!r || !r.ok) toast('Could not show it', 'The picture is no longer there.'); });
+      Promise.resolve(BR.imageReveal(path)).then((r) => { if (!r || !r.ok) toast('Could not show it', 'The picture is no longer there.', 'bad'); });
     }
   });
   el.addEventListener('contextmenu', (e) => e.stopPropagation());
@@ -22934,6 +25337,8 @@ function modelChipHtml() {
 function composerChipRepaint() {
   const foot = document.querySelector('#composer .cfoot');
   if (!foot) return;
+  // ATO-4599: the loading row (no config yet) takes no model chip; the render the config brings redraws it.
+  if (foot.querySelector(':scope > .loadchip')) return;
   const setup = foot.querySelector(':scope > .setupchip');
   if (setup) {
     if (composerNeedsSetup()) chipSwap(setup, setupSlotHtml());
@@ -23028,12 +25433,12 @@ function localTurnGate() {
     ? 'no local model is selected — open Models (/local) to pick and download one'
     : (bswDownloadProgress(modelId) || 'not downloaded — open Models (/local) and press Enter on it to download');
   const subject = modelId === null ? status : 'local model ' + modelId + ' is ' + status;
-  // resolveFallbackChain: the configured chain (or just the active id), with local-llama appended unless appendLocal is false.
+  // resolveFallbackChain: the configured chain (or just the active id), with local-llama appended only when appendLocal is true (agent default off, ATO-1643).
   const ids = new Set(providers.map((p) => p.id));
   const fb = llm.fallback || {};
   const requested = (fb.chain && fb.chain.length) ? fb.chain : [llm.activeTextProvider];
   const chain = [llm.activeTextProvider].concat(requested.filter((id) => ids.has(id) && id !== llm.activeTextProvider));
-  if (fb.appendLocal !== false) { const local = providers.find((p) => p.kind === 'llama-server'); if (local && !chain.includes(local.id)) chain.push(local.id); }
+  if (fb.appendLocal === true) { const local = providers.find((p) => p.kind === 'llama-server'); if (local && !chain.includes(local.id)) chain.push(local.id); }
   const length = chain.filter((id, i) => ids.has(id) && chain.indexOf(id) === i).length;
   if (length > 1) return {kind:'notice', text: subject + ' — running this turn through the fallback chain'};
   return {kind:'block', text: subject};
@@ -23108,7 +25513,9 @@ if (typeof window !== 'undefined') {
   };
   window.__ctxClose = () => { act('close'); render(); };
   // Calm (S2): the chip is a ring; its figure is the tooltip a person hovers.
-  window.__ctxChip = () => { const el = document.querySelector('.cfoot .ctxbtn'); return el ? {label:el.getAttribute('title') || '', proj:el.classList.contains('proj')} : null; };
+  // W2: the ring left the composer; the driver reads the figure it carried (null before anything is measured).
+  window.__ctxChip = () => ctxChipTip();
+  window.__ctxRingDrawn = () => !!document.querySelector('#composer .ctxbtn, #composer .ctxring, #composer .cstatus');
   window.__ctxNew = () => { act('session:new'); return refreshContext().then(() => window.__ctx()); };
   // The no-trace state, against a real empty directory: the caller restores with __ctxRefresh().
   window.__ctxEmpty = (dir) => refreshContext(dir).then(() => window.__ctx());
@@ -23177,7 +25584,7 @@ function tkRow(t) {
     id:t.id, status:t.status || 'pending', origin:t.origin || '—', triggerSource:t.triggerSource || null,
     sessionId:t.sessionId || null,
     userMessage: collapsed.length <= 96 ? collapsed : collapsed.slice(0, 95) + '…',
-    scheduleKind: t.schedule ? t.schedule.kind : null, scheduleLabel: formatScheduleLabel(t.schedule || null),
+    scheduleKind: t.schedule ? t.schedule.kind : null, scheduleLabel: formatScheduleLabel(t.schedule || null), schedulePhrase: schedulePhrase(t.schedule || null),
     recurring: !!t.recurring, scheduledFor: typeof t.scheduledFor === 'number' ? t.scheduledFor : null,
     createdAt:t.createdAt, updatedAt:t.updatedAt, startedAt:t.startedAt ?? null, completedAt:t.completedAt ?? null,
     attempts:t.attempts ?? 0, maxAttempts:t.maxAttempts ?? 0, lastError:t.lastError || null,
@@ -23228,13 +25635,15 @@ async function tasksRefresh(quiet) {
   TK.loading = false;
   if (res && res.ok && res.data && Array.isArray(res.data.tasks)) {
     TK.rows = res.data.tasks.slice(0, 200).map(tkRow);
+    if (typeof emailTasksTake === 'function') emailTasksTake(res.data.tasks);   // ATO-601
     TK.lastRefreshedAt = Date.now();
     // The sidebar's Tasks list reads TASKS; keep it in step with what the tab shows.
     TASKS_ERR = null;
     applyTasks(res.data.tasks);
     renderSidebar();
   } else {
-    TK.err = 'tasks refresh failed: ' + ((res && res.error) || 'unknown error');
+    TK.loadErr = {text: "Couldn't load tasks. Try again.", detail: (res && res.error) || ''};   // ATO-3040: the agent's words under Details
+    TK.err = TK.loadErr.text;
   }
   // A poll must not steal the caret from the search box or the create form,
   // nor the focus from a hint/kind button: unchanged rows repaint only the
@@ -23267,14 +25676,15 @@ function tasksTab() {
   ensureTasksPoll();
   if (TK.mode === 'create') return tkFormHTML();
   if (TK.mode === 'detail') return tkDetailHTML();
-  return tkListHTML();
+  // ATO-601: the tasks that came in by e-mail, as cards above the list (email-tasks.js).
+  return (typeof emailTasksHTML === 'function' ? emailTasksHTML() : '') + tkListHTML();
 }
 
 /* ATO-236: a cancelled, completed or failed task fires no more, whatever
    time its record still holds; its Next run is a dash in the list and is
    not on its page. */
 function tkHasNextRun(row) {
-  return !!row && row.status !== 'cancelled' && row.status !== 'completed' && row.status !== 'failed';
+  return !!row && row.status !== 'cancelled' && row.status !== 'completed' && row.status !== 'failed' && row.status !== 'paused';
 }
 function tkStatusClass(status) {
   return {running:'st-running', completed:'st-completed', failed:'st-failed', blocked:'st-blocked', cancelled:'st-cancelled'}[status] || 'st-pending';
@@ -23300,10 +25710,10 @@ function tkFilterBar(visibleCount) {
     + '<div class="set-tbrow set-tbrow--wrap">' + seg
       + '<span class="set-tbacts">'
         + '<button class="iconbtn sm" data-act="tasks:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button>'
-        + '<button class="btn btn-p sm" data-act="tasks:new" title="n new">' + ic('plus') + 'New task</button>'
+        + '<button class="btn btn-p sm" data-act="tasks:new" title="New task (N)">' + ic('plus') + 'New task</button>'
       + '</span></div>'
     + (none ? '' : '<div class="set-tbrow">' + search
-      + (TK.search.length && !TK.searchOpen ? '<button class="btn btn-g xs" data-act="tasks:clearSearch" title="Esc clear search">' + ic('x') + 'Clear</button>' : '')
+      + (TK.search.length && !TK.searchOpen ? '<button class="btn btn-g xs" data-act="tasks:clearSearch" title="Clear the search (Esc)">' + ic('x') + 'Clear</button>' : '')
       + tkReadoutHTML(visibleCount)
     + '</div>') + '</div>';
 }
@@ -23321,10 +25731,14 @@ function tkStatusChip(status) {
     + (status === 'running' ? '<span class="tk-dot tk-dot--brand tk-dot--pulse"></span>' : '') + esc(status) + '</span>';
 }
 function tkMessages() {
+  if (TK.msg && TK.msgErr && TK.msgErr.text === TK.msg) return herrNoticeHTML(TK.msgErr, {icon: ic('alert')}) + tkErrHTML();
   return (TK.msg ? '<div class="tuimsg tk-notice tk-notice--blue">' + ic('info') + '<span class="grow">' + esc(TK.msg)
       + (TK.note ? '<span class="set-note">' + esc(TK.note) + '</span>' : '') + '</span></div>' : '')
-    + (TK.err ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TK.err) + '</span>'
-      + '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button></div>' : '');
+    + tkErrHTML();
+}
+function tkErrHTML() {
+  return TK.err ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TK.err) + '</span>'
+    + '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button></div>' : '';
 }
 /* ST-04: recurring tasks ask first (one-shot tasks cancel straight away). */
 function tkCancelModal() {
@@ -23361,7 +25775,7 @@ function tkListHTML() {
     const hiddenBefore = start;
     const hiddenAfter = Math.max(0, rows.length - start - page.length);
     const more = (dir, n) => '<tr class="set-morerow"><td colspan="5"><button class="tuimore" data-act="tasks:page:' + dir + '">' + (dir === 'up' ? '↑ ' + n + ' above' : '↓ ' + n + ' below') + '</button></td></tr>';
-    body = '<div class="tk-list set-tblcard"><table class="tk-tbl set-tktbl" aria-label="Tasks">'
+    body = '<div class="tk-list set-tblcard"><table class="tk-tbl set-tktbl" aria-label="Scheduled tasks">'
       + '<thead><tr><th>Status</th><th>Schedule</th><th>Next run</th><th>Session</th><th>Message</th></tr></thead><tbody>'
       + (hiddenBefore > 0 ? more('up', hiddenBefore) : '')
       + page.map((row, idx) => {
@@ -23378,13 +25792,13 @@ function tkListHTML() {
       + '</tbody></table></div>';
   }
   // Calm (S5): no key-hint row; run now and cancel are on the task's own page, the rest in the toolbar.
-  return '<div class="set-pane set-tasks">' + tkFilterBar(rows.length) + tkMessages() + body + tkCancelModal() + '</div>';
+  return '<div class="set-pane set-tasks">' + tkFilterBar(rows.length) + tkNotices() + body + tkCancelModal() + '</div>';
 }
 /* ST-02: everything the agent exposes about one task, the last error in
    full, and its three actions. */
 function tkDetailHTML() {
   const row = TK.rows.find((r) => r.id === TK.detailId);
-  const back = '<button class="btn btn-g sm" data-act="tasks:back" title="Esc back">' + ic('chevL') + 'All tasks</button>';
+  const back = '<button class="btn btn-g sm" data-act="tasks:back" title="Back to all tasks (Esc)">' + ic('chevL') + 'All tasks</button>';
   if (!row) {
     return '<div class="set-pane"><div class="tk-bar">' + back + '</div>'
       + '<div class="tk-notice tk-notice--amber">' + ic('alert') + '<span class="grow">task ' + esc(TK.detailId || '?') + ' not found in the current snapshot. Press Esc to return to the list.</span></div>'
@@ -23392,19 +25806,21 @@ function tkDetailHTML() {
   }
   const now = Date.now();
   const id = row.id;
+  const pauseAct = taskPauseAction(row, TASK_RUNS);   // ATO-590 (task-schedule-picker.js)
   const plate = [
     ['Task', id + '  ·  ' + row.origin],
-    ['Schedule', row.scheduleLabel + (row.recurring ? ' (recurring)' : '')],
+    ['Schedule', row.scheduleLabel + (row.recurring ? ' (recurring)' : '') + (row.schedulePhrase ? ' · ' + row.schedulePhrase : '')],
     tkHasNextRun(row) ? ['Next run', formatRelativeMs(row.scheduledFor, now) + ' (' + (row.scheduledFor !== null ? formatUnixMs(row.scheduledFor) : '-') + ')'] : null,
     ['Attempts', row.attempts + '/' + row.maxAttempts],
     ['Session', row.sessionId ?? '—'],
     ['Created', formatUnixMs(row.createdAt) + ' · updated ' + formatUnixMs(row.updatedAt) + (row.completedAt !== null ? ' · completed ' + formatUnixMs(row.completedAt) : '')],
   ];
-  return '<div class="set-pane set-taskdetail">' + tkMessages()
+  return '<div class="set-pane set-taskdetail">' + tkNotices()
     + '<div class="tk-bar">' + back + '<span class="grow"></span>'
-      + '<button class="btn btn-s sm" data-act="tasks:open:' + esc(id) + '" title="o open session">' + ic('chat') + 'Open session</button>'
-      + '<button class="btn btn-s sm" data-act="tasks:run:' + esc(id) + '" title="R run-now">' + ic('play') + 'Run now</button>'
-      + '<button class="btn btn-danger sm" data-act="tasks:cancel:' + esc(id) + '" title="c cancel">Cancel task</button></div>'
+      + '<button class="btn btn-s sm" data-act="tasks:open:' + esc(id) + '" title="Open the task\'s chat (O)">' + ic('chat') + 'Open session</button>'
+      + '<button class="btn btn-s sm" data-act="tasks:run:' + esc(id) + '" title="Run now (Shift+R)">' + ic('play') + 'Run now</button>'
+      + (pauseAct ? '<button class="btn btn-s sm" data-act="tasks:' + pauseAct + ':' + esc(id) + '">' + (pauseAct === 'pause' ? 'Pause' : 'Resume') + '</button>' : '')
+      + '<button class="btn btn-danger sm" data-act="tasks:cancel:' + esc(id) + '" title="Cancel this task (C)">Cancel task</button></div>'
     + '<div class="set-wellcard">'
       + '<h3 class="set-dtitle">' + esc(row.userMessage || id) + '</h3>'
       + '<div class="set-chips">' + tkStatusChip(row.status) + (row.recurring ? '<span class="tk-chip tk-chip--sm">recurring</span>' : '')
@@ -23412,7 +25828,8 @@ function tkDetailHTML() {
       + '<dl class="tk-plate set-plate">' + plate.filter(Boolean).map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>'
     + '</div>'
     + (row.lastError ? '<div class="tuierr tk-notice tk-notice--red set-lasterr">' + ic('alert') + '<span class="grow"><b>' + (/^interrupted:/.test(row.lastError) ? 'Last run stopped:' : 'Last run failed:') + '</b> <span class="mono">' + esc(row.lastError) + '</span></span></div>' : '')
-    // No Recent firings section: the TUI builds that feed in-process by diffing records between ticks, and the HTTP API has no such surface yet.
+    // ATO-590: the task's past runs (GET /api/tasks/{id}/runs); nothing on an agent without the route.
+    + (TASK_RUNS.id === id ? taskRunsHTML(TASK_RUNS, formatUnixMs) : '')
     + tkCancelModal()
     + '</div>';
 }
@@ -23430,12 +25847,12 @@ function tkFormHTML() {
     '<label class="tk-field tkrow"><span class="tk-lbl">' + esc(l) + '</span>'
     + '<input class="tk-inp' + (mono ? ' mono' : '') + '" data-tk-field="' + name + '" value="' + esc(value) + '" placeholder="' + esc(placeholder) + '" autocomplete="off" spellcheck="false">'
     + (help ? '<span class="tk-help">' + esc(help) + '</span>' : '') + '</label>';
-  const expr = f.kind === 'cron' ? field('Cron', 'cronExpression', f.cronExpression, '0 * * * *', 'standard 5-field cron', true)
+  const expr = f.kind === 'cron' ? field('Cron', 'cronExpression', f.cronExpression, '0 * * * *', 'standard 5-field cron; the buttons above write it', true)
     : f.kind === 'interval' ? field('Every (seconds)', 'intervalSeconds', f.intervalSeconds, '300', '', true)
     : field('At', 'atIsoOrMs', f.atIsoOrMs, '2026-05-01T09:00:00Z', 'an ISO time or Unix-ms', true);
   const canSubmit = f.preview.ok && !f.submitting;
   return '<div class="set-pane set-form">'
-    + '<div class="tk-bar"><button class="btn btn-g sm" data-act="tasks:back" title="Esc cancel">' + ic('chevL') + 'All tasks</button></div>'
+    + '<div class="tk-bar"><button class="btn btn-g sm" data-act="tasks:back" title="Back to all tasks (Esc)">' + ic('chevL') + 'All tasks</button></div>'
     + '<div class="set-formgrid">'
       + '<div class="set-formcol">'
         + '<div class="tk-field tkrow"><span class="tk-lbl">Kind</span><div class="tk-seg" role="group" aria-label="Kind">'
@@ -23443,6 +25860,7 @@ function tkFormHTML() {
         + '</div></div>'
         // ATO-519: the way back to the plain-words step.
         + '<p class="set-cap">Or <button class="set-linkbtn" data-act="tasks:plain">describe it in words</button> and the agent sets the schedule.</p>'
+        + (f.kind === 'cron' ? taskPickerHTML(f) : '')   // ATO-590: buttons that write the Cron field below
         + expr
         + (f.kind === 'cron' ? field('Time zone', 'tz', f.tz, 'optional, e.g. Europe/Berlin', '', true) : '')
         // ATO-522: every run replies in the task's own session (task-runner.ts), reached from the detail view's Open session.
@@ -23465,7 +25883,7 @@ function tkFormHTML() {
 function tkAskHTML(f) {
   const can = !!taskAskMessage(f.ask);
   return '<div class="set-pane set-form set-askform">'
-    + '<div class="tk-bar"><button class="btn btn-g sm" data-act="tasks:back" title="Esc cancel">' + ic('chevL') + 'All tasks</button></div>'
+    + '<div class="tk-bar"><button class="btn btn-g sm" data-act="tasks:back" title="Back to all tasks (Esc)">' + ic('chevL') + 'All tasks</button></div>'
     + '<div class="set-formcol">'
       + '<label class="tk-field tkrow"><span class="tk-lbl">What should the agent do, and when?</span>'
         + '<input class="tk-inp" data-tk-field="ask" value="' + esc(f.ask) + '" placeholder="' + esc(TASK_ASK_PLACEHOLDER) + '" autocomplete="off" spellcheck="true">'
@@ -23478,7 +25896,7 @@ function tkAskHTML(f) {
       + '<button class="btn btn-g" data-act="tasks:manual">Set up manually</button>'
       + '<span class="grow"></span>'
       + '<button class="btn btn-g" data-act="tasks:back">Cancel</button>'
-      + '<button class="btn btn-p set-submit" data-act="tasks:ask"' + (can ? '' : ' disabled') + ' title="Enter send">Ask the agent</button>'
+      + '<button class="btn btn-p set-submit" data-act="tasks:ask"' + (can ? '' : ' disabled') + ' title="Send (Enter)">Ask the agent</button>'
     + '</div>'
     + '</div>';
 }
@@ -23552,7 +25970,7 @@ async function tkSubmit() {
   await tasksRefresh();
   return {ok:true, id:res.id};
 }
-/* Cancel: DELETE /api/tasks/{id}; the lines are the TUI orchestrator's. */
+/* Cancel: DELETE /api/tasks/{id}; the lines are the TUI orchestrator's, except a refused cancel (ATO-2791). */
 async function tkCancel(id) {
   if (!BR) return;
   const res = await BR.cancelTask(id);
@@ -23561,24 +25979,40 @@ async function tkCancel(id) {
     const after = res.data || {};
     TK.msg = after.status === 'cancelled' ? 'task ' + id + ' cancelled' : 'task ' + id + ' already ' + after.status + ' (cannot cancel)';
   } else {
-    const msg = (res && res.error) || 'unknown error';
-    TK.msg = /not found/i.test(msg) ? 'task ' + id + ' not found' : 'cancel ' + id + ' failed: ' + msg;
+    const msg = (res && res.error) || '';
+    if (/not found/i.test(msg)) TK.msg = 'task ' + id + ' not found';
+    else { TK.msgErr = {text: "Couldn't cancel this task. Try again.", detail: msg}; TK.msg = TK.msgErr.text; }   // ATO-2791: the agent's words under Details (human-error.js)
   }
   TK.cancel = null;
   await tasksRefresh();
 }
-/* Run-now: POST /api/tasks/{id}/run, one attempt, synchronous on the agent. */
+/* Run-now: POST /api/tasks/{id}/run, one attempt, synchronous on the agent; a paused task runs once and stays paused. */
 async function tkRunNow(id) {
   if (!BR) return;
   TK.msg = 'task ' + id + ' running…'; TK.note = null; tkRenderKeepCaret();
   const res = await BR.runTask(id);
   if (res && res.ok) {
-    const t = res.data && res.data.task;
-    TK.msg = t ? 'task ' + id + ' run complete (status=' + t.status + ')' : 'task ' + id + ' skipped (already claimed or vanished)';
+    TK.msg = taskRunNowLine(id, res.data && res.data.task);   // ATO-590: a paused task stays paused
   } else {
-    TK.msg = 'run-now ' + id + ' failed: ' + ((res && res.error) || 'unknown error');
+    TK.runErr = {text: "Couldn't run this task. Try again.", detail: (res && res.error) || ''};   // ATO-3040: the agent's words under Details
+    TK.msg = TK.runErr.text;
   }
   await tasksRefresh();
+  if (TK.mode === 'detail' && TK.detailId === id) taskRunsLoad(id, () => { if (TK.mode === 'detail' && TK.detailId === id) tkRepaintKeepFocus(); });   // ATO-590: the run just made
+}
+/** ATO-3040: tkMessages(), but a failed run-now or refresh is drawn red with the raw text under Details
+    (human-error.js). Each shows only while TK.msg / TK.err still hold its sentence, so the next line replaces it. */
+function tkNotices() {
+  const run = TK.runErr && TK.msg && TK.msg === TK.runErr.text ? TK.runErr : null;
+  const load = TK.loadErr && TK.err && TK.err === TK.loadErr.text ? TK.loadErr : null;
+  if (!run && !load) return tkMessages();
+  const keep = {msg: TK.msg, err: TK.err};
+  if (run) TK.msg = null;
+  if (load) TK.err = null;
+  try {
+    return (run ? herrNoticeHTML(run, {icon: ic('alert'), cls: 'tuierr'}) : '') + tkMessages()
+      + (load ? herrNoticeHTML(load, {icon: ic('alert'), cls: 'tuierr', extra: '<button class="btn btn-s xs" data-act="tasks:refresh">Try again</button>'}) : '');
+  } finally { TK.msg = keep.msg; TK.err = keep.err; }
 }
 /** item 6: a sidebar task row lands on that task in the Tasks tab. */
 function tkFocusTask(id) {
@@ -23598,7 +26032,10 @@ function tasksAct(what) {
   if (verb === 'kind') { const f = TK.form || (TK.form = tkNewForm()); f.kind = arg; f.error = null; render(); tkPreview(); return; }
   if (verb === 'submit') { tkSubmit(); return; }
   if (verb === 'back') { TK.mode = 'list'; TK.form = null; TK.cancel = null; render(); return; }
-  if (verb === 'detail') { TK.detailId = arg; const rows = tkVisibleRows(); const i = rows.findIndex((r) => r.id === arg); if (i >= 0) TK.cursor = i; TK.mode = 'detail'; render(); return; }
+  if (verb === 'detail') { TK.detailId = arg; const rows = tkVisibleRows(); const i = rows.findIndex((r) => r.id === arg); if (i >= 0) TK.cursor = i; TK.mode = 'detail'; render(); taskRunsLoad(arg, () => { if (TK.mode === 'detail' && TK.detailId === arg) tkRepaintKeepFocus(); }); return; }
+  // ATO-590: the time picker's buttons (`pick:<key>:<value>`), and Pause / Resume on a task's page.
+  if (verb === 'pick') { const f = TK.form || (TK.form = tkNewForm()); const [key, value] = arg.split(':'); taskPickerApply(f, key, value); f.error = null; render(); tkPreview(); return; }
+  if (verb === 'pause' || verb === 'resume') { const id = sel(); if (!id) return; taskPauseToggle(id, verb).then((line) => { TK.msg = line; TK.note = null; return tasksRefresh(); }); return; }
   if (verb === 'open') {
     const row = TK.rows.find((r) => r.id === sel());
     if (!row) { TK.msg = 'task ' + sel() + ' not found'; render(); return; }
@@ -23673,6 +26110,8 @@ function settingsKey(e, k, inText) {
   // Item 7 part C: the LLM / Telegram / Import tabs' keys (the LLM pane's ←/→ switch its mode, not the tab).
   if (pane === 'llm' && llmKey(e, k, inText)) return true;
   if (pane === 'telegram' && telegramKey(e, k, inText)) return true;
+  if (pane === 'discord' && discordKey(e, k, inText)) return true;
+  if (pane === 'linear' && linearKey(e, k, inText)) return true;   // ATO-2464
   if (pane === 'composio' && composioKey(e, k, inText)) return true;
   if (pane === 'import' && importKey(e, k, inText)) return true;
   if (k === 'Escape') { e.preventDefault(); S.settings = null; render(); return true; }
@@ -23920,6 +26359,7 @@ function skillsTabEntered() {
   // Item 09: the section opens on its skills; Built-in tools is picked (its segment, `/tools`, which enters through here first).
   if (SKP.view !== 'skills') { SKP.view = 'skills'; skpListTop(); render(); }
   ensureSkillsPoll();
+  SKD.refresh(true);
   if (SK.workingDir) refreshSkillList();
   tpSkillsOmittedRefresh();
   projectTrustCheck(true);   // ATO-1250: the folder-trust row reads the agent's current answer
@@ -23937,7 +26377,7 @@ function skillsTab() {
   ensureSkillsPoll();
   // Soft Tactile (ST-08, ST-11): a confirm is a modal over the view it was
   // raised from instead of replacing it; the same two states win as before.
-  const overlay = SKP.installConfirm ? skpInstallConfirmHTML() : SKP.removeConfirm ? skpRemoveConfirmHTML() : '';
+  const overlay = SKP.installConfirm ? skpInstallConfirmHTML() : SKP.removeConfirm ? skpRemoveConfirmHTML() : SKD.confirmHTML(esc);
   let view;
   // Д45: a card is drawn from its hub row at once (only its source waits for the detail read), so no view-wide loader here.
   if (SKP.hubCard) view = skpHubCardHTML();
@@ -23968,7 +26408,7 @@ function skillsTab() {
       // Refresh and Browse Skills Hub keep to the right; where the row cannot hold them they go to a second line.
       + '<span class="set-tbend">'
         + '<button class="iconbtn sm" data-act="skills:refresh" title="Refresh (r)" aria-label="Refresh"' + (SKP.listRefreshing ? ' disabled aria-busy="true">' + '<span class="tk-spin"></span>' : '>' + ic('refresh')) + '</button>'
-        + '<button class="btn btn-blue" data-act="skills:hub" title="i Skills Hub">' + ic('search') + 'Browse Skills Hub</button>'
+        + '<button class="btn btn-blue" data-act="skills:hub" title="Browse Skills Hub (I)">' + ic('search') + 'Browse Skills Hub</button>'
       + '</span>'
       + '</div></div>';
     view = bar
@@ -23979,7 +26419,7 @@ function skillsTab() {
       + (SKP.lastError ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(SKP.lastError) + '</span></div>' : '')
       + (SK.err && !tools ? '<div class="tuierr tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(SK.err) + '</span></div>' : '')
       + skpMessages()
-      + (tools ? skpToolsHTML(groups) : SKP.mode === 'detail' ? skpDetailHTML() : tpSkillsOmittedHTML() + skpListHTML(visible));
+      + (tools ? skpToolsHTML(groups) : SKP.mode === 'detail' ? skpDetailHTML() : SKD.state.open ? SKD.detailHTML(esc) + SHOW_ONCE_DRAFT.html(SKD.state.open, esc) : tpSkillsOmittedHTML() + SHOW_ONCE.cardHTML(esc) + SKD.listHTML(esc) + skpListHTML(visible));
   }
   return '<div class="set-pane set-skills">' + view + overlay + '</div>';
 }
@@ -24019,7 +26459,7 @@ function skpListHTML(visible) {
         + '<span class="tk-switch' + (r.enabled ? ' on' : '') + '" role="switch" aria-checked="' + r.enabled + '" aria-label="' + (r.enabled ? 'Disable ' : 'Enable ') + esc(r.name) + '" title="' + (SK.workingDir ? 'Toggle in this workspace (e)' : 'Toggle globally (e)') + '" data-act="skills:toggle:' + esc(r.name) + '"></span>'
         + '<span class="t mono" title="' + esc(r.name) + '">' + esc(r.name) + '</span>'
         + '<span class="set-src" title="' + esc(r.rootDir || r.source) + '">' + skpSourceChip(r.source) + '</span>'
-        + '<span class="d" title="' + esc(r.description) + '">' + esc(r.description) + (r.disabledReasons && r.disabledReasons.length ? '<br><small>' + esc(r.disabledReasons.join(', ')) + '</small>' : '') + '</span></button>';
+        + '<span class="d" title="' + esc(r.description) + '">' + esc(r.description) + (r.disabledReasons && r.disabledReasons.length ? '<br><small>' + esc(r.disabledReasons.join(', ')) + '</small>' : '') + skillBinsRowHTML(r.bins, esc) + '</span></button>';
     }).join('')
     + (hiddenAfter > 0 ? '<button class="tuimore" data-act="skills:page:down">↓ ' + hiddenAfter + ' below</button>' : '')
     + '</div>'
@@ -24039,19 +26479,47 @@ function skpHintsHTML() {
    name up to its last dot), families and names sorted; the unprefixed ones
    (reply, finish), each its own family there, lead together with no heading.
    null until the capabilities have been read. */
+/* ATO-528, step A (no switches yet: turning a group off needs the agent's
+   core, see the plan in Linear): the families are gathered into groups a
+   person recognises, each with one line of what it lets the agent do. The
+   internal name stays on every row, small and in mono. The unprefixed tools
+   (reply, finish) still lead with no heading; a family no group claims goes
+   under Other. Order is the list's order. */
+const TOOL_GROUPS = [
+  {id:'files', label:'Files', what:'Reads, writes and searches files in your folders.', match:/^os\.fs(\.|$)/},
+  {id:'terminal', label:'Terminal', what:'Runs commands and programs on ' + THIS_MACHINE + '.', match:/^os\.(shell|proc)(\.|$)/},
+  {id:'browser', label:'Browser', what:'Opens web pages and works in them, in its own browser.', match:/^browser(\.|$)/},
+  {id:'web', label:'Web', what:'Searches the internet and fetches pages.', match:/^(os\.(web|http)|web)(\.|$)/},
+  {id:'screen', label:'Screen and images', what:'Sees the screen and clicks and types on it, reads and makes pictures.', match:/^(os\.screen|shot|vision|image)(\.|$)/},
+  {id:'apps', label:'Windows and clipboard', what:'Lists and switches app windows, reads and writes the clipboard.', match:/^os\.(window|clipboard)(\.|$)/},
+  {id:'code', label:'Code and Git', what:'Works with git repositories and GitHub.', match:/^(os\.git|github)(\.|$)/},
+  {id:'tasks', label:'Tasks and schedules', what:'Plans work and runs it later or on a schedule.', match:/^(tasks|plan)(\.|$)/},
+  {id:'memory', label:'Memory', what:'Remembers facts, notes and lessons between chats.', match:/^memory(\.|$)/},
+  {id:'email', label:'Email', what:'Reads and sends email.', match:/^os\.email(\.|$)/},
+  {id:'checks', label:'Checks', what:'Checks its own work before it says it is done.', match:/^verify(\.|$)/},
+  {id:'agent', label:'Skills and connections', what:'Finds and uses skills, tools and connected services.', match:/^(skill|tool|mcp\.(resource|prompt)|fusion|index|manifest)(\.|$)/},
+];
+const TOOL_GROUP_OTHER = {id:'other', label:'Other', what:'Everything else the agent can do.'};
+function toolGroupOf(family) {
+  if (!family) return null;
+  return TOOL_GROUPS.find((g) => g.match.test(family)) || TOOL_GROUP_OTHER;
+}
 function skpBuiltinTools() {
   if (!LIVE_CAPS || !Array.isArray(LIVE_CAPS.tools)) return null;
-  const byFamily = new Map();
+  const byGroup = new Map();
   LIVE_CAPS.tools.forEach((t) => {
     const name = t && typeof t.name === 'string' ? t.name : '';
     if (!name || (name.startsWith('mcp.') && !/^mcp\.(resource|prompt)\./.test(name))) return;
     const dot = name.lastIndexOf('.');
-    const family = dot < 0 ? '' : name.slice(0, dot);
-    if (!byFamily.has(family)) byFamily.set(family, []);
-    byFamily.get(family).push({name, description: typeof t.description === 'string' ? t.description : ''});
+    const group = toolGroupOf(dot < 0 ? '' : name.slice(0, dot));
+    const key = group ? group.id : '';
+    if (!byGroup.has(key)) byGroup.set(key, {group, tools: []});
+    byGroup.get(key).tools.push({name, description: typeof t.description === 'string' ? t.description : ''});
   });
-  return [...byFamily.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([family, list]) => ({family, tools: list.sort((a, b) => a.name.localeCompare(b.name))}));
+  const order = (k) => k === '' ? -1 : k === 'other' ? TOOL_GROUPS.length : TOOL_GROUPS.findIndex((g) => g.id === k);
+  return [...byGroup.entries()].sort((a, b) => order(a[0]) - order(b[0]))
+    .map(([, v]) => ({family: v.group ? v.group.label : '', what: v.group ? v.group.what : '', groupId: v.group ? v.group.id : '',
+      tools: v.tools.sort((a, b) => a.name.localeCompare(b.name))}));
 }
 /* The Skills table's card and rows: the glyph the tool's transcript card wears, name, description. */
 function skpToolsHTML(groups) {
@@ -24066,9 +26534,10 @@ function skpToolsHTML(groups) {
   if (!groups.length) return '<div class="tk-empty set-empty"><span class="tk-ico tk-ico--lg" aria-hidden="true">' + ic('wand') + '</span><p>The agent lists no built-in tools.</p></div>';
   return '<div class="tk-list set-sklist set-tllist">'
     + '<div class="set-tlcols"><span></span><span>Name</span><span>Description</span></div>'
-    + groups.map((g) => (g.family ? '<div class="set-tlfam">' + esc(g.family) + '</div>' : '')
+    + groups.map((g) => (g.family ? '<div class="set-tlfam" data-tool-group="' + esc(g.groupId) + '"><span class="set-tlgn">' + esc(g.family) + '</span>'
+        + (g.what ? '<span class="set-tlwhat">' + esc(g.what) + '</span>' : '') + '</div>' : '')
       + g.tools.map((t) => '<div class="tk-li set-tlrow" data-tool-row="' + esc(t.name) + '">'
-        + '<span class="set-tlic">' + ic(toolIcon(t.name)) + '</span>'
+        + '<span class="set-tlic">' + toolGlyphHTML(t.name) + '</span>'
         + '<span class="t mono" title="' + esc(t.name) + '">' + esc(t.name) + '</span>'
         + '<span class="d" title="' + esc(t.description) + '">' + esc(t.description) + '</span></div>').join('')).join('')
     + '</div>';
@@ -24103,7 +26572,7 @@ async function skpToolsRefresh(read) {
 /* ST-07: name, state, source and version, then SKILL.md itself. */
 function skpDetailHTML() {
   const name = SKP.detailName;
-  const back = '<button class="btn btn-g sm set-flush" data-act="skills:back" title="Esc back">' + ic('chevL') + 'All skills</button>';
+  const back = '<button class="btn btn-g sm set-flush" data-act="skills:back" title="Back to all skills (Esc)">' + ic('chevL') + 'All skills</button>';
   if (!name) return '<div class="tk-bar">' + back + '</div><p class="set-cap">(no skill selected)</p>';
   const row = (SK.rows || []).find((r) => r.name === name);
   const enabled = row ? row.enabled : true;
@@ -24118,13 +26587,15 @@ function skpDetailHTML() {
   // Remove is offered where `d remove` can act: a global skill gets the confirm, a project one the line saying where it lives.
   const canRemove = row && (row.source === 'global' || row.source === 'project');
   return '<div class="tk-bar">' + back + '<span class="grow"></span>'
-      + '<button class="tk-switch' + (enabled ? ' on' : '') + '" role="switch" aria-checked="' + enabled + '" aria-label="' + (enabled ? 'Disable ' : 'Enable ') + esc(name) + '" title="e toggle" data-act="skills:toggle:' + esc(name) + '"' + (SKP.busy ? ' disabled' : '') + '></button>'
+      + '<button class="tk-switch' + (enabled ? ' on' : '') + '" role="switch" aria-checked="' + enabled + '" aria-label="' + (enabled ? 'Disable ' : 'Enable ') + esc(name) + '" title="Turn this skill on or off (E)" data-act="skills:toggle:' + esc(name) + '"' + (SKP.busy ? ' disabled' : '') + '></button>'
       + '<span class="set-state' + (enabled ? ' on' : '') + '">' + (enabled ? 'enabled' : 'disabled') + '</span>'
       + (canRemove ? '<button class="btn btn-danger sm" data-act="skills:remove:' + esc(name) + '">' + ic('trash') + 'Remove</button>' : '')
       + '<button class="iconbtn sm" data-act="skills:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button>'
     + '</div>'
     + '<div class="set-titlerow"><h3 class="set-dtitle mono">' + esc(name) + '</h3>' + (row ? skpSourceChip(row.source) + '<span class="mono set-meta">v' + esc(row.version) + '</span>' : '') + '</div>'
     + (row && row.description ? '<p class="set-desc">' + esc(row.description) + '</p>' : '')
+    + skillEvalHTML({name, probe:SKE.probeName === name ? SKE.probe : null, runningName:SKE.runningName, cancelling:SKE.cancelling, outcome:SKE.outcomes[name] || null}, esc)
+    + (row ? skillBinsDetailHTML(row.bins, esc) : '')
     + (row && SK.workingDir ? '<p class="set-cap mono">' + esc(row.rootDir || '') + '</p>'
       + '<p class="set-cap">' + esc((row.disabledReasons || []).join(', ') || 'Available to the model') + '</p>'
       + '<div class="acts">' + ['workspace', 'global'].map(scope => {
@@ -24145,8 +26616,8 @@ function skpRemoveConfirmHTML() {
     + '<p class="set-cap">(bundled-starter check unavailable)</p>'
     + (c.error ? '<div class="tuierr tk-help tk-help--err">' + esc(c.error) + '</div>' : '')
     + (c.submitting ? '<div class="acts"><span class="tk-spin"></span><span class="set-cap">removing…</span></div>'
-        : '<div class="acts"><button class="btn btn-s sm" data-act="skills:removeCancel" title="[n] cancel">Cancel</button>'
-          + '<button class="btn btn-df sm" data-act="skills:removeConfirm" title="[y] delete">Delete</button></div>')
+        : '<div class="acts"><button class="btn btn-s sm" data-act="skills:removeCancel" title="Cancel (N)">Cancel</button>'
+          + '<button class="btn btn-df sm" data-act="skills:removeConfirm" title="Delete (Y)">Delete</button></div>')
     + '</div></div>';
 }
 /* ST-11: installing past a DANGEROUS verdict is an explicit, acknowledged override.
@@ -24161,10 +26632,10 @@ function skpInstallConfirmHTML() {
     + '<div class="tuierr tk-out set-scan">' + esc(c.message) + '</div>'
     + '<p class="set-cap">(findings are not printed by `atag skill install` — the verdict line above is all the CLI reports)</p>'
     + (SKP.installing ? '<div class="acts"><span class="tk-spin"></span><span class="set-cap">installing…</span></div>'
-        : '<div class="acts"><button class="btn btn-s sm" data-act="skills:installCancel" title="[n] cancel">Cancel</button>'
+        : '<div class="acts"><button class="btn btn-s sm" data-act="skills:installCancel" title="Cancel (N)">Cancel</button>'
           + (c.verdict === 'caution'
-            ? '<button class="btn btn-p sm" data-act="skills:installAck" title="[y] install">Install</button></div>'
-            : '<button class="btn btn-df sm" data-act="skills:installAck" title="[y] install anyway (risk acknowledged)">Install anyway (risk acknowledged)</button></div>'))
+            ? '<button class="btn btn-p sm" data-act="skills:installAck" title="Install (Y)">Install</button></div>'
+            : '<button class="btn btn-df sm" data-act="skills:installAck" title="Install anyway (Y)">Install anyway (risk acknowledged)</button></div>'))
     + '</div></div>';
 }
 function skpHubIdLabel(identifier) {
@@ -24196,7 +26667,7 @@ function skpHubListHTML() {
   const search = SKP.hubSearchEditing
     ? '<label class="tk-inpwrap set-search set-hubsearch is-open">' + ic('search')
       + '<input id="skp-hubq" value="' + esc(q) + '" placeholder="Search ClawHub and GitHub taps" aria-label="Search the skill hub" autocomplete="off" spellcheck="false"></label>'
-    : '<button class="tk-inpwrap set-search set-hubsearch" data-act="skills:hubSearch" title="/ search">' + ic('search')
+    : '<button class="tk-inpwrap set-search set-hubsearch" data-act="skills:hubSearch" title="Search (/)">' + ic('search')
       + '<span class="' + (q.length ? 'v' : 'ph') + '">' + esc(q.length ? q : 'Search ClawHub and GitHub taps') + '</span></button>';
   let body;
   if (first) body = skpHubSkeletonHTML();
@@ -24226,10 +26697,10 @@ function skpHubListHTML() {
       + '</div>';
   }
   return '<div class="tuibar tk-bar set-toolbar"><div class="set-tbrow">'
-      + '<button class="btn btn-g sm" data-act="skills:back" title="Esc back">' + ic('chevL') + 'Installed</button>'
+      + '<button class="btn btn-g sm" data-act="skills:back" title="Back to installed skills (Esc)">' + ic('chevL') + 'Installed</button>'
       + search
       + (first ? '' : '<span class="set-counts">' + n + ' result' + (n === 1 ? '' : 's') + '</span>')
-      + '<button class="btn btn-s sm" data-act="skills:rebrowse" title="r re-browse"' + (SKP.hubLoading ? ' disabled' : '') + (refreshing ? ' aria-busy="true"' : '') + '>'
+      + '<button class="btn btn-s sm" data-act="skills:rebrowse" title="Refresh the list (R)"' + (SKP.hubLoading ? ' disabled' : '') + (refreshing ? ' aria-busy="true"' : '') + '>'
         + (refreshing ? '<span class="tk-spin"></span>' : ic('refresh')) + 'Browse again</button>'
     + '</div></div>'
     + (SKP.hubError ? '<div class="tuierr tk-notice tk-notice--amber">' + ic('alert') + '<span class="grow">' + esc(SKP.hubError) + '</span></div>' : '')
@@ -24250,6 +26721,7 @@ function skpDownloadsWords(n) {
 }
 /* Д46: the meta line a person reads — "482k downloads · by pskoett · v4.0.2", "From GitHub · anthropics/skills". */
 function skpHubMeta(c) {
+  if (c.source === 'skills.sh') return ['From skills.sh', c.repo].filter(Boolean).join(' · ');
   if (c.source !== 'clawhub') return ['From GitHub', c.repo].filter(Boolean).join(' · ');
   const parts = [];
   if (typeof c.downloads === 'number') parts.push(formatDownloads(c.downloads) + (c.downloads === 1 ? ' download' : ' downloads'));
@@ -24269,12 +26741,12 @@ function skpHubCardHTML() {
   const claw = c.source === 'clawhub';
   const canInstall = !!c.installId;
   const meta = skpHubMeta(c);
-  return '<div class="tk-bar"><button class="btn btn-g sm set-flush" data-act="skills:back" title="Esc back">' + ic('chevL') + 'Results</button></div>'
+  return '<div class="tk-bar"><button class="btn btn-g sm set-flush" data-act="skills:back" title="Back to results (Esc)">' + ic('chevL') + 'Results</button></div>'
     + '<div class="set-cardhead">'
       + '<div class="set-cardtitle"><h3 class="set-dtitle" title="' + esc(c.identifier) + '">' + esc(c.name) + '</h3>'
         + (meta ? '<p class="set-cardmeta">' + esc(meta) + '</p>' : '') + '</div>'
       + (SKP.installing ? '<span class="set-installing"><span class="tk-spin"></span>Installing…</span>'
-        : '<button class="btn btn-blue" data-act="skills:install"' + (canInstall ? '' : ' disabled') + ' title="i install">' + ic('download') + 'Install</button>')
+        : '<button class="btn btn-blue" data-act="skills:install"' + (canInstall ? '' : ' disabled') + ' title="Install (I)">' + ic('download') + 'Install</button>')
     + '</div>'
     + (c.description ? '<p class="set-desc">' + esc(c.description) + '</p>' : '')
     + skpCardSourceHTML(c)
@@ -24300,6 +26772,7 @@ function skpCardSourceHTML(c) {
 async function skpOpenDetail(name) {
   if (!BR) return;
   SKP.mode = 'detail'; SKP.detailName = name; SKP.detailBody = null; SKP.lastError = null; render();
+  skeProbe(name);
   // GET /api/skills/{name} is the registry's filtered view: a disabled skill
   // answers 404, and the body then comes from `atag skill show` (the TUI's
   // openDetail reads the manifest path from listAll() for the same reason).
@@ -24316,6 +26789,28 @@ async function skpOpenDetail(name) {
   if (seq !== SKP.detailSeq || key !== skillContextKey() || SKP.detailName !== name || SKP.mode !== 'detail') return;
   if (err !== null) { SKP.msg = {text:'failed to open ' + name + ': ' + err}; SKP.mode = 'list'; SKP.detailSource = null; render(); return; }
   SKP.detailBody = body; SKP.detailSource = source; render();
+}
+/* ATO-1102: may this skill be tested here (main/skill-eval-ipc.ts)? Until it answers yes the card shows no button. */
+async function skeProbe(name) {
+  if (!BR || !BR.skillEvalProbe) return;
+  const seq = ++SKE.seq; SKE.probeName = name; SKE.probe = null;
+  const res = await BR.skillEvalProbe(name).catch(() => null);
+  if (seq !== SKE.seq) return;
+  SKE.probe = res && res.ok ? res : null;
+  if (SKP.mode === 'detail' && SKP.detailName === name && skillsVisible()) render();
+}
+async function skeRun(name) {
+  if (!BR || !BR.skillEvalRun || SKE.runningName) return;
+  SKE.runningName = name; SKE.cancelling = false; delete SKE.outcomes[name]; render();
+  const res = await BR.skillEvalRun(name).catch((e) => ({ok:false, error:String(e)}));
+  SKE.runningName = null; SKE.cancelling = false;
+  SKE.outcomes[name] = res || {ok:false, error:'The test did not finish.'};
+  if (skillsVisible() && !skpTyping()) render();
+}
+function skeCancel() {
+  if (!BR || !BR.skillEvalCancel || !SKE.runningName || SKE.cancelling) return;
+  SKE.cancelling = true; render();
+  BR.skillEvalCancel().catch(() => {});
 }
 async function skpToggle(name, scope) {
   if (!BR || SKP.busy) return;
@@ -24377,7 +26872,9 @@ function skpToHubRow(r) {
     row.owner = m ? m[1] : null; row.slug = m ? m[2] : r.identifier;
     row.name = row.slug; row.repo = row.owner || 'clawhub';
   } else {
-    const seg = r.identifier.split('/').filter((x) => x.length);
+    // ATO-608 (#1419): a skills.sh row is `skills.sh/owner/repo/skill`; its repo is owner/repo, not the prefix.
+    const id = r.source === 'skills.sh' ? r.identifier.replace(/^skills\.sh\//, '') : r.identifier;
+    const seg = id.split('/').filter((x) => x.length);
     row.name = seg[seg.length - 1] || r.identifier; row.repo = seg.slice(0, 2).join('/');
   }
   return row;
@@ -24452,8 +26949,9 @@ async function skpOpenCard(i) {
   const seq = ++SKP.cardSeq;
   if (row.source !== 'clawhub') {
     SKP.hubCardLoading = false;
-    SKP.hubCard = {identifier:row.identifier, source:'github', name:row.name, repo:row.repo, description:row.description, version:null, downloads:null,
-      body:null, bodyError:'preview unavailable for GitHub taps (SKILL.md is pulled at install)', installId:row.identifier};
+    const sh = row.source === 'skills.sh';   // ATO-608: skills.sh, like a tap, has no preview; its SKILL.md is pulled at install too
+    SKP.hubCard = {identifier:row.identifier, source:sh ? 'skills.sh' : 'github', name:row.name, repo:row.repo, description:row.description, version:null, downloads:sh ? row.downloads : null,
+      body:null, bodyError:sh ? 'preview unavailable for skills.sh skills (SKILL.md is pulled at install)' : 'preview unavailable for GitHub taps (SKILL.md is pulled at install)', installId:row.identifier};
     render(); return;
   }
   const card = {identifier:row.identifier, source:'clawhub', name:row.name, repo:row.owner || 'clawhub', description:row.description, version:null,
@@ -24511,6 +27009,11 @@ function skillsAct(what) {
   if (verb === 'remove') { const name = sel(); if (name) skpRequestRemove(name); return; }
   if (verb === 'removeConfirm') { skpConfirmRemove(); return; }
   if (verb === 'removeCancel') { SKP.removeConfirm = null; render(); return; }
+  if (verb === 'test') { const name = sel(); if (name) skeRun(name); return; } // ATO-1102
+  if (verb === 'testCancel') { skeCancel(); return; }
+  if (verb === 'draft') { SKD.act(arg); return; } // ATO-67: Pending review
+  if (verb === 'showOnce') { SHOW_ONCE.act(arg); return; } // ATO-2401: Show once
+  if (verb === 'showOnceDraft') { SHOW_ONCE_DRAFT.act(arg, SKD.state.open); return; } // ATO-2499: Test skill on a recorded draft
   if (verb === 'refresh') {
     if (SKP.mode === 'list' && SKP.view === 'tools') { skpToolsRefresh(); render(); return; } // Item 09: the list on screen is the agent's tools
     if (SKP.mode === 'detail' && SKP.detailName) { refreshSkillList(); skpOpenDetail(SKP.detailName); return; }
@@ -24564,6 +27067,7 @@ function skillsKey(e, k, inText) {
     if (k === 'n' || k === 'Escape') { e.preventDefault(); SKP.removeConfirm = null; render(); return true; }
     return true;
   }
+  if (SKP.mode === 'list' && SKP.view === 'skills' && SKD.key(e, k)) return true; // ATO-67: the Discard confirm, a draft's preview
   if (SKP.hubCard) {
     if (k === 'i' || k === 'y' || k === 'Enter') { e.preventDefault(); if (SKP.hubCard.installId) skpInstall(false); return true; } // handleHubCardKey: i / y / Enter
     if (k === 'n' || k === 'Escape') { e.preventDefault(); skillsAct('back'); return true; }
@@ -24827,12 +27331,13 @@ function memoryTab() {
     ? '<div class="tk-seg">' + MEM_NOTES_FILTERS.map((f) => '<button class="' + (f === MEM.notesFilter ? 'on' : '') + '" aria-pressed="' + (f === MEM.notesFilter) + '" data-act="memory:filter:' + f + '">' + esc(f) + '</button>').join('') + '</div>'
     : '';
   return '<div class="sd-pane sd-mem">'
-    + '<div class="tk-bar"><div class="tk-seg" role="group" aria-label="Memory channel">' + seg + '</div>' + filter + '<span class="grow"></span>'
+    + '<div class="tk-bar"><div class="tk-seg" role="group" aria-label="Memory channel">' + seg + '</div>' + filter + memGraphToggleHTML() /* ATO-584 */ + '<span class="grow"></span>'
     // Calm (S5): Refresh is a button (the `r` key). The auto-refresh status is the window's, beside Done (Д26); `a` still pauses it.
     + '<span class="set-counts">' + memVisibleRows().length + ' shown</span>'
-    + '<button class="iconbtn sm" data-act="memory:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button></div>'
+    + memForgetButtonHTML({ic}) /* ATO-321 (memory-forget.js) */ + '<button class="iconbtn sm" data-act="memory:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button></div>'
+    + memForgetHTML(MEMF, {esc, ic})
     + (MEM.lastError ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(MEM.lastError) + '</span></div>' : '')
-    + (MEM.mode === 'list' ? memListHTML() : memDetailHTML()) + '</div>';
+    + (MEM.mode === 'list' ? (memGraphOn() ? memGraphHTML() : memListHTML()) : memDetailHTML()) + '</div>';
 }
 function memListHTML() {
   if (MEM.channelHint) {
@@ -24907,7 +27412,8 @@ function memDetailHTML() {
   return '<div class="tk-bar"><button class="btn btn-g sm sd-back" data-act="memory:back">' + ic('chevL') + esc(back) + '</button><span class="grow"></span>'
     + '<button class="iconbtn sm" data-act="memory:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button>'
     + (d.channel === 'notes' ? '<button class="btn btn-s sm" data-act="memory:expand"' + (linksOn ? '' : ' disabled title="memory.links.enabled is off in config"') + '>Expand graph</button>' : '')
-    + '</div>'
+    + memEditButtonsHTML(d) // ATO-582
+    + '</div>' + memEditPanelHTML(d)
     + (d.channel === 'notes' ? memNoteDetailView(d, title) : memPlateDetailView(d, title))
     + tuiHints(hints);
 }
@@ -25145,6 +27651,8 @@ function memSetChannel(ch) {
 function memoryAct(what) {
   const [verb, ...rest] = what.split(':');
   const arg = rest.join(':');
+  if (memEditAct(verb, arg)) return; // ATO-582: edit / delete (memory-edit.js)
+  if (memForgetAct(verb)) return; // ATO-321: clear old memory (memory-forget.js)
   if (verb === 'ch') { memSetChannel(arg); return; }
   if (verb === 'cycle') {
     const order = MEM.available.length ? MEM.available : MEM_CHANNEL_ORDER;
@@ -25160,6 +27668,7 @@ function memoryAct(what) {
     if (row.channel === 'links' && row.linkFromId !== undefined) { memOpenNoteById(row.linkFromId); return; }
     memOpenDetail(row); return;
   }
+  if (memGraphAct(verb, arg)) return; // ATO-584: List | Graph (memory-graph.js)
   if (verb === 'refresh') { memRefresh(); return; }
   if (verb === 'auto') { MEM.auto = !MEM.auto; render(); return; }
   if (verb === 'filter') {
@@ -25184,6 +27693,7 @@ function memoryKey(e, k, inText) {
     return false;
   }
   const rows = memVisibleRows();
+  if (memGraphOn() && memGraphListKey(k)) return false; // ATO-584: the list is not on screen under the graph
   if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); MEM.cursor = Math.min(MEM.cursor + 1, Math.max(0, rows.length - 1)); render(); return true; }
   if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); MEM.cursor = Math.max(MEM.cursor - 1, 0); render(); return true; }
   if (k === 'Enter') { e.preventDefault(); memoryAct('open'); return true; }
@@ -25246,7 +27756,10 @@ async function mcpRefreshRun(quiet) {
   MCP.loading = false;
   // The time of a read that worked, as the other panes keep it: the status line says "Updated" at it (Д26).
   // ATO-204: B02's refusal goes once the route can run (dropGateNoticesIfCleared).
-  if (cfg && cfg.ok && cfg.data && cfg.data.config) { LIVE_CONFIG = cfg.data.config; MCP.lastRefreshedAt = Date.now(); dropGateNoticesIfCleared(); }
+  if (cfg && cfg.ok && cfg.data && cfg.data.config) {
+    LIVE_CONFIG = cfg.data.config; MCP.lastRefreshedAt = Date.now(); dropGateNoticesIfCleared();
+    if (typeof mcpAuthSync === 'function') mcpAuthSync();   // mcp-auth.js: which remote servers are signed in
+  }
   else MCP.lastError = 'mcp refresh failed: ' + ((cfg && cfg.error) || 'config unavailable');
   if (caps && caps.ok && caps.data) LIVE_CAPS = caps.data;
   if (quiet && (mcpTyping() || before === JSON.stringify(mcpRows()))) { settingsStatusRepaint(); return; }
@@ -25278,11 +27791,16 @@ function mcpTab() {
       : view + (hint.startsWith('<') ? hint : ''))
     + '</div>';
 }
-/* The server's mark: GitHub's when the name, command or URL says github, else the plug badge. */
+/* ATO-3917: the server's mark, the one its catalog card wears (mcp-server-mark.js): the entry's logo, else the
+   first letter of its name; the plug badge only when there is nothing to go on. Row and detail head both use it. */
 function mcpMark(cfg) {
-  const t = (cfg && cfg.transport) || {};
-  const hay = [cfg && cfg.name, t.command, Array.isArray(t.args) ? t.args.join(' ') : '', t.url].join(' ').toLowerCase();
-  return (/github/.test(hay) && logoHTML('github', '')) || '<span class="tk-ico">' + ic('plug') + '</span>';
+  const mk = typeof mcpServerMarkOf === 'function' ? mcpServerMarkOf(cfg) : {logo:'', letter:''};
+  return mcpMarkHTML(mk, 'tk-ico sd-srv-letter') || '<span class="tk-ico">' + ic('plug') + '</span>';
+}
+/* {logo, letter} → the brand logo, else the letter in `cls`, else ''. */
+function mcpMarkHTML(mk, cls) {
+  const logo = mk && mk.logo ? logoHTML(mk.logo, '') : '';
+  return logo || (mk && mk.letter && mk.letter !== '?' ? '<span class="' + cls + '">' + esc(mk.letter) + '</span>' : '');
 }
 function mcpListHTML(rows) {
   if (!rows.length) {
@@ -25353,28 +27871,58 @@ function mcpDetailHTML() {
 
     + '<div class="tk-bar">' + seg + '</div>' + body;
 }
+/* W2 QA (16.11): the add box in two steps, as Claude's Connectors page.
+   `step`: 'catalog' (cards and a search, mcp-catalog.js), 'form' (one
+   server's few fields, its config folded) or 'custom' (the paste box). */
 function mcpAddModalHTML() {
   const m = MCP.addModal;
-  return '<div class="tk-modal sd-modal" role="dialog" aria-label="Add MCP server">'
-    + '<div class="sd-mhead"><span class="tk-ico tk-ico--blue">' + ic('plug') + '</span><h4>Add MCP server</h4></div>'
-    /* Plain words (Danya, 30.09): the old line named two other products'
-       config "envelopes", and two more lines explained key chords and the
-       stdio auto-promotion. Every shape it listed is still accepted. */
-    /* ATO-510 (U-74): one box for JSON, a command or an address
-       (mcp-smart-add.js); what it understood shows under it for a check. */
+  // Add opens on the catalog; a box opened without a step (older callers, the smoke) is the paste box.
+  const step = m.step === 'catalog' && typeof mcpCatalogCardsHTML !== 'function' ? 'custom' : m.step || 'custom';
+  const entry = step === 'form' && m.catalogId && typeof mcpCatalogEntry === 'function' ? mcpCatalogEntry(m.catalogId) : null;
+  const back = step === 'catalog' ? '' : '<button class="iconbtn sm" data-act="mcp:catalogBack" title="Back" aria-label="Back">' + ic('chevL') + '</button>';
+  const head = '<div class="sd-mhead">' + back
+    + (entry ? '<span class="sd-cat-ic">' + mcpCatalogMark(entry) + '</span><h4>' + esc(entry.title) + '</h4>'
+      : '<span class="tk-ico tk-ico--blue">' + ic('plug') + '</span><h4>' + (step === 'custom' ? 'Add a custom server' : 'Add MCP server') + '</h4>')
+    + '</div>';
+  const err = (m.error ? '<p class="tk-help tk-help--err">' + esc(m.error) + '</p>' : '')
+    + (m.submitting ? '<p class="tk-help">writing config…</p>' : '');
+  const acts = (label, act, on) => '<div class="acts"><span class="sd-grow"></span>'
+    + '<button class="btn btn-g sm" data-act="mcp:addCancel">Cancel</button>'
+    + '<button class="btn btn-p sm" data-act="' + act + '"' + (on ? '' : ' disabled') + '>' + label + '</button></div>';
+  if (step === 'catalog') {
+    return '<div class="tk-modal sd-modal" role="dialog" aria-label="Add MCP server">' + head
+      + '<label class="tk-inpwrap sd-cat-search">' + ic('search')
+        + '<input id="mcp-cat-q" value="' + esc(m.q || '') + '" autocomplete="off" spellcheck="false" placeholder="Search servers" aria-label="Search servers"></label>'
+      + '<div class="sd-cat-grid" id="mcp-cat-list">' + mcpCatalogGridHTML(m.q || '') + '</div>'
+      + '<button class="sd-cat-custom" data-act="mcp:custom">Add a custom server</button></div>';
+  }
+  if (entry) {
+    const missing = mcpCatalogMissing(entry.id, m.vals);
+    return '<div class="tk-modal sd-modal" role="dialog" aria-label="' + esc('Add ' + entry.title) + '">' + head
+      + mcpCatalogFormHTML(entry, m, {esc}) + err
+      + acts('Connect', 'mcp:catalogConnect', !m.submitting && missing.length === 0) + '</div>';
+  }
+  /* The paste box: JSON, a command or an address (ATO-510, mcp-smart-add.js). */
+  return '<div class="tk-modal sd-modal" role="dialog" aria-label="Add a custom server">' + head
     + '<p>Paste the server\u2019s config (JSON), the command that starts it, or its address. It\u2019s usually in the server\u2019s README.</p>'
     + '<textarea id="mcp-json" class="tk-inp sd-json' + (m.error ? ' is-error' : '') + '" rows="8" spellcheck="false" placeholder="' + esc('Examples:\n' + mcpJsonExample()) + '"' + (m.submitting ? ' disabled' : '') + '>' + esc(m.json) + '</textarea>'
-    + '<div id="mcp-detect">' + mcpAddPreview() + '</div>'
-    + (m.error ? '<p class="tk-help tk-help--err">' + esc(m.error) + '</p>' : '')
-    + (m.submitting ? '<p class="tk-help">writing config…</p>' : '')
-    + '<div class="acts"><span class="sd-grow"></span>'
-    + '<button class="btn btn-g sm" data-act="mcp:addCancel">Cancel</button>'
-    + '<button class="btn btn-p sm" data-act="mcp:addSubmit" title="Add (\u2318 Enter)"' + (m.submitting || !String(m.json || '').trim() ? ' disabled' : '') + '>Add</button></div></div>';
+    + '<div id="mcp-detect">' + mcpAddPreview() + '</div>' + err
+    + acts('Add', 'mcp:addSubmit', !m.submitting && !!String(m.json || '').trim()).replace('data-act="mcp:addSubmit"', 'data-act="mcp:addSubmit" title="Add (\u2318 Enter)"') + '</div>';
+}
+/* The cards under the search; an address or command in it gets its own card first (ATO-3916, mcp-catalog-search.js). */
+function mcpCatalogGridHTML(q) {
+  const offer = typeof mcpCatalogOfferHTML === 'function' ? mcpCatalogOfferHTML(q, {esc, mark: mcpCatalogMark, home: homeDir()}) : '';
+  return mcpCatalogCardsHTML(q, {esc, mark: mcpCatalogMark, offer});
+}
+/* A catalog card's mark: the brand logo where the app has one, else the first letter (ATO-1634; ATO-3917 shares it with the rows). */
+function mcpCatalogMark(e) {
+  return mcpMarkHTML(typeof mcpCatalogEntryMark === 'function' ? mcpCatalogEntryMark(e) : {logo:'', letter:'?'}, 'sd-cat-letter')
+    || '<span class="sd-cat-letter">?</span>';
 }
 /** The add box's examples: a command, an address, and JSON laid out on lines the way a README shows it. */
 function mcpJsonExample() {
   return 'npx -y @modelcontextprotocol/server-filesystem ~/Documents\n\nhttps://mcp.example.com/mcp\n\n'
-    + '{\n  "mcpServers": {\n    "github": {\n      "command": "npx",\n      "args": ["-y", "@github/mcp-server"]\n    }\n  }\n}';
+    + '{\n  "mcpServers": {\n    "filesystem": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]\n    }\n  }\n}';
 }
 /* ATO-510: the box's text as mcp-smart-add.js reads it. A name typed in the
    review block wins over the made-up one until the text gives a new made-up
@@ -25419,6 +27967,9 @@ async function mcpAddSubmit(json) {
   const m = MCP.addModal;
   if (!BR || !m || m.submitting) return {ok:false, error:'no add modal'};
   m.json = json; m.error = null;
+  // ATO-1131: a catalog pick leaves <your ...> values; never write one as the key.
+  const unfilled = typeof mcpCatalogUnfilled === 'function' ? mcpCatalogUnfilled(json) : null;
+  if (unfilled) { ANX.mcpAdded(false); m.error = unfilled; render(); return {ok:false, error:unfilled}; }
   const parsed = mcpAddParsed();
   if (!parsed.ok) { ANX.mcpAdded(false); m.error = parsed.error; render(); return parsed; }
   m.submitting = true; render();
@@ -25435,9 +27986,18 @@ async function mcpAddSubmit(json) {
   if (!res.ok) { m.error = res.error; render(); return {ok:false, error:m.error}; }
   MCP.addModal = null;
   const added = 'mcp: added ' + JSON.stringify(parsed.server.name) + ' (config.json updated, ' + (servers.length + 1) + ' total)';
-  MCP.msg = res.live ? {text:added + '. Press Restart on its row to connect it.'}
+  const oauthPick = m.catalogId && typeof mcpCatalogEntry === 'function' && (mcpCatalogEntry(m.catalogId) || {}).auth === 'oauth';
+  MCP.msg = res.live ? {text:mcpAddedHint(added, null, oauthPick)}
     : {text:added + ' — restart Forgeworks AI for the new server to connect', restart:true};
   await mcpRefresh();
+  // ATO-3918: a remote server with no key may want a browser sign-in; connect it now (the Restart path), so a
+  // 401 that names its sign-in turns the row to Sign in at once instead of after a Restart the person never presses.
+  if (res.live && parsed.server.enabled !== false && mcpUsesOAuth(parsed.server)) {
+    const done = await mcpLiveAct('restart', parsed.server.name);
+    if (!done.ok) MCP.lastError = null;   // no answer: keep the Restart line, not an error for a connect nobody asked for
+    MCP.msg = {text:mcpAddedHint(added, done.ok ? done.status : null, oauthPick, (st) => mcpLiveSummary(parsed.server.name, 'restart', st))};
+    render();
+  }
   return {ok:true, name:parsed.server.name};
 }
 async function mcpRemoveConfirm() {
@@ -25457,6 +28017,7 @@ async function mcpRemoveConfirm() {
   MCP.removeConfirm = null;
   ANX.mcpAction('remove');
   delete MCP_LIVE.status[c.name];
+  if (typeof MCP_AUTH !== 'undefined') delete MCP_AUTH.byName[c.name];
   if (MCP.mode === 'detail' && MCP.detailName === c.name) { MCP.mode = 'list'; MCP.detailName = null; }
   const removed = 'mcp: removed ' + JSON.stringify(c.name) + ' (config.json updated, ' + next.length + ' remaining)';
   MCP.msg = (off && off.ok) || servers[idx].enabled === false ? {text:removed + '.'}
@@ -25475,9 +28036,24 @@ function mcpAct(what) {
     else if (MCP_TAB_ORDER.includes(arg)) MCP.detailTab = arg;
     MCP.detailCursor = 0; render(); return;
   }
-  if (verb === 'add') { MCP.addModal = {json:'', error:null, submitting:false, name:null, auto:null}; MCP.removeConfirm = null; render(); const n = $('#mcp-json'); if (n) n.focus(); return; }
+  if (verb === 'add') { MCP.addModal = {json:'', error:null, submitting:false, name:null, auto:null, step:'catalog', q:'', vals:{}, showConfig:false}; MCP.removeConfirm = null; render(); const n = $('#mcp-cat-q') || $('#mcp-json'); if (n) n.focus(); return; }
+  // W2 QA: the two-step add box (mcpAddModalHTML).
+  // ATO-3916: `custom:search` carries the address or command typed into the search into the box.
+  if (verb === 'custom') { if (!MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'custom', catalogId:null, json: arg === 'search' ? String(MCP.addModal.q || '').trim() : '', error:null, name:null, auto:null}); render(); const n = $('#mcp-json'); if (n) n.focus(); return; }
+  if (verb === 'catalogBack') { if (!MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'catalog', catalogId:null, vals:{}, showConfig:false, json:'', error:null, name:null, auto:null}); render(); const n = $('#mcp-cat-q'); if (n) n.focus(); return; }
+  if (verb === 'catalogConfig') { if (!MCP.addModal) return; MCP.addModal.showConfig = !MCP.addModal.showConfig; render(); return; }
+  if (verb === 'catalogConnect') {
+    const m = MCP.addModal;
+    if (!m || m.submitting || !m.catalogId) return;
+    const left = mcpCatalogMissing(m.catalogId, m.vals);
+    if (left.length) { m.error = 'Fill in ' + left.join(', ') + ' first.'; render(); return; }
+    mcpAddSubmit(mcpCatalogFill(m.catalogId, m.vals));
+    return;
+  }
   if (verb === 'addSubmit') { const n = $('#mcp-json'); mcpAddSubmit(n ? n.value : (MCP.addModal ? MCP.addModal.json : '')); return; }
   if (verb === 'addCancel') { MCP.addModal = null; render(); return; }
+  // ATO-1131: a catalog chip puts that server's config in the box (mcp-catalog.js).
+  if (verb === 'catalog') { const j = typeof mcpCatalogJson === 'function' ? mcpCatalogJson(arg) : null; if (!j || !MCP.addModal || MCP.addModal.submitting) return; Object.assign(MCP.addModal, {step:'form', json:j, catalogId:arg, vals:{}, showConfig:false, error:null, name:null, auto:null}); render(); const n = $('#mcp-in-0'); if (n) n.focus(); return; }
   if (verb === 'remove') { const name = sel(); if (!name) return; MCP.removeConfirm = {name, error:null, submitting:false}; render(); return; }
   if (verb === 'removeConfirm') { mcpRemoveConfirm(); return; }
   if (verb === 'removeCancel') { MCP.removeConfirm = null; render(); return; }
@@ -25485,13 +28061,17 @@ function mcpAct(what) {
   if (verb === 'auto') { MCP.auto = !MCP.auto; render(); return; }
   // 0.6.6 live routes (mcp-live.js): R restart, e toggle on / off.
   if (verb === 'restart' || verb === 'enable' || verb === 'disable' || verb === 'toggle') { mcpLiveAct(verb, sel()); return; }
+  // Browser sign-in for remote servers (mcp-auth.js).
+  if (verb === 'signin') { mcpAuthSignIn(sel()); return; }
+  if (verb === 'signout') { mcpAuthSignOut(sel()); return; }
 }
 /* mcp-key-bindings.ts. The TUI's MultiLineEditor submits on Enter; in a
    window, a box for a pasted multi-line config is a text box like any other:
    Enter starts a new line, Add (or ⌘/Ctrl+Enter, routed in the keydown
    handler before the composer's own ⌘+Enter) adds the server. */
 function mcpKey(e, k, inText) {
-  if (e.target.id === 'mcp-json' || e.target.id === 'mcp-name') {
+  if (e.target.id === 'mcp-json' || e.target.id === 'mcp-name' || e.target.id === 'mcp-cat-q' || (e.target.dataset && e.target.dataset.mcpin !== undefined)) {
+    if (k === 'Enter' && e.target.dataset && e.target.dataset.mcpin !== undefined) { e.preventDefault(); mcpAct('catalogConnect'); return true; }
     if (k === 'Escape') { e.preventDefault(); MCP.addModal = null; render(); return true; }
     return false;
   }
@@ -25583,6 +28163,38 @@ function llmBlock() {
 }
 function llmProviders() { return (llmBlock().providers || []).filter((p) => p && typeof p.id === 'string'); }
 function llmCloudProviders() { return llmProviders().filter((p) => p.kind !== 'llama-server'); }
+/* ATO-1418 (Nadya's ATO-816 decision, 12.11): Settings › Models groups like
+   the first-run wizard, Local / Cloud / Custom. Custom is what you already
+   run yourself: Atomic Chat, Ollama, LM Studio, your own llama.cpp server,
+   and any OpenAI-compatible address you typed in, on this computer or on
+   another machine (the onboarding wizard's "custom base URL" row lands
+   here too). Cloud providers is the rest: keys and subscriptions, and the
+   cloud presets (Groq, DeepSeek, Anthropic...), which are openai-compatible
+   entries too, so they are told apart by their id or their preset's host.
+   The Cloud and Custom tabs share the provider-and-models machinery below;
+   each lists only its own providers, and `tab` says which. */
+function llmIsCloudPreset(p) {
+  const cloud = PRESETS.filter((x) => !x.local);
+  if (cloud.some((x) => x.id === p.id)) return true;
+  let host = '';
+  try { host = new URL(p.baseUrl).hostname.toLowerCase(); } catch (err) { return true; }   // no address to run yourself: left on Cloud, as before
+  // ATO-468: an Azure resource or a Bedrock Region is a per-account host of a cloud preset (provider-presets.ts perAccountEndpoint).
+  if (/\.(?:openai|services\.ai|cognitiveservices)\.azure\.com$|^bedrock-(?:mantle|runtime)\.[a-z0-9-]+\.(?:api\.aws|amazonaws\.com)$/.test(host)) return true;
+  return cloud.some((x) => { try { return new URL(x.baseUrl).hostname.toLowerCase() === host; } catch (err) { return false; } });
+}
+function llmIsCustomEntry(p) {
+  if (!p || p.kind === 'llama-server') return false;
+  if (llmKeylessLocal(p)) return true;
+  return p.kind === 'openai-compatible' && !llmIsCloudPreset(p);
+}
+function llmProviderTab(p) { return llmIsCustomEntry(p) ? 'external' : 'cloud'; }
+function llmTabProviders(tab) {
+  const want = tab === 'external' ? 'external' : 'cloud';
+  return llmCloudProviders().filter((p) => llmProviderTab(p) === want);
+}
+/* The tab whose provider list the pane's model block and filter belong to now. */
+/* The Local view lists the apps you run under its local models, so their models block is the one it shows. */
+function llmProvTabNow() { return LLMP.mode === 'external' || (LLMP.mode === 'local' && !LLMP.fusionView) ? 'external' : 'cloud'; }
 function llmActiveTextId() { return llmBlock().activeTextProvider || 'local-llama'; }
 function llmActiveEmbId() { return llmBlock().activeEmbeddingProvider || 'local-llama'; }
 function llmProvider(id) { return llmProviders().find((p) => p.id === id) || null; }
@@ -25593,13 +28205,33 @@ function llmManaged() { return llmLocalModels().managed || {}; }
 function llmEmbCfg() { return llmLocalModels().embeddings || {}; }
 /* src/config/resolve-llm-api-key.ts: the entry's own key, its
    apiKeyEnvVar, else the kind's shared variable(s); a subscription-CLI
-   entry authenticates through its CLI. */
+   entry authenticates through its CLI. ATO-1550: a server on another
+   computer on this network never gets the shared compat variables
+   (ATO-1066, agent-cli.ts readsSharedCompatKey), so they do not count as
+   its key either. */
 function llmKeyEnvNames(p) {
-  if (p.apiKeyEnvVar) return [p.apiKeyEnvVar];
+  /* ATO-1703 (agent-cli.ts mayReceiveOpenAiKey): the OpenAI variables only go to
+     OpenAI's own API, literal loopback, or a compat entry with no address. */
+  const openAiOk = (() => {
+    if (!p.baseUrl) return !p.kind || p.kind === 'openai-compatible' || p.kind === 'qwen-openai-compatible';
+    try {
+      const u = new URL(p.baseUrl);
+      if (u.origin === 'https://api.openai.com') return true;
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      const h = u.hostname.toLowerCase();
+      return h === 'localhost' || h === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+    } catch (_) { return false; }
+  })();
+  if (p.apiKeyEnvVar) {
+    return (p.apiKeyEnvVar === 'OPENAI_API_KEY' || p.apiKeyEnvVar === 'ATOMIC_AGENT_OPENAI_API_KEY') && !openAiOk ? [] : [p.apiKeyEnvVar];
+  }
   if (p.kind === 'openrouter') return ['OPENROUTER_API_KEY'];
   if (p.kind === 'aimlapi') return ['AIMLAPI_API_KEY'];
   if (p.kind === 'gemini') return ['GEMINI_API_KEY'];
-  if (p.kind === 'openai-compatible' || p.kind === 'qwen-openai-compatible') return ['OPENAI_COMPAT_API_KEY', 'OPENAI_API_KEY', 'ATOMIC_AGENT_OPENAI_API_KEY'];
+  if (p.kind === 'openai-compatible' || p.kind === 'qwen-openai-compatible') {
+    if (typeof lanIsOtherComputerUrl === 'function' && lanIsOtherComputerUrl(p.baseUrl)) return [];
+    return openAiOk ? ['OPENAI_COMPAT_API_KEY', 'OPENAI_API_KEY', 'ATOMIC_AGENT_OPENAI_API_KEY'] : ['OPENAI_COMPAT_API_KEY'];
+  }
   return [];
 }
 function llmKeyNamesPresent() { return new Set([].concat(LLMP.envKeys || [], LLMP.dotenvKeys || [])); }
@@ -25607,7 +28239,7 @@ function llmHasKey(p) {
   return llmHasRealKey(p) || llmKeylessLocal(p);
 }
 function llmHasRealKey(p) {
-  if (p.kind === 'subscription-cli') return true;
+  if (p.kind === 'subscription-cli' || p.kind === 'subscription-oauth') return true;   // ATO-2511: the sign-in is its key (agent-cli.ts providerHasKey)
   if (p.apiKey && String(p.apiKey).length) return true;
   const present = llmKeyNamesPresent();
   return llmKeyEnvNames(p).some((n) => present.has(n));
@@ -25618,6 +28250,8 @@ function llmHasRealKey(p) {
 function llmKeylessLocal(p) {
   if (!p || p.kind !== 'openai-compatible') return false;
   if (['atomic-chat', 'lmstudio', 'ollama'].includes(p.id)) return true;
+  // ATO-1066: so is a server on another computer on this network with no key variable of its own (lan-provider.js).
+  if (!p.apiKeyEnvVar && typeof lanIsOtherComputerUrl === 'function' && lanIsOtherComputerUrl(p.baseUrl)) return true;
   try { return ['localhost','127.0.0.1','::1','[::1]','0.0.0.0'].includes(new URL(p.baseUrl).hostname.toLowerCase()); } catch (err) { return false; }
 }
 function llmKeysKnown() { return LLMP.envKeys !== null && LLMP.dotenvKeys !== null; }
@@ -25684,6 +28318,17 @@ function llmTabEntered() {
     LLMP.syncModeToRoute = true;
     llmSyncModeToRoute();
   }
+  /* 13.11: a card clicked before it was ready waits for its setup while the
+     tab is open, not across visits. A run mode changed since the last visit
+     (a switch from the composer) opens on its card's setup. */
+  LLMP.pendingRoute = null;
+  const card = llmCardActive();
+  if (LLMP.seenCard !== null && LLMP.seenCard !== card) {
+    if (card === 'fusion') LLMP.fusionView = true;
+    else { LLMP.fusionView = false; if (llmView() !== card) llmShowCard(card); }
+  }
+  LLMP.seenCard = card;
+  llmFoundLoad();
   // Д31: what Cloud and Fusion still need (llmRouteNeeds) is read off these facts; a window that has not loaded them yet does it now.
   if (BR && (!BSW.readyLoaded || !BSW.localLoaded)) fzLoadFacts().then(() => llmRepaint());
   llmEnsurePoll();
@@ -25698,7 +28343,7 @@ function llmEnsurePoll() {
     if (LLMP.view === 'panel' && !LLMP.inflight && !LLMP.pulling && !LLMP.daemonPhase && !LLMP.statusBusy && !llmTyping()) llmRefreshStatus(true);
   }, 5000);
 }
-function llmTyping() { const el = document.activeElement; return !!el && (el.id === 'llm-filter' || el.id === 'llm-url' || el.id === 'wiz-key' || el.id === 'wiz-url' || el.id === 'sel-key'); }
+function llmTyping() { const el = document.activeElement; return !!el && (el.id === 'llm-filter' || el.id === 'llm-url' || el.id === 'wiz-key' || el.id === 'wiz-url' || el.id === 'sel-key' || el.id.indexOf('lsv-pull-') === 0); }
 /* ATO-132: the key names Settings › Models reads keys by (a key held in .env,
    imported from the terminal or set there by hand) are read again whenever the
    live config is (refreshLiveConfig), not only when the tab refreshes itself,
@@ -25712,7 +28357,9 @@ function llmRefreshKeyNames() {
     if (!r || !r.ok || !Array.isArray(r.keys)) return;
     const was = (LLMP.dotenvKeys || []).join('\n');
     LLMP.dotenvKeys = r.keys;
-    if (r.keys.join('\n') !== was) llmRepaint();
+    const srcWas = JSON.stringify(LLMP.dotenvSources || {});
+    LLMP.dotenvSources = r.sources || {};   // ATO-2530: "from 1Password" (secret-source.js)
+    if (r.keys.join('\n') !== was || JSON.stringify(LLMP.dotenvSources) !== srcWas) llmRepaint();
   }).catch(() => {});
 }
 async function llmRefresh() {
@@ -25726,6 +28373,13 @@ async function llmRefreshRun() {
   const seq = ++LLMP.seq;
   LLMP.localBusy = true; LLMP.localErr = null; LLMP.busy = true;
   llmRepaint();
+  /* W2 QA: the cloud list is asked for now, beside the local reads below, not
+     after them. It waited for all of them, /health included (up to 15 s while
+     the agent restarts after a model pick), so "Fetching the model list…" sat
+     there long after OpenRouter had answered in under a second. The call at
+     the end still runs: it is a no-op for the same provider and asks again
+     when the fresh config names another one. */
+  llmEnsureModels();
   const stateDir = memStateDir();
   const names = new Set(['TELEGRAM_BOT_TOKEN', 'ATOMIC_AGENT_LLAMA_API_KEY']);
   llmProviders().forEach((p) => llmKeyEnvNames(p).forEach((n) => names.add(n)));
@@ -25754,6 +28408,7 @@ async function llmRefreshRun() {
   LLMP.health = health && health.ok && health.data && health.data.llama ? health.data.llama : null;
   LLMP.envKeys = Array.isArray(env) ? env : [];
   LLMP.dotenvKeys = dotenv && dotenv.ok ? dotenv.keys : [];
+  LLMP.dotenvSources = dotenv && dotenv.ok && dotenv.sources ? dotenv.sources : {};
   llmClampCursors();
   llmRepaint();
   llmEnsureModels();
@@ -25818,16 +28473,16 @@ async function llmRefreshStatus(quiet) {
   }
 }
 /* The Cloud text-models block lists the active (or first) cloud provider's catalogue. */
-function llmCloudSectionProvider() {
-  const cloud = llmCloudProviders();
+function llmCloudSectionProvider(tab) {
+  const cloud = llmTabProviders(tab || 'cloud');
   return cloud.find((p) => p.id === llmActiveTextId()) || cloud[0] || null;
 }
 async function llmEnsureModels() {
-  const p = llmCloudSectionProvider();
+  const p = llmCloudSectionProvider(llmProvTabNow());
   if (!p || !BR) return;
   if (LLMP.modelsFor === p.id && (LLMP.modelsBusy || LLMP.models.length || LLMP.modelsErr)) return;
   if (LLMP.modelsRetry) { clearTimeout(LLMP.modelsRetry); LLMP.modelsRetry = null; }
-  LLMP.modelsFor = p.id; LLMP.models = []; LLMP.modelsBusy = true; LLMP.modelsErr = null; LLMP.modelsStale = false;
+  LLMP.modelsFor = p.id; LLMP.models = llmListCacheGet(p.id) || []; LLMP.modelsBusy = true; LLMP.modelsErr = null; LLMP.modelsStale = false;   // ATO-2413: the last good list shows while it is asked again
   llmRepaint();
   await llmFetchModels(p);
 }
@@ -25838,33 +28493,43 @@ async function llmEnsureModels() {
    the list is that snapshot: the pane says so, asks once more by itself, and
    carries a Retry. A list already on screen stays while it is asked again. */
 async function llmFetchModels(p) {
-  const res = await BR.providerModels(p.id, p.kind || '', true);
-  if (LLMP.modelsFor !== p.id) return;
+  // ATO-2413: a deadline, a throw read as an error, and only the newest ask for this provider lands.
+  const ask = LLMP.modelsAsk = (LLMP.modelsAsk || 0) + 1;
+  // A rejected ask still lands below as an error, so modelsBusy always clears.
+  const res = await llmListAsk(() => BR.providerModels(p.id, p.kind || '', true), providerWord(p.id))
+    .catch(llmListAskFailed);   // ATO-2739: raw words only in the detail
+  if (LLMP.modelsFor !== p.id || LLMP.modelsAsk !== ask) return;
   LLMP.modelsBusy = false;
-  if (!res || !res.ok) {
-    if (!LLMP.models.length) LLMP.modelsErr = modelListFailLine(res, providerWord(p.id)) || (res && res.error) || 'could not list models';   // ATO-202
-  } else {
-    LLMP.models = res.models || []; LLMP.modelsErr = null; LLMP.modelsStale = res.stale === true;
-    if (LLMP.modelsStale && !LLMP.modelsRetry) {
-      LLMP.modelsRetry = setTimeout(() => {
-        const q = llmCloudSectionProvider();
-        if (llmVisible() && q && q.id === p.id && LLMP.modelsFor === p.id && LLMP.modelsStale && !LLMP.modelsBusy) llmRetryModels();
-      }, 15000);
-    }
-  }
+  if (res.deadline && res.late) res.late.then((late) => {
+    if (!late || !late.ok || LLMP.modelsFor !== p.id || LLMP.modelsAsk !== ask || LLMP.modelsBusy) return;
+    llmTakeModels(p, late); llmClampCursors(); llmRepaint();
+  });
+  if (!res.ok) {
+    if (!LLMP.models.length) { LLMP.modelsErr = modelListFailLine(res, providerWord(p.id)) || res.error || 'could not list models'; LLMP.modelsErrDetail = res.detail || ''; }   // ATO-202
+  } else llmTakeModels(p, res);
   llmClampCursors();
   llmRepaint();
 }
+function llmTakeModels(p, res) {
+  LLMP.models = res.models || []; LLMP.modelsErr = null; LLMP.modelsStale = res.stale === true;
+  if (!LLMP.modelsStale) llmListCachePut(p.id, LLMP.models);
+  if (LLMP.modelsStale && !LLMP.modelsRetry) {
+    LLMP.modelsRetry = setTimeout(() => {
+      const q = llmCloudSectionProvider(llmProvTabNow());
+      if (llmVisible() && q && q.id === p.id && LLMP.modelsFor === p.id && LLMP.modelsStale && !LLMP.modelsBusy) llmRetryModels();
+    }, 15000);
+  }
+}
 /* Ask for the live list again (the Retry under a built-in list, or the one timed retry). */
 function llmRetryModels() {
-  const p = llmCloudSectionProvider();
+  const p = llmCloudSectionProvider(llmProvTabNow());
   if (!p || !BR || LLMP.modelsBusy) return;
   LLMP.modelsFor = p.id; LLMP.modelsBusy = true; LLMP.modelsErr = null;
   llmRepaintList();
   llmFetchModels(p);
 }
 function llmRepaint() {
-  if (llmVisible()) paneRepaintKeepFocus(llmTab());
+  if (llmVisible()) { llmPendingCheck(); paneRepaintKeepFocus(llmTab()); }
   // Backlog 18: LLMP.pulling moves without a render (a pull starting, ending,
   // its projector phase); the download card shows it, and the composer's chip
   // says it while it brings a chat model down (xpullChatModel).
@@ -25875,7 +28540,7 @@ function llmRepaint() {
 function llmRepaintList() {
   const box = document.getElementById('llm-cloud-models');
   if (!box) { llmRepaint(); return; }
-  box.innerHTML = llmCloudModelListHTML();
+  box.innerHTML = llmCloudModelListHTML(llmProvTabNow());
 }
 
 /* --- rows (llm-panel-row-builders.ts) --- */
@@ -25940,10 +28605,10 @@ function llmProviderRow(p) {
   const hasKey = !badKey && llmHasKey(p);
   // ATO-1234: a pick on its way shows as the choice already.
   const active = LLMP.choosing ? LLMP.choosing.pid === p.id : p.id === llmActiveTextId();
-  const auth = p.kind === 'subscription-cli' ? 'cli auth' : badKey ? 'invalid key' : llmHasRealKey(p) ? 'key ok' : hasKey ? 'no key needed' : 'missing key';
+  const auth = p.kind === 'subscription-cli' ? 'cli auth' : p.kind === 'subscription-oauth' ? 'sign-in' : badKey ? 'invalid key' : llmHasRealKey(p) ? 'key ok' : hasKey ? 'no key needed' : 'missing key';
   return {kind:'cloudProvider', id:'cloud-provider:' + p.id, provider:p, active, available:hasKey, badKey,
     primaryAction: !hasKey ? 'configure' : active ? 'current' : 'use',
-    enterEffect: badKey ? 'Enter: paste the API key for ' + p.id + ' again' : !hasKey ? 'Enter: configure API key for ' + p.id : active ? 'Current provider: ' + p.id : 'Enter: switch cloud route to ' + p.id,
+    enterEffect: badKey ? 'Enter: paste the API key for ' + p.id + ' again' : !hasKey ? 'Enter: configure API key for ' + p.id : active ? 'Current provider: ' + p.id : 'Enter: switch ' + (llmIsCustomEntry(p) ? 'chats' : 'cloud route') + ' to ' + p.id,
     text: p.id + ' [' + p.kind + '] ' + auth};
 }
 function llmChatRow(p, modelId) {
@@ -25955,7 +28620,8 @@ function llmChatRow(p, modelId) {
   // formatter the CLI does not print, so every kind gets the generic effect here.
   return {kind:'cloudChatModel', id:'cloud-text:' + p.id + ':' + modelId, provider:p, providerId:p.id, modelId, active, available:hasKey,
     primaryAction: !hasKey ? 'configure' : active ? 'current' : 'use',
-    enterEffect: !hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId,
+    enterEffect: (p.kind === 'gemini' && geminiRedirectHint(modelId) ? geminiRedirectHint(modelId) + ' · ' : '')   // ATO-4600 (gemini-redirect.js)
+      + (!hasKey ? 'Enter: configure ' + p.id + ' before using ' + modelId : active ? 'Current: ' + p.id + '/' + modelId : 'Enter: use ' + p.id + '/' + modelId),
     text: p.id + '/' + modelId + ' [text]'};
 }
 function llmEmbRow(p, modelId) {
@@ -25969,43 +28635,48 @@ function llmEmbRow(p, modelId) {
 /* llm-panel-row-builders.ts inlineModelsForProvider: chatModelOptions + the
    current model first, then the catalogue (`atag models search --json`,
    the same list the composer's selector reads). */
-function llmCloudSection() {
-  const p = llmCloudSectionProvider();
-  if (!p) return {provider:null, status:'ready', error:null, models:[], filtered:[], sectionStart:llmCloudProviders().length};
+function llmCloudSection(tab) {
+  const t = tab || 'cloud';
+  const p = llmCloudSectionProvider(t);
+  if (!p) return {provider:null, status:'ready', error:null, models:[], filtered:[], sectionStart:llmTabProviders(t).length};
   const out = [];
   const add = (id) => { if (id && !out.includes(id)) out.push(id); };
   add(p.defaultChatModel || p.model);
   const chat = (LLMP.modelsFor === p.id ? LLMP.models : []).filter((m) => m && m.kind !== 'embedding');
   chat.forEach((m) => add(m.id));
   const status = LLMP.modelsFor === p.id ? (LLMP.modelsBusy ? 'loading' : LLMP.modelsErr ? 'error' : 'ready') : 'loading';
+  // ATO-2413: "loading" with nothing asking (the config moved the section to another provider) starts the ask.
+  if (LLMP.modelsFor !== p.id && BR && t === llmProvTabNow()) llmListScheduleAsk(llmEnsureModels);
   const f = LLMP.filter.trim().toLowerCase();
   const filtered = f ? out.filter((id) => modelMatches(id, '', f)) : out;
-  return {provider:p, status, error:LLMP.modelsErr, models:out, filtered, sectionStart:llmCloudProviders().length};
+  return {provider:p, status, error:LLMP.modelsErr, models:out, filtered, sectionStart:llmTabProviders(t).length};
 }
-function llmCloudSectionStart() { return llmCloudProviders().length; }
+function llmCloudSectionStart(tab) { return llmTabProviders(tab || 'cloud').length; }
 function llmEmbModelsFor(p) {
   const out = [];
   if (p.defaultEmbeddingModel) out.push(p.defaultEmbeddingModel);
   (LLMP.modelsFor === p.id ? LLMP.models : []).filter((m) => m && m.kind === 'embedding').forEach((m) => { if (!out.includes(m.id)) out.push(m.id); });
   return out;
 }
-function llmCloudRows() {
-  const rows = llmCloudProviders().map(llmProviderRow);
-  const section = llmCloudSection();
+function llmCloudRows(tab) {
+  const rows = llmTabProviders(tab || 'cloud').map(llmProviderRow);
+  const section = llmCloudSection(tab);
   if (section.provider) {
     section.filtered.forEach((id) => rows.push(llmChatRow(section.provider, id)));
     llmEmbModelsFor(section.provider).forEach((id) => rows.push(llmEmbRow(section.provider, id)));
   }
   return rows;
 }
-/* The External pane is one row: an external llama.cpp IS one base URL. */
+/* The Custom pane (ATO-1418): the apps and addresses you run yourself, with
+   the models of the one in use (or the first), then your own llama.cpp
+   server, which IS one base URL, as the last row. */
 function llmExternalRows() {
   const lm = llmLocalModels();
   const active = lm.mode === 'external' && llmLocalActive();
   const url = lm.url || DEFAULT_LLAMA_URL;
-  return [{kind:'externalUrl', id:'external-url', url, active, available:true, primaryAction: active ? 'current' : 'use',
+  return llmCloudRows('external').concat([{kind:'externalUrl', id:'external-url', url, active, available:true, primaryAction: active ? 'current' : 'use',
     enterEffect: active ? 'Enter: edit the base URL' : 'Enter: point the chat route at an external llama.cpp',
-    text: 'base URL ' + url + ' [' + llmExternalStatus(active) + ']'}];
+    text: 'base URL ' + url + ' [' + llmExternalStatus(active) + ']'}]);
 }
 /* Health only describes the active route (llm-mode-rows.tsx externalStatus); the desktop's probe is /health.llama on the serve process. */
 function llmExternalStatus(active) {
@@ -26017,7 +28688,7 @@ function llmExternalStatus(active) {
 }
 function llmRows(mode) {
   const m = mode || LLMP.mode;
-  if (m === 'cloud') return llmCloudRows();
+  if (m === 'cloud') return llmCloudRows('cloud');
   if (m === 'external') return llmExternalRows();
   if (m === 'fallback') return [];
   return llmLocalRows();
@@ -26035,7 +28706,7 @@ function llmFallbackView() {
   const llm = llmBlock();
   const providers = llmProviders();
   const fb = llm.fallback || {};
-  const appendLocal = fb.appendLocal === undefined ? true : !!fb.appendLocal;
+  const appendLocal = fb.appendLocal === true; // unset = off, like the agent's DEFAULT_APPEND_LOCAL (ATO-1643)
   const explicitChain = Array.isArray(fb.chain) ? fb.chain.filter((x) => typeof x === 'string') : [];
   const configured = new Set(providers.map((p) => p.id));
   const activeId = llmActiveTextId();
@@ -26101,29 +28772,95 @@ function llmTab() {
   return '<div class="llm-pane has-modal"><div class="llm-modal-layer">' + modal + '</div>'
     + '<div class="llm-behind" inert aria-hidden="true">' + body + '</div></div>';
 }
-/* The panel, top to bottom (Д30, Danya 01.10): where chats run — the one
-   choice here that changes what answers — with the model and its server;
-   what the pane has to report; then the setup tabs (Local models · Cloud
-   providers · Custom server) and the tab's lists; Advanced last, behind a
-   disclosure. The two choices used to be two look-alike rows at the top,
-   "Set up: Local / Cloud / Custom server" over "Chats run on: Local models /
-   Cloud / Fusion", and people took one for the other. */
+/* The panel, top to bottom (Nadya, 13.11, after Д30): where the agent runs —
+   three cards that are both the run-mode switch and the setup switch — then
+   what the pane has to report, then the chosen card's setup (Local models
+   with the apps you already run, Cloud providers, or Fusion), Reasoning, and
+   Advanced last, behind a disclosure. The "Set up models" tabs that used to
+   sit under the cards are gone: a second row of look-alike choices read as a
+   second switch. Their verbs (llm:mode:*) still open each setup. */
 function llmPanelHTML() {
   const mode = LLMP.mode;
+  const view = llmView();
   const status = llmStatusLine();
   const tone = llmStatusTone(status);
   const msg = llmMsgNow();
   return llmRunModeHTML(status, tone)
-    // External reports its probe under its own row (ST-24); the other panes report here.
+    // The apps' own status is said under their list (ST-24); the other panes report here.
     + (mode !== 'external' ? llmStatusNoteHTML(status, tone) : '')
     + (LLMP.daemonPhase === 'starting'
       ? '<div class="tk-notice tk-notice--blue llm-start"><span class="tk-spin"></span><span class="grow"><b>The model is starting</b>'
         + '<span class="llm-note">Loading it into memory. Chats wait until it is ready.</span></span></div>' : '')
-    + (mode === 'local' && LLMP.pulling ? llmDownloadBannerHTML() : '')
-    + (msg ? (msg.restart ? restartLine(msg.text) : llmMsgHTML(msg.text)) : '')
-    + llmBarHTML(mode)
-    + (mode === 'fallback' ? llmFallbackHTML() : mode === 'cloud' ? llmCloudHTML() : mode === 'external' ? llmExternalHTML() : llmLocalHTML())
-    + llmAdvancedHTML(mode);
+    + (view === 'local' && LLMP.pulling ? llmDownloadBannerHTML() : '')
+    + (msg ? (msg.restart ? restartLine(msg.text) : llmMsgHTML(msg.text, msg.detail)) : '')
+    + (view === 'fusion' ? llmFusionHTML()
+      : view === 'cloud' ? (mode === 'fallback' ? llmFallbackHTML() : llmCloudHTML())
+      : llmLocalHTML())
+    // Reasoning is the local models' (the managed server and your own server alike), so it follows the views that run one.
+    + (view === 'cloud' ? '' : llmTuneHTML())
+    + (view === 'local' && typeof msSectionHTML === 'function' ? msSectionHTML() : '') // ATO-2482: model-sampling.js
+    + llmAdvancedHTML(view === 'cloud' ? 'cloud' : 'local');
+}
+/** Which card's setup the pane shows: Fusion's when chosen, else the one the list mode belongs to. */
+function llmView() {
+  if (LLMP.fusionView) return 'fusion';
+  return LLMP.mode === 'cloud' || LLMP.mode === 'fallback' ? 'cloud' : 'local';
+}
+/** Show one card's setup, without switching anything. */
+function llmShowCard(id) {
+  if (id === 'fusion') { LLMP.fusionView = true; LLMP.filterFocused = false; llmRepaint(); return; }
+  llmSetMode(id === 'cloud' ? 'cloud' : LLMP.mode === 'external' ? 'external' : 'local');
+}
+/* The Local view holds two lists (your local models, and the apps you run),
+   each with its own row indexes; a click says which one it is in. */
+function llmScope(s) {
+  if ((s === 'local' || s === 'external') && (LLMP.mode === 'local' || LLMP.mode === 'external') && LLMP.mode !== s) {
+    LLMP.mode = s;
+    if (s === 'external') llmEnsureModels();
+  }
+}
+/**
+ * The card the agent runs on now: Fusion when it is in effect; Local models
+ * for the managed server, your own llama.cpp server and an app on this
+ * computer (Ollama, LM Studio, Atomic Chat: they are listed under Local);
+ * Cloud for the rest. A switch on its way paints its card at once.
+ */
+function llmCardActive() {
+  const want = SWX.want && SWX.want.backend;
+  if (want) return want === 'custom' ? 'local' : want;
+  if (rmNow().effective === 'fusion') return 'fusion';
+  const p = llmProvider(llmActiveTextId());
+  return !p || p.kind === 'llama-server' || llmIsCustomEntry(p) ? 'local' : 'cloud';
+}
+/**
+ * A card's click (Nadya, 13.11): it shows that card's setup and, when the
+ * mode is ready, switches to it through the composer's own switch
+ * (runmode:*). A mode that is not ready yet only shows its setup; it is
+ * switched to by itself once that setup is done (llmPendingCheck).
+ */
+function llmCardClick(id) {
+  if (id === llmCardActive()) { LLMP.pendingRoute = null; llmShowCard(id); return; }
+  if (llmRouteNeeds()[id]) { llmRouteNeedsOpen(id); return; }
+  LLMP.pendingRoute = null;
+  llmShowCard(id);
+  act('runmode:' + id);
+}
+/* A card clicked before its mode was ready: once nothing it needs is
+   missing (a cloud provider added, a model downloaded), the switch the click
+   would have made runs, once. Adding a cloud provider already moves chats to
+   it (wizActivate), so Cloud usually needs nothing more. */
+function llmPendingCheck() {
+  const id = LLMP.pendingRoute;
+  if (!id) return;
+  if (llmCardActive() === id) { LLMP.pendingRoute = null; return; }
+  if ((SWX.pending > 0) || SEL.busy || WIZ.phase || LLMP.pulling || !BSW.readyLoaded) return;
+  if (llmRouteNeeds()[id]) {
+    // What Fusion and Cloud need is read off the providers' facts; after a setup they are read again, not more than every 5 s.
+    if (BR && id !== 'local' && Date.now() - LLMP.pendingFactsAt > 5000) { LLMP.pendingFactsAt = Date.now(); fzLoadFacts().then(() => llmRepaint()); }
+    return;
+  }
+  LLMP.pendingRoute = null;
+  setTimeout(() => act('runmode:' + id), 0);
 }
 /* How loud the status line is on screen. The sentence is llmStatusLine's,
    unchanged: a quiet readout in the toolbar while nothing is wrong or while
@@ -26138,22 +28875,6 @@ function llmStatusTone(line) {
   if (/^probing |: (loading|updating)$/.test(line)) return 'busy';
   if (/^Server address saved|^cloud providers: Active (text|embedding provider): /.test(line)) return 'ok';
   return 'err';
-}
-/* The setup tabs (Д30): which list the pane shows — local models to
-   download, cloud providers to add, a llama.cpp server of your own. They
-   write nothing; where chats run is the choice above them, and their words
-   are not that choice's words ("Cloud providers", not "Cloud"). Fallback is
-   reached from Cloud providers and keeps that tab lit. Drivers read
-   `#settings .llmmode.on` and click `[data-act="llm:mode:cloud"]`. */
-const LLM_BAR_MODES = [['local', 'Local models'], ['cloud', 'Cloud providers'], ['external', 'Custom server']];
-function llmBarHTML(mode) {
-  const lit = mode === 'fallback' ? 'cloud' : mode;
-  return '<div class="tk-bar llm-bar llm-srcbar">'
-    + '<span class="llm-sh-t">Set up models</span>'
-    + '<span class="tk-seg llm-seg" role="tablist" aria-label="Set up models">'
-    + LLM_BAR_MODES.map(([m, label]) => '<button class="llmmode' + (m === lit ? ' on' : '') + '" role="tab" aria-selected="' + (m === lit) + '" data-act="llm:mode:' + m + '">'
-      + esc(label) + '</button>').join('')
-    + '</span></div>';
 }
 /* The pane's message as it stands now. A Fusion workers notice
    (fzWorkersMsg) that outlived Fusion — Local models or Cloud picked since —
@@ -26173,74 +28894,105 @@ function llmMsgNow() {
   return sameServer ? m : {text: m.workers.short};
 }
 /* The `local-llm:` tag is the log's (and the smoke's, which reads LLMP.msg);
-   the pane shows the sentence without it (ATO-488). */
-function llmMsgHTML(text) {
+   the pane shows the sentence without it (ATO-488). `detail`, when given, is
+   the raw error folded under Details (human-error.js, ATO-2801). */
+function llmMsgHTML(text, detail) {
   const bad = /^! /.test(text);
   // A tag after a sentence's end (a daemonLine appended to one) starts a sentence too.
   const shown = String(text).replace(/(^|[.!?…]\s+|\s)local-llm:\s+([a-z]?)/g,
     (m, pre, c) => pre + (/^$|[.!?…]\s+$/.test(pre) ? c.toUpperCase() : c)).replace(/^[a-z]/, (c) => c.toUpperCase());
-  return '<div class="tk-notice ' + (bad ? 'tk-notice--red' : 'llm-msg') + '">' + ic(bad ? 'alert' : 'info') + '<span class="grow">' + esc(shown) + '</span></div>';
+  return '<div class="tk-notice ' + (bad ? 'tk-notice--red' : 'llm-msg') + '">' + ic(bad ? 'alert' : 'info') + '<span class="grow">' + esc(shown) + (detail ? herrDetailsHTML(detail, shown) : '') + '</span></div>';
 }
-/* A provider entry's mark: its id's logo, else its kind's, else the server icon. */
+/* A provider entry's mark: a subscription entry wears its CLI's (Claude Code,
+   Codex) whatever its id; else its id's logo, else its kind's, else the server icon. */
 function llmProviderMark(p, size) {
   if (!p) return providerMark('', size);
+  const sub = subscriptionLogoKey(p);
+  if (sub) return logoHTML(sub, size, 'server');
   return providerMark(providerLogoKey(p.id) ? p.id : (p.kind || p.id), size);
+}
+/** 'claudecode' or 'codex' for a subscription entry or row (`subscriptionCli` a name or {cli}), '' otherwise. */
+function subscriptionLogoKey(p) {
+  if (!p) return '';
+  const cli = typeof p.subscriptionCli === 'string' ? p.subscriptionCli : p.subscriptionCli && p.subscriptionCli.cli;
+  if (!cli && p.kind !== 'subscription-cli') return '';
+  const name = String(cli || p.id || '').toLowerCase();
+  return name.includes('codex') ? 'codex' : name.includes('claude') ? 'claudecode' : '';
 }
 /* A local catalogue model's human name ("Gemma 4 E4B"), else its id. */
 function llmModelName(m) {
   return m && m.name ? m.name.replace(/\s+(?:QAT\s+)?GGUF$/i, '') : modelWord(m ? m.id : '');
 }
-/* Where chats run (Calm S5; Д30 made it the pane's first and main choice).
-   The three run modes stay the one write path they were — act 'runmode:*'
-   → the composer's own switch — drawn as three cards, each with a line on
-   what it means, and the answer under them in plain words: which model, on
-   which provider, whether it is ready, and the local server's Start / Stop
-   beside that (Д35). The resolved `/runmode status` line only when Fusion is
-   stored or in effect (it is the only case where the stored and the
-   effective mode can disagree); the worker count only under Fusion. The
-   pane's refresh, and its busy readout while something is on its way,
-   head the section: "ready" is not news. */
+/* Where the agent runs (Nadya, 13.11; Calm S5 and Д30 before it). Three
+   cards, Local models · Cloud · Fusion, and they are the pane's one switch:
+   a click shows that card's setup under them and, when the mode is ready,
+   moves chats to it through the composer's own switch (act 'runmode:*').
+   The card in effect wears the brand ring (`.on`) and says what runs on it
+   ("Running: Qwen3 8B", "Running on Ollama"); the card whose setup is shown
+   is `.is-open`. A mode that is not ready says "Needs setup", and its click
+   opens that setup with what it needs (llm:needs:*). The pane's refresh,
+   and its busy readout while something is on its way, head the section. */
 function llmRunModeHTML(status, tone) {
-  /* The EFFECTIVE mode, resolved as the agent resolves it (rmResolve): a
-     stored `fusion` whose orchestrator is no longer the active provider is not
-     Fusion, and it must not be drawn as the active choice. */
-  const rm = rmNow();
-  const mode = rm.effective;
+  const active = llmCardActive();
+  const open = llmView();
   const needs = llmRouteNeeds();
-  // A Custom server is the local route too (rmResolve), but nothing runs on this machine there: the card says where it does.
-  const custom = llmLocalModels().mode === 'external';
   const MODES = [
-    ['local', 'Local models', custom ? 'On your custom server' : 'Runs on ' + THIS_MACHINE, 'laptop'],
+    ['local', 'Local models', 'Runs on ' + THIS_MACHINE, 'laptop'],
     ['cloud', 'Cloud', 'Runs on a provider you add', 'cloud'],
     ['fusion', 'Fusion', 'A cloud model plans, local workers do the work', 'fusion'],
   ];
-  const fusionShown = mode === 'fusion' || rm.stored === 'fusion';
   return '<section class="llm-section llm-runmode">'
-    + '<div class="tk-sh llm-sh llm-rm-head"><span class="llm-sh-t">Where chats run</span><span class="grow"></span>'
+    + '<div class="tk-sh llm-sh llm-rm-head"><span class="llm-sh-t">Where the agent runs now</span><span class="grow"></span>'
       + (tone === 'busy' ? '<span class="llm-status is-busy"><span class="tk-spin"></span><span>' + esc(status) + '</span></span>' : '')
       + '<button class="iconbtn sm" data-act="llm:refresh" title="Refresh (r)" aria-label="Refresh">' + ic('refresh') + '</button></div>'
-    + '<div class="llm-rm-grid" role="group" aria-label="Where chats run">'
+    + '<div class="llm-rm-grid" role="group" aria-label="Where the agent runs now">'
     + MODES.map(([id, label, what, icon]) => {
-        const on = id === mode;
-        /* Д31: a choice that cannot be made yet says what it needs and opens
-           that here (llm:needs:*), rather than trying a switch whose error
-           lands in the chat behind Settings, or that moves the route onto
-           nothing (Local with no model on disk). */
+        const on = id === active;
+        // Д31: a choice that cannot be made yet opens what it needs here, rather than trying a switch whose error lands in the chat behind Settings.
         const need = on ? null : needs[id];
-        return '<button class="llm-rm' + (on ? ' on' : '') + (need ? ' blocked' : '') + '" data-act="' + (need ? 'llm:needs:' + id : 'runmode:' + id) + '"'
-          + ' aria-pressed="' + on + '" title="' + esc(need ? need.title : what) + '">'
+        const line = on ? llmCardRunning(id) : need ? 'Needs setup' : what;
+        return '<button class="llm-rm' + (on ? ' on' : '') + (id === open ? ' is-open' : '') + (need ? ' blocked' : '') + '"'
+          + ' data-llm-card="' + id + '" data-act="' + (need ? 'llm:needs:' + id : 'runmode:' + id) + '"'
+          + ' aria-pressed="' + on + '" title="' + esc(need ? need.title : on ? label + ': ' + line : what) + '">'
           + '<span class="llm-rm-ico">' + ic(icon) + '</span>'
           + '<span class="llm-rm-body"><span class="llm-rm-t">' + esc(label) + '</span>'
-          // ATO-504: the need line is the card's action, so it reads as one (an arrow, underlined on hover), not as a dead warning.
-          + (need ? '<span class="llm-rm-d llm-rm-need">' + esc(need.line) + ic('arrowR') + '</span>' : '<span class="llm-rm-d">' + esc(what) + '</span>')
+          + '<span class="llm-rm-d">' + (on && !(SWX.pending > 0) ? '<span class="tk-dot tk-dot--green" aria-hidden="true"></span>' : '') + esc(line) + '</span>'
           + '</span></button>';
       }).join('')
     + '</div>'
-    + llmNowHTML() + engfCardHTML() + cpufbCardHTML() + tpLlmFaultHTML()
-    + (fusionShown ? '<p class="llm-rm-status">' + esc(rmSettingsLine(rm)) + '</p>' : '')
-    // The worker count is Fusion's alone: under Local or Cloud nothing fans out, so it is not drawn there.
-    + (mode === 'fusion' ? llmWorkersHTML(rm) : '')
+    /* W2 QA (16.11): a switch held for a turn the agent still counts had its
+       way out (Switch now anyway, Cancel) under the message box only, which
+       Settings covers: a message sent meanwhile sat on "Sent · waiting". */
+    + (SWX.hold ? '<div class="tk-notice llm-rm-hold">' + ic('clock') + '<span class="grow">' + esc(swxHoldLine()) + '</span>'
+      + '<button class="btn btn-s xs" data-act="swx:holdnow">Switch now anyway</button>'
+      + '<button class="btn btn-g xs" data-act="swx:holdcancel">Cancel</button></div>' : '')
+    // The local engine's own trouble is news in every view.
+    + engfCardHTML() + cpufbCardHTML() + tpLlmFaultHTML()
     + '</section>';
+}
+/** The card in effect's line: what answers on it, in the words people see elsewhere. */
+function llmCardRunning(id) {
+  /* W2 QA (16.11): a switch on its way paints its card at once (llmCardActive),
+     but the line read the config still being left: Cloud said "Running:
+     custom-local-…" for as long as the switch took. The card on its way says so. */
+  const going = SWX.pending > 0 && SWX.want && SWX.want.backend;
+  if (going && (going === 'custom' ? 'local' : going) === id) return SWX.hold ? 'Waiting to switch' : 'Switching…';
+  const rm = rmNow();
+  if (id === 'fusion') {
+    const orch = rm.orchestratorProviderId;
+    return orch ? 'Running: ' + providerWord(orch) + ' plans' : 'Running';
+  }
+  const p = llmProvider(llmActiveTextId());
+  if (p && p.kind !== 'llama-server') {
+    const model = p.defaultChatModel || p.model || '';
+    return id === 'local' || !model ? 'Running on ' + providerWord(p.id) : 'Running: ' + modelWord(model);
+  }
+  // The Cloud card never names a model this computer serves.
+  if (id === 'cloud') return 'Running';
+  if (llmLocalModels().mode === 'external') return 'Running on your own server';
+  const served = llmServedChatIds();
+  const model = (served && served[0]) || (LLMP.status && LLMP.status.activeModel) || llmManaged().modelId || '';
+  return model ? 'Running: ' + modelWord(model) : 'Runs on ' + THIS_MACHINE;
 }
 /**
  * Д31 (Danya, 01.10): Cloud with no cloud provider ran the switch anyway,
@@ -26254,45 +29006,33 @@ function llmRunModeHTML(status, tone) {
  * @returns {{local: {line:string, title:string}|null, cloud: {line:string, title:string}|null, fusion: {line:string, title:string}|null}}
  */
 function llmRouteNeeds() {
-  const cloud = llmCloudProviders();
+  const cloud = llmTabProviders('cloud');   // an app or your own server is not a cloud provider (ATO-1418)
   const ready = cloud.some((p) => BSW.readyIds.includes(p.id));
   const out = {local:null, cloud:null, fusion:null};
-  if (!cloud.length) out.cloud = {line:'Add a cloud provider first', title:'Cloud needs a cloud provider. Click to add one.'};
-  else if (BSW.readyLoaded && !ready) out.cloud = {line:'Add a key for a cloud provider', title:'None of the cloud providers has a key it can use. Click to add one.'};
+  if (!cloud.length) out.cloud = {line:'Add a cloud provider first', title:'Cloud needs a cloud provider. Click to add one.', say:'Add a cloud provider and chats move to it.'};
+  else if (BSW.readyLoaded && !ready) out.cloud = {line:'Add a key for a cloud provider', title:'None of the cloud providers has a key it can use. Click to add one.', say:'None of your cloud providers has a key it can use. Add one and chats move to it.'};
   const catalogue = LLMP.local || (BSW.localLoaded ? SEL.local : null);
   if (llmLocalModels().mode !== 'external' && catalogue && !catalogue.some((m) => m.downloaded)) {
-    out.local = {line:'Download a model first', title:'Local models needs a model on ' + THIS_MACHINE + '. Click to pick one to download.'};
+    out.local = {line:'Download a model first', title:'Local models needs a model on ' + THIS_MACHINE + '. Click to pick one to download.',
+      say:'Download a model, or add an app you already run, and chats move to it.'};
   }
   if (BSW.readyLoaded && fzBlocker()) {
     out.fusion = !ready
-      ? {line:'Needs a cloud provider to plan', title:'Fusion needs a cloud provider, with its key, to plan the work. Click to add one.'}
-      : {line:'Needs a local model for the work', title:'Fusion needs a local model, or a second provider, to do the work. Click to pick a local model.'};
+      ? {line:'Needs a cloud provider to plan', title:'Fusion needs a cloud provider, with its key, to plan the work. Click to add one.', say:'Fusion needs a cloud provider to plan the work.', go:'cloud'}
+      : {line:'Needs a local model for the work', title:'Fusion needs a local model, or a second provider, to do the work. Click to pick a local model.', say:'Fusion needs a local model to do the work.', go:'local'};
   }
   return out;
 }
-/** What a blocked choice opens (llm:needs:local | llm:needs:cloud | llm:needs:fusion). */
+/**
+ * What a card that is not ready opens (llm:needs:local | llm:needs:cloud |
+ * llm:needs:fusion): its own setup, with the one thing it needs said at the
+ * top of it, and no switch tried. The mode is switched to by itself once
+ * that is done (llmPendingCheck).
+ */
 function llmRouteNeedsOpen(id) {
-  const cloud = llmCloudProviders();
-  const ready = cloud.some((p) => BSW.readyIds.includes(p.id));
-  if (id === 'local') {
-    LLMP.msg = {text:'Local models needs a model on ' + THIS_MACHINE + '. Download one below, then choose Local models again.'};
-    llmSetMode('local');
-    return;
-  }
-  if (id === 'cloud' || (id === 'fusion' && !ready)) {
-    if (id === 'fusion') LLMP.msg = {text:'Fusion needs a cloud provider to plan. Add one, then choose Fusion again.'};
-    llmSetMode('cloud');
-    // A provider without a key it can use opens on that key; none at all opens the list to add one from.
-    const open = cloud.length ? (cloud.find((p) => !BSW.readyIds.includes(p.id)) || cloud[0]) : null;
-    llmOpenWizard(open);
-    // ATO-725: opened straight on a provider, the kind list's pick (which reports the start) never runs.
-    if (open) ANX.providerStarted(open);
-    return;
-  }
-  if (id === 'fusion') {
-    LLMP.msg = {text:'Fusion needs a local model for the work. Download one below, then choose Fusion again.'};
-    llmSetMode('local');
-  }
+  if (!['local', 'cloud', 'fusion'].includes(id)) return;
+  LLMP.pendingRoute = id;
+  llmShowCard(id);
 }
 /** Whether the managed model server is up: its pid file says so (`models status`), or its port answers — a server the route no longer counts (a Custom server picked since) included. */
 function llmServerUp() {
@@ -26349,7 +29089,8 @@ function llmNowHTML() {
       ? button('llm:daemon', up ? 'stop' : 'play', phase === 'stopping' ? 'Stopping…' : phase === 'starting' ? 'Starting…' : up ? 'Stop' : 'Start',
           up ? 'Stop the local model server' : 'Start the local model server')
       : '';
-  return '<p class="llm-now">' + (model ? '<b>' + esc(local ? modelWord(model) : model) + '</b> on ' : 'Chats go to ') + esc(where)
+  // The line sits in the setup now (13.11); what chats run on is the card's own line, so no "Chats go to" here.
+  return '<p class="llm-now">' + (model ? '<b>' + esc(local ? modelWord(model) : model) + '</b> on ' + esc(where) : esc(where.charAt(0).toUpperCase() + where.slice(1)))
     + (workers ? esc(customWorkers ? ', local workers on a custom server' : ', local workers on ' + (serverModel ? modelWord(serverModel) : THIS_MACHINE)) : '')
     + (stray ? esc(' · the local model server' + (runs ? ' (' + modelWord(runs) + ')' : '') + ' is still up') : '')
     + (word ? '<span class="llm-nowst"><span class="tk-dot ' + dot + '"></span>' + esc(word) + '</span>' : '')
@@ -26487,6 +29228,8 @@ function llmAdvancedHTML(mode) {
                   sw('llm:autoUpdate', autoOn, 'Update llama.cpp automatically', 'Fetch a newer llama.cpp after each start')))
           + llmTuneRowHTML('Device', 'Auto runs the model on the GPU when there is one. A change applies the next time the model server starts.',
               btn('llm:device', device === 'auto' ? 'Auto' : device === 'cpu' ? 'CPU' : device, 'Try the next device: auto, each GPU, CPU'))
+          + lcsSlotsRowHTML() // ATO-336: local-context-slots.js
+          + cmoeRowHTML() // ATO-2455: local-cpu-moe.js
           // The log itself is Diagnostics' (Д58: one place for it); this is the way there.
           + llmTuneRowHTML('Server log', 'What the local model server printed. It opens in Settings › Diagnostics.',
               btn('diag:llmlogs', 'Open', 'The local model server’s log, in Diagnostics'))
@@ -26534,6 +29277,8 @@ function llmFitBadge(m, ram) {
   const have = Number(ram) || 0;
   if (!m || !have) return null;
   const fit = fitFor(m, have);
+  const split = cmoeFitBadge(m, fit, llmManaged().cpuMoe); // ATO-2455: local-cpu-moe.js
+  if (split) return split;
   const rec = Number(m.recommendedRamGb) || 0, min = Number(m.minRamGb) || 0;
   let why;
   if (fit.known) {
@@ -26542,12 +29287,14 @@ function llmFitBadge(m, ram) {
       : 'It needs at least ' + min + ' GB of memory, and ' + THIS_MACHINE + ' has ' + have + ' GB.';
   } else {
     // A model added from Hugging Face: fitFor's own estimate from the file size, said to be one.
-    const need = Math.ceil(sizeStringGb(m.size) * 1.6);
-    if (!need) return null;
+    const gb = sizeStringGb(m.size);
+    if (!gb) return null;
+    const need = ramEstimateFromSize(gb).recommendedRamGb;
     why = 'About ' + need + ' GB to run, estimated from its file size; ' + THIS_MACHINE + ' has ' + have + ' GB.' + (fit.v === 'tight' ? ' ' + TIGHT_FIT_CAUTION : '');
   }
   if (isSmallModel(m)) why += ' ' + SMALL_MODEL_CAUTION;
-  const word = fit.v === 'comfortable' ? 'Fits well' : fit.v === 'tight' ? 'Tight fit' : 'Too big';
+  // ATO-492: "Tight fit" said nothing until hovered; the badge says what it means.
+  const word = fit.v === 'comfortable' ? 'Fits well' : fit.v === 'tight' ? 'Slow on ' + have + ' GB' : 'Too big';
   return {v: fit.v, word, tone: fit.v === 'comfortable' ? 'green' : fit.v === 'tight' ? 'amber' : '', title: word + '. ' + why};
 }
 /* ATO-491: the best-fit chip's reason, a line under its row: this machine's
@@ -26568,6 +29315,9 @@ function llmRowBadges(row) {
   if (!m) return [];
   const fit = row.kind === 'localTextModel' ? row.fit : null;
   const out = [];
+  // ATO-492: what it is for comes first, as in the wizard.
+  const use = row.kind === 'localTextModel' ? modelPurpose(m) : null;
+  if (use) out.push({key:'use', tone:'use-' + use.id, word:use.word, title:'Good for: ' + use.word + '.'});
   if (m.downloaded) {
     const size = modelSizeWord(m);
     out.push({key:'installed', tone:'line', word:'Installed', title:'Installed on ' + THIS_MACHINE + (size ? ' (' + size + ')' : '') + '.'
@@ -26632,7 +29382,9 @@ function llmRowHTML(row, index, cursor) {
         + (mem.spin ? '<span class="tk-spin"></span>' : '') + esc(mem.word) + '</span>' : '');
     return open + radio + modelMark(m.id, '')
       + '<span class="body"><span class="t">' + t + '</span>'
-      + (row.sub ? '<span class="d llm-sub">' + esc(row.sub + (modelSizeWord(m) && !row.bestWhy ? ' · ' + modelSizeWord(m) : '')) + '</span>' : '')
+      + (row.sub ? '<span class="d llm-sub">' + esc(row.sub + (modelSizeWord(m) && !row.bestWhy ? ' · ' + modelSizeWord(m) : ''))
+        // ATO-492: the grey tech chips after the blurb, on the same line.
+        + (chat ? modelTechChipsHTML(m, 'llm-techchip') : '') + '</span>' : '')
       // ATO-491: the best fit's reason under its blurb (the size moves here, said once).
       + (row.bestWhy ? '<span class="llm-best-why">' + esc(row.bestWhy) + '</span>' : '')
       + (disk.ok ? '' : '<span class="llm-best-why llm-disk-why">' + esc(disk.text) + '</span>')
@@ -26642,6 +29394,8 @@ function llmRowHTML(row, index, cursor) {
       /* ATO-119: every model on disk has its Remove, the one in use and the
          embedding models included; the confirm says when the server stops
          first (llmRemoveStops). Not while it is coming down. */
+      // ATO-1370: a vision model on disk without its projector fetches it here; its pill still picks it for text.
+      + (chat && visionFetchable(m) && row.primaryAction !== 'downloading' ? rowAct('llm:visionAt:' + index, visionFetchLabel(m)) : '')
       + (m.downloaded && row.primaryAction !== 'downloading' && !(mem && row.memBusy) ? rowAct('llm:removeAt:' + index, 'Remove') : '')
       // ATO-900: the one action that fixes a failed card (Retry, or the engine's Download again), beside the row's pill.
       + (mem && mem.act ? rowAct(mem.act === 'llm:embRetry' ? 'llm:embRetry:' + index : mem.act, mem.label) : '')
@@ -26649,6 +29403,7 @@ function llmRowHTML(row, index, cursor) {
   }
   if (row.kind === 'cloudProvider') {
     const p = row.provider;
+    if (subOauthService(p)) return subOauthRowHTML(p, {open, radio, mark: llmProviderMark(p, 'sm'), name: providerWord(p.id), index, effect, rowAct, chip, esc, br: BR, repaint: llmRepaint});   // ATO-2511
     const head = p.id + ' [' + p.kind + '] ';
     const auth = row.text.indexOf(head) === 0 ? row.text.slice(head.length) : '';
     const name = providerWord(p.id);
@@ -26659,6 +29414,8 @@ function llmRowHTML(row, index, cursor) {
     const t = '<span class="llm-name">' + esc(name) + '</span>'
       + (name !== p.id ? ' <span class="llm-id mono">' + esc(p.id) + '</span>' : '')
       + ' ' + chip(tone, esc(AUTH[auth] || auth))
+      // ATO-2530: where the saved key comes from (1Password, Bitwarden, Vault, the keychain).
+      + (auth === 'key ok' && typeof secretSourceChip === 'function' ? secretSourceChip(llmKeyEnvNames(p), LLMP.dotenvSources, PLATFORM, chip, esc) : '')
       // Saved without a key check (the wizard's Save unchecked) — the same flag the composer's provider list shows.
       + (UNVERIFIED.indexOf(p.id) >= 0 ? ' ' + chip('amber', 'Unverified') : '');
     return open + radio + llmProviderMark(p, 'sm') + '<span class="body"><span class="t">' + t + '</span>'
@@ -26682,61 +29439,220 @@ function llmRowHTML(row, index, cursor) {
   }
   return open + '<span class="body"><span class="t">' + esc(row.text) + '</span></span>' + effect + '</button>';
 }
+/* One section: its header (the label left, its one action right), an
+   optional line under it, then the list or, with nothing in it, the empty
+   block. `scope` names the list a click on its rows belongs to (llmScope). */
 function llmSectionHTML(title, rows, offset, cursor, empty, emphasise, extra) {
   const x = extra || {};
-  return '<section class="llm-section">'
+  return '<section class="llm-section' + (x.cls ? ' ' + x.cls : '') + '"' + (x.scope ? ' data-llm-scope="' + x.scope + '"' : '') + '>'
     + '<div class="tk-sh llm-sh"><span class="llm-sh-t">' + esc(title) + '</span><span class="grow"></span>' + (x.actions || '') + '</div>'
     + (x.note || '')
     + (rows.length ? '<div class="tk-list llm-list">' + rows.map((r, i) => llmRowHTML(r, offset + i, cursor)).join('') + '</div>'
+      : x.emptyHTML !== undefined ? x.emptyHTML
       : '<div class="llm-empty' + (emphasise ? ' is-strong' : '') + '">' + esc(empty || 'Nothing here yet.') + (x.emptyActions || '') + '</div>')
     + '</section>';
 }
+/* What a card that is not ready needs, said once at the top of its setup. */
+function llmNeedNoteHTML(id) {
+  // Only for the card that was clicked: its mode is switched to once this is done (llmPendingCheck), which is what the line promises.
+  const need = LLMP.pendingRoute === id ? llmRouteNeeds()[id] : null;
+  return need && need.say ? '<div class="tk-notice llm-msg llm-need">' + ic('info') + '<span class="grow">' + esc(need.say) + '</span></div>' : '';
+}
+/* The Local card's setup: the models on this computer, then the apps you
+   already run (the former Custom tab, ATO-1418), one list each. The cursor
+   row is lit only in the list the pane's keys act on. */
 function llmLocalHTML() {
   const rows = llmLocalRows();
-  const cursor = LLMP.cursor.local;
+  const cursor = LLMP.mode === 'local' ? LLMP.cursor.local : -1;
   const text = rows.filter((r) => r.kind === 'localTextModel');
   const emb = rows.filter((r) => r.kind === 'localEmbeddingModel');
+  const route = llmCardActive();
   /* Д32: no sentence over the list about its order and this machine's
-     memory (the order is plain to see: on disk first, then the best fit);
-     each row's badge says how it fits, and its tooltip the figures.
-     Д34: the Ollama signpost under the lists read as an ad. Ollama is a
-     provider, never a download source here, so it is one quiet button
-     that opens the provider setup with Ollama and its address filled in —
-     gone once Ollama is added. */
-  return llmSectionHTML('Local models', text, 0, cursor, null, false, {
-      actions: '<button class="btn btn-s sm" data-act="llm:hf">' + logoHTML('huggingface', 'xs') + 'Add from Hugging Face</button>'
-        + (llmProvider('ollama') ? '' : '<button class="btn btn-s sm" data-act="llm:ollama" title="' + esc(OLLAMA_SIGNPOST) + '">' + logoHTML('ollama', 'xs') + 'Add Ollama</button>')})
-    + llmTuneHTML()
-    + llmSectionHTML('Embedding models', emb, text.length, cursor, null, false,
-      {note: '<p class="llm-note">Used to search the agent\u2019s memory by meaning. Without one, it searches by keyword.</p>'});
+     memory; each row's badge says how it fits. Д34 / 13.11: the apps
+     (Ollama and the rest) are added in one place only, the section below. */
+  return llmNeedNoteHTML('local')
+    // The local model server's state and its Start / Stop (Д35), wherever that server matters.
+    + (route === 'local' || llmServerUp() ? llmNowHTML() : '')
+    + llmFoundHTML()
+    + llmSectionHTML('Local models', text, 0, cursor, null, false, {scope: 'local',
+      actions: '<button class="btn btn-s sm" data-act="llm:hf">' + logoHTML('huggingface', 'xs') + 'Add from Hugging Face</button>'})
+    // ATO-1091: "Find the best model for my tasks" (fit-test.js), '' while the agent has no fit-test.
+    + (typeof fitModelsPaneHTML === 'function' ? fitModelsPaneHTML() : '')
+    + (typeof modelsFolderHTML === 'function' ? modelsFolderHTML() : '')   // ATO-2106 (models-folder.js)
+    + (typeof modelShareHTML === 'function' ? modelShareHTML() : '')   // ATO-2483 (model-share.js)
+    + lcsContextHTML() // ATO-336: local-context-slots.js
+    + llmSectionHTML('Embedding models', emb, text.length, cursor, null, false, {scope: 'local',
+      note: '<p class="llm-note">Used to search the agent’s memory by meaning. Without one, it searches by keyword.</p>'})
+    + (typeof localServersPaneHTML === 'function' ? localServersPaneHTML() : '')   // ATO-2489 (local-servers.js)
+    + llmAppsHTML();
+}
+/* Models already on this computer that the agent does not list yet (LM
+   Studio's "My Models" idea): read once per visit, through main's
+   discoverLocalModels when this build has it, and hidden when it has none
+   or found nothing. Use adds the file (useLocalModel), then the lists are
+   read again. */
+const LLM_FOUND_FROM = {atomic:'from Atomic Agent', lmstudio:'from LM Studio', huggingface:'from Hugging Face cache', jan:'from Jan', llamacpp:'from llama.cpp', other:'found on disk'};
+function llmFoundLoad(fresh) {
+  if (!BR || typeof BR.discoverLocalModels !== 'function' || LLMP.foundBusy) return;
+  LLMP.foundBusy = true;
+  Promise.resolve().then(() => BR.discoverLocalModels({fresh: fresh === true}))
+    .then((r) => { LLMP.found = r && Array.isArray(r.models) ? r.models : []; }, () => { LLMP.found = []; })
+    .finally(() => { LLMP.foundBusy = false; llmRepaint(); });
+}
+function llmFoundRows() { return (LLMP.found || []).filter((m) => m && m.path && !m.registered); }
+function llmFoundHTML() {
+  const rows = llmFoundRows();
+  if (!rows.length || !BR || typeof BR.useLocalModel !== 'function') return '';
+  const fa = LLMP.foundAct;
+  const gb = (n) => { const v = Number(n) || 0; return v ? (v >= 1e9 ? (v / 1e9).toFixed(1) + ' GB' : Math.round(v / 1e6) + ' MB') : ''; };
+  return '<section class="llm-section llm-found">'
+    + '<div class="tk-sh llm-sh"><span class="llm-sh-t">Found on ' + esc(THIS_MACHINE) + '</span><span class="grow"></span></div>'
+    + '<p class="llm-note llm-sec-note">Models already downloaded by other apps. Use one without downloading it again.</p>'
+    + '<div class="tk-list llm-list">' + rows.map((m, i) => {
+        const busy = !!(fa && fa.path === m.path && fa.busy);
+        const err = fa && fa.path === m.path && fa.error ? fa.error : '';
+        const facts = [gb(m.sizeBytes), m.quant || '', LLM_FOUND_FROM[m.source] || LLM_FOUND_FROM.other].filter(Boolean).join(' \u00b7 ');
+        return '<div class="tuirow tk-li llm-row llm-found-row" title="' + esc(m.path) + '">' + modelMark(m.name || '', '')
+          + '<span class="body"><span class="t"><span class="llm-name">' + esc(m.name || m.path.split(/[\\/]/).pop()) + '</span></span>'
+          + '<span class="d">' + esc(facts) + '</span>'
+          + (err ? '<span class="llm-best-why llm-disk-why">' + esc(err) + '</span>' : '') + '</span>'
+          + '<button class="btn btn-s sm" data-act="llm:found:' + i + '"' + (busy || (fa && fa.busy) ? ' disabled' : '') + '>'
+          + (busy ? '<span class="tk-spin"></span>Adding\u2026' : 'Use') + '</button></div>';
+      }).join('') + '</div></section>';
+}
+/* Use registers the file and switches to it, so it goes through the switch
+   funnel like every other model pick (SWXBR, swxRun): the composer locks
+   for the restart, and a running turn is refused, not cut off. */
+async function llmFoundUse(i) {
+  const m = llmFoundRows()[i];
+  if (!m || !BR || typeof BR.useLocalModel !== 'function' || (LLMP.foundAct && LLMP.foundAct.busy) || LLMP.busy) return;
+  const name = m.name || m.path.split(/[\\/]/).pop();
+  LLMP.foundAct = {path:m.path, busy:true, error:null}; LLMP.busy = true; llmRepaint();
+  let res = null;
+  try {
+    res = await swxRun('starting ' + name + '\u2026', {backend:'local'},
+      () => SWXBR.useLocalModel(m.path),
+      (held) => { LLMP.msg = {text:'! ' + llmRestartRefusal(held)}; llmRepaint(); });
+  } catch (err) { res = {ok:false, error:String((err && err.message) || err)}; }
+  LLMP.busy = false;
+  // Refused before anything was written (a turn running, the wait cancelled): nothing changed, nothing to read again.
+  const refused = !!(res && !res.superseded && res.error === 'a turn is running');
+  LLMP.foundAct = (res && (res.ok || res.superseded)) || refused ? null : {path:m.path, busy:false, error:(res && res.error) || 'Could not add this model.'};
+  if (res && res.ok) {
+    bswReport(res);
+    LLMP.msg = {text:name + ' answers chats now.' + (res.daemonLine ? ' ' + res.daemonLine : '')};
+  }
+  llmRepaint();
+  // Registered now (even when the start failed), or gone from disk: the list is read again, so it drops the row.
+  if (!refused) { llmRefresh(); llmFoundLoad(!(res && (res.ok || res.superseded))); }
+}
+/* The apps you already run (ATO-1418, folded into Local on 13.11): Atomic
+   Chat, Ollama, LM Studio and your own llama.cpp server. One place adds
+   them: with none added, a row of Add buttons; with some, the list and a
+   small Add app on the header. Never both. */
+function llmAppsHTML() {
+  const rows = llmExternalRows();
+  const cursor = LLMP.mode === 'external' ? LLMP.cursor.external : -1;
+  const apps = rows.filter((r) => r.kind === 'cloudProvider');
+  const emb = rows.filter((r) => r.kind === 'cloudEmbeddingModel');
+  const urlRow = rows.find((r) => r.kind === 'externalUrl');
+  const urlOffset = rows.length - 1;
+  const lm = llmLocalModels();
+  // Your own server is listed once it is set up (in use, or an address saved); until then it is one of the Add buttons.
+  const ownShown = lm.mode === 'external' || !!lm.url;
+  const section = llmCloudSection('external');
+  const sp = section.provider;
+  const embOffset = apps.length + section.filtered.length;
+  const listed = ownShown ? apps.concat([urlRow]) : apps;
+  const listHTML = '<div class="tk-list llm-list">' + apps.map((r, i) => llmRowHTML(r, i, cursor)).join('')
+    + (ownShown ? llmRowHTML(urlRow, urlOffset, cursor) : '') + '</div>';
+  const status = LLMP.mode === 'external' ? llmStatusLine() : '';
+  return '<section class="llm-section llm-apps-sec" data-llm-scope="external">'
+    + '<div class="tk-sh llm-sh"><span class="llm-sh-t">Use an app you already run</span><span class="grow"></span>'
+      + (listed.length ? '<button class="btn btn-s sm" data-act="llm:addApp">' + ic('plus') + 'Add app</button>' : '') + '</div>'
+    + (listed.length ? listHTML
+      : '<p class="llm-note llm-sec-note">Already run models in another app? Connect it here. Nothing to download.</p>'
+        + '<div class="llm-tiles">' + llmAppTilesHTML() + '</div>')
+    + (status ? llmStatusNoteHTML(status, llmStatusTone(status)) : '')
+    + '</section>'
+    + (sp ? '<div data-llm-scope="external">' + llmProviderModelsHTML('external', sp)
+      + (emb.length ? llmSectionHTML('Embedding models on ' + providerWord(sp.id), emb, embOffset, cursor) : '') + '</div>' : '');
+}
+/* The Add buttons for the apps not added yet, and your own server. Ollama
+   keeps its own llm:ollama verb (Д34) and its sentence as the tooltip. */
+function llmAppTilesHTML() {
+  const tile = (act, mark, label, title) => '<button class="btn btn-s llm-tile" data-act="' + act + '" title="' + esc(title) + '">' + mark + '<span>' + esc(label) + '</span></button>';
+  return ['atomic-chat', 'ollama', 'lmstudio'].filter((id) => !llmProvider(id)).map((id) => {
+      const k = KIND_ROWS.find((r) => r.id === id);
+      const word = LLM_APP_WORDS[id];
+      return id === 'ollama'
+        ? tile('llm:ollama', logoHTML('ollama', 'xs'), 'Add Ollama', OLLAMA_SIGNPOST)
+        : tile('llm:app:' + id, logoHTML(LLM_APP_LOGOS[id], 'xs'), 'Add ' + word,
+          word + ' runs its own models on this computer: this adds it at ' + (k ? k.baseUrl : '') + '. Nothing downloads.');
+    }).join('')
+    + tile('llm:external:edit', markFallbackHTML('server', 'xs'), 'Add your own server', 'The address of a llama.cpp server you run yourself.');
 }
 function llmCloudHTML() {
-  const rows = llmCloudRows();
+  const rows = llmCloudRows('cloud');
   const cursor = LLMP.cursor.cloud;
   const providers = rows.filter((r) => r.kind === 'cloudProvider');
   const emb = rows.filter((r) => r.kind === 'cloudEmbeddingModel');
-  const section = llmCloudSection();
+  const section = llmCloudSection('cloud');
   const embOffset = providers.length + section.filtered.length;
   const sp = section.provider;
-  /* ATO-504: an empty list offers the popular presets the wizard knows, each
-     opening Add provider on that provider's key screen. */
-  const presets = ['openrouter', 'gemini', 'aimlapi'].filter((id) => KIND_ROWS.some((k) => k.id === id));
-  const emptyActions = '<span class="llm-empty-acts">' + presets.map((id) => '<button class="btn btn-s sm" data-act="llm:preset:' + id + '">'
-    + logoHTML(id, 'xs') + esc(providerWord(id)) + '</button>').join('') + '</span>';
-  return llmSectionHTML('Cloud providers', providers, 0, cursor, 'No cloud providers yet.', true,
-      {actions: '<button class="btn btn-p sm" data-act="llm:add">' + ic('plus') + 'Add provider</button>', emptyActions})
-    + (sp ? '<section class="llm-section">'
-      + '<div class="tk-sh llm-sh"><span class="llm-sh-t">Models on ' + esc(providerWord(sp.id)) + '</span>'
-        + '<span class="grow"></span>'
-        + '<span class="llm-filter"><label class="tk-inpwrap llm-filterbox">' + ic('search')
-          + '<input id="llm-filter" value="' + esc(LLMP.filter) + '" autocomplete="off" spellcheck="false" placeholder="Filter models" aria-label="Filter models" title="Filter (f)"></label></span></div>'
-      + '<div id="llm-cloud-models">' + llmCloudModelListHTML() + '</div></section>'
+  /* ATO-504 / 13.11: an empty list is one sentence and the popular
+     providers as tiles, each opening the setup on that provider; More
+     providers opens the whole list. No Add provider on the header then. */
+  const presets = ['openrouter', 'gemini', 'aimlapi', 'claude-cli'].filter((id) => KIND_ROWS.some((k) => k.id === id));
+  const emptyHTML = '<p class="llm-note llm-sec-note">Run chats on models in the cloud with a key, or on your Claude or ChatGPT plan.</p>'
+    + '<div class="llm-tiles">' + presets.map((id) => '<button class="btn btn-s llm-tile" data-act="llm:preset:' + id + '" title="' + esc(wizKindHint(id)) + '">'
+      + wizKindMark(KIND_ROWS.find((k) => k.id === id), 'xs') + '<span>' + esc(wizKindName(KIND_ROWS.find((k) => k.id === id))) + '</span></button>').join('')
+    + '<button class="btn btn-s llm-tile llm-tile--more" data-act="llm:add">' + ic('plus') + '<span>More providers…</span></button></div>';
+  return llmNeedNoteHTML('cloud')
+    + llmSectionHTML('Cloud providers', providers, 0, cursor, null, true,
+      {actions: providers.length ? '<button class="btn btn-s sm" data-act="llm:add">' + ic('plus') + 'Add provider</button>' : '', emptyHTML})
+    + (sp ? llmProviderModelsHTML('cloud', sp)
       + (emb.length ? llmSectionHTML('Embedding models', emb, embOffset, cursor) : '') : '');
 }
+/* The Fusion card's setup: what it still needs (and the one way there), or
+   its settings: the resolved status line, the worker count and the
+   workers' reasoning level (ATO-606, fusion-reasoning.js). */
+function llmFusionHTML() {
+  const rm = rmNow();
+  const on = rm.effective === 'fusion';
+  const need = on ? null : llmRouteNeeds().fusion;
+  const head = '<div class="tk-sh llm-sh"><span class="llm-sh-t">Fusion</span><span class="grow"></span></div>';
+  if (need) {
+    return '<section class="llm-section llm-fusion">' + head
+      + '<div class="llm-empty is-strong llm-fz-need"><span>' + esc(need.say) + '</span>'
+      + '<span class="llm-empty-acts"><button class="btn btn-p sm" data-act="llm:show:' + need.go + '">'
+        + esc(need.go === 'cloud' ? 'Set up Cloud' : 'Choose a local model') + '</button></span></div>'
+      + '</section>';
+  }
+  return '<section class="llm-section llm-fusion">' + head
+    + '<p class="llm-note llm-sec-note">A cloud model plans the work and local workers do it.</p>'
+    + (on ? '' : '<div class="llm-empty-acts"><button class="btn btn-p sm" data-act="runmode:fusion">Use Fusion</button></div>')
+    + (on || rm.stored === 'fusion' ? '<p class="llm-rm-status">' + esc(rmSettingsLine(rm)) + '</p>' : '')
+    // Where the workers run and their server's Start / Stop (Д35).
+    + (on ? llmNowHTML() : '')
+    // The worker count is Fusion's alone: under Local or Cloud nothing fans out.
+    + (on ? llmWorkersHTML(rm) + fzrSettingsHTML(rm) + fzaSettingsHTML() + fzRolesSettingsHTML(rm) : '')   // ATO-1754 (fusion-roles.js), ATO-2818 (fusion-auto-place.js)
+    + '</section>';
+}
+/* "Models on <provider>" with its filter, for the Cloud or the Custom tab. */
+function llmProviderModelsHTML(tab, sp) {
+  return '<section class="llm-section">'
+    + '<div class="tk-sh llm-sh"><span class="llm-sh-t">Models on ' + esc(providerWord(sp.id)) + '</span>'
+      + '<span class="grow"></span>'
+      + '<span class="llm-filter"><label class="tk-inpwrap llm-filterbox">' + ic('search')
+        + '<input id="llm-filter" value="' + esc(LLMP.filter) + '" autocomplete="off" spellcheck="false" placeholder="Filter models" aria-label="Filter models" title="Filter (f)"></label></span></div>'
+    + '<div id="llm-cloud-models">' + llmCloudModelListHTML(tab) + '</div></section>';
+}
 /* The 12-row window of the text-model rows around the cursor, and how many there are. */
-function llmCloudModelListHTML() {
-  const section = llmCloudSection();
-  const cursor = LLMP.cursor.cloud;
+function llmCloudModelListHTML(tab) {
+  const t = tab || llmProvTabNow();
+  const section = llmCloudSection(t);
+  const cursor = LLMP.cursor[t];
   const rows = section.filtered.map((id) => llmChatRow(section.provider, id));
   const cursorInSection = Math.max(0, Math.min(cursor - section.sectionStart, rows.length - 1));
   const start = Math.max(0, Math.min(cursorInSection - Math.floor(LLM_MODEL_WINDOW / 2), rows.length - LLM_MODEL_WINDOW));
@@ -26750,18 +29666,10 @@ function llmCloudModelListHTML() {
     // ATO-318: the snapshot built into the app is not the provider's list; say so, with the way to ask again.
     + (section.status === 'ready' && LLMP.modelsStale ? '<div class="llm-counter llm-stale">The live list from ' + who + ' did not load, so this is the list built into the app. '
       + '<button class="llm-link" data-act="llm:modelsRetry">Try again</button></div>' : '')
-    + (section.status === 'error' ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">Couldn’t fetch the model list (' + esc(section.error || 'unknown error') + '). Showing the current model only.</span></div>' : '')
+    + (section.status === 'error' ? '<div class="tk-notice tk-notice--red">' + ic('alert') + llmListErrorSpanHTML(section.error, esc, LLMP.modelsErrDetail)
+      + '<button class="llm-link" data-act="llm:modelsRetry">Try again</button></div>' : '')   // ATO-2413
     + (visible.length ? '<div class="tk-list llm-list">' + visible.map((r, i) => llmRowHTML(r, section.sectionStart + start + i, cursor)).join('') + '</div>' : '')
     + (counter ? '<div class="llm-counter">' + esc(counter) + '</div>' : '');
-}
-function llmExternalHTML() {
-  const rows = llmExternalRows();
-  const status = llmStatusLine();
-  return llmSectionHTML('Custom llama.cpp server', rows, 0, LLMP.cursor.external, null, false,
-      {note: '<p class="llm-ram">Point chats at a llama.cpp server you run yourself.</p>'})
-    + llmStatusNoteHTML(status, llmStatusTone(status))
-    + '<p class="llm-back">To go back to a local model, <button class="llm-link" data-act="llm:mode:local">pick one under Local models</button>.</p>'
-    + llmTuneHTML();
 }
 /* Gaps 11: the three knobs agent v0.6.3 reads on every local completion
    (config v66/v68) — the managed daemon and an External llama.cpp alike:
@@ -26908,7 +29816,7 @@ function llmFallbackHTML() {
       + '<button class="tk-switch' + (view.appendLocal ? ' on' : '') + '" role="switch" aria-checked="' + view.appendLocal + '" data-act="llm:fb:local" aria-label="Append local as last resort"></button>'
       + '<span class="llm-fbl-t">Use local models as the last resort</span>'
       + '<span class="grow"></span><span class="set-state' + (view.appendLocal ? ' on' : '') + '">' + (view.appendLocal ? 'On' : 'Off') + '</span>'
-    + '</div></section>';
+    + '</div>' + llmLocalFirstHTML() + '</section>';
 }
 /* llm-panel-modals.tsx PromptBox copy, one at a time; a modal takes the whole pane as in the TUI. */
 function llmModalHTML() {
@@ -26951,34 +29859,60 @@ function llmModalHTML() {
       + '<input id="llm-url" class="tk-inp mono' + (LLMP.externalInvalid ? ' is-error' : '') + '" value="' + esc(LLMP.externalDraft) + '" autocomplete="off" spellcheck="false" placeholder="e.g. http://127.0.0.1:9931">'
       + (LLMP.externalInvalid ? '<span class="tk-help tk-help--err">invalid URL</span>' : '')
       + '<span class="tk-help">' + esc('The address of your own llama.cpp server. It is checked first, and chats move to it only when it answers. ' + OB_COPY.urlChatPortNote) + '</span></label>'
+      + (typeof lanfHTML === 'function' ? lanfHTML('llm-url') : '')   // ATO-1067: find it on the network, check it
       + '<div class="acts"><button class="btn btn-g sm" data-act="llm:external:cancel">Cancel</button>'
       + '<button class="btn btn-p sm" data-act="llm:external:save">Save</button></div></div>';
   }
   if (LLMP.steerUrl !== null) {
     const url = LLMP.steerUrl;
     const known = llmSteerPresetId(url);
-    const ollama = known === 'ollama', atomic = known === 'atomic-chat';
-    // ST-24: an amber prompt, because nothing failed — the server is just the other kind.
+    const app = known ? LLM_APP_WORDS[known] : null;
+    /* ST-24: an amber prompt, because nothing failed — the server is just the other kind.
+       ATO-1401: no word "cloud". Ollama, LM Studio and Atomic Chat are apps on
+       this computer: one click adds the app with this address. */
     return '<div class="tk-modal tk-modal--warn llm-modal" role="alertdialog">'
-      + '<div class="llm-modal-h">' + (ollama ? logoHTML('ollama', '') : atomic ? logoHTML('atomicchat', '') : '<span class="tk-ico tk-ico--amber">' + ic('info') + '</span>')
-      + '<h4>' + (ollama ? 'Ollama detected — add it as a cloud provider?' : atomic ? 'Atomic Chat detected — add it as a provider?' : 'OpenAI-compatible server — add it as a cloud provider?') + '</h4></div>'
-      + '<p><span class="mono">' + esc(url) + '</span>' + esc(' answers like ' + (ollama ? 'Ollama' : atomic ? 'Atomic Chat\u2019s Local API Server' : 'an OpenAI-compatible server') + ', which the External llama.cpp route cannot drive.') + '</p>'
+      + '<div class="llm-modal-h">' + (app ? logoHTML(LLM_APP_LOGOS[known], '') : '<span class="tk-ico tk-ico--amber">' + ic('info') + '</span>')
+      + '<h4>' + esc(app ? 'This is ' + app + '. Add it as a local app?' : 'This server answers the OpenAI way. Add it as a provider?') + '</h4></div>'
+      + '<p><span class="mono">' + esc(url) + '</span>' + esc(app
+          ? ' is ' + app + ' (OpenAI-compatible), an app on this computer. This field is for a llama.cpp server, so ' + app + ' is added as an app instead, at this address.'
+          : ' answers like an OpenAI-compatible server. This field is for a llama.cpp server, so it is added as a provider instead, at this address.') + '</p>'
       + '<div class="acts"><button class="btn btn-s sm" data-act="llm:steer:n">Dismiss</button>'
-      + '<button class="btn btn-p sm" data-act="llm:steer:y">Open the provider wizard with this URL</button></div></div>';
+      + '<button class="btn btn-p sm" data-act="llm:steer:y">' + esc(app ? 'Add ' + app : 'Add it as a provider') + '</button></div></div>';
   }
   return '';
 }
 function llmLooksLikeOllama(url) { try { return new URL(url).port === '11434'; } catch (err) { return false; } }
-/* openai-compat-steer.ts wizardForOpenAiCompatUrl's preset pick: Ollama's
-   port (any host), Atomic Chat's :1337 only on this machine (its preset
-   saves 127.0.0.1), anything else → null (the manual compat row). */
+/* openai-compat-steer.ts wizardForOpenAiCompatUrl's preset pick, on this
+   machine only (ATO-1401): Ollama's :11434, Atomic Chat's :1337, LM Studio's
+   :1234; anything else → null (the manual compat row). */
 function llmSteerPresetId(url) {
-  if (llmLooksLikeOllama(url)) return 'ollama';
   try {
     const u = new URL(url);
-    if (u.port === '1337' && ['localhost','127.0.0.1','::1','[::1]','0.0.0.0'].includes(u.hostname.toLowerCase())) return 'atomic-chat';
+    const here = ['localhost','127.0.0.1','::1','[::1]','0.0.0.0'].includes(u.hostname.toLowerCase());
+    /* ATO-1401: every preset here is "an app on this computer", keyless and
+       labelled local in Fusion, so each is matched on this machine only.
+       Ollama on another host (:11434 on a LAN box) is a plain provider. */
+    if (llmLooksLikeOllama(url) && here) return 'ollama';
+    if (u.port === '1337' && here) return 'atomic-chat';
+    /* ATO-1401: LM Studio's server port (its default, 1234), on this machine only:
+       1234 elsewhere is just a port, and its preset is keyless and "local". */
+    if (u.port === '1234' && here) return 'lmstudio';
   } catch (err) { /* not a URL */ }
   return null;
+}
+/* ATO-1401: the model apps on this computer, by preset id, as people call them. */
+const LLM_APP_WORDS = {ollama:'Ollama', lmstudio:'LM Studio', 'atomic-chat':'Atomic Chat'};
+const LLM_APP_LOGOS = {ollama:'ollama', lmstudio:'lmstudio', 'atomic-chat':'atomicchat'};
+/* ATO-1401: the provider wizard for one app, at `url` when given, and its
+   first step taken at once: a local app needs no key, so the person lands on
+   its model list (one click to choose) instead of a key form. */
+function llmAddApp(id, url) {
+  const preset = KIND_ROWS.find((k) => k.id === id);
+  if (!preset) return;
+  llmSetMode('external');   // ATO-1418: an app on this computer lives under Custom
+  llmOpenWizard({id:preset.id, kind:preset.kind, baseUrl:url || preset.baseUrl}, url || preset.baseUrl, 'local');
+  ANX.providerStarted(preset);
+  if (preset.local && WIZ.phase === 'configure') wizNext();
 }
 
 /* ============================================================
@@ -27174,7 +30108,7 @@ function llmHfPickHTML() {
         return '<button class="tuirow tk-li llm-row llm-hf-file' + (active ? ' on' : '') + '" data-llm-row="hf:' + esc(c.path) + '" data-act="llm:hf:row:' + at + '">'
           + '<span class="tk-radio' + (active ? ' on' : '') + '" aria-hidden="true"></span><span class="tk-ico tk-ico--sm">' + ic('file') + '</span>'
           + '<span class="body"><span class="t"><span class="llm-id mono">' + esc(c.filename) + '</span></span></span>'
-          + '<span class="llm-size">' + esc(c.sizeLabel) + '</span></button>';
+          + '<span class="llm-size">' + esc(c.sizeLabel) + '</span>' + hfChoiceBadgesHTML(c) + '</button>';
       }).join('') + '</div>'
     + (below > 0 ? '<p class="llm-counter">' + esc('↓ ' + below + ' more') + '</p>' : '')
     + (repo.hidden ? '<p class="llm-note">' + esc(repo.hidden) + '</p>' : '')
@@ -27186,6 +30120,20 @@ function llmHfPickHTML() {
       + '<button class="btn btn-p sm" data-act="llm:hf:add"' + (disk.ok ? '' : ' disabled') + '>' + ic('download') + 'Download</button></div>'
     + tuiHints(['j/k move', ['Enter download', 'llm:hf:add'], ['esc back', 'llm:hf:back']])
     + '</section>';
+}
+/* ATO-450: each quant's badges, when main rated the list (quant-fit.ts): the
+   pick, the fit in the catalogue's words, and the speed estimate, which says
+   it is one. An unrated list draws nothing extra. */
+function hfChoiceBadgesHTML(c) {
+  if (!c || !c.fit) return '';
+  const tone = c.fit.tier === 'fits' ? ' tk-chip--green' : c.fit.tier === 'tight' ? ' tk-chip--amber' : '';
+  return ' <span class="llm-hf-rate">'
+    + (c.recommended ? '<span class="tk-chip tk-chip--sm llm-badge" data-badge="recommended" title="The best quant for this computer">Recommended</span> ' : '')
+    + '<span class="tk-chip tk-chip--sm llm-badge' + tone + '" data-badge="' + esc(c.fit.tier) + '">' + esc(c.fit.label) + '</span>'
+    // ATO-3986: the quant's quality in plain words, from the bits rateRepoChoices read off its name.
+    + (typeof quantQualityWord === 'function' && quantQualityWord(c.bits) ? ' <span class="llm-hf-speed" data-badge="quality" title="' + esc('Stored at about ' + c.bits + ' bits per weight: ' + quantQuality(c.bits).text + '.') + '">' + esc(quantQualityWord(c.bits)) + '</span>' : '')
+    + (c.speed ? ' <span class="llm-hf-speed" title="Estimated from this computer\'s memory speed; real speed varies">' + esc(c.speed.label) + '</span>' : '')
+    + '</span>';
 }
 /* huggingface-fit.ts ramWarningFor, ported so the sentence matches the TUI's. */
 function llmHfRamWarning(fileSizeGb, hostRamGb) {
@@ -27304,6 +30252,7 @@ async function llmSwitchProvider(id) {
   llmReport('Active text: ' + id + (model ? ' · ' + model : '') + ' · ' + transport, 'cloud');
   LLMP.msg = {text:'Switched active text provider to "' + id + '". New messages use ' + transport + '.' + (res.daemonLine ? ' ' + res.daemonLine : '') + llmSwitchTail(res)};
   llmRefresh();
+  if (typeof subSwitchCheck === 'function') subSwitchCheck(id);   // ATO-2463: Settings › Models › Use
   return true;
 }
 async function llmSelectChatModel(pid, modelId) {
@@ -27324,6 +30273,7 @@ async function llmSelectChatModel(pid, modelId) {
     llmRepaint(); return;
   }
   bswReport(res, 'Selected chat model ' + pid + '/' + modelId + '.');
+  if (typeof subSwitchCheck === 'function') subSwitchCheck(pid);   // ATO-2463: Settings › Models › Use
   // r5 item 10: swxRun re-read the live config before it resolved.
   const transport = res.transport || 'native_tools';
   llmReport('Active text: ' + pid + ' · ' + modelId + ' · ' + transport, 'cloud');
@@ -27456,23 +30406,26 @@ async function llmDaemon(which) {
    `models status` advises, `models stop` then `models start`, in one press.
    The stop refuses while a turn is running on the server, as Stop does. */
 async function llmRestartModel() {
-  if (!BR || LLMP.daemonPhase) return;
+  // true when the model came back up (ATO-1373 reads it); the other callers ignore it.
+  if (!BR || LLMP.daemonPhase) return false;
   const held = await llmTurnsRunning();
-  if (held) { LLMP.msg = {text:'! ' + llmStopRefusal(held)}; llmRepaint(); return; }
+  if (held) { LLMP.msg = {text:'! ' + llmStopRefusal(held)}; llmRepaint(); return false; }
   LLMP.daemonPhase = 'stopping'; llmRepaint();
   const stop = await BR.modelsStop();
   if (!stop || stop.ok === false) {
     LLMP.daemonPhase = null;
     LLMP.statusErr = llmFail('models stop failed', stop);
     await llmRefreshStatus();
-    return;
+    return false;
   }
   LLMP.daemonPhase = 'starting'; llmRepaint();
   const res = await BR.modelsStart();
   LLMP.daemonPhase = null;
-  if (!res || res.ok === false) LLMP.statusErr = llmFail('models start failed', res);
+  const ok = !!res && res.ok !== false;
+  if (!ok) LLMP.statusErr = llmFail('models start failed', res);
   else LLMP.msg = {text:'local-llm: model restarted' + (res.stdout && res.stdout.trim() ? ': ' + res.stdout.trim().split('\n').pop() : '')};
   await llmRefreshStatus();
+  return ok;
 }
 async function llmEmbToggle() {
   if (!BR) return null;
@@ -27720,11 +30673,21 @@ function llmNoRoom(m) {
   toast('Not enough disk space', disk.text, 'info');
   return true;
 }
-function llmPull(kind, id) {
+/* ATO-1370: fetch a downloaded model's missing vision projector alone. Main
+   sees the weights on disk and fetches the projector only, on its own bar. */
+function llmVisionFetch(m) {
+  if (!visionFetchable(m)) return false;
+  const disk = projectorDiskFit(m);
+  if (!disk.ok) { toast('Not enough disk space', disk.text, 'info'); return false; }
+  llmPull('chat', m.id);
+  return true;
+}
+function llmPull(kind, id, again) {
   if (!BR) return;
   if (xpullOwner() || dlChipBusy()) { toast('A download is already running', 'You can keep using the app while it finishes', 'info'); return; }
   LLMP.pulling = {kind, id}; LLMP.pullLog = ['starting ' + id + '…']; LLMP.pullFrame = null; llmRepaint();
-  const p = kind === 'embedding' ? BR.modelsPullEmbedding(id) : BR.modelsPull(id, {trigger: 'settings'});
+  // `again` (ATO-1745): the engine card's Download model again; main deletes a damaged file before the same pull.
+  const p = kind === 'embedding' ? BR.modelsPullEmbedding(id) : again ? BR.modelsRedownload(id) : BR.modelsPull(id, {trigger: 'settings'});
   p.then((res) => { if (res && res.ok === false) { LLMP.pulling = null; LLMP.statusErr = res.error || 'could not start the download'; llmRepaint(); } });
 }
 /* ATO-900: the memory model's card while its click runs. A step returns
@@ -27836,8 +30799,13 @@ async function llmPrimary(row) {
    `n` opens it at pick_kind; `c` / a missing-key row opens it configured
    for that provider (the wizard's kind row by id, then by kind, else the
    custom row). */
-function llmOpenWizard(provider, baseUrl) {
-  SEL.open = true; SEL.addOpen = false; SEL.err = null; WIZ.alone = false;
+function llmOpenWizard(provider, baseUrl, scope) {
+  /* W2 QA (16.11): opened from Settings, the setup is the popover's only
+     content (`alone`), so Cancel closes the popover too. Left open, the
+     composer's Provider list stayed up under Settings after Cancel. */
+  SEL.open = true; SEL.addOpen = false; SEL.err = null; WIZ.alone = true;
+  // Which providers the list offers (wizKindGroups): the cloud ones from Cloud, the apps from Local, all of them otherwise.
+  WIZ.scope = scope || null; WIZ.kindQ = '';
   // Backlog 32: opened for a provider whose saved key the agent will not send — the screen says why.
   WIZ.error = provider && savedKeyInvalid(provider) ? savedKeyLine(provider.id) : null; WIZ.busy = false; WIZ.apiKey = '';
   if (provider) {
@@ -27880,6 +30848,8 @@ async function llmExternalSave() {
   // llm.providers[local-llama].url together. The two leaf `config set` calls
   // this replaces never re-synced the provider url, so the runtime (which
   // takes the file's llm block verbatim) kept calling the old address.
+  // ATO-2012 / ATO-1760: a server with no model is saved, and the status line says why chats will wait.
+  const noModel = llamaModelWarning(p, res.url);
   const w = await BR.setExternalLlamaUrl(res.url);
   if (!w || w.ok === false) { llmReport(llmFail('local-llm URL write failed', w), 'external'); llmRepaint(); return; }
   await refreshLiveConfig();
@@ -27887,12 +30857,12 @@ async function llmExternalSave() {
   if (llmActiveTextId() !== 'local-llama') {
     if (!(await llmSwitchProvider('local-llama'))) return;
     // ATO-711: plain words in the pane, no `local-llm` / `local-llama` ids.
-    llmReport('Server address saved (' + p.latencyMs + ' ms)', 'external');
+    llmReport('Server address saved (' + p.latencyMs + ' ms)' + (noModel ? '. ' + noModel : ''), 'external');
     LLMP.msg = {text:'Server address saved: ' + res.url + '. Chats now run on your server; the agent was restarted.'};
     llmRefreshStatus();
     return;
   }
-  llmReport('Server address saved (' + p.latencyMs + ' ms)', 'external');
+  llmReport('Server address saved (' + p.latencyMs + ' ms)' + (noModel ? '. ' + noModel : ''), 'external');
   // The TUI rebuilds the registered provider in-process (runtime.reloadLlmProvider); the serve process needs the restart.
   llmRestartMsg('Server address saved: ' + res.url);
   llmRefreshStatus();
@@ -27903,12 +30873,23 @@ async function llmFallbackPersist(chain, appendLocal) {
   LLMP.busy = true; llmRepaint();
   const res = await llmWrite('fallback', next);
   LLMP.busy = false;
-  if (!res || res.ok === false) { llmReport(llmFail('fallback write failed', res), 'cloud'); LLMP.msg = {text:'! ' + ((res && res.error) || 'fallback write failed')}; llmRepaint(); return; }
+  // ATO-2801: the sentence the "Start on the local model" switch says; the raw words stay under Details.
+  if (!res || res.ok === false) { llmReport(llmFail('fallback write failed', res), 'cloud'); LLMP.msg = {text:'! Could not save this setting. Try again.', detail:(res && res.error) || 'unknown error'}; llmRepaint(); return; }
   await refreshLiveConfig();
+  // ATO-1461: turned on by hand here, so the one-time "Keep it?" question is answered.
+  if (appendLocal && (llm.fallback || {}).appendLocal !== true) ALQ.answer('keep');
   llmRestartMsg('llm.fallback saved: chain [' + chain.join(', ') + '], appendLocal ' + (appendLocal ? 'on' : 'off'));
   llmClampCursors();
   llmRepaint();
 }
+/* ATO-2434: "Start on the local model", llm.fallback.localFirst (renderer/local-first-switch.js); the same whole-object write as above.
+   Made on first use (a hoisted function, so the boot render above cannot reach it before it exists). */
+function llmLfs() {
+  return llmLfs.sw || (llmLfs.sw = createLocalFirstSwitch({fallback: () => llmBlock().fallback, write: (next) => llmWrite('fallback', next), refresh: refreshLiveConfig,
+    saved: (on) => llmRestartMsg('Start on the local model: ' + (on ? 'on' : 'off')), repaint: llmRepaint}));
+}
+function llmLocalFirstNow() { const a = llmProvider(llmActiveTextId()); return localFirstView(llmBlock().fallback, llmProviders(), a ? a.kind : null, (LIVE_CONFIG && LIVE_CONFIG.localModels) || null); }
+function llmLocalFirstHTML() { return localFirstSwitchHTML(llmLocalFirstNow(), llmLfs().state, esc); }
 /**
  * llm-panel-reducer.ts resolveModeFromActiveRoute: `cloud` for a cloud
  * provider, `local` for llama-server, and nothing at all until a provider is
@@ -27922,10 +30903,15 @@ async function llmFallbackPersist(chain, appendLocal) {
  */
 function llmSyncModeToRoute() {
   if (!LLMP.syncModeToRoute) return;
-  const mode = llmRouteMode();
-  if (mode === null) return; // no snapshot yet — stay armed, as the reducer does
+  const route = llmRouteMode();
+  if (route === null) return; // no snapshot yet — stay armed, as the reducer does
+  // ATO-1418: a chat route on an app of this computer (Ollama, LM Studio, Atomic Chat) opens on the Custom tab, where it is listed.
+  const p = activeProvider();
+  const mode = route === 'cloud' && p ? llmProviderTab(p) : route;
   LLMP.syncModeToRoute = false; LLMP.routeSyncSpent = true;
   if (LLMP.mode !== mode) llmSetMode(mode);
+  // Under Fusion the pane opens on the Fusion card's setup (13.11).
+  if (llmCardActive() === 'fusion' && !LLMP.fusionView) { LLMP.fusionView = true; llmRepaint(); }
 }
 /**
  * SELECTOR LANE — the pane the CURRENT chat route lives in, or null while no
@@ -27963,13 +30949,24 @@ function llmSetMode(mode) {
   if (!LLM_PANEL_MODES.includes(mode)) return;
   // An explicit pane choice retires the one-shot route sync, for good.
   LLMP.syncModeToRoute = false; LLMP.routeSyncSpent = true;
-  LLMP.mode = mode; LLMP.filterFocused = false; LLMP.fallbackPicker = null;
+  LLMP.mode = mode; LLMP.filterFocused = false; LLMP.fallbackPicker = null; LLMP.fusionView = false;
   llmRepaint();
-  if (mode === 'cloud') llmEnsureModels();
+  // The Local view lists the apps you run too, with their models (llmProvTabNow).
+  if (mode !== 'fallback') llmEnsureModels();
 }
 function llmAct(what) {
   const [verb, ...rest] = what.split(':');
   const arg = rest.join(':');
+  // 13.11: the Fusion card's setup has no list mode of its own.
+  if (verb === 'mode' && arg === 'fusion') { llmShowCard('fusion'); return; }
+  // A setup's own "go there" (Fusion's Set up Cloud): that card's setup, nothing switched, a pending switch kept.
+  if (verb === 'show') { llmShowCard(arg); return; }
+  if (verb === 'card') { llmCardClick(arg); return; }
+  if (verb === 'found') { llmFoundUse(+arg); return; }
+  // The apps section's Add app: the provider list, on the apps you run (wizKindGroups 'local').
+  if (verb === 'addApp') { llmSetMode('external'); llmOpenWizard(null, undefined, 'local'); return; }
+  // The provider list's "Your own llama.cpp server" row: the address prompt here, the list closed.
+  if (verb === 'ownServer') { closeSelector(); llmAct('external:edit'); return; }
   if (verb === 'mode') {
     if (arg === 'next' || arg === 'prev') { const d = arg === 'next' ? 1 : -1; llmSetMode(LLM_PANEL_MODES[(LLM_PANEL_MODES.indexOf(LLMP.mode) + d + 4) % 4]); }
     else llmSetMode(arg);
@@ -27980,13 +30977,20 @@ function llmAct(what) {
   if (verb === 'enter') { if (LLMP.mode === 'fallback') { llmFallbackEnter(); return; } llmPrimary(llmRowAt()); return; }
   if (verb === 'refresh') { llmRefresh(); return; }
   if (verb === 'modelsRetry') { llmRetryModels(); return; }
-  if (verb === 'filter') { llmSetMode('cloud'); LLMP.filterFocused = true; llmRepaint(); const n = $('#llm-filter'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } return; }
+  if (verb === 'filter') { llmSetMode((LLMP.mode === 'external' || LLMP.mode === 'local') && llmCloudSectionProvider('external') ? 'external' : 'cloud'); LLMP.filterFocused = true; llmRepaint(); const n = $('#llm-filter'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } return; }
   if (verb === 'pricing') return; // inert: pricing is not in the CLI's model list
-  if (verb === 'add') { llmSetMode('cloud'); llmOpenWizard(null); return; }
+  if (verb === 'add') { llmSetMode('cloud'); llmOpenWizard(null, undefined, 'cloud'); return; }
   // ATO-504: an empty list's preset button, Add provider opened on that provider.
   // It skips the wizard's kind list, so it reports the setup start that list's pick would have (provider_setup_started).
-  if (verb === 'preset') { llmSetMode('cloud'); const row = KIND_ROWS.find((k) => k.id === arg && !k.custom) || null; llmOpenWizard(row); if (row) ANX.providerStarted(row); return; }
-  if (verb === 'configure') { llmSetMode('cloud'); const cloud = llmCloudProviders(); const p = cloud.find((x) => x.id === llmActiveTextId()) || cloud[0]; llmOpenWizard(p || null); return; }
+  if (verb === 'preset') { const row = KIND_ROWS.find((k) => k.id === arg && !k.custom) || null; llmSetMode(row && row.local ? 'external' : 'cloud'); llmOpenWizard(row, undefined, row && row.local ? 'local' : 'cloud'); if (row) ANX.providerStarted(row); return; }
+  if (verb === 'configure') {
+    // ATO-1418: open the active provider on its own tab (an app on Custom), else the first cloud provider on Cloud.
+    const active = llmProvider(llmActiveTextId());
+    const tab = active && active.kind !== 'llama-server' ? llmProviderTab(active) : 'cloud';
+    const list = llmTabProviders(tab);
+    const p = list.find((x) => x.id === llmActiveTextId()) || list[0];
+    llmSetMode(tab); llmOpenWizard(p || null); return;
+  }
   if (verb === 'embedding') { llmActivateProviderEmbedding(); return; }
   if (verb === 'embToggle') { llmEmbToggle(); return; }
   // The server up though the route does not count it (a Custom server since) is stopped too, not started again.
@@ -28038,6 +31042,9 @@ function llmAct(what) {
   if (verb === 'autoUpdate') { llmAutoUpdateToggle(); return; }
   if (verb === 'tune') { llmTuneSet(rest[0], rest[1]); return; }
   if (verb === 'device') { llmDeviceCycle(); return; }
+  if (verb === 'ctx' || verb === 'slots') { lcsSet(verb, rest[0]); return; } // ATO-336
+  if (verb === 'cmoe') { cmoeSet(rest[0]); return; } // ATO-2455: local-cpu-moe.js
+  if (verb === 'ms') { msAct(rest[0], rest[1]); return; } // ATO-2482: model-sampling.js
   if (verb === 'cancelPull') { if (BR) BR.cancelPull(); LLMP.pulling = null; llmRepaint(); return; }
   // Details' Copy (Д56): one value of the route, as drawn.
   if (verb === 'copy') { const f = llmRouteFacts()[+arg]; if (f) copyText(f.value, 'Copied', f.label); return; }
@@ -28054,7 +31061,20 @@ function llmAct(what) {
   }
   // Calm (S5): a row's own Remove / Edit (the keys acted on the cursor row).
   if (verb === 'removeAt') { LLMP.cursor[LLMP.mode] = +arg; llmAct('remove'); return; }
-  if (verb === 'edit') { const p = llmProvider(arg); if (p) { llmSetMode('cloud'); llmOpenWizard(p); } return; }
+  // ATO-1370: the row's Get vision files.
+  if (verb === 'visionAt') { LLMP.cursor[LLMP.mode] = +arg; const row = llmRowAt(); if (row && row.kind === 'localTextModel') llmVisionFetch(row.model); return; }
+  if (verb === 'edit') { const p = llmProvider(arg); if (p) { llmSetMode(llmProviderTab(p)); llmOpenWizard(p); } return; }
+  if (verb === 'subOauth') { subOauthAct(arg, {br: BR, repaint: llmRepaint}); return; }   // ATO-2511: Sign out / Sign in on the ChatGPT sign-in row
+  // ATO-1458: a chat line's Check key: Settings › Models on the provider that refused the key, the caret in its key field.
+  if (verb === 'checkKey') {
+    act('settings:llm');
+    const p = llmProvider(arg);
+    if (!p) { llmSetMode('cloud'); return; }
+    llmSetMode(llmProviderTab(p)); llmOpenWizard(p); wizFocusKey(); setTimeout(wizFocusKey, 0);
+    return;
+  }
+  // ATO-1459: a fallback line's Fallback settings: Settings › Models › Cloud › Fallback chain.
+  if (verb === 'fbOpen') { act('settings:llm'); llmSetMode('fallback'); return; }
   if (verb === 'confirm') {
     const c = LLMP.confirm; if (!c) return;
     if (c.kind === 'removeProvider') llmRemoveProviderConfirm();
@@ -28072,22 +31092,25 @@ function llmAct(what) {
   if (verb === 'needs') { llmRouteNeedsOpen(arg); return; }
   // Д34: Ollama as a provider, its preset and address filled in.
   // ATO-725: like `preset`, it skips the kind list, so it reports the setup start itself.
-  if (verb === 'ollama') { llmSetMode('cloud'); const row = KIND_ROWS.find((k) => k.id === 'ollama') || {id:'ollama', kind:'openai-compatible', baseUrl:'http://localhost:11434'}; llmOpenWizard(row); ANX.providerStarted(row); return; }
+  if (verb === 'app') { if (LLM_APP_WORDS[arg]) llmAddApp(arg); return; }
+  if (verb === 'ollama') { llmSetMode('external'); const row = KIND_ROWS.find((k) => k.id === 'ollama') || {id:'ollama', kind:'openai-compatible', baseUrl:'http://localhost:11434'}; llmOpenWizard(row, undefined, 'local'); ANX.providerStarted(row); return; }
   // A confirm that is working is not let go of mid-way (Cancel, n and Esc wait for it).
   if (verb === 'cancel') { if (LLMP.confirm && LLMP.confirm.submitting) return; LLMP.confirm = null; llmRepaint(); return; }
   if (verb === 'external') {
     if (arg === 'save') { llmExternalSave(); return; }
     if (arg === 'cancel') { LLMP.externalDraft = null; LLMP.externalInvalid = false; llmRepaint(); return; }
-    if (arg === 'edit') { llmSetMode('external'); llmPrimary(llmExternalRows()[0]); return; }
+    if (arg === 'edit') { llmSetMode('external'); llmPrimary(llmExternalRows().find((r) => r.kind === 'externalUrl')); return; }
     return;
   }
   if (verb === 'steer') {
     const url = LLMP.steerUrl; LLMP.steerUrl = null;
     if (arg === 'y' && url) {
       // openai-compat-steer.ts wizardForOpenAiCompatUrl: Ollama's and Atomic Chat's ports land on their presets, anything else on the manual compat row, the probed URL prefilled.
-      llmSetMode('cloud');
       const presetId = llmSteerPresetId(url);
+      // ATO-1401: a model app on this computer is added in one click, at the probed address.
+      if (presetId && LLM_APP_WORDS[presetId]) { llmAddApp(presetId, url); return; }
       const preset = presetId ? KIND_ROWS.find((k) => k.id === presetId) : null;
+      llmSetMode(preset && !preset.local ? 'cloud' : 'external');   // ATO-1418: a typed-in address is Custom, like the onboarding wizard's
       llmOpenWizard(preset ? {id:preset.id, kind:preset.kind, baseUrl:url} : {id:'', kind:'openai-compatible', baseUrl:url, custom:true}, url);
       if (!preset) WIZ.row = KIND_ROWS.find((k) => k.custom);
       render();
@@ -28105,6 +31128,7 @@ function llmAct(what) {
     if (sub === 'pickCancel') { LLMP.fallbackPicker = null; llmRepaint(); return; }
     if (sub === 'remove') { llmFallbackRemove(); return; }
     if (sub === 'local') { llmFallbackPersist(llmDeclaredChain(view.links), !view.appendLocal); return; }
+    if (sub === 'localFirst') { llmLfs().toggle(llmLocalFirstNow()); return; }   // ATO-2434
   }
 }
 function llmFallbackEnter() {
@@ -28122,13 +31146,15 @@ function llmKey(e, k, inText) {
   // The add-provider wizard / selector popup owns the keys while open (its inputs type; Esc closes it, not the window).
   if (SEL.open || WIZ.phase) { if (k === 'Escape') { e.preventDefault(); act('close'); return true; } return inText ? false : true; }
   if (e.target.id === 'llm-filter') {
+    llmScope('external');   // only the apps' model list has a filter in the Local view
     if (k === 'Escape') { e.preventDefault(); LLMP.filterFocused = false; e.target.blur(); llmRepaint(); return true; }
     if (k === 'Enter') { e.preventDefault(); const row = llmRowAt(); if (row && row.kind === 'cloudChatModel') { LLMP.filterFocused = false; llmPrimary(row); } return true; }
     if (k === 'ArrowDown' || k === 'ArrowUp') {
       e.preventDefault();
-      const s = llmCloudSection(); if (!s.filtered.length) return true;
+      const tab = llmProvTabNow();
+      const s = llmCloudSection(tab); if (!s.filtered.length) return true;
       const first = s.sectionStart, last = s.sectionStart + s.filtered.length - 1;
-      LLMP.cursor.cloud = Math.min(last, Math.max(first, LLMP.cursor.cloud + (k === 'ArrowDown' ? 1 : -1)));
+      LLMP.cursor[tab] = Math.min(last, Math.max(first, LLMP.cursor[tab] + (k === 'ArrowDown' ? 1 : -1)));
       llmRepaintList(); return true;
     }
     return false;
@@ -28288,7 +31314,9 @@ async function llmAfterPull(p) {
     return {projector:'failed', activated:false, skipped:true};
   }
   if (p.kind === 'chat') {
-    DL.ready = {id:p.id}; bswSnapshot(); render();
+    // ATO-1373: the serving model got its projector: a Restart model offer, not a Switch.
+    if (!visionLanded(p.id)) DL.ready = {id:p.id};
+    bswSnapshot(); render();
     return {projector: attempted ? 'ok' : 'none', activated:false, skipped:false};
   }
   const row = llmRows('local').find((r) => r.model && r.model.id === p.id);
@@ -28378,9 +31406,10 @@ async function tgRefreshOnce() {
   if (cfg && cfg.ok && cfg.config) { LIVE_CONFIG = cfg.config; dropGateNoticesIfCleared(); }   // ATO-204: B02's refusal
   TG.envKeys = Array.isArray(env) ? env : [];
   TG.dotenvKeys = dotenv && dotenv.ok ? dotenv.keys : [];
-  if (dotenv && dotenv.ok === false) TG.lastError = 'Could not read the saved token: ' + (dotenv.error || 'unknown error');
+  if (dotenv && dotenv.ok === false) tgFail(TG, 'Could not read the saved token', dotenv);   // ATO-2745
   if (eff && eff.ok && eff.value && typeof eff.value === 'object') TG.cfg = eff.value;
   TG.keysKnown = true;
+  if (TG.channel && TG.channel.state === 'starting' && telegramVisible() && !TG.startingTimer) TG.startingTimer = setTimeout(() => { TG.startingTimer = null; tgRefresh(); }, TG_STARTING_RECHECK_MS);   // ATO-2520: catch the bot's name once getMe lands
   tgRepaint();
 }
 /* Д36: until a token is in, the tab is the Connect Telegram card and nothing
@@ -28397,22 +31426,18 @@ function telegramTab() {
   if (TG.mode === 'tokenPrompt') body += tgTokenPromptHTML();
   else if (hasToken === null) body += '<div class="tk-empty"><span class="tk-spin"></span><p>Loading…</p></div>';
   else if (!hasToken) {
-    // setup-state.ts not_connected (no token). ST-28: one card, one action.
-    body += '<div class="tk-card pad sd-tgcard sd-center">'
-      + '<span class="tk-ico tk-ico--lg tk-ico--blue">' + ic('send') + '</span>'
-      + '<h3 class="sd-title">Connect Telegram</h3>'
-      + '<p>Create a bot with @BotFather, copy the token, and paste it here. The token is stored only on this machine.</p>'
-      + '<button class="btn btn-p" data-act="telegram:token" title="Enter">Paste a bot token</button></div>';
+    // setup-state.ts not_connected (no token). ATO-426 U-76: why, three steps, @BotFather opens (telegram-token.js).
+    body += tgConnectCardHTML({esc, ic, logo: logoHTML});
   } else {
     body += tgStatusHTML(enabled, owner);
     // setup-state.ts needs_pairing. ATO-859: the card pairs here, through the agent's pairing route.
     if (owner === null) {
       body += '<div class="sd-well sd-pair" data-tg-pair><div class="sd-pairhead"><span class="tk-ico tk-ico--amber">' + ic('user') + '</span><b>One last step — confirm it\'s you</b></div>'
-        + tgPairCardHTML(TG.pair, {howto:TG_PAIR_HOWTO, note:TG_PAIRING_NOTE, busy:TG.pairBusy, label:'Pair', restart:tgRestartButtonHTML(TG.restart, {esc, ic})}, {esc}) + '</div>';
+        + tgPairCardHTML(TG.pair, {howto:TG_PAIR_HOWTO, note:TG_PAIRING_NOTE, busy:TG.pairBusy, label:'Pair', restart:tgRestartButtonHTML(TG.restart, {esc, ic}), now:Date.now()}, {esc}) + '</div>';
     } else if (TG.pair.phase !== 'idle' || TG.pair.error) {
       // Replacing the owner (confirmed beside the Owner row): the same card, until its window ends.
       body += '<div class="sd-well sd-pair" data-tg-pair><div class="sd-pairhead"><span class="tk-ico tk-ico--blue">' + ic('user') + '</span><b>Pair a different Telegram account</b></div>'
-        + tgPairCardHTML(TG.pair, {howto:TG_PAIR_HAS_OWNER, note:TG_PAIRING_NOTE, busy:TG.pairBusy, label:'Replace', restart:tgRestartButtonHTML(TG.restart, {esc, ic})}, {esc}) + '</div>';
+        + tgPairCardHTML(TG.pair, {howto:TG_PAIR_HAS_OWNER, note:TG_PAIRING_NOTE, busy:TG.pairBusy, label:'Replace', restart:tgRestartButtonHTML(TG.restart, {esc, ic}), now:Date.now()}, {esc}) + '</div>';
     }
     body += tgRowsHTML(enabled, owner);
   }
@@ -28431,13 +31456,13 @@ function tgConnected(enabled, owner) { return tgHasToken() === true && owner !==
 function tgStatusHTML(enabled, owner) {
   // ATO-758: the settings say connected, but another poller holds the live channel off.
   const on = tgConnected(enabled, owner) && !tgOtherPollerHTML(TG.channel);
-  const line = on ? 'Message your bot in Telegram to talk to Forgeworks AI. Send /help there for its commands.'
+  const line = on ? tgConnectedLine(TG.channel)   // ATO-2520: "Connected as @my_bot." from the live channel
     : owner === null ? 'Almost there: confirm your Telegram account below.'
     : enabled !== true ? 'Turned off: the bot does not answer until you turn it on below.'
     : 'Waiting for a restart: the agent loads the token and these settings when it starts. Press Restart agent below; the app stays open.';
   // The tab is read on entry and after its own writes; Check again reads it once more (the `R` key), e.g. after pairing elsewhere.
   return '<div class="tk-card sd-tgstatus"><div class="tk-setrow">'
-    + '<span class="tk-ico tk-ico--blue">' + ic('send') + '</span>'
+    + (logoHTML('telegram', '', 'send') || '<span class="tk-ico tk-ico--blue">' + ic('send') + '</span>')   // ATO-1634
     + '<div class="body"><div class="t">Telegram</div><div class="d">' + esc(line) + '</div></div>'
     + '<span class="tk-chip tk-chip--sm ' + (on ? 'tk-chip--green' : 'tk-chip--amber') + '" data-tg-status="' + (on ? 'connected' : 'not-connected') + '">'
       + (on ? 'Connected' : 'Not connected') + '</span>'
@@ -28452,7 +31477,7 @@ function tgRowsHTML(enabled, owner) {
   return '<div class="tk-card sd-rows">'
     + row('Answer in Telegram', 'When this is off, the bot ignores every message.',
       '<button class="tk-switch" role="switch" aria-checked="' + (enabled === true) + '" aria-label="Answer in Telegram" data-act="telegram:enable"' + (busy || enabled === null ? ' disabled' : '') + '></button>')
-    + row('Bot token', 'Saved on this computer.',
+    + row('Bot token', 'Saved on this computer.' + (tgBotName(TG.bot, TG.channel, tgRestartOwed()) ? ' Telegram knows it as ' + esc(tgBotName(TG.bot, TG.channel, tgRestartOwed())) + '.' : ''),   // ATO-426 U-77 + ATO-2520: the last check's bot, or the running agent's
       '<button class="btn btn-s sm" data-act="telegram:token">Change token</button>'
       + '<button class="btn btn-danger sm" data-act="telegram:clearToken"' + (busy ? ' disabled' : '') + '>' + (TG.confirm === 'clearToken' ? 'Click again to remove' : 'Remove token') + '</button>')
     + (owner !== null ? row('Owner', 'Only this Telegram account can talk to the bot.',
@@ -28478,7 +31503,7 @@ function tgNoticesHTML() {
   const msg = TG.message && !stale ? TG.message : null;
   const restartBtn = tgRestartButtonHTML(TG.restart, {esc, ic});
   const note = (text, tail) => '<div class="tk-notice tk-notice--blue">' + ic('info') + '<span class="grow">' + text + '</span>' + (tail || '') + '</div>';
-  return (TG.lastError ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TG.lastError) + '</span></div>' : '')
+  return (TG.lastError ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(TG.lastError) + tgErrorDetailHTML(TG, {esc}) + '</span></div>' : '')
     + tgOtherPollerHTML(TG.channel)
     + (msg && TG.msgKind === 'owed' && owed ? note(esc(msg) + ' <span class="sec">' + esc(TG_RESTART_APPLY) + '</span>', restartBtn)
       : (msg && !(TG.msgKind === 'owed' && tgRestartSpeaks(TG.restart)) ? note(esc(msg)) : '') + (owed ? note(esc(TG_RESTART_APPLY), restartBtn) : ''))
@@ -28493,18 +31518,24 @@ function tgOtherPollerHTML(ch) {
     : 'This bot is already answering from somewhere else (another computer or app using the same token), so this agent cannot. Stop it there, or give this agent its own bot, then press Restart agent.';
   return '<div class="tk-notice tk-notice--amber">' + ic('alert') + '<span class="grow">' + esc(text) + '</span></div>';
 }
-/* telegram-token-prompt.tsx: a password input masks the token; the value never reaches state or the DOM as text. ST-29. */
-function tgTokenPromptHTML() {
-  const t = TG.token;
-  return '<div class="tk-card pad sd-tgcard">'
-    + '<h3 class="sd-title">Bot token</h3>'
-    + '<p>Paste the token @BotFather gave you. It is saved on this computer, in a file only your user account can read.</p>'
-    + '<label class="tk-inpwrap sd-tokwrap' + (t.error ? ' is-error' : '') + '">' + ic('key')
-    + '<input id="tg-token" type="password" autocomplete="off" spellcheck="false" aria-label="Bot token"' + (t.submitting ? ' disabled' : '') + '></label>'
-    + (t.error ? '<p class="tk-help tk-help--err">' + esc(t.error) + '</p>' : '')
-    + '<div class="sd-acts">' + (t.submitting ? '<span class="sd-cap">saving…</span>' : '') + '<span class="sd-grow"></span>'
-    + '<button class="btn btn-g sm" data-act="telegram:tokenCancel">Cancel</button>'
-    + '<button class="btn btn-p sm" data-act="telegram:tokenSave"' + (t.submitting ? ' disabled' : '') + '>Save</button></div></div>';
+/* telegram-token-prompt.tsx: a password input masks the token; the value never reaches state or the DOM as text. ST-29.
+   ATO-426 U-77: the markup is telegram-token.js (placeholder, Show / Hide, Save waits for text). */
+function tgTokenPromptHTML() { return tgTokenPromptCardHTML(TG.token, {esc, ic}); }
+/* The token field's own typing (the `input` delegate): Save follows whether there is text; the value stays in the field. */
+function tgTokenTyped(input) {
+  TG.token.hasText = tgTokenSaveEnabled(input.value);
+  const save = document.querySelector('[data-tg-token-prompt] [data-act="telegram:tokenSave"]');
+  if (save) save.disabled = !TG.token.hasText || !!(TG.token.submitting || TG.token.checking);
+}
+/* Show / Hide: the field's type flips in place, so what is typed stays and the caret keeps its spot. */
+function tgTokenReveal() {
+  TG.token.shown = !TG.token.shown;
+  const input = document.getElementById('tg-token');
+  if (!input) { tgRepaint(); return; }
+  input.type = TG.token.shown ? 'text' : 'password';
+  const btn = document.querySelector('[data-act="telegram:tokenReveal"]');
+  if (btn) { btn.innerHTML = ic(TG.token.shown ? 'eyeOff' : 'eye'); btn.setAttribute('aria-pressed', String(TG.token.shown)); btn.title = btn.ariaLabel = TG.token.shown ? 'Hide the token' : 'Show the token'; }
+  input.focus();
 }
 /* `kind`: 'owed' — a change the agent loads at start, so a restart is owed from now; 'restarting'; 'info'. */
 function tgSetMessage(text, kind) {
@@ -28517,24 +31548,39 @@ function tgSetMessage(text, kind) {
    port), "token saved", then the connect chain's next step — with a
    channel the desktop cannot see, that is `set_enabled` when telegram is
    off (setup-flow.ts decideConnectAction). */
-async function tgTokenSave(value) {
+async function tgTokenSave(value, opts) {
   const input = document.getElementById('tg-token');
   const raw = value !== undefined ? value : (input ? input.value : '');
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) { TG.token.error = 'Paste the token first.'; tgRepaint(); const n = $('#tg-token'); if (n) n.focus(); return {ok:false, error:TG.token.error}; }
+  /* ATO-426 U-77: the shape is checked before anything is written, then the token is checked with Telegram
+     (telegram-token.js, main/telegram-token-check.ts): a token Telegram refuses is never saved. `opts.raw` is
+     the smoke's writer round trip (an unshaped value that proves the .env quoting), never a person's path. */
+  const clean = opts && opts.raw ? {ok:true, value:String(raw || '').trim()} : tgTokenClean(raw);
+  if (!clean.ok || !clean.value) { TG.token.error = clean.error || TG_TOKEN_EMPTY; tgRepaint(); const n = $('#tg-token'); if (n) n.focus(); return {ok:false, error:TG.token.error}; }
+  const trimmed = clean.value;
+  TG.token.errorDetail = null;
   const stateDir = memStateDir();
   if (!BR || !stateDir) { TG.token.error = 'The app is still starting. Try again in a moment.'; tgRepaint(); return {ok:false, error:TG.token.error}; }
+  let outcome = {save:true, message:'Token saved.', error:null, bot:null};
+  if (!(opts && opts.raw) && BR.telegramCheckToken) {
+    TG.token.checking = true; TG.busy = true; tgRepaint();
+    let chk;
+    try { chk = await BR.telegramCheckToken(trimmed); } catch (e) { chk = {ok:false, rejected:false, error:String((e && e.message) || e)}; }
+    TG.token.checking = false;
+    outcome = tgTokenCheckOutcome(chk);
+    if (!outcome.save) { TG.busy = false; TG.token.error = outcome.error; tgRepaint(); const n = $('#tg-token'); if (n) n.focus(); return {ok:false, error:TG.token.error, rejected:true}; }
+  }
   TG.token.submitting = true; TG.busy = true; tgRepaint();
   const res = await BR.dotenvSet(stateDir, 'TELEGRAM_BOT_TOKEN', trimmed);
   // The prompt says it under the field; the tab's error line said it a second time.
-  if (!res || res.ok === false) { TG.token.submitting = false; TG.busy = false; TG.token.error = 'Could not save the token: ' + ((res && res.error) || 'unknown error'); tgRepaint(); return {ok:false, error:TG.token.error}; }
-  TG.mode = 'list'; TG.token = {error:null, submitting:false};
-  tgSetMessage('Token saved.', 'owed');
+  if (!res || res.ok === false) { TG.token.submitting = false; TG.busy = false; TG.token.error = 'Could not save the token.'; TG.token.errorDetail = [res && res.error, res && res.detail].filter(Boolean).join('\n') || null; tgRepaint(); return {ok:false, error:TG.token.error}; }
+  TG.mode = 'list'; TG.token = tgTokenInitial(); TG.bot = outcome.bot;
+  const savedLine = keySavedLine(outcome.message, res);   // ATO-2745: where the token really went
+  tgSetMessage(savedLine, 'owed');
   await tgRefresh();
   if (tgEnabled() === false) {
     const w = await BR.configSet('telegram.enabled', 'true');
-    if (!w || w.ok === false) TG.lastError = 'Could not turn Telegram on: ' + ((w && w.error) || 'unknown error');
-    else tgSetMessage('Token saved and Telegram turned on.', 'owed');
+    if (!w || w.ok === false) tgFail(TG, 'Could not turn Telegram on', w);
+    else tgSetMessage(savedLine.replace(/^Token saved([^.]*)\./, 'Token saved$1 and Telegram turned on.'), 'owed');
     await tgRefresh();
   }
   TG.busy = false; tgRepaint();
@@ -28546,7 +31592,7 @@ async function tgClearToken() {
   TG.busy = true; tgRepaint();
   const res = await BR.dotenvSet(stateDir, 'TELEGRAM_BOT_TOKEN', null);
   TG.busy = false;
-  if (!res || res.ok === false) TG.lastError = 'Could not remove the token: ' + ((res && res.error) || 'unknown error');
+  if (!res || res.ok === false) tgFail(TG, 'Could not remove the token', res);
   else tgSetMessage('Token removed.', 'owed');
   await tgRefresh();
 }
@@ -28555,7 +31601,7 @@ async function tgSetEnabled(enabled) {
   TG.busy = true; tgRepaint();
   const res = await BR.configSet('telegram.enabled', String(!!enabled));
   TG.busy = false;
-  if (!res || res.ok === false) TG.lastError = 'Could not turn Telegram ' + (enabled ? 'on' : 'off') + ': ' + ((res && res.error) || 'unknown error');
+  if (!res || res.ok === false) tgFail(TG, 'Could not turn Telegram ' + (enabled ? 'on' : 'off'), res);
   else tgSetMessage(enabled ? 'Telegram turned on.' : 'Telegram turned off.', 'owed');
   await tgRefresh();
 }
@@ -28564,7 +31610,7 @@ async function tgClearOwner() {
   TG.busy = true; tgRepaint();
   const res = await BR.configUnset('telegram.ownerUserId');
   TG.busy = false;
-  if (!res || res.ok === false) TG.lastError = 'Could not clear the owner: ' + ((res && res.error) || 'unknown error');
+  if (!res || res.ok === false) tgFail(TG, 'Could not clear the owner', res);
   else tgSetMessage('Owner cleared. The bot ignores every message until you pair again.', 'owed');
   await tgRefresh();
 }
@@ -28578,9 +31624,12 @@ function telegramAct(what) {
   if (confirmVerb && armed === verb && Date.now() - TG.confirmAt < TG_CONFIRM_MIN_MS) return;
   TG.confirm = null;
   if (confirmVerb && armed !== verb) { TG.confirm = verb; TG.confirmAt = Date.now(); tgRepaint(); return; }
-  if (verb === 'token') { TG.mode = 'tokenPrompt'; TG.token = {error:null, submitting:false}; tgRepaint(); const n = $('#tg-token'); if (n) n.focus(); return; }
+  if (verb === 'token') { TG.mode = 'tokenPrompt'; TG.token = tgTokenInitial(); tgRepaint(); const n = $('#tg-token'); if (n) n.focus(); return; }
   if (verb === 'tokenSave') { tgTokenSave(arg || undefined); return; }
-  if (verb === 'tokenCancel') { TG.mode = 'list'; TG.token = {error:null, submitting:false}; tgRepaint(); return; }
+  // ATO-426 U-76/U-77: @BotFather opens in Telegram (the Discord pane's `portal`); the eye shows or hides what is typed.
+  if (verb === 'botfather') { if (BR && BR.openExternal) BR.openExternal(TG_BOTFATHER_URL); return; }
+  if (verb === 'tokenReveal') { tgTokenReveal(); return; }
+  if (verb === 'tokenCancel') { TG.mode = 'list'; TG.token = tgTokenInitial(); tgRepaint(); return; }
   if (verb === 'clearToken') { tgClearToken(); return; }
   if (verb === 'enable') { const e = tgEnabled(); if (e !== null) tgSetEnabled(!e); return; }
   if (verb === 'clearOwner') { tgClearOwner(); return; }
@@ -28592,6 +31641,9 @@ function telegramAct(what) {
   if (verb === 'pairStart') { tgPairStart(tgOwner() !== null); return; }
   if (verb === 'pairReplace') { tgPairStart(true); return; }
   if (verb === 'pairCancel') { tgPairCancel(); return; }
+  // ATO-516: the code's t.me link (telegram-pairing.js tgPairLink), copied or opened in Telegram; never logged.
+  if (verb === 'pairCopy') { if (TG.pair.link) copyText(TG.pair.link, 'Link copied'); return; }
+  if (verb === 'pairOpen') { if (TG.pair.link && BR && BR.openExternal) BR.openExternal(TG.pair.link); return; }
 }
 /* ATO-900 item 6: Restart agent, from any line in the tab that asks for one. It
    restarts the agent in place (the app stays open), says so while it runs, then
@@ -28666,6 +31718,14 @@ function tgPairSchedule() {
   if (TG.pairTimer) { clearTimeout(TG.pairTimer); TG.pairTimer = null; }
   // Only while the Telegram tab is on screen; telegramTabEntered asks again on the way back.
   if (tgPairPolling(TG.pair) && telegramVisible()) TG.pairTimer = setTimeout(tgPairPoll, TG_PAIR_POLL_MS);
+  // ATO-516: the code's countdown, ticked in place each second between repaints.
+  if (TG.pairTick) { clearInterval(TG.pairTick); TG.pairTick = null; }
+  if (tgPairPolling(TG.pair) && telegramVisible()) TG.pairTick = setInterval(() => {
+    const n = document.querySelector('[data-tg-countdown]');
+    const left = tgPairCountdown(TG.pair.expiresAt, Date.now());
+    if (!n || !left || !tgPairPolling(TG.pair) || !telegramVisible()) { clearInterval(TG.pairTick); TG.pairTick = null; return; }
+    n.textContent = left;
+  }, 1000);
 }
 /* Asks whether the code was claimed. */
 async function tgPairPoll() {
@@ -28738,12 +31798,12 @@ function composioState() {
     checkError: CMP.checkError && CMP.checkGen === AGENT_GEN ? CMP.checkError : null, mode: CMP.mode, busy: CMP.busy, keyError: CMP.keyError,
     message: CMP.message && CMP.msgGen === AGENT_GEN ? CMP.message : null,
     warning: CMP.warning && CMP.warnGen === AGENT_GEN ? CMP.warning : null,
-    lastError: CMP.lastError, shadowed: CMP.envHas, running: cmpRunning(),
+    lastError: CMP.lastError, shadowed: CMP.envHas, running: cmpRunning(), accounts: CMPA.view(),
   };
 }
-function composioTab() { return composioPaneHTML(composioState(), {esc, ic}); }
+function composioTab() { return composioPaneHTML(composioState(), {esc, ic, logo: logoHTML}); }
 /* A half-typed key is not kept across visits: it lives in memory only while the pane is in use. */
-function composioTabEntered() { CMP.draft = ''; CMP.keyError = null; composioRefresh(); }
+function composioTabEntered() { CMP.draft = ''; CMP.keyError = null; composioRefresh(); CMPA.refresh(); }
 /* The state dir main's key writes are checked against: the running agent's, else the one the first-run read. */
 function cmpStateDir() { return memStateDir() || (FIRSTRUN && FIRSTRUN.stateDir) || null; }
 function composioRepaint() {
@@ -28889,6 +31949,7 @@ function composioAct(what) {
   // Restarting stops every running reply, so it waits for them, as the notice says.
   if (verb === 'restart') { if (cmpRestartOwed() && !cmpRunning()) act('agent:restart'); return; }
   if (verb === 'refresh') { composioRefresh(); return; }
+  if (verb === 'acct') { CMPA.act(String(what).slice(5)); return; }
 }
 /* The Telegram tab's letters where they mean the same thing: e on/off, t replace key,
    r restart, R check. Removing the key is a button only. The key field owns its keys. */
@@ -28905,13 +31966,72 @@ function composioKey(e, k, inText) {
   return false;
 }
 
+/* ---------------- Discord tab (ATO-516, discord-settings.js) ----------------
+   The token goes to <stateDir>/.env as DISCORD_BOT_TOKEN through app:dotenvSet,
+   `discord.enabled` and `discord.ownerUserIds` through one config write; the
+   agent reads them when it starts, so each change owes a restart (the same
+   restart as the Telegram tab's, without its Telegram wording). */
+const DC = createDiscordSettings({
+  readConfig: () => BR ? BR.configGetKey('discord') : {ok:false, error:'the app is still starting'},
+  tokenPresent: async () => {
+    if (!BR) return {ok:false};
+    const stateDir = memStateDir();
+    const [env, dotenv] = await Promise.all([BR.envPresent([DISCORD_TOKEN_ENV]), stateDir ? BR.dotenvKeys(stateDir) : Promise.resolve({ok:true, keys:[]})]);
+    if (dotenv && dotenv.ok === false) return {ok:false, error:dotenv.error};
+    return {ok:true, has:(Array.isArray(env) && env.includes(DISCORD_TOKEN_ENV)) || (!!dotenv && Array.isArray(dotenv.keys) && dotenv.keys.includes(DISCORD_TOKEN_ENV))};
+  },
+  setToken: (v) => { const stateDir = memStateDir(); return BR && stateDir ? BR.dotenvSet(stateDir, DISCORD_TOKEN_ENV, v) : {ok:false, error:'The app is still starting. Try again in a moment.'}; },
+  // One configSetPath per key (owners, then enabled): at most two, and the first failure stops the rest.
+  write: (entries) => BR ? entries.reduce((p, [key, value]) => p.then((r) => r && r.ok === false ? r : BR.configSetPath(key, value)), Promise.resolve({ok:true}))
+    : {ok:false, error:'the app is still starting'},
+  restart: async () => { const st = await BR.restart(); try { applyStatus(st); } catch (e) { /* the status still says how it went */ } return st; },
+  restartBlocked: () => restartStopsTurn(),
+  agentGen: () => AGENT_GEN,
+  channel: () => BR && BR.discordChannel ? BR.discordChannel() : null,   // ATO-516: the bot's live state
+});
+function discordVisible() { return !!S.settings && settingsPaneId(S.settingsPane) === 'discord'; }
+function discordTab() { return discordPaneHTML(DC.state, {owed:DC.restartOwed(), stale:DC.state.msgGen !== AGENT_GEN}, {esc, ic, logo: logoHTML}); }
+function dcRepaint() { if (discordVisible()) paneRepaintKeepFocus(discordTab()); }
+function discordTabEntered() { DC.entered().then(() => { dcRepaint(); dcLiveLoop(DC, discordVisible, dcRepaint); }); dcRepaint(); }
+async function discordAct(what) {
+  const [verb] = what.split(':');
+  const arg = what.slice(verb.length + 1);
+  // Remove token / Remove an owner take a second click on the same button; any other action disarms them.
+  if (verb === 'clearToken' || verb === 'removeOwner') {
+    if (!DC.arm(verb === 'clearToken' ? verb : 'removeOwner:' + arg)) { dcRepaint(); return; }
+    if (verb === 'clearToken') { const p = DC.clearToken(); dcRepaint(); await p; } else { const p = DC.removeOwner(arg); dcRepaint(); await p; }
+    dcRepaint(); return;
+  }
+  DC.disarm();
+  if (verb === 'token') { DC.openToken(); dcRepaint(); const n = $('#dc-token'); if (n) n.focus(); return; }
+  if (verb === 'tokenCancel') { DC.cancelToken(); dcRepaint(); return; }
+  if (verb === 'tokenSave') { const n = $('#dc-token'); const p = DC.saveToken(n ? n.value : ''); dcRepaint(); await p; dcRepaint(); if (DC.state.mode === 'tokenPrompt') { const m = $('#dc-token'); if (m) m.focus(); } return; }
+  if (verb === 'addOwner') { const p = DC.addOwner(); dcRepaint(); await p; dcRepaint(); return; }
+  if (verb === 'enable') { const p = DC.setEnabled(!DC.state.cfg.enabled); dcRepaint(); await p; dcRepaint(); return; }
+  if (verb === 'restart') { const p = DC.restart(); dcRepaint(); await p; dcRepaint(); return; }
+  if (verb === 'refresh') { await DC.refresh(); dcRepaint(); return; }
+  if (verb === 'portal') { if (BR && BR.openExternal) BR.openExternal(DC_PORTAL_URL); return; }
+}
+function discordKey(e, k, inText) {
+  if (e.target && e.target.id === 'dc-token') {
+    if (k === 'Enter') { e.preventDefault(); discordAct('tokenSave'); return true; }
+    if (k === 'Escape') { e.preventDefault(); discordAct('tokenCancel'); return true; }
+    return false;
+  }
+  if (e.target && e.target.id === 'dc-owner') {
+    if (k === 'Enter') { e.preventDefault(); discordAct('addOwner'); return true; }
+    return false;
+  }
+  return false;
+}
+
 /* ---------------- Import tab (import-panel.tsx, import-panel-state.ts, import-key-bindings.ts,
    import-orchestrator.ts). The run is `atag import <hermes|openclaw> … --dry-run|--yes` (the
    HTTP API has no import route); its report lines are parsed into the TUI's rows. ---------------- */
 
 function importVisible() { return !!S.settings && settingsPaneId(S.settingsPane) === 'import'; }
 // Д51: Preview import sits in the header, above the form, so the keyboard reaches it first.
-function impFocusOrder(source) { return ['run', 'sourceType', 'source'].concat(impMeta(source).toggles, ['overwrite', 'limit']); }
+function impFocusOrder(source) { return ['run', 'sourceType', 'source'].concat(impMeta(source).toggles, source === 'atomic-agent' ? ['overwrite'] : ['overwrite', 'limit']); }
 function impMeta(source) { return IMP_SOURCE_META[source] || IMP_SOURCE_META.hermes; }
 /* import-sources.ts nextImportSource: ←/→ / space / Enter step the source row, wrapping. */
 function impNextSource(source, d) { const i = Math.max(0, IMP_SOURCES.indexOf(source)); return IMP_SOURCES[(i + d + IMP_SOURCES.length) % IMP_SOURCES.length]; }
@@ -28919,9 +32039,14 @@ function impRepaint() { if (importVisible()) paneRepaintKeepFocus(importTab()); 
 async function importTabEntered() {
   if (!BR || IMP.defaults) return;
   const d = await BR.importDefaults();
-  if (d && d.hermes) { IMP.defaults = d; if (!IMP.form.sourceDir) IMP.form.sourceDir = d[IMP.form.source] || ''; impRepaint(); }
+  if (d && d.hermes) { IMP.defaults = d; if (!IMP.form.sourceDir) IMP.form.sourceDir = impDefaultDir(IMP.form.source); impRepaint(); }
 }
-function impDefaultDir(source) { return IMP.defaults && IMP.defaults[source] ? IMP.defaults[source] : (homeDir() ? homeDir() + impMeta(source).dir.slice(1) : ''); }
+function impDefaultDir(source) {
+  // W2: a source main answered for (the Claude export has no default, the Atomic Agent one is null when ~/.atomic-agent is this app's own) keeps its answer.
+  if (IMP.defaults && source in IMP.defaults) return IMP.defaults[source] || '';
+  const dir = impMeta(source).dir;
+  return dir && homeDir() ? homeDir() + dir.slice(1) : '';
+}
 /* Д51/Д52: Preview import lives in the header, which stays at the top of the
    pane while the form scrolls. Under the form it moved with each source's
    rows and, for the longer ones (Codex), went past the window's bottom edge. */
@@ -28937,6 +32062,7 @@ function importTab() {
       + (IMP.busy ? ' disabled' : '') + '>' + ic('eye') + 'Preview import</button>' : '')
     + '</div>';
   if (IMP.notice) body += '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(IMP.notice) + '</span></div>';
+  if (IMP.mode === 'configure' && typeof ifactEntryHTML === 'function') body += ifactEntryHTML(LIVE_CAPS, 'settings');   // ATO-1061: Move from ChatGPT (import-facts.js)
   if (IMP.mode === 'configure') body += impFormHTML(f);
   // Д53: a preview is a check — nothing is imported until Apply.
   else if (IMP.mode === 'running') body += '<div class="tk-empty"><span class="tk-spin"></span><p>' + (IMP.applying ? 'Importing…' : 'Checking…') + '</p></div>';
@@ -28952,30 +32078,36 @@ function impLogoHTML(source, size) {
 function impFormHTML(f) {
   const fc = f.focus;
   const meta = impMeta(f.source);
-  // The agent's own option descriptions (src/import/<source>/import-options.ts), via the wizard's registry.
-  const desc = {};
-  for (const o of obImportRegistry(f.source)) desc[o.id] = o.description.replace(/ -> /g, ' → ');
   const sw = (field, title, d, badge) => '<div class="tk-setrow sd-frow' + (fc === field ? ' sd-kfocus' : '') + '">'
     + '<div class="body"><div class="t">' + title + (badge || '') + '</div><div class="d">' + d + '</div></div>'
     + '<button class="tk-switch" role="switch" aria-checked="' + !!f[field] + '" aria-label="' + title + '" data-act="import:toggle:' + field + '"></button></div>';
+  const self = impSourceIsSelf(f);
   // ST-31. Only the two text inputs carry data-imp-focus: importKey's move() calls setSelectionRange on whatever does.
   return '<div class="sd-form">'
-    + '<div class="tk-field sd-frow' + (fc === 'sourceType' ? ' sd-kfocus' : '') + '"><span class="tk-lbl" id="imp-source-type">Source</span><div class="tk-seg" role="group" aria-labelledby="imp-source-type">'
+    + '<div class="tk-field sd-frow' + (fc === 'sourceType' ? ' sd-kfocus' : '') + '"><span class="tk-lbl" id="imp-source-type">Source</span><div class="tk-seg sd-impsrc" role="group" aria-labelledby="imp-source-type">'
     + IMP_SOURCES.map((s) => '<button class="' + (f.source === s ? 'on' : '') + '" aria-pressed="' + (f.source === s) + '" data-act="import:source:' + s + '">'
       + impLogoHTML(s, 'xs') + esc(IMP_SOURCE_META[s].label) + '</button>').join('') + '</div></div>'
-    + '<div class="tk-field sd-frow' + (fc === 'source' ? ' sd-kfocus' : '') + '"><label class="tk-lbl" for="imp-source">Source folder</label>'
-    + '<input id="imp-source" class="tk-inp mono" data-imp-field="sourceDir" data-imp-focus="source" value="' + esc(f.sourceDir) + '" placeholder="' + esc(meta.dir) + '" autocomplete="off" spellcheck="false"></div>'
-    + '<div class="tk-card sd-rows">'
-    + meta.toggles.map((t) => sw(t, IMP_TOGGLE_TITLES[t], t === 'secrets' ? '<span class="sd-mono">' + esc(meta.secretsHint || '') + '</span>' : esc(desc[t] || ''))).join('')
+    + '<div class="tk-field sd-frow' + (fc === 'source' ? ' sd-kfocus' : '') + '"><label class="tk-lbl" for="imp-source">' + (meta.pick === 'file' ? 'Export file or folder' : 'Source folder') + '</label>'
+    + '<div class="sd-imppath"><input id="imp-source" class="tk-inp mono" data-imp-field="sourceDir" data-imp-focus="source" value="' + esc(f.sourceDir) + '" placeholder="'
+      + esc(meta.pick === 'file' ? 'claude-data-export.zip' : (impDefaultDir(f.source) || meta.dir || 'Choose a folder')) + '" autocomplete="off" spellcheck="false">'
+    + '<button class="btn btn-s sm" data-act="import:pick">' + ic('folder') + 'Choose…</button></div>'
+    + (meta.hint ? '<span class="tk-help">' + esc(meta.hint) + '</span>' : '')
+    + (self ? '<span class="tk-help sd-impwarn">' + ic('info') + 'This app already keeps its data in ' + esc(memStateDir() || '~/.atomic-agent') + '. Choose another Atomic Agent folder.</span>' : '')
     + '</div>'
-    /* ATO-1034: imported chats go into a folder named after the app they came
-       from (chat-folders.js). Not an `atag import` option: it is the sidebar's,
-       kept in chat-folders.json, so it holds for every import and for chats
-       imported before. */
+    + '<div class="set-sechead"><h4 class="set-sechead-t">What to bring</h4></div>'
+    + '<div class="tk-card sd-rows">'
+    + meta.toggles.map((t) => sw(t, IMP_TOGGLE_TITLES[t], esc(impToggleWords(f.source, t)))).join('')
+    + '</div>'
+    /* ATO-1034 / ATO-1253 / W2: where imported chats go. Not an `atag import`
+       option: it is chat-folders.json's `autoSort`, which the import's
+       grouping step (src/import/grouping.ts) and the sidebar's sorting both
+       read, so it holds for every import and for chats imported before. */
+    + '<div class="set-sechead"><h4 class="set-sechead-t">Projects and folders</h4></div>'
     + '<div class="tk-card sd-rows"><div class="tk-setrow sd-frow">'
-      + '<div class="body"><div class="t">Put imported chats into folders</div><div class="d">Claude Code chats go into a folder per project, other apps’ chats into a folder per app, such as “Codex”. '
-      + 'Chats imported earlier are sorted too. A chat you move yourself stays where you put it.</div></div>'
-      + '<button class="tk-switch" role="switch" aria-checked="' + !!FOLDERS.state.autoSort + '" aria-label="Put imported chats into folders" data-act="fautosort:"></button></div></div>'
+      + '<div class="body"><div class="t">Keep chats in their projects</div><div class="d">A chat that ran in a folder on ' + THIS_MACHINE + ' goes into a project for that folder, '
+      + 'so continuing it works there. If the folder is gone, or the app has projects of its own, the chat goes into a folder of the same name. '
+      + 'Chats with no project go into a folder per app, such as “Codex”. A chat you move yourself stays where you put it.</div></div>'
+      + '<button class="tk-switch" role="switch" aria-checked="' + !!FOLDERS.state.autoSort + '" aria-label="Keep chats in their projects" data-act="fautosort:"></button></div></div>'
     /* ATO-531: Overwrite is the one option that can lose data, so it sits in its own card with an amber tag.
        What it replaces, per src/import (reconcile-session.ts, import-skill-dirs.ts, each importer's secrets
        and cron steps): a chat under the same id whose messages differ, including ones added here; a skill of
@@ -28984,13 +32116,65 @@ function impFormHTML(f) {
     + '<div class="tk-card sd-rows">'
     + sw('overwrite', 'Overwrite', 'Replaces what you already have here when the source differs: a chat with the same id, '
       + 'including messages you added to it here, a skill with the same name, and an API key with a different value. '
-      + 'Cron jobs that already exist are added again as a second copy. Preview import shows what would change.',
+      + 'Scheduled tasks that already exist are added again as a second copy. Preview import shows what would change.',
       ' <span class="tk-chip tk-chip--sm tk-chip--amber">Can replace your data</span>') + '</div>'
     // Д52: `--limit N` caps the sessions imported, newest first (src/cli/import-command.ts); "Limit / no limit" said none of that.
-    + '<div class="tk-field sd-frow sd-limit' + (fc === 'limit' ? ' sd-kfocus' : '') + '"><label class="tk-lbl" for="imp-limit">Sessions to import</label>'
+    + (f.source === 'atomic-agent' ? '' : '<div class="tk-field sd-frow sd-limit' + (fc === 'limit' ? ' sd-kfocus' : '') + '"><label class="tk-lbl" for="imp-limit">Chats to import</label>'
     + '<input id="imp-limit" class="tk-inp sm" data-imp-field="limit" data-imp-focus="limit" value="' + esc(f.limit) + '" placeholder="All" inputmode="numeric" autocomplete="off" spellcheck="false">'
-    + '<span class="tk-help">The newest first. Leave it empty to import them all.</span></div>'
+    + '<span class="tk-help">The newest first. Leave it empty to import them all.</span></div>')
     + '</div>';
+}
+/* W2: the Atomic Agent source pointed at this app's own data folder (nothing typed and the
+   default is this app's, or the typed path is it). Main refuses it too (importSourceProblem). */
+function impSourceIsSelf(f) {
+  if (f.source !== 'atomic-agent') return false;
+  const typed = String(f.sourceDir || '').trim().replace(/[\\/]+$/, '');
+  const own = String(memStateDir() || '').replace(/[\\/]+$/, '');
+  if (!typed) return !!IMP.defaults && IMP.defaults['atomic-agent'] === null;
+  return !!own && typed === own;
+}
+/* W2: the grouping rows (`[projects]` / `[folders]`, src/import/grouping.ts outcomeItem) read back:
+   {kind, name, path, created, chats, added}. Note rows (no name) are left out. */
+function impGroups(report) {
+  const out = [];
+  for (const it of (report && report.items) || []) {
+    if ((it.kind !== 'projects' && it.kind !== 'folders') || !it.source || it.status === 'error') continue;
+    const reason = it.reason || '';
+    const num = (re) => { const m = re.exec(reason); return m ? +m[1] : 0; };
+    out.push({kind: it.kind === 'projects' ? 'project' : 'folder', name: it.source, path: it.destination || '',
+      created: /^new /.test(reason), chats: num(/(\d+) chats?\b/), added: num(/(\d+) added\b/)});
+  }
+  return out;
+}
+/* "12 chats in 3 projects and 1 folder", from the session rows and the grouping rows. */
+function impGroupSentence(report, executed) {
+  const chats = ((report && report.items) || []).filter((it) => it.kind === 'sessions' && it.destination && it.status !== 'error').length;
+  const groups = impGroups(report);
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  if (!chats && !groups.length) return '';
+  // W2 QA (16.11): a chat folder is a project with no disk folder in the sidebar, so the report says projects only.
+  const where = groups.length ? plural(groups.length, 'project', 'projects') : '';
+  const lead = plural(chats, 'chat', 'chats');
+  if (!where) return lead + (executed ? ' are here.' : ' found.') + ' They go into a project per app.';
+  return lead + ' in ' + where + (executed ? '.' : ', kept as they were.');
+}
+function impGroupsHTML(report, executed) {
+  const groups = impGroups(report);
+  if (!groups.length) return '';
+  const rows = groups.slice(0, 40).map((g) => '<div class="tk-setrow sd-impgrp">'
+    + '<span class="sd-impgic">' + ic('folder') + '</span>'
+    + '<div class="body"><div class="t">' + esc(g.name)
+      + ' <span class="tk-chip tk-chip--sm tk-chip--line">project</span>'
+      + (g.created ? ' <span class="tk-chip tk-chip--sm tk-chip--green">' + (executed ? 'new' : 'will be new') + '</span>' : '') + '</div>'
+      + '<div class="d">' + (g.path ? '<span class="mono" title="' + esc(g.path) + '">' + esc(homeTilde(g.path)) + '</span> · ' : '')
+      + g.chats + (g.chats === 1 ? ' chat' : ' chats') + (g.added && g.added !== g.chats ? ', ' + g.added + (executed ? ' moved in' : ' to move in') : '') + '</div></div></div>').join('');
+  return '<div class="set-sechead"><h4 class="set-sechead-t">' + (executed ? 'Where your chats went' : 'Where your chats will go') + '</h4></div>'
+    + '<div class="tk-card sd-rows">' + rows + '</div>'
+    + (groups.length > 40 ? '<p class="sd-cap">… ' + (groups.length - 40) + ' more</p>' : '');
+}
+function homeTilde(p) {
+  const home = typeof homeDir === 'function' ? homeDir() : '';
+  return home && p.startsWith(home + '/') ? '~' + p.slice(home.length) : p;
 }
 /* import-panel.tsx ReportView / ReportRow / SummaryRow, over the parsed CLI report. ST-32. */
 function impReportHTML(report, executed) {
@@ -29005,6 +32189,7 @@ function impReportHTML(report, executed) {
   const arrowOf = (it) => (it.source && it.destination ? it.source + ' → ' + it.destination : (it.source || it.destination || ''));
   // Nothing would be imported: Apply has nothing to do, so it is not offered as if it had.
   const nothing = !executed && !(s.migrated > 0);
+  const sentence = impGroupSentence(report, executed);
   return '<div class="tk-bar"><h3 class="sd-title">' + (executed ? 'Result' : 'Preview') + ' · ' + n + noun + '</h3>'
     + (executed ? (IMP.state === 'applied' ? '<span class="tk-chip tk-chip--sm tk-chip--green">applied</span>' : '') : '<span class="sd-cap sd-dry">Nothing is changed yet</span>')
     + '<span class="grow"></span>'
@@ -29013,10 +32198,13 @@ function impReportHTML(report, executed) {
       : '<button class="btn btn-g sm" data-act="import:reset">Back</button><button class="btn btn-p sm" data-act="import:apply"'
         + (IMP.busy || nothing ? ' disabled' : '') + (nothing ? ' title="Nothing to import"' : '') + '>Apply</button>')
     + '</div>'
+    + (sentence ? '<p class="sd-sum sd-impsent">' + esc(sentence) + '</p>' : '')
     + '<p class="sd-sum">' + esc(impSummaryText(s, executed)) + '</p>'
-    + (items.length ? '<div class="tk-list sd-tblwrap"><table class="tk-tbl sd-imptbl"><thead><tr><th>Outcome</th><th>Kind</th><th>Item</th></tr></thead><tbody>'
+    + impGroupsHTML(report, executed)
+    + (items.length ? '<div class="set-sechead"><h4 class="set-sechead-t">Everything in this import</h4></div>'
+      + '<div class="tk-list sd-tblwrap"><table class="tk-tbl sd-imptbl"><thead><tr><th>Outcome</th><th>Kind</th><th>Item</th></tr></thead><tbody>'
       + items.map((it) => '<tr data-import-row="1"><td><span class="tk-chip tk-chip--sm ' + tone(it.status) + '">' + esc(outcome(it.status)) + '</span></td>'
-        + '<td><span class="tk-chip tk-chip--sm tk-chip--line">' + esc(it.kind) + '</span></td>'
+        + '<td><span class="tk-chip tk-chip--sm tk-chip--line">' + esc(IMP_KIND_WORDS[it.kind] || it.kind) + '</span></td>'
         + '<td class="sd-path" title="' + esc(arrowOf(it) + (it.reason ? ' (' + it.reason + ')' : '')) + '">' + esc(arrowOf(it)) + (it.reason ? ' <span class="sd-reason">(' + esc(it.reason) + ')</span>' : '') + '</td></tr>').join('')
       + '</tbody></table></div>' : '')
     + (hidden > 0 ? '<p class="sd-cap">… ' + hidden + ' more</p>' : '')
@@ -29045,13 +32233,16 @@ async function impRun(execute) {
   const selected = toggles.some((t) => f[t]);
   if (!selected) {
     // nothingSelectedNotice: "enable a, b or c".
-    const names = toggles.slice(); const last = names.pop();
+    const names = toggles.map((t) => (IMP_TOGGLE_TITLES[t] || t).toLowerCase()); const last = names.pop();
     IMP.mode = 'configure'; IMP.notice = 'nothing selected to import — enable ' + (names.length ? names.join(', ') + ' or ' + last : last);
     impRepaint(); return {ok:false, error:IMP.notice};
   }
+  const dir = f.sourceDir.trim() || impDefaultDir(f.source);
+  if (impSourceIsSelf(f)) { IMP.mode = 'configure'; IMP.notice = 'That is this app’s own data folder. Choose another Atomic Agent folder.'; impRepaint(); return {ok:false, error:IMP.notice}; }
+  if (!dir && impMeta(f.source).pick === 'file') { IMP.mode = 'configure'; IMP.notice = 'Choose the .zip from Claude’s Export data first.'; impRepaint(); return {ok:false, error:IMP.notice}; }
   IMP.mode = 'running'; IMP.applying = !!execute; IMP.notice = null; IMP.busy = true; IMP.runs++; impRepaint();
   const secrets = toggles.includes('secrets') && f.secrets;
-  const res = await BR.importRun({source:f.source, dir:f.sourceDir.trim() || impDefaultDir(f.source), exclude, secrets, overwrite:f.overwrite, limit, execute});
+  const res = await BR.importRun({source:f.source, dir, exclude, secrets, overwrite:f.overwrite, limit, execute});
   IMP.busy = false;
   if (!res || !res.ok) { IMP.mode = 'configure'; IMP.notice = (res && res.error) || 'import failed'; impRepaint(); return {ok:false, error:IMP.notice}; }
   IMP.report = res.report; IMP.state = res.state;
@@ -29059,9 +32250,17 @@ async function impRun(execute) {
   if (execute) {
     IMP.mode = 'done'; IMP.reportExecuted = true;
     if (res.state === 'applied') {
-      toast('Import finished', impSummaryText(res.report.summary, true));
+      toast('Import finished', impGroupSentence(res.report, true) || impSummaryText(res.report.summary, true));
+      if (f.source === 'claude-app' && typeof ifactAfterImport === 'function') ifactAfterImport(dir, LIVE_CAPS);   // ATO-1629: "Here is what I learned about you"
       if (toggles.includes('cron') && f.cron) tasksRefresh();
-      if (f.sessions) loadResources();
+      if (f.sessions) {
+        /* W2: the import wrote projects.json / chat-folders.json. Read the folders
+           back BEFORE the chat list lands: its sorting saves the folders whole, and
+           the copy this window held would write over what the import filed. */
+        await loadFolders();
+        loadProjects();
+        loadResources();
+      }
     }
   } else { IMP.mode = 'preview'; IMP.reportExecuted = false; }
   impRepaint();
@@ -29072,7 +32271,26 @@ function importAct(what) {
   const arg = rest.join(':');
   const f = IMP.form;
   // import-reducer.ts import_source_set: the folder follows the source; a source with no secrets row drops the opt-in.
-  if (verb === 'source') { if (arg !== f.source && IMP_SOURCES.includes(arg)) { f.source = arg; f.sourceDir = impDefaultDir(arg); if (!impMeta(arg).toggles.includes('secrets')) f.secrets = false; f.focus = 'sourceType'; } impRepaint(); return; }
+  if (verb === 'source') {
+    if (arg !== f.source && IMP_SOURCES.includes(arg)) {
+      // W2: the Atomic Agent source brings scheduled jobs only when asked; leaving it turns them back on for the agents whose cron is their point.
+      const wasOff = impMeta(f.source).cronOff;
+      f.source = arg; f.sourceDir = impDefaultDir(arg);
+      if (impMeta(arg).cronOff) f.cron = false; else if (wasOff) f.cron = true;
+      if (!impMeta(arg).toggles.includes('secrets')) f.secrets = false;
+      f.focus = 'sourceType';
+    }
+    impRepaint(); return;
+  }
+  if (verb === 'pick') {
+    if (!BR || typeof BR.importPickSource !== 'function') return;
+    const asked = f.source;
+    BR.importPickSource(asked).then((res) => {
+      if (!res || !res.ok || !res.path || f.source !== asked) return;
+      f.sourceDir = res.path; IMP.notice = null; f.focus = 'source'; impRepaint();
+    }, () => {});
+    return;
+  }
   if (verb === 'toggle') { if (IMP_TOGGLE_FIELDS.includes(arg)) { f[arg] = !f[arg]; f.focus = arg; } impRepaint(); return; }
   if (verb === 'field') { const [name, ...v] = rest; if (name === 'sourceDir' || name === 'limit') f[name] = v.join(':'); impRepaint(); return; }
   if (verb === 'focus') { f.focus = arg; impRepaint(); return; }
@@ -29127,13 +32345,17 @@ function importKey(e, k, inText) {
 /* Hooks for --smoke (Item 7 part C: the LLM, Telegram and Import tabs). */
 if (typeof window !== 'undefined') {
   window.__llmPane = () => ({mode: LLMP.mode, rows: document.querySelectorAll('#settings [data-llm-row]').length, view: LLMP.view,
+    // The catalogue's own rows (Local models + Embedding models): the apps section under them (data-llm-scope="external") is not the catalogue.
+    localScopeRows: document.querySelectorAll('#settings [data-llm-scope="local"] [data-llm-row]').length,
     localRows: (LLMP.local || []).length, embRows: (LLMP.emb || []).length, refreshed: LLMP.lastRefreshedAt, localErr: LLMP.localErr, statusErr: LLMP.statusErr,
     status: LLMP.status ? {mode: LLMP.status.mode, dataDir: LLMP.status.dataDir, activeModel: LLMP.status.activeModel, daemon: LLMP.status.daemon, health: LLMP.status.health} : null,
     daemonLabel: llmFormatDaemon(), statusLine: llmStatusLine(), msg: LLMP.msg ? LLMP.msg.text : '', restart: !!(LLMP.msg && LLMP.msg.restart),
     cursor: Object.assign({}, LLMP.cursor), keysKnown: llmKeysKnown(), modelsFor: LLMP.modelsFor, models: LLMP.models.length, modelsBusy: LLMP.modelsBusy, modelsErr: LLMP.modelsErr,
     confirm: LLMP.confirm ? Object.assign({}, LLMP.confirm) : null, externalDraft: LLMP.externalDraft, steerUrl: LLMP.steerUrl, picker: LLMP.fallbackPicker ? Object.assign({}, LLMP.fallbackPicker) : null,
-    activeText: llmActiveTextId(), providers: llmCloudProviders().map((p) => ({id: p.id, kind: p.kind, hasKey: llmHasKey(p), active: p.id === llmActiveTextId()})),
-    fallback: llmFallbackView(), section: (() => { const s = llmCloudSection(); return {provider: s.provider ? s.provider.id : null, status: s.status, models: s.models.length, filtered: s.filtered.length}; })(),
+    // ATO-1418: the providers of the tab on screen (Cloud or Custom), and which saved ones the Custom tab holds.
+    activeText: llmActiveTextId(), providers: llmTabProviders(llmProvTabNow()).map((p) => ({id: p.id, kind: p.kind, hasKey: llmHasKey(p), active: p.id === llmActiveTextId()})),
+    customIds: llmTabProviders('external').map((p) => p.id),
+    fallback: llmFallbackView(), section: (() => { const s = llmCloudSection(llmProvTabNow()); return {provider: s.provider ? s.provider.id : null, status: s.status, models: s.models.length, filtered: s.filtered.length}; })(),
     flatRows: llmRows().map((r) => r.id)});
   window.__llmOpen = async (mode) => { window.__settingsOpen('llm'); llmSetMode(mode || 'local'); if (LLMP.inflight) await LLMP.inflight; return window.__llmPane(); };
   window.__llmAct = (what) => { llmAct(what); return window.__llmPane(); };
@@ -29146,7 +32368,8 @@ if (typeof window !== 'undefined') {
     // ATO-859: where pairing stands, never the code itself.
     pair: {phase: TG.pair.phase, supported: TG.pair.supported, hasCode: !!TG.pair.code, pairedLine: TG.pair.pairedLine, error: TG.pair.error}});
   window.__telegramAct = (what) => { telegramAct(what); return window.__telegram(); };
-  window.__telegramTokenSave = async (value) => { TG.mode = 'tokenPrompt'; TG.token = {error:null, submitting:false}; const r = await tgTokenSave(value); return Object.assign({}, r, {state: window.__telegram()}); };
+  // The smoke's value is unshaped on purpose (whitespace and `#`, to prove the writer quotes it), so it skips the shape and Telegram checks (ATO-426).
+  window.__telegramTokenSave = async (value) => { TG.mode = 'tokenPrompt'; TG.token = tgTokenInitial(); const r = await tgTokenSave(value, {raw:true}); return Object.assign({}, r, {state: window.__telegram()}); };
   window.__telegramClearToken = async () => { await tgClearToken(); return window.__telegram(); };
   window.__telegramRefresh = async () => { await tgRefresh(); return window.__telegram(); };
   // Composio: the pane's state, never the key (the drafts and saves go through the field, as a person types).
@@ -29449,7 +32672,9 @@ if (typeof window !== 'undefined') {
       + (lh - (mAll.fontBoundingBoxAscent + mAll.fontBoundingBoxDescent)) / 2 + mAll.fontBoundingBoxAscent;
     const dr = d.getBoundingClientRect();
     return {dotMid: dr.top + dr.height / 2, capMid: base - mH.actualBoundingBoxAscent / 2,
-            xMid: base - mx.actualBoundingBoxAscent / 2};
+            xMid: base - mx.actualBoundingBoxAscent / 2,
+            // what the canvas measured with, so a miss can be told from a font that was not loaded yet
+            font: c.font, fontLoaded: !!(document.fonts && document.fonts.check(cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily.split(',')[0], t.textContent || 'x')), rowH: row.getBoundingClientRect().height};
   }
   /* Item 1: all three states measured together, on real rows inside the real
      list, whatever the agent's own sessions happen to look like. The `empty`
@@ -29952,6 +33177,8 @@ if (typeof window !== 'undefined') {
     repoId: LLMHF.repo ? LLMHF.repo.repoId : null, revision: LLMHF.repo ? LLMHF.repo.revision : null,
     choices: LLMHF.repo ? LLMHF.repo.choices.length : 0,
     first: LLMHF.repo && LLMHF.repo.choices[0] ? LLMHF.repo.choices[0].filename : null,
+    firstRecommended: !!(LLMHF.repo && LLMHF.repo.choices[0] && LLMHF.repo.choices[0].recommended),
+    badges: document.querySelectorAll('#settings [data-llm-row^="hf:"] .llm-hf-rate').length,
     filenames: LLMHF.repo ? LLMHF.repo.choices.map((c) => c.filename) : [],
     mmproj: LLMHF.repo && LLMHF.repo.mmproj ? LLMHF.repo.mmproj.path : null,
     hidden: LLMHF.repo ? LLMHF.repo.hidden : null, cursor:LLMHF.cursor, ram:LLMHF.ram,
@@ -30659,7 +33886,8 @@ if (typeof window !== 'undefined') {
       // `visible` is the setup download on screen in the download card
       // (backlog 18; it was the #dlbar strip); `running` is a pull in
       // flight, wherever it is reported (the card, or the wizard during setup).
-      visible: !!(el && !el.hidden) && (!!job || !!DL.preparing),
+      // ATO-1185: closed to the header icon, it is still on screen.
+      visible: (!!(el && !el.hidden) || !!document.querySelector('#sidebar .sb-dl .dlc-badge')) && (!!job || !!DL.preparing),
       running: !!job,
       label: job ? dlJobLabel(job) : null,
       kind: job ? job.kind : null,
@@ -30682,10 +33910,13 @@ if (typeof window !== 'undefined') {
   window.__dlcard = () => {
     const el = document.getElementById('dlcard');
     const on = !!(el && !el.hidden);
+    // ATO-1185: closed, the downloads are the header icon alone.
+    const badge = document.querySelector('#sidebar .sb-dl .dlc-badge');
     const r = on ? el.getBoundingClientRect() : null;
     const t = (n) => (n ? (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim() : '');
+    if (!on && badge) return {visible: true, collapsed: true, rect: null, title: '', count: Number(t(badge.querySelector('.dlc-n'))) || 0, rows: []};
     return {
-      visible: on, collapsed: on && !!el.querySelector('.dlc-badge'),
+      visible: on, collapsed: false,
       rect: r ? {top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right),
         width: Math.round(r.width), height: Math.round(r.height)} : null,
       title: t(on && el.querySelector('.dlc-ttl > span')),
@@ -31156,7 +34387,8 @@ if (typeof window !== 'undefined') {
     // Hidden with opacity, so that is what is reported; `vis` stays for the
     // record because a visibility regression would show up there.
 
-    const btns = Array.from(box.querySelectorAll('button'));
+    // ATO-1056/1058: Roll back / Edit / Fork (data-rw) are not part of the copy and retry contract pinned here.
+    const btns = Array.from(box.querySelectorAll('button')).filter((b) => !b.dataset.rw);
     const danger = btns.find((b) => b.classList.contains('danger'));
     const anchor = t.querySelector('.bubble') || t.querySelector('.prose');
     /* `right` is the CONTAINER's edge and proves nothing on its own: `.msgacts`
@@ -31182,14 +34414,20 @@ if (typeof window !== 'undefined') {
             anchorLeft: anchor ? Math.round(anchor.getBoundingClientRect().left) : null,
             dot: !!dot, dotLive: !!(dot && dot.classList.contains('live')),
             height: Math.round(br.height),
-            order: btns.map((b) => b.dataset.copy ? 'copy' : b.dataset.resend ? 'resend' : b.dataset.speak ? 'speak' : b.classList.contains('msgact-off') ? 'hint' : '?'),
+            order: btns.map((b) => b.dataset.copy ? 'copy' : b.dataset.regen ? 'regen' : b.dataset.resend ? 'resend' : b.dataset.speak ? 'speak' : b.classList.contains('msgact-off') ? 'hint' : '?'),
             // ATO-900: the muted hint names itself in data-tip (a CSS tooltip), the others in title.
             titles: btns.map((b) => b.getAttribute('title') || b.getAttribute('data-tip')),
             dangerColor: danger ? getComputedStyle(danger).color : null,
             right: Math.round(br.right),
             btnRight: last ? Math.round(last.getBoundingClientRect().right) : null,
             anchorRight: anchor ? Math.round(anchor.getBoundingClientRect().right) : null,
-            insideBubble: document.querySelectorAll('.bubble .msgact').length};
+            insideBubble: document.querySelectorAll('.bubble .msgact').length,
+            /* The row's own ends, whatever stands there: ATO-1186 (#1434) puts the reply's speed before its
+               buttons, and ATO-1056/1058 (#1516) put Edit / Roll back / Fork after copy. */
+            rowLeft: box.firstElementChild ? Math.round(box.firstElementChild.getBoundingClientRect().left) : null,
+            rowRight: box.lastElementChild ? Math.round(box.lastElementChild.getBoundingClientRect().right) : null,
+            lead: box.firstElementChild ? (box.firstElementChild.classList.contains('msgtps') ? 'speed' : box.firstElementChild.tagName === 'BUTTON' ? 'button' : 'other') : null,
+            rewind: box.querySelectorAll('button[data-rw]').length};
   };
   /* ATO-863: the last reply's own buttons on drawn transcripts, so the smoke
      can hold "Ask again" to a turn without tools. Each case is rendered for
@@ -31207,8 +34445,9 @@ if (typeof window !== 'undefined') {
          ATO-900: its sentence is data-tip (the CSS tooltip), and one that
          also carried a native title would show it twice, so it reads '?'. */
       // ATO-1046: Read aloud is not part of the retry contract these checks pin.
-      return Array.from(box.querySelectorAll('button')).filter((b) => !b.dataset.speak).map((b) => b.dataset.resend
-        ? 'resend:' + b.dataset.resend + ':' + b.getAttribute('title')
+      return Array.from(box.querySelectorAll('button')).filter((b) => !b.dataset.speak && !b.dataset.rw).map((b) => b.dataset.regen
+        ? 'regen:' + b.dataset.regen + ':' + b.getAttribute('title')
+        : b.dataset.resend ? 'resend:' + b.dataset.resend + ':' + b.getAttribute('title')
         : b.dataset.copy ? 'copy'
           : b.classList.contains('msgact-off') && !b.dataset.act && !b.hasAttribute('title') && b.getAttribute('aria-label') === b.getAttribute('data-tip')
             ? 'hint:' + b.getAttribute('aria-disabled') + ':' + b.getAttribute('data-tip') : '?');
@@ -31235,10 +34474,11 @@ if (typeof window !== 'undefined') {
          handler. Drawn again, clicked for real, and every resend counted. */
       drawn([{id: 'rr-u', k: 'user', text: 'list my files'}, tool, {id: 'rr-a', k: 'assistant', text: 'one file'}]);
       const hint = document.querySelector('.msgacts-last .msgact-off');
-      const realResend = resendUser, logLen = S.log.length;
+      const realResend = resendUser, realRegen = regenerateReply, logLen = S.log.length;
       let resends = 0;
       resendUser = function () { resends++; };
-      try { if (hint) hint.click(); } finally { resendUser = realResend; }
+      regenerateReply = function () { resends++; };   // ATO-1300: Regenerate counts as a resend here
+      try { if (hint) hint.click(); } finally { resendUser = realResend; regenerateReply = realRegen; }
       out.toolClick = {found: !!hint, resends, logSame: S.log.length === logLen, focusable: hint ? hint.tabIndex >= 0 : null};
       /* ATO-900: the hint's tooltip is its ::after, filled from data-tip,
          hidden at rest and shown by the hover rule (read as text, since
@@ -31434,7 +34674,8 @@ if (typeof window !== 'undefined') {
         : 0;
       if (!box) return {count: list.length, buttons: -1, reserved: -1, boxBottom: -1, endmark, colHeight};
       const r = box.getBoundingClientRect();
-      return {count: list.length, buttons: box.querySelectorAll('button').length,
+      // ATO-1056/1058 (#1516): Fork (data-rw) is not part of the copy and retry contract counted here.
+      return {count: list.length, buttons: box.querySelectorAll('button:not([data-rw])').length,
               reserved: Math.round(r.height + parseFloat(getComputedStyle(box).marginTop)),
               boxBottom: Math.round(r.bottom - colTop),
               endmark, colHeight};
@@ -31612,7 +34853,10 @@ if (typeof window !== 'undefined') {
             keycaps: b.querySelectorAll('.kc').length,
             labelVisible: !!(lb && lb.offsetParent), iconVisible: !!(gi && gi.offsetParent),
             belowLists: !!lists && Math.round(r.top) >= Math.round(lists.getBoundingClientRect().bottom) - 1,
-            oldRow: document.querySelectorAll('#sidebar .sb-foot').length};
+            oldRow: document.querySelectorAll('#sidebar .sb-foot').length,
+            // ATO-1465 (#1363): Join Discord shares the bottom row, right of Settings.
+            rowWidth: b.parentElement ? Math.round(b.parentElement.getBoundingClientRect().width) : 0,
+            discordWidth: (() => { const d = document.querySelector('#sidebar .sb-footwrap .sb-discord'); return d ? Math.round(d.getBoundingClientRect().width) : 0; })()};
   };
   window.__settingsBtnClick = () => {
     const b = document.querySelector('#sidebar .sb-settings');

@@ -9,7 +9,9 @@ import {
   type HostLookup,
 } from "../../web/web-fetch-ssrf-guard.js";
 import { CurlUnavailableError, isCurlMissingError } from "../../web/ensure-curl.js";
+import { writeCurlHeaderFile } from "../../web/curl-header-file.js";
 import { explainCurlStderr, runCurl } from "../../web/run-curl.js";
+import { getWebIdentity } from "../../../browser/web-identity.js";
 import {
   computeRetryDelayMs,
   DEFAULT_SEARCH_RETRY_POLICY,
@@ -21,9 +23,6 @@ const CURL_META_MARKER = "__ATOMIC_WEB_SEARCH_META__";
 const CURL_HEADER_MARKER = "__ATOMIC_WEB_SEARCH_HEADERS__";
 const DEFAULT_MAX_RESPONSE_BYTES = 1_000_000;
 const MAX_REDIRECTS = 3;
-const USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -133,11 +132,15 @@ async function sendOnce(
     const pinnedIps = await assertHostAllowed(currentUrl, {
       lookup: request.lookup,
     });
+    // Provider headers carry the API key: they go to curl through an
+    // owner-only file, never argv, which any local account can read in
+    // `ps` while the search runs (ATO-1177).
+    const headerFile = await writeCurlHeaderFile(request.headers ?? {});
     const curlArgs = buildCurlArgs({
       url: currentUrl,
       pinnedIps,
       method,
-      headers: request.headers ?? {},
+      headerArgs: headerFile.args,
       hasBody: request.body !== undefined,
       timeoutMs: request.timeoutMs,
     });
@@ -154,6 +157,8 @@ async function sendOnce(
     } catch (err) {
       if (isCurlMissingError(err)) throw new CurlUnavailableError();
       throw err;
+    } finally {
+      await headerFile.cleanup();
     }
     if (result.exitCode !== 0) {
       throw new Error(formatCurlError(result));
@@ -207,7 +212,8 @@ function buildCurlArgs(input: {
   url: URL;
   pinnedIps: readonly string[];
   method: SearchHttpMethod;
-  headers: Record<string, string>;
+  /** `-H @<file>` from `writeCurlHeaderFile`; caller headers never sit in argv. */
+  headerArgs: readonly string[];
   hasBody: boolean;
   timeoutMs: number;
 }): string[] {
@@ -228,13 +234,11 @@ function buildCurlArgs(input: {
     "--resolve",
     formatResolveEntry(host, port, input.pinnedIps),
     "-H",
-    `User-Agent: ${USER_AGENT}`,
+    `User-Agent: ${getWebIdentity().userAgent}`,
     "-H",
-    "Accept-Language: en-US,en;q=0.9",
+    `Accept-Language: ${getWebIdentity().acceptLanguage}`,
   ];
-  for (const [key, value] of Object.entries(input.headers)) {
-    args.push("-H", `${key}: ${value}`);
-  }
+  args.push(...input.headerArgs);
   if (input.method === "POST" || input.hasBody) {
     args.push("-X", input.method, "--data-binary", "@-");
   }

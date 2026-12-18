@@ -47,6 +47,10 @@ test("the window names only setup finishing and the Telegram tab; anything else 
 
 test("enum values outside the list become `other`, or the prop's fallback, or are dropped", () => {
   assert.deepEqual(V.validateEvent("message_action", { action: "nope" }, "ui").props, {});
+  // ATO-2476: editing and reordering a queued message are message actions too.
+  for (const action of ["edit_queued", "reorder_queued", "send_next"]) {
+    assert.deepEqual(V.validateEvent("message_action", { action }, "ui").props, { action });
+  }
   assert.deepEqual(V.validateEvent("agent_restarted", { trigger: "weird" }, "main").props, { trigger: "other" });
   // ATO-274: setup, a workspace change and an import are not manual restarts.
   for (const trigger of ["setup_finished", "workspace_change", "import", "telegram"]) {
@@ -200,7 +204,9 @@ test("classifiers map to the catalogue's enums", () => {
 test("ATO-773: the engine watchdog's log line becomes a fault code, never text", () => {
   assert.equal(C.engineFault("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000 MiB on device 0: cudaMalloc failed: out of memory"), "oom");
   assert.equal(C.engineFault("couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 19091"), "port_in_use");
-  assert.equal(C.engineFault("llama_model_load: error loading model: tensor 'blk.0' data is not within the file bounds"), "load_failed");
+  // ATO-1739: a tensor past the end of the file is a damaged (truncated) model file, as the agent names it.
+  assert.equal(C.engineFault("llama_model_load: error loading model: tensor 'blk.0' data is not within the file bounds"), "model_file_corrupt");
+  assert.equal(C.engineFault("llama_model_load: error loading model: llama_model_loader: failed to load model"), "load_failed");
   assert.equal(C.engineFault("dyld: Library not loaded: @rpath/libggml-metal.dylib"), "missing_lib");
   assert.equal(C.engineFault("Segmentation fault: 11"), "crash");
   assert.equal(C.engineFault("something nobody has seen before"), "unknown");
@@ -247,6 +253,53 @@ test("ATO-278: only the stderr line that names a failure is classified, and time
   // A backend check's "timeout" in the stderr is not the start timing out.
   assert.equal(C.backendFailReason("`atag models start` failed (exit 1)", "backend update check failed: timeout", null), "other");
   assert.equal(C.backendFailReason("the start timed out somewhere else", "", null), "other");
+});
+
+test("ATO-1739: a broken model file, a GPU driver and an early exit get their own words, not other", () => {
+  const failed = "`atag models start` failed (exit 1)";
+  // llama.cpp prints its generic "failed to load model" after the line that says why: the telling line is read.
+  const badMagic = "gguf_init_from_file_impl: invalid magic characters: 'xV4', expected 'GGUF'\n"
+    + "llama_model_load: error loading model: llama_model_loader: failed to load model from /Users/someone/models/m.gguf\n"
+    + "llama_model_load_from_file_impl: failed to load model";
+  assert.equal(C.backendFailReason(failed, badMagic, null), "model_file_corrupt");
+  const missing = "gguf_init_from_file: failed to open GGUF file '/Users/someone/models/m.gguf': No such file or directory\n"
+    + "llama_model_load_from_file_impl: failed to load model";
+  assert.equal(C.backendFailReason(failed, missing, null), "model_file_missing");
+  assert.equal(C.backendFailReason(failed, "ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient for CUDA runtime version", null), "gpu_driver");
+  // The watchdog's log line and the crash reason use the same words.
+  assert.equal(C.engineFault("gguf_init_from_file_impl: invalid magic characters: 'xV4', expected 'GGUF'"), "model_file_corrupt");
+  assert.equal(C.backendFailReason(null, null, "ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient"), "gpu_driver");
+  // Windows 0xC0000142 comes from the server's exit code, never from text: unsigned as Node reports it, or signed.
+  assert.equal(C.backendFailReason(failed, "", null, { code: 3221225794 }), "dll_init_failed");
+  assert.equal(C.backendFailReason(failed, "", null, { code: -1073741502 }), "dll_init_failed");
+  assert.equal(C.backendFailReason(failed, "", null, { code: 1 }), "early_exit");
+  // A recognised line outranks the exit code; no exit known is still other.
+  assert.equal(C.backendFailReason(failed, "cudaMalloc failed: out of memory", null, { code: 1 }), "oom");
+  assert.equal(C.backendFailReason(failed, "", null, null), "other");
+  for (const reason of ["model_file_missing", "model_file_corrupt", "model_unsupported", "gpu_driver", "dll_init_failed", "early_exit"]) {
+    assert.ok(CV.BACKEND_FAIL_REASONS.includes(reason), reason);
+    assert.equal(V.validateEvent("local_backend_crashed", { reason }, "main").props.reason, reason);
+  }
+  for (const fault of ["model_file_missing", "model_file_corrupt", "model_unsupported", "gpu_driver"]) assert.ok(CV.ENGINE_FAULTS.includes(fault), fault);
+});
+
+test("ATO-1739: a good file the engine is too old for is model_unsupported, never a damaged file", () => {
+  assert.equal(C.engineFault("llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'qwen9'"), "model_unsupported");
+  assert.equal(C.engineFault("gguf_init_from_file_impl: tensor 'blk.0.ffn_down.weight' has unknown ggml type 41"), "model_unsupported");
+  assert.equal(C.backendFailReason("`atag models start` failed (exit 1)", "unknown model architecture: 'qwen9'\nllama_model_load_from_file_impl: failed to load model", null), "model_unsupported");
+  // Truncation and garbled headers stay damage.
+  assert.equal(C.engineFault("gguf_init_from_file_impl: invalid magic characters: 'xV4', expected 'GGUF'"), "model_file_corrupt");
+  assert.equal(V.validateEvent("local_backend_crashed", { reason: "model_unsupported" }, "main").props.reason, "model_unsupported");
+});
+
+test("ATO-1739: a start reads the server's exit code from the agent's message, and only the word leaves", () => {
+  const exited = (code) => `llama-server exited (code ${code}) before it became healthy. Log tail:\n(no log)`;
+  assert.equal(SU.startFailReason("start_failed", { daemon: "start-failed", error: exited(3221225794) }, () => null), "dll_init_failed");
+  assert.equal(SU.startFailReason("start_failed", { daemon: "start-failed", error: "`atag models start` failed (exit 1)", daemonError: exited(3221225794) }, () => null), "dll_init_failed");
+  assert.equal(SU.startFailReason("start_failed", { daemon: "start-failed", error: exited(1) }, () => null), "early_exit");
+  assert.equal(SU.startFailReason("start_failed", { daemon: "start-failed", error: "llama-server exited (signal SIGKILL) before it became healthy. Log tail:\n(no log)" }, () => null), "early_exit");
+  const corrupt = SU.startFailReason("start_failed", { daemon: "start-failed", error: `${exited(1)}\ninvalid magic characters at /Users/someone/models/m.gguf` }, () => null);
+  assert.equal(corrupt, "model_file_corrupt");
 });
 
 test("ATO-278: a start's reason is read only for start_failed, from the bring-up's answer and the log line", () => {
@@ -305,7 +358,109 @@ test("a turn's summary: first token, tools, steers, approvals, failure category"
     outcome: "failed", ms_to_first_token: 250, ms_total: 400, queue_wait_ms: 40, steer_count: 1,
     approvals_asked: 1, tool_calls: 2, tools_used: ["os.shell.run", "mcp"], error_category: "transport", http_status: null,
     coding_mode: "plan",
+    ms_to_first_activity: 100, cancel_phase: null, cancel_by: null, prompt_tokens: null, completion_tokens: null,
+    gen_tokens_per_s: null, provider: null, provider_kind: null, model_id: null,
   });
+});
+
+/* ---- ATO-1026: where a turn's time went ---- */
+
+test("first activity is the first sign of work, before the first token (ATO-1026)", () => {
+  let now = 0;
+  const out = [];
+  const t = new T.ChatTurnTracker((s) => out.push(s), () => now);
+  t.begin("a1");
+  t.observe({ turnId: "a1", kind: "session_id", payload: { session_id: "s" } });
+  now = 30;
+  t.observe({ turnId: "a1", kind: "provider_waiting", payload: {} });   // not work
+  now = 800;
+  t.observe({ turnId: "a1", kind: "reasoning_progress", payload: {} });
+  now = 2000;
+  t.observe({ turnId: "a1", kind: "delta", text: "hi" });
+  t.observe({ turnId: "a1", kind: "done" });
+  assert.equal(out[0].ms_to_first_activity, 800);
+  assert.equal(out[0].ms_to_first_token, 2000);
+  t.begin("a2");
+  t.observe({ turnId: "a2", kind: "done" });
+  assert.equal(out[1].ms_to_first_activity, null);
+});
+
+test("a cancelled turn says what it was doing and who stopped it (ATO-1026)", () => {
+  const out = [];
+  const t = new T.ChatTurnTracker((s) => out.push(s));
+  const run = (id, frames, by) => {
+    t.begin(id);
+    t.observe({ turnId: id, kind: "session_id", payload: { session_id: id } });
+    for (const f of frames) {
+      if (f === "approval") t.approval({ sessionId: id, approvalId: id + "-a" });
+      else t.observe({ turnId: id, kind: f, payload: {} });
+    }
+    t.observe({ turnId: id, kind: "aborted", by });
+    return out[out.length - 1];
+  };
+  assert.deepEqual([run("c1", [], "user").cancel_phase, out[0].cancel_by], ["waiting_first", "user"]);
+  assert.equal(run("c2", ["provider_waiting"], "app").cancel_phase, "provider_wait");
+  assert.equal(out[1].cancel_by, "app");
+  assert.equal(run("c3", ["provider_waiting", "provider_recovered"], "user").cancel_phase, "waiting_first");
+  assert.equal(run("c4", ["tool_progress"], "user").cancel_phase, "tool");
+  assert.equal(run("c5", ["tool_progress", "tool_result"], "user").cancel_phase, "waiting_next");
+  assert.equal(run("c6", ["tool_progress", "tool_result", "delta"], "user").cancel_phase, "generating");
+  assert.equal(run("c7", ["reasoning_progress", "approval"], "user").cancel_phase, "approval");
+  // An older agent client sends no `by`: unknown, not guessed.
+  assert.equal(run("c8", ["delta"], undefined).cancel_by, null);
+  // A turn that was not cancelled carries neither.
+  t.begin("c9");
+  t.observe({ turnId: "c9", kind: "tool_progress", payload: {} });
+  t.observe({ turnId: "c9", kind: "done" });
+  assert.deepEqual([out[out.length - 1].cancel_phase, out[out.length - 1].cancel_by], [null, null]);
+  const v = V.validateEvent("chat_turn_ui", { outcome: "cancelled", cancel_phase: "tool", cancel_by: "user" }, "main").props;
+  assert.deepEqual([v.cancel_phase, v.cancel_by], ["tool", "user"]);
+  assert.equal(V.validateEvent("chat_turn_ui", { outcome: "cancelled", cancel_phase: "free text" }, "main").props.cancel_phase, undefined);
+});
+
+test("tokens from the agent's usage frame, and tokens per second only for a turn with no tool (ATO-1026)", () => {
+  let now = 0;
+  const out = [];
+  const t = new T.ChatTurnTracker((s) => out.push(s), () => now);
+  t.begin("u1");
+  now = 1000;
+  t.observe({ turnId: "u1", kind: "delta", text: "a" });
+  now = 3000;
+  t.observe({ turnId: "u1", kind: "usage", payload: { usage: { prompt_tokens: 4200, completion_tokens: 100, total_tokens: 4300 } } });
+  t.observe({ turnId: "u1", kind: "done" });
+  assert.deepEqual([out[0].prompt_tokens, out[0].completion_tokens, out[0].gen_tokens_per_s], [4200, 100, 50]);
+
+  now = 0;
+  t.begin("u2");
+  t.observe({ turnId: "u2", kind: "tool_progress", payload: { tool: "os.fs.read" } });
+  now = 2000;
+  t.observe({ turnId: "u2", kind: "usage", payload: { usage: { prompt_tokens: 9000, completion_tokens: 300 } } });
+  t.observe({ turnId: "u2", kind: "done" });
+  assert.deepEqual([out[1].prompt_tokens, out[1].completion_tokens, out[1].gen_tokens_per_s], [9000, 300, null]);
+
+  t.begin("u3");
+  t.observe({ turnId: "u3", kind: "usage", payload: { usage: { prompt_tokens: "x", completion_tokens: -1 } } });
+  t.observe({ turnId: "u3", kind: "done" });
+  assert.deepEqual([out[2].prompt_tokens, out[2].completion_tokens, out[2].gen_tokens_per_s], [null, null, null]);
+  assert.equal(V.validateEvent("chat_turn_ui", { outcome: "completed", gen_tokens_per_s: 12.345 }, "main").props.gen_tokens_per_s, 12.3);
+});
+
+test("the turn's route rides on its summary, as enums (ATO-1026)", () => {
+  const out = [];
+  const t = new T.ChatTurnTracker((s) => out.push(s));
+  t.begin("r1", 0, { provider: "lmstudio", provider_kind: "lmstudio", model_id: "custom" });
+  t.observe({ turnId: "r1", kind: "done" });
+  assert.deepEqual([out[0].provider, out[0].provider_kind, out[0].model_id], ["lmstudio", "lmstudio", "custom"]);
+
+  assert.deepEqual(SU.turnRouteOf({ provider: "openrouter", kind: "cloud" }, "x"), { provider: "openrouter", provider_kind: "cloud", model_id: "custom" });
+  assert.equal(SU.turnRouteOf({ provider: "ollama", kind: "custom" }, null).provider_kind, "ollama");
+  assert.equal(SU.turnRouteOf({ provider: "atomic-chat", kind: "custom" }, null).provider_kind, "atomic_chat");
+  assert.equal(SU.turnRouteOf({ provider: "custom", kind: "custom" }, null).provider_kind, "custom_server");
+  const local = SU.turnRouteOf({ provider: "llama.cpp", kind: "local" }, "someone/their-own-model");
+  assert.deepEqual(local, { provider: "llama.cpp", provider_kind: "managed_local", model_id: "hf_custom" });
+
+  const p = V.validateEvent("chat_turn_ui", { outcome: "completed", provider: "my-server", provider_kind: "lmstudio", model_id: "anything/typed" }, "main").props;
+  assert.deepEqual([p.provider, p.provider_kind, p.model_id], ["custom", "lmstudio", "custom"]);
 });
 
 test("a turn the agent stopped early (finish reason length) is stopped_early, not completed (ATO-275)", () => {
@@ -335,6 +490,32 @@ test("the desktop's own HTTP and network failures are transport, with the status
   t.observe({ turnId: "t8", kind: "error", error: "not connected" });
   assert.deepEqual(out.map((s) => [s.error_category, s.http_status]), [["transport", 503], ["transport", null], [null, null]]);
   assert.equal(V.validateEvent("chat_turn_ui", { outcome: "failed", http_status: 503 }, "main").props.http_status, 503);
+});
+
+test("a Stop after an approval was answered lands on the tool, not the approval (ATO-1026)", () => {
+  const out = [];
+  const t = new T.ChatTurnTracker((s) => out.push(s));
+  const run = (id, decision, extra = []) => {
+    t.begin(id);
+    t.observe({ turnId: id, kind: "session_id", payload: { session_id: id } });
+    t.observe({ turnId: id, kind: "tool_progress", payload: { tool: "os.shell.run" } });
+    t.approval({ sessionId: id, approvalId: id + "-a" });
+    t.approvalAnswered({ approvalId: id + "-a", decision });
+    for (const f of extra) t.observe({ turnId: id, kind: f, payload: {} });
+    t.observe({ turnId: id, kind: "aborted", by: "user" });
+    return out[out.length - 1].cancel_phase;
+  };
+  assert.equal(run("p1", "allow-once"), "tool");
+  assert.equal(run("p2", "deny"), "waiting_next");
+  // A frame after the answer is not undone by it.
+  assert.equal(run("p3", "allow-once", ["delta"]), "generating");
+  // An answer to a request no open turn counted moves nothing.
+  t.begin("p4");
+  t.observe({ turnId: "p4", kind: "session_id", payload: { session_id: "p4" } });
+  t.approval({ sessionId: "p4", approvalId: "p4-a" });
+  t.approvalAnswered({ approvalId: "other", decision: "allow-once" });
+  t.observe({ turnId: "p4", kind: "aborted", by: "user" });
+  assert.equal(out[out.length - 1].cancel_phase, "approval");
 });
 
 test("a redelivered approval request is counted once (ATO-203)", () => {
@@ -392,4 +573,20 @@ test("messages are dropped unless allowlisted; type names are kept when identifi
 test("app_opened carries whether the mac app runs from Applications (ATO-370)", () => {
   assert.deepEqual(V.validateEvent("app_opened", { launch_kind: "cold", in_applications: false }, "main").props,
     { launch_kind: "cold", in_applications: false });
+});
+
+test("waitingOnAnswer counts the open turns parked on an approval card (ATO-1699)", () => {
+  const t = new T.ChatTurnTracker(() => {});
+  assert.equal(t.waitingOnAnswer(), 0);
+  for (const id of ["w1", "w2"]) {
+    t.begin(id);
+    t.observe({ turnId: id, kind: "session_id", payload: { session_id: id } });
+  }
+  t.approval({ sessionId: "w1", approvalId: "w1-a" });
+  assert.equal(t.waitingOnAnswer(), 1);
+  t.approvalAnswered({ approvalId: "w1-a", decision: "allow-once" });
+  assert.equal(t.waitingOnAnswer(), 0);
+  t.approval({ sessionId: "w2", approvalId: "w2-a" });
+  t.observe({ turnId: "w2", kind: "aborted", by: "user" });
+  assert.equal(t.waitingOnAnswer(), 0, "a turn that ended waits for nobody");
 });

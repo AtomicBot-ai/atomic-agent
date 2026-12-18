@@ -1,19 +1,24 @@
 import { isSubscriptionCliSetupError } from "../../llm/provider/subscription-cli/subscription-cli-errors.js";
-import type { AgentLoopDependencies, RunTurnOptions } from "../agent-contract.js";
+import { isDailySpendLimitError } from "../../llm/reliability/spend-limit-error.js";
+import { findOfflineNetworkError, offlineTurnSentence } from "../../llm/offline-network.js";
+import type { AgentLoopDependencies, LocalEngineVerdict, RunTurnOptions } from "../agent-contract.js";
 import type { SessionState } from "../../session/session-state.js";
 import type { ToolCallTransport } from "../../llm/provider/completion-types.js";
-import { CancelledError, LlamaServerError, LlmFailure, LocalEngineDownError, TransportError, classifyFailure, isRequestSizeRejection } from "../../llm/index.js";
+import { AtomicChatNotRunningError, CancelledError, LlamaServerError, LlmFailure, LocalEngineDownError, LocalPortTakenError, TransportError, classifyFailure, isRequestSizeRejection } from "../../llm/index.js";
 import type { LlmFailureCategory, TruncationDetail } from "../../llm/index.js";
 import { readFailingLink } from "../../llm/fallback/failed-attempts.js";
 import { describeFailedLinks } from "../../llm/fallback/failed-links.js";
 import { readErrnoCode } from "../../llm/errno-code.js";
+import { LocalServerNotAnsweringError } from "../../llm/reliability/local-server-not-answering.js";
 import { readProviderErrorVerdict } from "../../llm/reliability/provider-error-verdict.js";
 import { classifyFailureCause } from "../../llm/reliability/classify-failure-cause.js";
 import { classifyProviderWaitCause } from "../../llm/reliability/provider-wait-cause.js";
 import { composeSizeRejectionNotice, planSizeRejectionRepack } from "./size-rejection-recovery.js";
+import { MID_REPLY_TIMEOUT_STEP_BUDGET, composeMidReplyTimeoutNotice, planMidReplyTimeoutRetry } from "./mid-reply-timeout-recovery.js";
 import { composeTruncationNotice, planTruncationRetry, truncationRetryMaxTokens, type TruncationRetry, type TruncationRetryPlan } from "./truncation-recovery.js";
+import { repeatedTruncationError } from "./repeated-truncation.js";
 import { PARSE_RECOVERY_BUDGET, composeParseFailureNotice, isRecoverableParseFailure } from "./parse-failure-recovery.js";
-import { EMPTY_COMPLETION_RECOVERY_BUDGET, composeEmptyCompletionNotice, isRecoverableEmptyCompletion, repeatedEmptyCompletionError } from "./empty-completion-recovery.js";
+import { EMPTY_COMPLETION_RECOVERY_BUDGET, composeEmptyCompletionNotice, emptyCompletionRetryDelayMs, isRecoverableEmptyCompletion, repeatedEmptyCompletionError } from "./empty-completion-recovery.js";
 import { FINALIZATION_REQUEST_DEADLINE_MS, type RequestDeadline } from "../request-deadline.js";
 import { getConfig } from "../../config/index.js";
 import type { TurnLoopState } from "./turn-state.js";
@@ -21,7 +26,7 @@ import type { TurnLoopState } from "./turn-state.js";
 export type TurnRecoveryDependencies = Pick<
   AgentLoopDependencies,
   "contextWindow" | "onContextWindowObserved" | "onEvent" | "logger" | "metrics" | "localEngineState"
-  | "localOutOfMemory"
+  | "explainLocalEngineState" | "localOutOfMemory" | "isCloudLink" | "describeLocalServer"
 >;
 
 export interface TurnRecoveryContext {
@@ -39,6 +44,8 @@ export interface TurnRecoveryContext {
   recoveryStepAvailable: (stepIndex: number) => boolean;
   /** The model mode serving the step; absent (legacy wiring) reads as `local`. */
   modelMode?: "local" | "cloud";
+  /** How long the failed step's request ran. */
+  requestElapsedMs?: number;
   /**
    * The plain error the turn ends with when it fails on a context-size
    * refusal after the loop's overflow compaction (ATO-1028). Replaces the
@@ -51,7 +58,11 @@ export interface TurnRecoveryContext {
 
 export type TurnRecoveryDecision =
   | { kind: "retry_same" }
-  | { kind: "retry_next" }
+  /**
+   * Run the next step. `delayMs`, when set, is how long the loop waits
+   * first (the empty-answer re-ask, ATO-1676); the wait is abortable.
+   */
+  | { kind: "retry_next"; delayMs?: number }
   | { kind: "stop" }
   | { kind: "wait"; nextRetryMs: number }
   /**
@@ -76,6 +87,12 @@ export function recoverTurnStep(
   const modelMode = context.modelMode ?? "local";
   requestDeadline.dispose();
   let runError: Error | null = err instanceof Error ? err : new Error(String(err));
+  // W2 QA: offline mode refused the model request. Nothing to wait for:
+  // the turn ends at once and says why, instead of "no connection".
+  const offlineRefused = findOfflineNetworkError(err);
+  if (offlineRefused !== null) {
+    runError = new Error(offlineTurnSentence(offlineRefused.host), { cause: err });
+  }
   let category = classifyFailure(err);
   // The task's duration ceiling fired inside the request. It
   // surfaces as an abort — the same shape as Ctrl+C — but it is
@@ -366,6 +383,7 @@ export function recoverTurnStep(
     turn.emptyRecoveries += 1;
     turn.stepsTaken += 1;
     turn.pendingNotice = composeEmptyCompletionNotice(noticeForThisStep);
+    const delayMs = emptyCompletionRetryDelayMs(turn.emptyRecoveries);
     deps.onEvent?.({
       type: "empty_completion_recovered",
       stepIndex: i,
@@ -377,10 +395,11 @@ export function recoverTurnStep(
       stepIndex: i,
       attempt: turn.emptyRecoveries,
       budget: EMPTY_COMPLETION_RECOVERY_BUDGET,
+      delayMs,
       category,
     });
     runError = null;
-    return { kind: "retry_next" };
+    return { kind: "retry_next", delayMs };
   }
   // The budget is spent and the model returned nothing again. The
   // turn is terminal now, but `detectModelFailure`'s message
@@ -392,7 +411,9 @@ export function recoverTurnStep(
   // to `model`, so reclassifying could only ever return what it
   // already holds.
   if (repeatedEmptyAfterAnnouncedRetry) {
-    runError = repeatedEmptyCompletionError(err);
+    runError = repeatedEmptyCompletionError(err, {
+      cloud: deps.isCloudLink?.(readFailingLink(err)) === true,
+    });
   }
   // The provider refused the request for its size. The window it
   // named (or, failing that, most of the prompt just estimated)
@@ -506,6 +527,62 @@ export function recoverTurnStep(
       return { kind: "local_out_of_memory", contextWindow: outOfMemory.contextWindow, cause: runError };
     }
   }
+  // A provider's time limit ended a long reply. Waiting and replaying
+  // the same request hits the same limit, so the retry asks for less.
+  // Bounded per step; a request that ran only briefly falls through to
+  // the outage wait below.
+  if (category === "transport" && !cancelled && !creditRefused && providerWaitCfg.enabled) {
+    const stepAttempts =
+      turn.midReplyTimeoutRetry?.stepIndex === i ? turn.midReplyTimeoutRetry.attempts : 0;
+    const plan = planMidReplyTimeoutRetry({
+      error: err,
+      requestElapsedMs: context.requestElapsedMs,
+      stepAttempts,
+    });
+    if (plan && turn.awaitingRecovery) {
+      // An earlier outage wait on this step is over: the provider has
+      // just been answering for a minute or more.
+      deps.onEvent?.({ type: "provider_recovered", waitedMs: turn.outageWaitedMs });
+      turn.awaitingRecovery = false;
+      turn.outageWaitedMs = 0;
+      turn.outageAttempts = 0;
+      turn.engineWaitVerdicts = null;
+      turn.lockNoProcessSinceWaitedMs = null;
+    }
+    if (plan?.kind === "give_up") {
+      return reportTurnFailure(
+        plan.error,
+        { category, cancelled: false, creditRefused: false },
+        { state, stepIndex: i },
+        deps,
+        turn,
+      );
+    }
+    if (plan?.kind === "retry") {
+      turn.midReplyTimeoutRetry = { stepIndex: i, attempts: plan.attempts };
+      turn.pendingNotice = composeMidReplyTimeoutNotice(noticeForThisStep);
+      const waitedOn = readFailingLink(err);
+      // Its own event, not `provider_waiting`: the provider is answering,
+      // so nothing here may read as an outage.
+      deps.onEvent?.({
+        type: "reply_time_limit_retried",
+        stepIndex: i,
+        attempt: plan.attempts,
+        budget: MID_REPLY_TIMEOUT_STEP_BUDGET,
+        reason: runError.message,
+      });
+      deps.logger?.warn("provider time limit ended a long reply; retrying the step with a notice", {
+        sessionId: state.id,
+        stepIndex: i,
+        attempt: plan.attempts,
+        requestElapsedMs: context.requestElapsedMs,
+        error: runError.message,
+        ...(waitedOn !== undefined ? { providerId: waitedOn } : {}),
+      });
+      runError = null;
+      return { kind: "retry_same" };
+    }
+  }
   // The provider is not answering. Park the turn instead of
   // killing it: nothing of this step has been committed (a
   // completion failure throws before any tool is dispatched —
@@ -522,6 +599,41 @@ export function recoverTurnStep(
   // buys a second helping of the same silence — see
   // `isOwnLlamaDeadlineExpiry`.
   const retryHint = verdict?.kind === "retry_after" ? verdict : null;
+  // The managed local model is running but cut this step's reply off
+  // mid-stream (ATO-1279): the connection broke while the body was read,
+  // or llama-server sent an error event (a 5xx) inside the stream. Not an
+  // outage to wait out, since the model is up; retry the step once. Same
+  // replay argument as the outage wait below: a completion failure throws
+  // before any tool is dispatched, so nothing of the step was committed.
+  // What the cut attempt had streamed was only a preview, and the
+  // surfaces already showed the failure (`step_error`). After the out-of-
+  // memory check above, which handles a cut that is a full memory, and
+  // never for a cancelled turn or one of our own deadlines. A second cut
+  // on the same step ends the turn instead of waiting.
+  let localStreamCutRepeated = false;
+  if (
+    category === "transport" &&
+    !cancelled &&
+    !creditRefused &&
+    deps.localEngineState !== undefined &&
+    isServerStreamCut(err)
+  ) {
+    const failingLink = readFailingLink(err);
+    if (deps.localEngineState(failingLink) === "alive") {
+      if (turn.localStreamCutRetry?.stepIndex !== i) {
+        turn.localStreamCutRetry = { stepIndex: i };
+        deps.logger?.warn("local model cut the reply mid-stream; retrying the step once", {
+          sessionId: state.id,
+          stepIndex: i,
+          error: runError.message,
+          ...(failingLink !== undefined ? { providerId: failingLink } : {}),
+        });
+        runError = null;
+        return { kind: "retry_same" };
+      }
+      localStreamCutRepeated = true;
+    }
+  }
   // Before parking: is the thing we would wait for coming back at all?
   // A refused connection to the managed local model whose process is
   // certainly gone (pid dead, or none recorded, and no start, load or
@@ -539,24 +651,69 @@ export function recoverTurnStep(
   // An engine that is alive or whose state is unknown keeps the wait
   // below, unchanged; so does every other link, an external server
   // included, because the runtime answers `unknown` for them.
+  //
+  // The Atomic Chat app's server (`atomic_chat_app`, ATO-1278) is judged
+  // the same way with less to read: nothing here starts that app, so a
+  // connection it refuses outright (`ECONNREFUSED`, not a reset, a timeout
+  // or an HTTP error) for a short start grace means it is not open. The
+  // grace covers an app that is still bringing its server up.
   let localEngineGone = false;
   let localEngineDown = false;
+  // ATO-1434: the engine lock is held (a start or load, as far as the
+  // liveness can tell) and no model process exists at all. A real load
+  // writes its pid within a minute or so; a lock held with nothing behind
+  // it never will. Such a turn waits at most
+  // `LOCAL_ENGINE_NO_PROCESS_CEILING_MS`, then ends with the same
+  // `local_engine_down` reason as a dead engine. A pid that appears
+  // resets the count and the ordinary wait applies.
+  let lockedNoProcess = false;
+  let noProcessCeilingLeftMs = Number.POSITIVE_INFINITY;
   if (
     category === "transport" &&
     !cancelled &&
     !creditRefused &&
     retryHint === null &&
-    deps.localEngineState !== undefined &&
+    (deps.localEngineState !== undefined || deps.explainLocalEngineState !== undefined) &&
     noAnswerAtAll(err) &&
     isWaitableOutage(err)
   ) {
     const failingLink = readFailingLink(err);
-    localEngineGone = deps.localEngineState(failingLink) === "dead";
+    const verdict = readEngineVerdict(deps, failingLink);
+    // Kept at decision time for the error report (ATO-1432): by the time
+    // the turn ends, the disk may say something else.
+    turn.engineWaitVerdicts = { first: turn.engineWaitVerdicts?.first ?? verdict, last: verdict };
+    const engineState = verdict.state;
+    lockedNoProcess = engineState === "unknown" && verdict.modelProcess === "none";
+    if (lockedNoProcess) {
+      turn.lockNoProcessSinceWaitedMs ??= turn.outageWaitedMs;
+      const since = turn.lockNoProcessSinceWaitedMs;
+      noProcessCeilingLeftMs =
+        since + Math.min(LOCAL_ENGINE_NO_PROCESS_CEILING_MS, providerWaitCfg.maxWaitMs - since) - turn.outageWaitedMs;
+    } else {
+      turn.lockNoProcessSinceWaitedMs = null;
+    }
+    const atomicChatRefused =
+      engineState === "atomic_chat_app" && readErrnoCode(err) === "ECONNREFUSED";
+    localEngineGone = engineState === "dead" || atomicChatRefused;
     const graceSpent =
       !providerWaitCfg.enabled ||
       turn.outageWaitedMs >=
-        Math.min(LOCAL_ENGINE_RESTART_GRACE_MS, providerWaitCfg.maxWaitMs);
-    if (localEngineGone && graceSpent) {
+        Math.min(
+          atomicChatRefused ? ATOMIC_CHAT_START_GRACE_MS : LOCAL_ENGINE_RESTART_GRACE_MS,
+          providerWaitCfg.maxWaitMs,
+        );
+    if (atomicChatRefused && graceSpent) {
+      localEngineDown = true;
+      deps.logger?.warn("Atomic Chat is not running; ending the turn instead of waiting", {
+        sessionId: state.id,
+        stepIndex: i,
+        waitedMs: turn.outageWaitedMs,
+        error: runError.message,
+        causeCode: "ECONNREFUSED",
+        ...(failingLink !== undefined ? { providerId: failingLink } : {}),
+      });
+      runError = new AtomicChatNotRunningError(failingLink ?? "atomic-chat", err);
+    } else if (localEngineGone && graceSpent) {
       localEngineDown = true;
       const causeCode = readErrnoCode(err);
       deps.logger?.warn("local model is not running; ending the turn instead of waiting", {
@@ -566,15 +723,38 @@ export function recoverTurnStep(
         error: runError.message,
         ...(causeCode !== undefined ? { causeCode } : {}),
         ...(failingLink !== undefined ? { providerId: failingLink } : {}),
+        ...(verdict.reason !== undefined ? { engineReason: verdict.reason } : {}),
+      });
+      runError = new LocalEngineDownError(failingLink ?? "local-llama", err);
+    } else if (lockedNoProcess && (!providerWaitCfg.enabled || noProcessCeilingLeftMs <= 0)) {
+      localEngineDown = true;
+      const causeCode = readErrnoCode(err);
+      deps.logger?.warn("engine lock held with no model process; ending the turn instead of waiting", {
+        sessionId: state.id,
+        stepIndex: i,
+        waitedMs: turn.outageWaitedMs,
+        error: runError.message,
+        ...(causeCode !== undefined ? { causeCode } : {}),
+        ...(failingLink !== undefined ? { providerId: failingLink } : {}),
+        ...(verdict.reason !== undefined ? { engineReason: verdict.reason } : {}),
       });
       runError = new LocalEngineDownError(failingLink ?? "local-llama", err);
     }
+  }
+  // Ollama or LM Studio on this machine refused the connection: say
+  // which app, at which address, and how to start it (ATO-4038). Before
+  // the wait, so the waiting line says it too; the wait is unchanged.
+  if (category === "transport" && !cancelled && !localEngineDown && readErrnoCode(err) === "ECONNREFUSED") {
+    const failingLink = readFailingLink(err);
+    const server = deps.describeLocalServer?.(failingLink) ?? null;
+    if (server !== null) runError = new LocalServerNotAnsweringError(failingLink, server, err);
   }
   if (
     category === "transport" &&
     !cancelled &&
     !creditRefused &&
     !localEngineDown &&
+    !localStreamCutRepeated &&
     providerWaitCfg.enabled &&
     (isWaitableOutage(err) || retryHint !== null) &&
     turn.outageWaitedMs < providerWaitCfg.maxWaitMs
@@ -592,6 +772,9 @@ export function recoverTurnStep(
       // A local model whose process is gone is looked at again soon:
       // either a restart brings it back or the grace above runs out.
       localEngineGone ? LOCAL_ENGINE_GONE_RETRY_MS : Number.POSITIVE_INFINITY,
+      // A held lock with no model process is looked at again by the end of
+      // its ceiling at the latest (ATO-1434).
+      lockedNoProcess ? Math.max(1, noProcessCeilingLeftMs) : Number.POSITIVE_INFINITY,
     );
     turn.outageAttempts += 1;
     turn.awaitingRecovery = true;
@@ -617,6 +800,7 @@ export function recoverTurnStep(
         ? { fallbackFailures: failedBefore }
         : {}),
     });
+    const engineVerdict = turn.engineWaitVerdicts?.last;
     deps.logger?.warn("provider unreachable; parking the turn", {
       sessionId: state.id,
       stepIndex: i,
@@ -626,8 +810,34 @@ export function recoverTurnStep(
       error: runError.message,
       ...(causeCode !== undefined ? { causeCode } : {}),
       ...(waitedOn !== undefined ? { providerId: waitedOn } : {}),
+      ...(engineVerdict !== undefined ? { engineState: engineVerdict.state } : {}),
+      ...(engineVerdict?.reason !== undefined ? { engineReason: engineVerdict.reason } : {}),
     });
     return { kind: "wait", nextRetryMs };
+  }
+  // The managed local model's address refused the key while our engine's
+  // process is certainly not there (no pid recorded, or a dead one, and
+  // nothing starting): the server that answered is another program on the
+  // port, a second Core or Atomic Chat's own (ATO-1277). "Refused the
+  // agent's key, restart the model" sent people to restart a model that
+  // was not running. Judged by the same engine reading as the refusal
+  // above, so only the built-in managed link qualifies; a live or unknown
+  // engine keeps the key wording.
+  if (!cancelled && deps.localEngineState !== undefined) {
+    const refusal = findLlamaUnauthorized(err);
+    if (refusal !== null) {
+      const failingLink = readFailingLink(err);
+      // Our Core's record claims the port (ATO-2460): its own server
+      // refused, so the key words the client gave stay.
+      if (deps.localEngineState(failingLink) === "dead" && refusal.ownEngine !== "core_session") {
+        deps.logger?.warn("managed model port answered 401 with our engine not running; another program holds it", {
+          sessionId: state.id,
+          stepIndex: i,
+          ...(failingLink !== undefined ? { providerId: failingLink } : {}),
+        });
+        runError = new LocalPortTakenError(failingLink ?? "local-llama", refusal.url, err);
+      }
+    }
   }
   // A raised cap the provider refused — a 400 naming `max_tokens`
   // or the context length — is not a new failure. The turn fails
@@ -652,8 +862,26 @@ export function recoverTurnStep(
   } else if (context.contextExhausted !== undefined && !cancelled) {
     // Category stays: dashboards keep counting the same failure class.
     runError = context.contextExhausted;
+  } else if (!cancelled) {
+    // Cut again after the step's truncation retry (ATO-1678): say the
+    // model keeps running into the limit, not "cut off, retry".
+    runError = repeatedTruncationError(runError, i, turn) ?? runError;
   }
   return reportTurnFailure(runError, { category, cancelled, creditRefused }, { state, stepIndex: i }, deps, turn);
+}
+
+/**
+ * The local engine reading the outage wait decides on, with its reason
+ * when the runtime gives one (ATO-1432). `explainLocalEngineState` is
+ * asked in place of `localEngineState`, never both, so the engine is read
+ * once per decision.
+ */
+function readEngineVerdict(
+  deps: Pick<TurnRecoveryDependencies, "localEngineState" | "explainLocalEngineState">,
+  failingLink: string | undefined,
+): LocalEngineVerdict {
+  if (deps.explainLocalEngineState !== undefined) return deps.explainLocalEngineState(failingLink);
+  return { state: deps.localEngineState?.(failingLink) ?? "unknown" };
 }
 
 /**
@@ -667,7 +895,7 @@ export function reportTurnFailure(
   outcome: { category: LlmFailureCategory; cancelled: boolean; creditRefused: boolean },
   where: { state: SessionState; stepIndex: number },
   deps: Pick<TurnRecoveryDependencies, "logger" | "onEvent" | "metrics">,
-  turn: Pick<TurnLoopState, "outageWaitedMs" | "outageAttempts">,
+  turn: Pick<TurnLoopState, "outageWaitedMs" | "outageAttempts"> & Partial<Pick<TurnLoopState, "engineWaitVerdicts">>,
 ): Extract<TurnRecoveryDecision, { kind: "failure" }> {
   const { category, cancelled, creditRefused } = outcome;
   const { state, stepIndex: i } = where;
@@ -692,12 +920,19 @@ export function reportTurnFailure(
     type: "loop_failed",
     error: runError,
     category,
-    outage: { waitedMs: turn.outageWaitedMs, attempts: turn.outageAttempts },
+    outage: {
+      waitedMs: turn.outageWaitedMs,
+      attempts: turn.outageAttempts,
+      ...(turn.engineWaitVerdicts ? { engineVerdicts: turn.engineWaitVerdicts } : {}),
+    },
     failure: classifyFailureCause(runError, category),
   });
+  // ATO-646: the link that threw, so `/metrics` can split errors by provider.
+  const failedProvider = readFailingLink(runError);
   deps.metrics?.recordLlmFailure({
     sessionId: state.id,
     category,
+    ...(failedProvider !== undefined ? { provider: failedProvider } : {}),
   });
   return { kind: "failure", cancelled, category, runError, creditRefused };
 }
@@ -727,6 +962,11 @@ function isWaitableOutage(err: unknown): boolean {
   // a Windows user without `claude` read "no connection" for the whole
   // five-minute wait instead of being told to install it (ATO-117).
   if (isSubscriptionCliSetupError(err)) return false;
+  // The day's spend ceiling (ATO-649): wrapped as a status-less
+  // `TransportError` too, and no amount of waiting lifts it.
+  if (isDailySpendLimitError(err)) return false;
+  // Offline mode refused the request: our own switch, not an outage.
+  if (findOfflineNetworkError(err) !== null) return false;
   // Our own clock ran out. Never evidence about the provider, so it is
   // decided before the status split rather than inside it: the shape
   // arrives as `status === null`, which is otherwise the strongest
@@ -742,6 +982,16 @@ function isWaitableOutage(err: unknown): boolean {
   return err.status >= 500 || err.status === 408 || err.status === 429;
 }
 
+/** A llama-server 401 on the error or one of its causes. */
+function findLlamaUnauthorized(err: unknown): LlamaServerError | null {
+  let current: unknown = err;
+  for (let depth = 0; depth < 6 && current instanceof Error; depth += 1) {
+    if (current instanceof LlamaServerError) return current.status === 401 ? current : null;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 /**
  * A server answered, and with a server error. What an out-of-memory
  * llama-server answers every request with; a refused connection or a
@@ -750,6 +1000,27 @@ function isWaitableOutage(err: unknown): boolean {
 function isServerErrorAnswer(err: unknown): boolean {
   if (!(err instanceof TransportError) && !(err instanceof LlamaServerError)) return false;
   return err.status !== null && err.status >= 500;
+}
+
+/**
+ * The server ended a stream it had answered (`LlamaServerError.midStream`):
+ * a broken connection, or a 5xx error event inside the stream. A 4xx
+ * event (a full context, say) keeps its own handling, and our own
+ * deadlines never carry the flag.
+ */
+function isServerStreamCut(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    if (current instanceof LlamaServerError) {
+      return (
+        current.midStream &&
+        !current.timedOut &&
+        (current.status === null || current.status >= 500)
+      );
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /**
@@ -862,6 +1133,20 @@ function isOwnLlamaDeadlineExpiry(err: unknown): boolean {
 export const LOCAL_ENGINE_RESTART_GRACE_MS = 8_000;
 /** The retry interval while that process is gone. */
 const LOCAL_ENGINE_GONE_RETRY_MS = 2_000;
+/**
+ * How long a turn keeps waiting while the managed engine's operation lock
+ * is held and no model process exists at all (ATO-1434). A real start or
+ * load writes its pid well before this; past it, the lock has nothing
+ * behind it and the turn ends with `LocalEngineDownError`. A lock with a
+ * live model process keeps the ordinary wait.
+ */
+export const LOCAL_ENGINE_NO_PROCESS_CEILING_MS = 90_000;
+/**
+ * How long a turn keeps retrying the Atomic Chat app's server while it
+ * refuses connections before it ends with `AtomicChatNotRunningError`
+ * (ATO-1278): two quick retries, for an app that is still starting.
+ */
+export const ATOMIC_CHAT_START_GRACE_MS = 4_000;
 
 /** First backoff after the provider stops answering. */
 const PROVIDER_WAIT_BASE_MS = 2_000;

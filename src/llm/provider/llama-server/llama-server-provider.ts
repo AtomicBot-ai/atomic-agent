@@ -9,7 +9,9 @@ import type {
   StreamChunk,
 } from "../completion-types.js";
 import {
+  AudioUnsupportedError,
   VisionUnsupportedError,
+  type AudioRequest,
   type LlmProvider,
   type ProviderCapabilities,
   type ProviderHealthResult,
@@ -20,7 +22,13 @@ import {
   describeImageViaLlamaServer,
   resolveVisionCapabilities,
 } from "./llama-server-vision.js";
+import {
+  describeAudioViaLlamaServer,
+  resolveAudioCapabilities,
+} from "./llama-server-audio.js";
 import { ServerTemplateRenderer } from "./server-template-renderer.js";
+import { requestThinks, resolveRequestSampling } from "./request-sampling.js";
+import { findLocalModelForFile } from "../../../local-llm/catalog/model-for-file.js";
 import type { StructuredLogger } from "../../../tracing/structured-logger.js";
 
 /**
@@ -46,6 +54,7 @@ export class LlamaServerProvider implements LlmProvider {
     });
     return {
       ...visionCaps,
+      ...resolveAudioCapabilities(this.getProfile()),
       toolTransport: "grammar",
       contextWindow: this.getProfile().contextWindow ?? 8192,
       supportsParallelTools: true,
@@ -81,12 +90,20 @@ export class LlamaServerProvider implements LlmProvider {
       requestTimeoutMs: number;
       /** The model whose template is in force; keys the rendered-prefix cache. */
       getModelId?: () => string | null;
+      /**
+       * This entry points at a llama.cpp server other than the main local
+       * one (ATO-3451). `getProfile` / `getModelId` describe the main
+       * server's model, so its recommended sampling is not sent and the
+       * template cache is keyed by this entry instead.
+       */
+      foreignServer?: boolean;
       logger?: StructuredLogger;
     },
   ) {
     this.id = options.id ?? "local-llama";
     this.getProfile = options.getProfile;
     this.getModelId = options.getModelId;
+    this.foreignServer = options.foreignServer === true;
     this.templates = new ServerTemplateRenderer({
       applyTemplate: (messages, kwargs) => client.applyTemplate(messages, kwargs),
       ...(options.logger ? { logger: options.logger } : {}),
@@ -102,6 +119,7 @@ export class LlamaServerProvider implements LlmProvider {
 
   private readonly getProfile: () => ModelProfile;
   private readonly getModelId: (() => string | null) | undefined;
+  private readonly foreignServer: boolean;
   private readonly templates: ServerTemplateRenderer;
   private readonly visionEnabledByConfig: boolean;
   private readonly visionAutoDetect: boolean;
@@ -127,12 +145,63 @@ export class LlamaServerProvider implements LlmProvider {
    * render failure, sends the raw text as before. The grammar rides
    * along either way.
    */
-  private async rendered(request: CompletionRequest): Promise<CompletionRequest> {
+  private async rendered(input: CompletionRequest): Promise<CompletionRequest> {
+    const request = this.withOwnSlot(this.withModelSampling(input));
     if (request.chat === undefined) return request;
-    const modelKey = `${this.getProfile().id}/${this.getModelId?.() ?? ""}`;
+    const modelKey = this.foreignServer
+      ? `foreign:${this.id}`
+      : `${this.getProfile().id}/${this.getModelId?.() ?? ""}`;
     const prompt = await this.templates.render(request.chat, modelKey);
     if (prompt === null) return request;
     return { ...request, prompt };
+  }
+
+  /**
+   * On another llama.cpp server every slot id is sent as `-1`
+   * (ATO-3451). The slot pool and the side-call slot come from the main
+   * server's `/props`, so an id like 3 names a slot box2 may not have,
+   * and llama.cpp defers a task for an unknown slot until it times out.
+   * `-1` lets that server pick its own slot by prompt similarity; the
+   * request's `cache_prompt` choice is kept, so the prompt still caches.
+   */
+  private withOwnSlot(request: CompletionRequest): CompletionRequest {
+    if (!this.foreignServer) return request;
+    if (request.slotId === undefined || request.slotId < 0) return request;
+    return { ...request, slotId: -1 };
+  }
+
+  /**
+   * Hand the client the loaded model's recommended sampling (ATO-2202,
+   * the header plus the catalog entry) and the person's own set for this
+   * model (ATO-2482), each picked for the request's thinking mode
+   * (`request-sampling.ts`). The client decides whether to use the
+   * model's (`localModels.modelSampling`) and keeps the request's own
+   * fields above both. A set the caller already put on the request stays.
+   *
+   * Not on another llama.cpp server (ATO-3451): it serves a model of its
+   * own, and the main model's recommended set would override that
+   * server's defaults. Its own `--temp` / `--top-p` stay in force.
+   */
+  private withModelSampling(request: CompletionRequest): CompletionRequest {
+    if (this.foreignServer) return request;
+    if (request.modelSampling !== undefined && request.userSampling !== undefined) {
+      return request;
+    }
+    const profile = this.getProfile();
+    const localModels = getConfig().localModels;
+    const resolved = resolveRequestSampling({
+      profile,
+      def: profile.modelPath ? findLocalModelForFile(profile.modelPath) : undefined,
+      overrides: localModels.modelSamplingOverrides,
+      thinks: requestThinks(request, profile, localModels.thinking),
+    });
+    const modelSampling = request.modelSampling ?? resolved.modelSampling;
+    const userSampling = request.userSampling ?? resolved.userSampling;
+    return {
+      ...request,
+      ...(modelSampling ? { modelSampling } : {}),
+      ...(userSampling ? { userSampling } : {}),
+    };
   }
 
   async health(): Promise<ProviderHealthResult> {
@@ -167,6 +236,19 @@ export class LlamaServerProvider implements LlmProvider {
       baseUrl: base,
       maxImageBytes: this.maxImageBytes,
       maxImagesPerCall: this.maxImagesPerCall,
+      requestTimeoutMs: this.requestTimeoutMs,
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async describeAudio(request: AudioRequest): Promise<VisionResult> {
+    if (!this.capabilities.audio) {
+      throw new AudioUnsupportedError(this.name);
+    }
+    const base = this.baseUrlOverride ?? getConfig().localModels.url;
+    return describeAudioViaLlamaServer({
+      request,
+      baseUrl: base,
       requestTimeoutMs: this.requestTimeoutMs,
       fetchImpl: this.fetchImpl,
     });

@@ -29,6 +29,12 @@ export interface TaskLeg {
   providerId: string;
   /** Display and pricing label. */
   model: string;
+  /**
+   * The model the task's turns ask its provider for, when that is not
+   * the entry's own chat model (ATO-1560). Absent, the provider's
+   * configured model answers.
+   */
+  turnModel?: string;
   /** Whether it is the session's worker leg (the old, only, path). */
   isWorkerLeg: boolean;
   /** The role whose model this is, when a role picked it. */
@@ -40,6 +46,18 @@ export interface TaskLeg {
 export interface WorkerLegRef {
   providerId: string;
   model: string;
+  /** `ResolvedRunMode.workerTurnModel` (ATO-1560). */
+  turnModel?: string;
+}
+
+/**
+ * What tells two legs apart: the provider and the model its turns ask
+ * for. One provider entry can serve several roles with a model each
+ * (`llm.runMode.fusion.roleModels`), so the provider id alone is not a
+ * leg; grouping, width and pricing go by this key.
+ */
+export function legKey(leg: { providerId: string; turnModel?: string }): string {
+  return `${leg.providerId}\u0000${leg.turnModel ?? ""}`;
 }
 
 /** Every model a task may name, worker leg first, each once. */
@@ -50,11 +68,10 @@ export function allowedModels(
   const out = [{ providerId: workerLeg.providerId, model: workerLeg.model }];
   for (const entry of Object.values(roles?.byRole ?? {})) {
     if (entry === undefined) continue;
-    if (out.some((o) => o.providerId === entry.providerId)) continue;
-    out.push({
-      providerId: entry.providerId,
-      model: entry.model ?? entry.providerId,
-    });
+    const model = entry.model ?? entry.providerId;
+    // Two roles on one entry with a model each are two names (roleModels).
+    if (out.some((o) => o.providerId === entry.providerId && o.model === model)) continue;
+    out.push({ providerId: entry.providerId, model });
   }
   return out;
 }
@@ -91,6 +108,7 @@ export function resolveTaskLegs(
   const workerDefault = (note?: string): TaskLeg => ({
     providerId: workerLeg.providerId,
     model: workerLeg.model,
+    ...(workerLeg.turnModel === undefined ? {} : { turnModel: workerLeg.turnModel }),
     isWorkerLeg: true,
     ...(note === undefined ? {} : { note }),
   });
@@ -100,7 +118,7 @@ export function resolveTaskLegs(
   for (const task of tasks) {
     const byRole = roles?.byRole ?? {};
     let picked:
-      | { providerId: string; model: string; local: boolean; role?: FusionRole }
+      | { providerId: string; model: string; turnModel?: string; local: boolean; role?: FusionRole }
       | undefined;
     if (task.model !== undefined) {
       if (
@@ -121,6 +139,7 @@ export function resolveTaskLegs(
           picked = {
             providerId: entry.providerId,
             model: entry.model ?? entry.providerId,
+            ...(entry.turnModel === undefined ? {} : { turnModel: entry.turnModel }),
             local: entry.local,
             ...(task.role === role ? { role: role as FusionRole } : {}),
           };
@@ -145,6 +164,7 @@ export function resolveTaskLegs(
       picked = {
         providerId: entry.providerId,
         model: entry.model ?? entry.providerId,
+        ...(entry.turnModel === undefined ? {} : { turnModel: entry.turnModel }),
         local: entry.local,
         role: task.role,
       };
@@ -153,7 +173,12 @@ export function resolveTaskLegs(
       legs.set(task.id, workerDefault());
       continue;
     }
-    if (picked.providerId === workerLeg.providerId) {
+    // The worker leg's own provider AND model: the worker leg. The same
+    // provider asked for another model (roleModels) is a leg of its own.
+    if (
+      picked.providerId === workerLeg.providerId &&
+      (picked.turnModel ?? "") === (workerLeg.turnModel ?? "")
+    ) {
       legs.set(task.id, {
         ...workerDefault(),
         ...(picked.role === undefined ? {} : { role: picked.role }),
@@ -178,6 +203,7 @@ export function resolveTaskLegs(
     legs.set(task.id, {
       providerId: picked.providerId,
       model: picked.model,
+      ...(picked.turnModel === undefined ? {} : { turnModel: picked.turnModel }),
       isWorkerLeg: false,
       ...(picked.role === undefined ? {} : { role: picked.role }),
     });

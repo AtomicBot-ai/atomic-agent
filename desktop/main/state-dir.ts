@@ -78,7 +78,9 @@ function absoluteValue(raw: string | undefined): string | null {
 
 /** The operator's terminal-agent directory, and (ATO-416) the desktop's
  *  default too: on a default install the two are the same string. */
-export const TUI_STATE_DIR = join(homedir(), ".local", "share", "forgeworks-ai");
+/** The terminal agent's folder name under the home directory. */
+export const AGENT_HOME_DIRNAME = join(".local", "share", "forgeworks-ai");
+export const TUI_STATE_DIR = join(homedir(), AGENT_HOME_DIRNAME);
 
 /** ATO-416: where every desktop before this release kept its state. Read once,
  *  by the one-time migration (state-migrate.ts); nothing else opens it. */
@@ -203,6 +205,9 @@ export function agentEnv(): NodeJS.ProcessEnv {
        session exit run from the desktop does not read the desktop as
        "another session still using the model". */
     [SESSION_PARENT_PID_ENV]: String(process.pid),
+    /* ATO-1010/ATO-1135: the chat draws MCP Apps pages (renderer/mcp-app.js),
+       so the agent may advertise the extension and read a tool's ui:// page. */
+    ATOMIC_AGENT_MCP_APPS_UI: "1",
   };
 }
 

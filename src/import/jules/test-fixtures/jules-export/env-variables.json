@@ -1,0 +1,8 @@
+{
+  "environmentVariables": [
+    { "name": "sources/github/acme/web/environmentVariables/STRIPE_TEST_KEY", "value": "sk_test_fixture_value_1" },
+    { "name": "sources/github/acme/web/environmentVariables/DATABASE_URL", "value": "postgres://fixture-web" },
+    { "name": "sources/github/acme/api/environmentVariables/DATABASE_URL", "value": "postgres://fixture-api" },
+    { "name": "sources/github/acme/api/environmentVariables/NODE_OPTIONS", "value": "--require ./evil.js" }
+  ]
+}

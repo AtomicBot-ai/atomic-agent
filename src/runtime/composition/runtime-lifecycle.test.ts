@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createRuntimeLifecycle, type RuntimeLifecycleResources } from "./runtime-lifecycle.js";
+import { describe, expect, it, vi } from "vitest";
+import { createRuntimeLifecycle, SESSION_END_HOOKS_GRACE_MS, type RuntimeLifecycleResources } from "./runtime-lifecycle.js";
 
 function fixture(events: string[], schedulerStopped: Promise<void> = Promise.resolve()) {
   const naming = new AbortController();
@@ -67,6 +67,44 @@ describe("runtime lifecycle ownership", () => {
     expect(events).toEqual(order);
   });
 
+  it("a crashed shutdown (memory guard) stops task runs as crashed, a normal one does not (ATO-1419)", async () => {
+    const seen: Array<{ crashed?: boolean } | undefined> = [];
+    for (const options of [{ crashed: true }, undefined]) {
+      const { resources } = fixture([]);
+      const lifecycle = createRuntimeLifecycle({
+        ...resources,
+        taskRunner: { stop: async (_grace, stopOptions) => { seen.push(stopOptions); return 0; } },
+      });
+      await lifecycle.shutdown(options);
+    }
+    expect(seen[0]).toEqual({ crashed: true });
+    expect(seen[1]?.crashed).toBeFalsy();
+  });
+
+  it("gives a late app_closed one more chance after stopped turns settle, right before the analytics flush (ATO-4755)", async () => {
+    const events: string[] = [];
+    const { resources } = fixture(events);
+    const lifecycle = createRuntimeLifecycle({
+      ...resources,
+      beforeAnalyticsFlush: () => { events.push("app_closed"); },
+    });
+    await lifecycle.shutdown();
+    const at = (name: string) => events.indexOf(name);
+    expect(at("app_closed")).toBeGreaterThan(at("turns.settle:1500"));
+    expect(at("app_closed")).toBe(at("analytics.stop") - 1);
+  });
+
+  it("a throwing beforeAnalyticsFlush still flushes analytics (ATO-4755)", async () => {
+    const events: string[] = [];
+    const { resources } = fixture(events);
+    const lifecycle = createRuntimeLifecycle({
+      ...resources,
+      beforeAnalyticsFlush: () => { throw new Error("boom"); },
+    });
+    await lifecycle.shutdown();
+    expect(events).toEqual(order);
+  });
+
   it("aborts an in-flight prompt enhance on shutdown", async () => {
     const events: string[] = [];
     const { resources } = fixture(events);
@@ -110,6 +148,25 @@ describe("runtime lifecycle ownership", () => {
     expect(events.filter((event) => event.startsWith("warn:"))).toEqual([
       "warn:telegram: shutdown failed", "warn:stopped turns still running at shutdown; recorded as interrupted",
     ]);
+  });
+
+  it("says it is stopping from beginShutdown on, before the teardown runs (ATO-1688)", async () => {
+    const events: string[] = [];
+    const lifecycle = createRuntimeLifecycle(fixture(events).resources);
+    expect(lifecycle.isStopping()).toBe(false);
+    lifecycle.beginShutdown();
+    expect(lifecycle.isStopping()).toBe(true);
+    expect(lifecycle.isShutdown()).toBe(false);
+    expect(events).toEqual([]);
+    await lifecycle.shutdown();
+    expect(lifecycle.isStopping()).toBe(true);
+    expect(lifecycle.isShutdown()).toBe(true);
+  });
+
+  it("a shutdown with no beginShutdown before it is not stopping: the host's own stop stands (ATO-1688)", async () => {
+    const lifecycle = createRuntimeLifecycle(fixture([]).resources);
+    await lifecycle.shutdown();
+    expect(lifecycle.isStopping()).toBe(false);
   });
 
   it("waits for the bounded task stop before closing its store and reports unfinished runs", async () => {
@@ -165,6 +222,25 @@ describe("runtime lifecycle ownership", () => {
     await shutdown;
     expect(events.indexOf("backfill.settled")).toBeLessThan(events.indexOf("notes.close"));
     expect(events.filter((event) => !event.startsWith("backfill."))).toEqual(order);
+  });
+
+  it("fires SessionEnd hooks for open sessions before tasks stop, and a slow hook does not hold the quit (ATO-2462)", async () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const { resources } = fixture(events);
+      const lifecycle = createRuntimeLifecycle({
+        ...resources,
+        sessionHooks: { endAll: () => { events.push("hooks.endAll"); return new Promise<void>(() => undefined); } },
+      });
+      const shutdown = lifecycle.shutdown();
+      await vi.advanceTimersByTimeAsync(SESSION_END_HOOKS_GRACE_MS);
+      await shutdown;
+      expect(events.indexOf("hooks.endAll")).toBe(events.indexOf("release.standin") + 1);
+      expect(events.filter((event) => event !== "hooks.endAll")).toEqual(order);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

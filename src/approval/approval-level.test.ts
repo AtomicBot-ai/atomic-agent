@@ -19,8 +19,10 @@ const ALL_CATEGORIES: readonly ApprovalCategory[] = [
   "fs_write_home",
   "fs_trash",
   "http",
+  "http_write",
   "shell",
   "shell_dangerous",
+  "shell_secret",
   "script",
   "proc_kill",
   "publish",
@@ -30,6 +32,8 @@ const ALL_CATEGORIES: readonly ApprovalCategory[] = [
   "browser_commit",
   "browser_secret",
   "browser_offsite",
+  "browser_site_tool",
+  "browser_take_over",
   "trust_config",
   "state_secret",
   "email",
@@ -39,6 +43,10 @@ const ALL_CATEGORIES: readonly ApprovalCategory[] = [
   "screen_capture",
   "local_model_restart",
   "hook_ask",
+  "user_question",
+  "shell_secret_input",
+  "session_cross",
+  "logbook_cloud",
   "other",
 ];
 
@@ -52,17 +60,21 @@ describe("session-grant eligibility", () => {
     );
   });
 
-  it("grants every category except trust_config, state_secret, email, browser_secret, local_model_restart, hook_ask, shell_dangerous and fusion_fanout", () => {
+  it("grants every category except trust_config, state_secret, email, browser_secret, local_model_restart, hook_ask, user_question, shell_secret_input, browser_take_over, shell_dangerous, shell_secret and fusion_fanout", () => {
     for (const category of ALL_CATEGORIES) {
       expect(isGrantableCategory(category)).toBe(
         category !== "shell_dangerous" &&
+          category !== "shell_secret" &&
           category !== "fusion_fanout" &&
           category !== "trust_config" &&
           category !== "state_secret" &&
           category !== "email" &&
           category !== "browser_secret" &&
           category !== "local_model_restart" &&
-          category !== "hook_ask",
+          category !== "hook_ask" &&
+          category !== "user_question" &&
+          category !== "shell_secret_input" &&
+          category !== "browser_take_over",
       );
     }
   });
@@ -86,6 +98,14 @@ describe("session-grant eligibility", () => {
     );
   });
 
+  it("shell_secret asks below full trust, is never granted, and is not called dangerous (ATO-2530)", () => {
+    expect(isGrantableCategory("shell_secret")).toBe(false);
+    expect(isAutoApprovedAt(4, "shell_secret")).toBe(false);
+    expect(isAutoApprovedAt(5, "shell_secret")).toBe(true);
+    expect(formatApprovalCategory("shell_secret")).toBe("command · uses a secret");
+    expect(formatApprovalCategory("shell_secret")).not.toContain("dangerous");
+  });
+
   it("trust_config is the one non-grantable category (mirrors its level-5 pin)", () => {
     expect(isGrantableCategory("trust_config")).toBe(false);
     // The grant-side half of the trust_config invariant lines up with the
@@ -100,14 +120,19 @@ describe("approval ladder", () => {
     // One row per category: the first level at which it goes silent.
     // This is THE product decision — a change here is a behaviour
     // change, not a refactor.
-    const silentFrom: Record<ApprovalCategory, ApprovalLevel> = {
+    // `null`: never silent, at any level.
+    const silentFrom: Record<ApprovalCategory, ApprovalLevel | null> = {
       fs_write_workspace: 2,
       fs_write_home: 3,
       fs_trash: 3,
       http: 3,
+      // A POST can carry data anywhere: the shell rung (ATO-1462).
+      http_write: 4,
       shell: 4,
       // rm -rf, git reset --hard, sudo: only full trust runs them unasked.
       shell_dangerous: 5,
+      // A command handed a tool secret: each use asks (ATO-2530).
+      shell_secret: 5,
       script: 4,
       proc_kill: 4,
       publish: 4,
@@ -120,6 +145,10 @@ describe("approval ladder", () => {
       browser_secret: 5,
       // Navigation outside a non-empty allow-list: the `http` rung.
       browser_offsite: 3,
+      // A site's own WebMCP tool: the same rung as a submit.
+      browser_site_tool: 4,
+      // The person hands control back; nothing else can say so (ATO-508).
+      browser_take_over: null,
       trust_config: 5,
       // The read-side twin of trust_config (ATO-877).
       state_secret: 5,
@@ -135,17 +164,25 @@ describe("approval ladder", () => {
       screen_capture: 3,
       local_model_restart: 5,
       hook_ask: 5,
+      // A question only the person can answer (ATO-489).
+      user_question: null,
+      // A password a shell job asks for: only the person types it (ATO-2486).
+      shell_secret_input: null,
+      // Another chat's messages, read or written (ATO-570).
+      session_cross: 5,
+      // Screen notes going to a cloud model (ATO-2363).
+      logbook_cloud: 5,
       other: 5,
     };
     for (const [category, from] of Object.entries(silentFrom) as [
       ApprovalCategory,
-      ApprovalLevel,
+      ApprovalLevel | null,
     ][]) {
       for (const level of LEVELS) {
         expect(
           isAutoApprovedAt(level, category),
           `${category} at level ${level}`,
-        ).toBe(level >= from);
+        ).toBe(from !== null && level >= from);
       }
     }
   });
@@ -163,6 +200,9 @@ describe("approval ladder", () => {
     expect(formatApprovalCategory("trust_config")).toBe("agent trust config");
     expect(formatApprovalCategory("state_secret")).toBe("agent secret file");
     expect(formatApprovalCategory("shell")).toBe("shell command");
+    expect(formatApprovalCategory("http_write")).toBe(
+      "HTTP request · sends data",
+    );
     expect(formatApprovalCategory("git_remote")).toBe("git · remote");
     expect(formatApprovalCategory("screen_control")).toBe(
       "screen · click / type",
@@ -179,6 +219,12 @@ describe("approval ladder", () => {
     expect(formatApprovalCategory("browser_secret")).toBe(
       "browser · password or payment",
     );
+    expect(formatApprovalCategory("session_cross")).toBe(
+      "another chat · read / send",
+    );
+    expect(formatApprovalCategory("logbook_cloud")).toBe(
+      "logbook · notes to a cloud model",
+    );
   });
 
   it("level 1 asks for every category and level 5 for none (cumulative ladder)", () => {
@@ -187,6 +233,7 @@ describe("approval ladder", () => {
       "fs_write_home",
       "fs_trash",
       "http",
+      "http_write",
       "shell",
       "script",
       "proc_kill",

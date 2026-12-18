@@ -480,6 +480,52 @@ describe("reduceUiAction finished-turn folds (ATO-963)", () => {
     expect(reduceUiAction(state, { type: "show_steps_set", on: true })?.showSteps).toBe(true);
   });
 
+  it("sets verbose steps, off by default (ATO-34)", () => {
+    const state = createInitialTuiState(SESSION);
+    expect(state.verboseSteps).toBe(false);
+    // Seeded from `tui.verboseSteps` on start.
+    expect(
+      createInitialTuiState(SESSION, undefined, { verboseSteps: true }).verboseSteps,
+    ).toBe(true);
+    const on = reduceUiAction(state, { type: "verbose_steps_set", on: true });
+    expect(on?.verboseSteps).toBe(true);
+    expect(
+      reduceUiAction(on!, { type: "verbose_steps_set", on: false })?.verboseSteps,
+    ).toBe(false);
+  });
+
+  it("sets the terminal pet, off by default (ATO-2513)", () => {
+    const state = createInitialTuiState(SESSION);
+    expect(state.pet).toBe(false);
+    const on = reduceUiAction(state, { type: "pet_set", on: true });
+    expect(on?.pet).toBe(true);
+    expect(reduceUiAction(on!, { type: "pet_set", on: false })?.pet).toBe(false);
+  });
+
+  it("sets the composer's vim keys, off by default (ATO-662)", () => {
+    const state = createInitialTuiState(SESSION);
+    expect(state.vimMode).toBe(false);
+    expect(
+      createInitialTuiState(SESSION, undefined, { vimMode: true }).vimMode,
+    ).toBe(true);
+    expect(reduceUiAction(state, { type: "vim_mode_set", on: true })?.vimMode).toBe(true);
+  });
+
+  it("stashes the draft into history on vim Esc Esc, so Up recalls it (ATO-662)", () => {
+    const typed = { ...createInitialTuiState(SESSION), inputValue: "hello world" };
+    const stashed = reduceUiAction(typed, { type: "input_draft_stashed" });
+    expect(stashed?.inputValue).toBe("");
+    expect(stashed?.inputHistory).toEqual(["hello world"]);
+    const recalled = reduceUiAction(stashed!, {
+      type: "input_history_navigated",
+      delta: -1,
+    });
+    expect(recalled?.inputValue).toBe("hello world");
+    // Nothing to keep: an empty draft leaves history alone.
+    const empty = createInitialTuiState(SESSION);
+    expect(reduceUiAction(empty, { type: "input_draft_stashed" })).toBe(empty);
+  });
+
   it("forgets opened turns when the chat is cleared", () => {
     const opened = reduceUiAction(withTurns(), {
       type: "turn_expand_toggled",
@@ -487,5 +533,61 @@ describe("reduceUiAction finished-turn folds (ATO-963)", () => {
     });
     const cleared = reduceUiAction(opened!, { type: "chat_cleared" });
     expect(cleared?.turnsExpandedById).toEqual({});
+  });
+});
+
+describe("reduceUiAction clearedQuestions (ATO-1420)", () => {
+  it("counts the questions /clear hides, and forgets them on a switch", () => {
+    const state = {
+      ...createInitialTuiState(SESSION),
+      messages: [
+        { id: "u1", role: "user" as const, text: "q1", timestamp: 0 },
+        { id: "s1", role: "user" as const, text: "also", steered: true, timestamp: 0 },
+        { id: "a1", role: "assistant" as const, text: "r1", timestamp: 0 },
+        { id: "u2", role: "user" as const, text: "q2", timestamp: 0 },
+      ],
+    };
+    const once = reduceUiAction(state, { type: "chat_cleared" });
+    expect(once?.clearedQuestions).toBe(2);
+    const twice = reduceUiAction(
+      { ...once!, messages: [{ id: "u3", role: "user" as const, text: "q3", timestamp: 0 }] },
+      { type: "chat_cleared" },
+    );
+    expect(twice?.clearedQuestions).toBe(3);
+    const switched = reduceUiAction(twice!, {
+      type: "session_switched",
+      sessionId: "s2",
+      workingDir: "/tmp",
+      messages: [],
+    });
+    expect(switched?.clearedQuestions).toBe(0);
+  });
+});
+
+describe("reduceUiAction chat_messages_truncated (ATO-1302)", () => {
+  const withPairs = () => ({
+    ...createInitialTuiState(SESSION),
+    messages: [
+      { id: "u1", role: "user" as const, text: "q1", timestamp: 0 },
+      { id: "a1", role: "assistant" as const, text: "r1", timestamp: 0 },
+      { id: "u2", role: "user" as const, text: "q2", timestamp: 0 },
+      { id: "a2", role: "assistant" as const, text: "r2", timestamp: 0 },
+    ],
+  });
+
+  it("drops the message and everything after it", () => {
+    const next = reduceUiAction(withPairs(), {
+      type: "chat_messages_truncated",
+      fromMessageId: "u2",
+    });
+    expect(next?.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(next?.contextUsage).toEqual(EMPTY_CONTEXT_USAGE);
+  });
+
+  it("is a no-op for an id that is not on screen", () => {
+    const state = withPairs();
+    expect(
+      reduceUiAction(state, { type: "chat_messages_truncated", fromMessageId: "gone" }),
+    ).toBe(state);
   });
 });

@@ -146,8 +146,13 @@ export function resolveChips(
     // parked counter, then the Enter hint.
     // An armed Ctrl+C is the one state where a mispress quits the whole
     // app — it takes the row for itself so nothing dilutes the warning.
+    // ATO-4565: that Ctrl+C also armed the abort, so `1` is on the row
+    // too; the quit warning keeps the last word.
     if (ctrlCArmed) {
-      return [{ key: "ctrl+c", label: "press again to quit" }];
+      return [
+        ...(state.abortArmed ? [{ key: "1", label: "confirm abort" }] : []),
+        { key: "ctrl+c", label: "press again to quit" },
+      ];
     }
     const steering = state.whileBusyMode === "steer";
     const chips: HotkeyChip[] = [

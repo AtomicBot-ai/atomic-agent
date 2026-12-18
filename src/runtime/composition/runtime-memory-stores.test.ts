@@ -128,6 +128,18 @@ describe("runtime memory stores construction", () => {
     expect(healthSamples()).toMatchObject([{ tags: { outcome: "unreachable", model: "nomic-embed-text-v1.5" } }]);
   });
 
+  it("tells the logger, not the terminal, that the embedding model is unavailable", async () => {
+    enabledEmbedding();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(health, "checkLlamaServer").mockResolvedValue({ reachable: false, status: 0, kind: "llama-server", error: "refused", latencyMs: 1 });
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    stores = await createRuntimeMemoryStores({ config, metrics, logger, onProfileEvicted: unexpected });
+    expect(stores.embeddingHealth).toBe("unreachable");
+    expect(stderr).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(String(logger.warn.mock.calls[0]?.[0])).toMatch(/search falls back to keywords$/);
+  });
+
   it("retains the already-created client when a later embedding attachment fails", async () => {
     enabledEmbedding();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -175,6 +187,26 @@ describe("embedding backfill wiring", () => {
     // A short-lived runtime (`run`, `task run`) shuts down inside the start delay: nothing is embedded.
     await stores.embeddingBackfill?.stop();
     await expect(stores.embeddingBackfill?.done).resolves.toBeNull();
+  });
+
+  it("keeps recall keyword-only while the backfill runs, and lets vectors back in once it ends", async () => {
+    seedNotes("an older note");
+    const attach = vi.spyOn(MemoryStore.prototype, "attachEmbeddings");
+    stores = await bootWithClient();
+    expect(stores.embeddingBackfill).not.toBeNull();
+    const ready = attach.mock.calls[0]?.[0].vectorRecallReady;
+    expect(ready?.()).toBe(false);
+    // Stopped early (shutdown or a model switch) counts as ended too.
+    await stores.embeddingBackfill?.stop();
+    await Promise.resolve();
+    expect(ready?.()).toBe(true);
+  });
+
+  it("does not hold vectors back when nothing needs a reindex", async () => {
+    const attach = vi.spyOn(MemoryStore.prototype, "attachEmbeddings");
+    stores = await bootWithClient();
+    expect(stores.embeddingBackfill).toBeNull();
+    expect(attach.mock.calls[0]?.[0].vectorRecallReady?.()).toBe(true);
   });
 
   it("attaches embeddings with the configured weights and scan ceiling", async () => {

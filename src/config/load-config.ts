@@ -5,14 +5,26 @@ import { fileURLToPath } from "node:url";
 
 import {
   ENV_DEFAULTS,
+  USER_CONFIG_DEFAULTS,
   type AtomicAgentConfig,
   type BrowserChannel,
   type LogLevel,
 } from "./config-schema.js";
-import { ensureUserConfigFileSync, getUserConfigPath } from "./config-file.js";
-import { setCustomLocalModels } from "../local-llm/catalog/models-catalog.js";
+import {
+  ensureUserConfigFileSync,
+  getUserConfigPath,
+  readUserConfigFileSync,
+} from "./config-file.js";
+import type { DotenvLoadResult } from "./load-dotenv.js";
+import {
+  setCustomLocalModels,
+  setExternalLocalModels,
+} from "../local-llm/catalog/models-catalog.js";
+import { loadExternalCatalog } from "../local-llm/catalog/external-catalog.js";
 import { setDefaultDownloadConnections } from "../local-llm/downloads/download-settings.js";
 import { setDefaultHuggingFaceEndpoint } from "../local-llm/catalog/huggingface-endpoint.js";
+import { setModelsDirOverride } from "../local-llm/models-dir-override.js";
+import { readModelsDirOverrideFromFile } from "./models-dir-override-file.js";
 import {
   setConfiguredBackendVariant,
   setConfiguredCoreBackendVariant,
@@ -21,10 +33,90 @@ import { resolveLocalLlamaApiKey } from "../local-llm/server/managed-api-key.js"
 import { loadDotenvFromStateDir } from "./load-dotenv.js";
 import { resolveLlmProviderApiKey } from "./resolve-llm-api-key.js";
 import type { UserLlmFileConfig } from "./llm-config.js";
+import { emitConfigNoticeOnce } from "./config-primitives.js";
+import { cloneExtraChannelsConfig } from "./extra-channel-config.js";
+import { OFFLINE_ENV, parseProxyUrl, PROXY_ENV } from "./network-config.js";
+import { DEFAULT_MAX_AUDIO_BYTES } from "./tool-config.js";
+import { createAgentSecurityDefaults } from "./agent/security-config.js";
+import type {
+  LocalModelsValueSource,
+  LocalModelsValueSources,
+  RuntimeLocalModelsConfig,
+  UserLocalModelsConfig,
+} from "./local-models/local-models-types.js";
 
 function readEnv(key: string): string | undefined {
   const value = process.env[key];
   return value && value.length > 0 ? value : undefined;
+}
+
+/** `ATOMIC_AGENT_PROXY`, checked like `network.proxy.url` (ATO-87). */
+function readProxyEnv(): string | undefined {
+  const raw = readEnv(PROXY_ENV);
+  return raw === undefined ? undefined : parseProxyUrl(raw, PROXY_ENV);
+}
+
+/** Env override of `localModels.completionMaxTokens` (wins over the file, ATO-922). */
+export const COMPLETION_MAX_TOKENS_ENV = "ATOMIC_AGENT_LLAMA_MAX_TOKENS";
+/** Env override of `localModels.requestTimeoutMs` (wins over the file, ATO-922). */
+export const REQUEST_TIMEOUT_ENV = "ATOMIC_AGENT_LLAMA_REQUEST_TIMEOUT_MS";
+
+/**
+ * Which layer set the local completion cap and request timeout
+ * (ATO-922). The env var winning over `config.json` is intended (an
+ * operator override, pinned in `thinking-reply-cap.ts` and the config
+ * tests); what was wrong is that it won silently. So: the source is
+ * recorded here for the start-up log line, and when the env var beats
+ * a different file value a one-time notice names both.
+ */
+function localModelsValueSources(
+  file: Pick<UserLocalModelsConfig, "completionMaxTokens" | "requestTimeoutMs">,
+): LocalModelsValueSources {
+  const capEnv = readEnv(COMPLETION_MAX_TOKENS_ENV);
+  const capFromEnv =
+    capEnv !== undefined && Number.isFinite(Number.parseInt(capEnv, 10));
+  const timeoutEnv = readEnv(REQUEST_TIMEOUT_ENV);
+  const timeoutFromEnv =
+    timeoutEnv !== undefined && Number.isFinite(Number.parseInt(timeoutEnv, 10));
+  if (capFromEnv) {
+    const value = readBoundedPositiveInt(COMPLETION_MAX_TOKENS_ENV, file.completionMaxTokens, 64, 131_072);
+    if (value !== file.completionMaxTokens) {
+      emitConfigNoticeOnce(
+        `[atomic-agent] ${COMPLETION_MAX_TOKENS_ENV}=${value} overrides localModels.completionMaxTokens ${file.completionMaxTokens} from config.json`,
+      );
+    }
+  }
+  if (timeoutFromEnv) {
+    const value = readInt(REQUEST_TIMEOUT_ENV, file.requestTimeoutMs);
+    if (value !== file.requestTimeoutMs) {
+      emitConfigNoticeOnce(
+        `[atomic-agent] ${REQUEST_TIMEOUT_ENV}=${value} overrides localModels.requestTimeoutMs ${file.requestTimeoutMs} from config.json`,
+      );
+    }
+  }
+  return {
+    completionMaxTokens: capFromEnv ? "env" : "config",
+    requestTimeoutMs: timeoutFromEnv ? "env" : "config",
+  };
+}
+
+/**
+ * The start-up log lines naming where the local completion cap and
+ * request timeout came from (ATO-922), e.g. `local completion cap 16384
+ * from env ATOMIC_AGENT_LLAMA_MAX_TOKENS`. Empty for a hand-built
+ * runtime config without `valueSources`.
+ */
+export function describeLocalModelsValueSources(
+  local: Pick<RuntimeLocalModelsConfig, "completionMaxTokens" | "requestTimeoutMs" | "valueSources">,
+): string[] {
+  const sources = local.valueSources;
+  if (sources === undefined) return [];
+  const from = (source: LocalModelsValueSource, env: string, key: string): string =>
+    source === "env" ? `from env ${env}` : `from config localModels.${key}`;
+  return [
+    `local completion cap ${local.completionMaxTokens} ${from(sources.completionMaxTokens, COMPLETION_MAX_TOKENS_ENV, "completionMaxTokens")}`,
+    `local request timeout ${local.requestTimeoutMs} ms ${from(sources.requestTimeoutMs, REQUEST_TIMEOUT_ENV, "requestTimeoutMs")}`,
+  ];
 }
 
 function readInt(key: string, fallback: number): number {
@@ -45,6 +137,12 @@ function readBoundedPositiveInt(
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, parsed));
+}
+
+/** `ATOMIC_AGENT_PERSONA` (ATO-54): a persona name above every file setting. */
+function readPersonaOverride(): { personaOverride?: string } {
+  const name = readEnv("ATOMIC_AGENT_PERSONA")?.trim();
+  return name ? { personaOverride: name } : {};
 }
 
 function readBool(key: string, fallback: boolean): boolean {
@@ -118,26 +216,55 @@ export function resolveStateDir(): string {
  * come from `<stateDir>/config.json`; everything else stays in env
  * variables.
  */
-export function loadConfig(): AtomicAgentConfig {
+export interface LoadConfigOptions {
+  /**
+   * ATO-1213: a pure read, for a running `serve` answering what the machine
+   * is set to now. No `.env` merge into `process.env` (the given `dotenv`,
+   * the one the process booted with, is reported instead), no write of
+   * `config.json` (no default file, no migration, no notice), no key file
+   * created, and nothing pushed into the process-wide registries (custom
+   * models, backend variants, download settings): the runtime goes on with
+   * what it booted with.
+   */
+  readOnly?: { dotenv: DotenvLoadResult };
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): AtomicAgentConfig {
+  const readOnly = options.readOnly ?? null;
   const stateDir = resolveStateDir();
-  const dotenv = loadDotenvFromStateDir(stateDir);
+  const dotenv = readOnly ? readOnly.dotenv : loadDotenvFromStateDir(stateDir);
   const userConfigFile = getUserConfigPath(stateDir);
-  const user = ensureUserConfigFileSync(userConfigFile);
-  // Publish the operator's own models to the catalog registry, so that
-  // `getLocalModelDef` and `isKnownLocalModelId` resolve them everywhere
-  // a curated id already works.
-  setCustomLocalModels(user.localModels.customModels);
-  // Same push-in pattern: the backend-zip variant preference has to be
-  // visible to `resolveDownloadAsset`, which runs deep inside the
-  // config-free local-llm layer.
-  setConfiguredBackendVariant(user.localModels.managed.backendVariant);
-  // Atomic Core's own build choice, read by `installCoreBackend`.
-  setConfiguredCoreBackendVariant(user.localModels.managed.coreBackendVariant);
-  // And the download fan-out: `downloadFile` is reached from the CLI, the
-  // TUI and the detached pull worker, none of which should have to
-  // thread a config value down to it.
-  setDefaultDownloadConnections(user.localModels.download.connections);
-  setDefaultHuggingFaceEndpoint(user.localModels.download.hfEndpoint);
+  const user = readOnly
+    ? (readUserConfigFileSync(userConfigFile) ?? USER_CONFIG_DEFAULTS)
+    : ensureUserConfigFileSync(userConfigFile);
+  if (!readOnly) {
+    // Publish the operator's own models to the catalog registry, so that
+    // `getLocalModelDef` and `isKnownLocalModelId` resolve them everywhere
+    // a curated id already works.
+    setCustomLocalModels(user.localModels.customModels);
+    // ATO-27: rows from an opt-in external catalog (a file in the state
+    // dir, or the cached answer of a URL the operator named). Bad entries
+    // are dropped; `atomic-agent models catalog` says why.
+    setExternalLocalModels(loadExternalCatalog(stateDir).entries);
+    // Same push-in pattern: the backend-zip variant preference has to be
+    // visible to `resolveDownloadAsset`, which runs deep inside the
+    // config-free local-llm layer.
+    setConfiguredBackendVariant(user.localModels.managed.backendVariant);
+    // Atomic Core's own build choice, read by `installCoreBackend`.
+    setConfiguredCoreBackendVariant(user.localModels.managed.coreBackendVariant);
+    // And the download fan-out: `downloadFile` is reached from the CLI, the
+    // TUI and the detached pull worker, none of which should have to
+    // thread a config value down to it.
+    setDefaultDownloadConnections(user.localModels.download.connections);
+    setDefaultHuggingFaceEndpoint(user.localModels.download.hfEndpoint);
+    // ATO-2106: where the downloaded models live, read by `resolveModelsDir`.
+    const modelsDirOverride = user.localModels.managed.modelsDirOverride;
+    // ATO-2503: and follows the file, so a move another process makes reaches a long-lived one.
+    setModelsDirOverride(modelsDirOverride === undefined ? null : resolvePath(modelsDirOverride, modelsDirOverride), {
+      file: userConfigFile,
+      read: () => readModelsDirOverrideFromFile(userConfigFile),
+    });
+  }
   const grammarsDir = resolveAssetDir("ATOMIC_AGENT_GRAMMARS_DIR", "grammars");
 
   const browserChannel: BrowserChannel = readBrowserChannel(
@@ -173,11 +300,12 @@ export function loadConfig(): AtomicAgentConfig {
           user.localModels.embeddings.port,
         ],
         dataDir: localModelsDataDir,
+        readOnly: readOnly !== null,
       }),
       healthPath: "/health",
       completionPath: "/completion",
       completionMaxTokens: readBoundedPositiveInt(
-        "ATOMIC_AGENT_LLAMA_MAX_TOKENS",
+        COMPLETION_MAX_TOKENS_ENV,
         user.localModels.completionMaxTokens,
         64,
         131_072,
@@ -186,9 +314,11 @@ export function loadConfig(): AtomicAgentConfig {
         "ATOMIC_AGENT_LLAMA_HEALTH_TIMEOUT_MS",
         ENV_DEFAULTS.HEALTH_TIMEOUT_MS,
       ),
+      // ATO-922: the file value is the default now; the env var stays
+      // an operator override on top of it, like the completion cap.
       requestTimeoutMs: readInt(
-        "ATOMIC_AGENT_LLAMA_REQUEST_TIMEOUT_MS",
-        ENV_DEFAULTS.REQUEST_TIMEOUT_MS,
+        REQUEST_TIMEOUT_ENV,
+        user.localModels.requestTimeoutMs,
       ),
       firstTokenTimeoutMs: readInt(
         "ATOMIC_AGENT_LLAMA_FIRST_TOKEN_TIMEOUT_MS",
@@ -223,6 +353,12 @@ export function loadConfig(): AtomicAgentConfig {
       thinking: user.localModels.thinking,
       reasoningBudgetTokens: user.localModels.reasoningBudgetTokens,
       drySampler: user.localModels.drySampler,
+      modelSampling: user.localModels.modelSampling,
+      ...(user.localModels.modelSamplingOverrides
+        ? { modelSamplingOverrides: user.localModels.modelSamplingOverrides }
+        : {}),
+      strictToolArgs: user.localModels.strictToolArgs,
+      valueSources: localModelsValueSources(user.localModels),
       managed: { ...user.localModels.managed },
       embeddings: { ...user.localModels.embeddings },
       download: { ...user.localModels.download },
@@ -245,11 +381,14 @@ export function loadConfig(): AtomicAgentConfig {
       maxSteps: user.agent.maxSteps,
       providerWait: user.agent.providerWait,
       task: user.agent.task,
+      ...(user.agent.goal === undefined ? {} : { goal: user.agent.goal }),
       toolTimeoutMs: user.agent.toolTimeoutMs,
       readScope: user.agent.readScope,
       approvalLevel: user.agent.approvalLevel,
       smartApproval: user.agent.smartApproval,
       smartApprovalModel: user.agent.smartApprovalModel,
+      taintReview: user.agent.taintReview,
+      security: user.agent.security ?? createAgentSecurityDefaults(),
       stablePrefixHashSalt:
         readEnv("ATOMIC_AGENT_STABLE_PREFIX_SALT") ??
         ENV_DEFAULTS.STABLE_PREFIX_SALT,
@@ -262,6 +401,8 @@ export function loadConfig(): AtomicAgentConfig {
       worldSnapshotMaxTokens: user.agent.worldSnapshotMaxTokens,
       prompt: user.agent.prompt,
       ...(user.agent.tools ? { tools: user.agent.tools } : {}),
+      ...(user.agent.personas ? { personas: user.agent.personas } : {}),
+      ...readPersonaOverride(),
       loadedToolsCap: readBoundedPositiveInt(
         "ATOMIC_AGENT_LOADED_TOOLS_CAP",
         ENV_DEFAULTS.LOADED_TOOLS_CAP,
@@ -348,10 +489,18 @@ export function loadConfig(): AtomicAgentConfig {
         ENV_DEFAULTS.BROWSER_ENABLED,
       ),
       channel: browserChannel,
+      // An explicit choice wins: the env var when set, else a `true` /
+      // `false` in config.json; `"auto"` picks per turn (ATO-959).
       headless: readBool(
         "ATOMIC_AGENT_BROWSER_HEADLESS",
-        ENV_DEFAULTS.BROWSER_HEADLESS,
+        user.browser.headless === true || ENV_DEFAULTS.BROWSER_HEADLESS,
       ),
+      headlessSetting: readEnv("ATOMIC_AGENT_BROWSER_HEADLESS")
+        ? readBool("ATOMIC_AGENT_BROWSER_HEADLESS", false)
+        : user.browser.headless,
+      profile: user.browser.profile,
+      maxTabs: user.browser.maxTabs,
+      workerIsolation: user.browser.workerIsolation,
       // Env wins over the file, as before the file key existed. Only the
       // file value is held to loopback (browser-config.ts): the env var
       // is the operator's own shell, the file can be written over HTTP.
@@ -389,6 +538,8 @@ export function loadConfig(): AtomicAgentConfig {
       projectTrust: user.skills.projectTrust,
       taps: user.skills.taps,
       clawhub: user.skills.clawhub,
+      ...(user.skills.eval ? { eval: user.skills.eval } : {}),
+      ...(user.skills.selfLearning ? { selfLearning: user.skills.selfLearning } : {}),
     },
     http: {
       enabled: user.http.enabled,
@@ -396,10 +547,19 @@ export function loadConfig(): AtomicAgentConfig {
       hostAllowlist: user.http.hostAllowlist,
       maxResponseBytes: user.http.maxResponseBytes,
       defaultTimeoutMs: user.http.defaultTimeoutMs,
+      urlDataGuard: user.http.urlDataGuard,
     },
     web: {
       search: { ...user.web.search },
       fetch: { ...user.web.fetch },
+      ...(user.web.crawl
+        ? {
+            crawl: {
+              ...user.web.crawl,
+              robotsExemptHosts: [...user.web.crawl.robotsExemptHosts],
+            },
+          }
+        : {}),
     },
     projects: {
       roots: [...user.projects.roots],
@@ -412,6 +572,7 @@ export function loadConfig(): AtomicAgentConfig {
         envPassthrough: [...user.tools.shell.envPassthrough],
       },
       screen: { enabled: user.tools.screen.enabled, point: user.tools.screen.point },
+      lsp: { enabled: user.tools.lsp.enabled },
     },
     log: { level: logLevel },
     tasks: {
@@ -455,6 +616,10 @@ export function loadConfig(): AtomicAgentConfig {
         "ATOMIC_AGENT_TASKS_AGENT_TOOLS_ENABLED",
         ENV_DEFAULTS.TASKS_AGENT_TOOLS_ENABLED,
       ),
+      sessionToolsEnabled: readBool(
+        "ATOMIC_AGENT_SESSION_TOOLS_ENABLED",
+        ENV_DEFAULTS.SESSION_TOOLS_ENABLED,
+      ),
       minIntervalMs: readInt(
         "ATOMIC_AGENT_TASKS_MIN_INTERVAL_MS",
         ENV_DEFAULTS.TASKS_MIN_INTERVAL_MS,
@@ -462,6 +627,7 @@ export function loadConfig(): AtomicAgentConfig {
       report: {
         quietHours: readEnv("ATOMIC_AGENT_TASKS_REPORT_QUIET_HOURS") ?? null,
       },
+      keepAwake: readEnv("ATOMIC_AGENT_TASKS_KEEP_AWAKE") ?? null,
     },
     statusSnapshot: {
       everySteps: Math.max(
@@ -499,6 +665,26 @@ export function loadConfig(): AtomicAgentConfig {
         dir: resolve(stateDir, "traces"),
         maxBytesPerSession: user.tracing.trace.maxBytesPerSession,
       },
+      otel: {
+        enabled: user.tracing.otel.enabled,
+        endpoint: user.tracing.otel.endpoint,
+        headers: { ...user.tracing.otel.headers },
+        captureContent: user.tracing.otel.captureContent,
+      },
+    },
+    // ATO-1084: the env var can only turn the kill switch on, never
+    // off: a file that says offline stays offline whatever the shell has.
+    network: {
+      offline: user.network.offline || readBool(OFFLINE_ENV, false),
+      // ATO-87: `ATOMIC_AGENT_PROXY` wins over the file for this process.
+      proxy: {
+        url: readProxyEnv() ?? user.network.proxy.url,
+        noProxy: [...user.network.proxy.noProxy],
+      },
+    },
+    // ATO-599: Privacy Shield, read by the cloud provider adapters.
+    privacy: {
+      shield: { enabled: user.privacy.shield.enabled, localNames: user.privacy.shield.localNames },
     },
     memory: {
       profile: {
@@ -529,6 +715,7 @@ export function loadConfig(): AtomicAgentConfig {
         maxEntries: user.memory.notes.maxEntries,
         maxContentChars: user.memory.notes.maxContentChars,
         recallDefaultK: user.memory.notes.recallDefaultK,
+        reconcile: user.memory.notes.reconcile,
       },
       recallInjection: {
         enabled: user.memory.recallInjection.enabled,
@@ -618,17 +805,27 @@ export function loadConfig(): AtomicAgentConfig {
       },
     },
     webhooks: user.webhooks,
+    fileTriggers: user.fileTriggers,
     vision: {
       enabled: user.vision.enabled,
       autoDetect: user.vision.autoDetect,
       maxImageBytes: user.vision.maxImageBytes,
       maxImagesPerCall: user.vision.maxImagesPerCall,
+      // Unset = auto (ATO-497 decision 62): local model that reports audio only.
+      ...(user.vision.audioInput === undefined ? {} : { audioInput: user.vision.audioInput }),
+      maxAudioBytes: user.vision.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES,
+      indexFiles: user.vision.indexFiles,
     },
     tui: {
       theme: user.tui.theme,
       whileBusySubmit: user.tui.whileBusySubmit,
       mouse: user.tui.mouse,
       showSteps: user.tui.showSteps,
+      nextStepSuggestions: user.tui.nextStepSuggestions,
+      vimMode: user.tui.vimMode,
+      language: user.tui.language,
+      verboseSteps: user.tui.verboseSteps,
+      pet: user.tui.pet,
       notify: { ...user.tui.notify },
       onboarding: { ...user.tui.onboarding },
       sessionRail: {
@@ -644,11 +841,18 @@ export function loadConfig(): AtomicAgentConfig {
       ownerUserId: user.telegram.ownerUserId,
       parseMode: user.telegram.parseMode,
       progressIndicator: user.telegram.progressIndicator,
+      ...(user.telegram.streamReplies !== undefined
+        ? { streamReplies: user.telegram.streamReplies }
+        : {}),
+      ...(user.telegram.allowedUsers !== undefined
+        ? { allowedUsers: user.telegram.allowedUsers.map((u) => ({ ...u })) }
+        : {}),
     },
     discord: {
       enabled: user.discord.enabled,
       ownerUserIds: user.discord.ownerUserIds,
     },
+    channels: cloneExtraChannelsConfig(user.channels),
     swarm: {
       units: user.swarm.units.map((u) => ({ ...u })),
     },
@@ -656,6 +860,7 @@ export function loadConfig(): AtomicAgentConfig {
       downloads: {
         channel: user.notifications.downloads.channel,
       },
+      push: { ...user.notifications.push },
     },
     atomicMail: {
       address: user.atomicMail.address,
@@ -673,6 +878,8 @@ export function loadConfig(): AtomicAgentConfig {
       userId: user.composio.userId,
       sessionId: user.composio.sessionId,
       mcpUrl: user.composio.mcpUrl,
+      accounts: user.composio.accounts.map((a) => ({ ...a })),
+      sessionPins: user.composio.sessionPins,
     },
     mcp: {
       // Servers are owned by the user-config file. Deep clone the
@@ -707,5 +914,24 @@ function mapUserLlmToRuntime(
     // Without this `llm.openrouter.preferCacheRoutes: false` never
     // reached the provider factory, which fell back to `true`.
     ...(llm.openrouter ? { openrouter: { ...llm.openrouter } } : {}),
+    // ATO-649: `llm.costTracking` never reached the runtime before, so a
+    // hand-set `dailyLimitUsd` did nothing.
+    ...(llm.costTracking
+      ? {
+          costTracking: {
+            enabled: llm.costTracking.enabled ?? false,
+            showInStatusBar: llm.costTracking.showInStatusBar ?? false,
+            dailyResetHourUtc: llm.costTracking.dailyResetHourUtc ?? 0,
+            ...(llm.costTracking.dailyLimitUsd !== undefined
+              ? { dailyLimitUsd: llm.costTracking.dailyLimitUsd }
+              : {}),
+            ...(llm.costTracking.onDailyLimit !== undefined
+              ? { onDailyLimit: llm.costTracking.onDailyLimit }
+              : {}),
+          },
+        }
+      : {}),
+    // Without this the router block (ATO-483) never reached the runtime.
+    ...(llm.router ? { router: llm.router } : {}),
   };
 }

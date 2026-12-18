@@ -17,10 +17,10 @@ import {
 } from "./models-catalog.js";
 
 describe("models-catalog", () => {
-  it("has exactly 14 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
-    expect(LOCAL_MODELS_CATALOG.length).toBe(14);
+  it("has exactly 19 Qwen+Gemma+Nemotron+Muse models with unique ids", () => {
+    expect(LOCAL_MODELS_CATALOG.length).toBe(19);
     const ids = new Set(LOCAL_MODELS_CATALOG.map((m) => m.id));
-    expect(ids.size).toBe(14);
+    expect(ids.size).toBe(19);
   });
 
   it("names a small starter that is never auto-recommended (ATO-1041)", () => {
@@ -71,7 +71,15 @@ describe("models-catalog", () => {
 
   it("omits mmproj fields on text-only catalog entries", () => {
     const textOnly = LOCAL_MODELS_CATALOG.filter((m) => !m.supportsVision);
-    expect(textOnly.map((m) => m.id)).toEqual(["qwen-3.5-2b", "nemotron-3.5-30b-a3b"]);
+    expect(textOnly.map((m) => m.id)).toEqual([
+      "qwen-3.5-2b",
+      "qwen-3-next-80b-a3b",
+      "qwen-4-35b-a3b",
+      "qwen-4-35b-a3b-iq2-xxs",
+      "qwen-4-35b-a3b-q2-k-xl",
+      "qwen-4-35b-a3b-q3-k-xl",
+      "nemotron-3.5-30b-a3b",
+    ]);
     for (const def of textOnly) {
       expect(def.mmprojUrl).toBeUndefined();
       expect(def.mmprojFilename).toBeUndefined();
@@ -214,5 +222,71 @@ describe("models-catalog (embedding)", () => {
         "not-an-embedding" as import("./models-catalog.js").EmbeddingModelId,
       ),
     ).toThrow(/unknown embedding model id/);
+  });
+});
+
+describe("qwen-3-next-80b-a3b (ATO-2455)", () => {
+  it("is the single-file UD-Q4_K_XL of the Instruct repo, named so the MoE share reads", () => {
+    const def = getLocalModelDef("qwen-3-next-80b-a3b");
+    expect(def.huggingFaceUrl).toBe(
+      "https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/resolve/main/Qwen3-Next-80B-A3B-Instruct-UD-Q4_K_XL.gguf",
+    );
+    expect(def.huggingFaceUrl.endsWith(`/${def.filename}`)).toBe(true);
+    expect(def.filename).not.toMatch(/-\d{5}-of-\d{5}\.gguf$/);
+    expect(def.fileSizeGb).toBeCloseTo(46.07, 2);
+    expect(def.name).toMatch(/80B-A3B/);
+    expect(def.recommendRank).toBeUndefined();
+    expect(def.supportsVision).toBe(false);
+  });
+});
+
+describe("qwen-4-35b-a3b (ATO-4069)", () => {
+  const def = getLocalModelDef("qwen-4-35b-a3b");
+
+  it("is the two-part UD-Q4_K_XL of unsloth's repo, both parts from one quant folder", () => {
+    const folder = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_XL/";
+    expect(def.huggingFaceUrl).toBe(`${folder}${def.filename}`);
+    expect(def.filename).toMatch(/-00001-of-00002\.gguf$/);
+    expect(def.extraParts).toEqual([
+      {
+        filename: "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        url: `${folder}Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`,
+      },
+    ]);
+  });
+
+  it("counts both parts in its size (24,719,106,144 + 11,520,258,240 bytes)", () => {
+    expect(def.fileSizeGb).toBeCloseTo((24_719_106_144 + 11_520_258_240) / 1e9, 2);
+  });
+
+  it("needs an engine based on llama.cpp b12969, the build that added qwen4exp", () => {
+    expect(def.minEngineBuild).toBe(12969);
+  });
+
+  it("is text only, unranked and not a launch spotlight until it runs on a real engine", () => {
+    expect(def.supportsVision).toBe(false);
+    expect(def.recommendRank).toBeUndefined();
+    expect(def.spotlight).toBeUndefined();
+    expect(def.maxContextLength).toBe(1_048_576);
+  });
+});
+
+describe("split GGUF entries (ATO-4069)", () => {
+  it("names every part the way llama.cpp finds it beside the first one", () => {
+    for (const def of LOCAL_MODELS_CATALOG) {
+      if (!def.extraParts) {
+        expect(def.filename, def.id).not.toMatch(/-\d{5}-of-\d{5}\.gguf$/);
+        continue;
+      }
+      const match = /^(.*)-00001-of-(\d{5})\.gguf$/.exec(def.filename);
+      expect(match, def.id).not.toBeNull();
+      const [, stem, count] = match!;
+      expect(def.extraParts.map((p) => p.filename)).toEqual(
+        Array.from({ length: Number(count) - 1 }, (_, i) => `${stem}-${String(i + 2).padStart(5, "0")}-of-${count}.gguf`),
+      );
+      for (const part of def.extraParts) {
+        expect(part.url.endsWith(`/${part.filename}`), part.url).toBe(true);
+      }
+    }
   });
 });

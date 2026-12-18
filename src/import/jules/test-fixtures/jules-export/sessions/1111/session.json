@@ -1,0 +1,10 @@
+{
+  "id": "1111",
+  "title": "Fix login redirect",
+  "sourceId": "sources/github/acme/web",
+  "taskStatus": "COMPLETED",
+  "createdAt": "2026-10-01T10:00:00Z",
+  "completedAt": "2026-10-01T10:20:00Z",
+  "description": "After login the user lands on /404. Fix the redirect.",
+  "latestPlan": { "steps": [ { "index": 0, "title": "Find the redirect" } ] }
+}

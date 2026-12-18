@@ -5,6 +5,11 @@
  */
 
 import type { ApprovalCategory } from "../approval/approval-level.js";
+import type { RiskLevel } from "../approval/risk-review.js";
+import type { EgressDestination } from "../approval/egress-scan.js";
+import type { SecurityFinding } from "../approval/approval-ledger.js";
+import type { UserQuestion } from "../approval/user-question.js";
+import type { ShellSecretPrompt } from "../approval/shell-secret.js";
 
 export type HostRequestType =
   | "start_session"
@@ -125,10 +130,46 @@ export interface ApprovalResponsePayload {
    * it as what the user said, so a host never sends a label here.
    */
   reason?: string;
+  /**
+   * With `approved: true`, remember the answer: `session` for the whole
+   * category in this chat, `shape` for this command's binary in this
+   * chat, `always` to save an allow rule for the project. Send only one
+   * the request's `canSession` / `canShape` / `canAlways` allows; any
+   * other fails the request and the approval stays pending.
+   */
+  grant?: "session" | "shape" | "always";
+  /**
+   * With `grant: "session"`, the site the host showed the grant for:
+   * echo the request's `grantHost` (ATO-1474). The agent records the
+   * site from its own pending request, never from this field; a value
+   * that is not the request's own site (another host, a request whose
+   * grant is not per site, or a non-session grant) fails the request
+   * and the approval stays pending. Absent behaves as before: the
+   * session grant takes the request's own scope.
+   */
+  grantHost?: string;
+  /**
+   * With `approved: true` on a `user_question` request (ATO-489): option
+   * labels or 0-based indexes picked, and/or the person's own words. An
+   * answer the question does not take fails the request; it stays open.
+   */
+  answer?: { selected?: Array<string | number>; other?: string };
+  /**
+   * With `approved: true` on a `shell_secret_input` request (ATO-2486): what
+   * the person typed into the masked field. It goes into the job's input
+   * only; a host never logs, stores or echoes it. An approve without a
+   * usable value fails the request and it stays open.
+   */
+  secret?: string;
 }
 
 export interface GetSessionPayload {
   sessionId: string;
+}
+
+/** `compact_session`: `instructions` (ATO-661) says what the summary must keep. */
+export interface CompactSessionPayload extends GetSessionPayload {
+  instructions?: string;
 }
 
 export interface SkillInstallPayload {
@@ -165,6 +206,59 @@ export interface ApprovalRequestPayload {
   /** Human-readable preview of the action (diff snippet, command, URL, etc.). */
   preview?: string;
   affectedResources?: string[];
+  /** The binary a `shape` grant would cover (`git`); shell requests only. */
+  commandShape?: string;
+  /** What smart approval's risk review said, when it ran. */
+  riskNote?: string;
+  riskLevel?: RiskLevel;
+  /** The reviewer's reason alone, for `formatRiskLine` (ATO-1268). */
+  riskReason?: string;
+  /**
+   * Where the command sends data (ATO-2116): `{kind, host, direction,
+   * label}`, `host` `null` when it cannot be read. A host draws the
+   * outbound ones as `sends data to → <label>` (`formatEgressLine`).
+   */
+  egress?: EgressDestination[];
+  /**
+   * The argument check that raised the prompt (ATO-2505): rule id, a
+   * short reason and a 0..1 confidence. A host draws it as
+   * `formatSecurityFindingLine` does.
+   */
+  securityFinding?: SecurityFinding;
+  /** Asks at every level, bypass included (a sure finding). */
+  askEveryLevel?: true;
+  /**
+   * Whether `grant: "session"` may be offered (the TUI's `[s]`). This
+   * agent always sends the three `can*` flags; absent (an older agent)
+   * reads as `false`.
+   */
+  canSession?: boolean;
+  /**
+   * When `canSession` and the session grant covers one site rather than
+   * the whole category (ATO-1474): the host of a browser submit or
+   * off-site request (`shop.example`), or the origin of an HTTP request
+   * (`https://api.example.com`). A host labels the choice with it ("Allow
+   * on shop.example in this chat") and may echo it back as the
+   * response's `grantHost`. Absent means the grant covers the category.
+   */
+  grantHost?: string;
+  /** Whether `grant: "shape"` may be offered (the TUI's `[a]`). */
+  canShape?: boolean;
+  /** Whether `grant: "always"` may be offered ("Allow always"). */
+  canAlways?: boolean;
+  /** The text of that choice, when `canAlways`: `Always allow "git status" in this project`. */
+  alwaysLabel?: string;
+  /**
+   * Set on a `user_question` request (`ask_user`, ATO-489): draw option
+   * cards and answer with `approval_response.answer`; a deny skips it.
+   */
+  question?: UserQuestion;
+  /**
+   * Set on a `shell_secret_input` request (ATO-2486): an interactive shell job
+   * asks for a password. Draw a masked field and answer with
+   * `approval_response.secret`; a deny skips it.
+   */
+  secretInput?: ShellSecretPrompt;
 }
 
 export interface ToolCallStartedPayload {
@@ -192,6 +286,17 @@ export interface ToolCallResultPayload {
   batchIndex?: number;
   batchSize?: number;
   truncated?: boolean;
+  /**
+   * The HTML file an ok `canvas.render` call wrote (ATO-1137), for the
+   * host to show as a canvas. Absent for every other call.
+   */
+  canvas?: {
+    path: string;
+    title: string;
+    kind: "html" | "chart";
+    chart?: "bar" | "line" | "area" | "pie" | "table";
+    bytes: number;
+  };
 }
 
 export interface StepStartedPayload {

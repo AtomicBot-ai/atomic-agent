@@ -8,6 +8,9 @@ import type { BatchExecutionResult } from "../dispatch/batch-contract.js";
 import type { ToolCallPayload } from "../../llm/grammar/tool-call-grammar.js";
 import type { CompressedToolResult } from "../../compressor/result-compressor.js";
 import { compressToolResult, fullToolResult } from "../../compressor/result-compressor.js";
+import { knownSecretsFromEnv, maskSecretsDeep } from "../../error-reporting/secret-detector.js";
+import { processSecrets } from "../../error-reporting/process-secrets.js";
+import { withoutMcpAppPage } from "../../mcp/mcp-apps.js";
 import { evidenceMarks } from "./step-evidence.js";
 import type { SessionState } from "../../session/session-state.js";
 import { rememberConversationPackStart, recordLoadedTool, recordLatestResult, recordTurn, recordLoadedSkill, recordWorldSnapshot, recordPlan } from "../../session/session-state.js";
@@ -21,6 +24,8 @@ import type { StepEvent } from "../step-events.js";
 import { capBatchSummaries } from "../batch-summary-cap.js";
 import { assistantToolCallTurn, toolResultTurn, assistantReplyTurn } from "../../session/conversation-turn.js";
 import { polishReply, replyChannelForAnswer, type PolishReplyOptions } from "../reply-polish.js";
+import { emitAttachedPathRules } from "./step-path-rules.js";
+import { displayTurnFields } from "./step-display-fields.js";
 export interface StepCommitArgs {
   ctx: StepContext;
   deps: StepDependencies;
@@ -150,7 +155,16 @@ export function commitStepBatch(args: StepCommitArgs): StepOutcome {
       tool: result.tool,
       status: result.status,
       summary: result.summary,
-      ...(result.details !== undefined ? { details: result.details } : {}),
+      // The session file keeps this copy on disk; only the summary and
+      // the prompt-bound details were masked on the way in (ATO-1077),
+      // so the rest is masked here (ATO-1176). The state effects below
+      // still read the result as the tool wrote it.
+      // An MCP App's page (`details.mcpApp`, ATO-1135, up to 4 MB) is
+      // for the live `tool_result` frame only; the session file does not
+      // need a copy of it.
+      ...(result.details !== undefined
+        ? { details: maskSecretsDeep(withoutMcpAppPage(result.details), [...knownSecretsFromEnv(), ...processSecrets()]) }
+        : {}),
     });
     nextSession = applyStateEffects(nextSession, result, modelMode);
   }
@@ -197,6 +211,9 @@ export function commitStepBatch(args: StepCommitArgs): StepOutcome {
         }
       : {}),
   });
+
+  // ATO-2443: a rule this step's file tools attached is named once, under its call.
+  emitAttachedPathRules(ctx, nextSession.workingDir, ctx.session.turns, nextSession.turns, deps.onEvent);
 
   // The progress note lands after the step's tool pairs, as the reply it
   // was — flagged, so nothing reads it as the end of the macro-turn —
@@ -321,6 +338,9 @@ export function readReplyAttachments(
  */
 export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionState {
   const { state, calls, results, reasoning, terminal, onEvent } = params;
+  // Gemini 3's signature of this step goes back on its first recorded
+  // call, whichever call of the batch it arrived on (ATO-1680).
+  const thoughtSignature = calls.find((call) => call.thoughtSignature)?.thoughtSignature;
 
   // `reply` collapses into `assistant_reply` regardless of batch
   // size. For a batched step the terminal is guaranteed to be at the
@@ -349,6 +369,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
             tool: call.tool,
             args: call.args,
             ...(i === 0 && reasoning.length > 0 ? { reasoning } : {}),
+            ...(i === 0 && thoughtSignature ? { thoughtSignature } : {}),
           }),
         );
         next = recordTurn(
@@ -360,6 +381,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
             ...(result.truncated || cappedTruncated ? { truncated: true } : {}),
             ...(result.approvals ? { approvals: result.approvals } : {}),
             ...readTurnField(result),
+            ...displayTurnFields(result),
           }),
         );
       }
@@ -415,6 +437,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
         tool: call.tool,
         args: call.args,
         ...(i === 0 && reasoning.length > 0 ? { reasoning } : {}),
+        ...(i === 0 && thoughtSignature ? { thoughtSignature } : {}),
       }),
     );
     next = recordTurn(
@@ -426,6 +449,7 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
         ...(result.truncated || cappedTruncated ? { truncated: true } : {}),
         ...(result.approvals ? { approvals: result.approvals } : {}),
         ...readTurnField(result),
+        ...displayTurnFields(result),
       }),
     );
   }

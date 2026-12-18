@@ -100,7 +100,7 @@ function printPlan(plan, opts) {
   return out.join("\n");
 }
 
-async function waitHealthy(url, timeoutSec) {
+export async function waitHealthy(url, timeoutSec) {
   const until = Date.now() + timeoutSec * 1000;
   while (Date.now() < until) {
     try {
@@ -114,7 +114,7 @@ async function waitHealthy(url, timeoutSec) {
   return false;
 }
 
-async function serverWindow(url) {
+export async function serverWindow(url) {
   try {
     const r = await fetch(`${url}/props`);
     const j = await r.json();
@@ -130,7 +130,7 @@ function gitSha(root) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-async function startServer(cmd, logPath, healthSec) {
+export async function startServer(cmd, logPath, healthSec) {
   const log = [];
   const child = spawn(cmd.bin, cmd.args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
   const sink = (b) => appendFileSync(logPath, b);
@@ -195,7 +195,7 @@ export async function runOne({ task, cell, thinking, repeat, serverUrl, command,
   else if (res.timedOut) verdict = { pass: false, reason: `timeout ${task.timeoutSec}s` };
   else {
     try {
-      verdict = task.check(workDir, meta, { ...ctx, trace, run: { turnsSent: res.turnsSent, replies: res.replies, totalTurns: turns.length } });
+      verdict = task.check(workDir, meta, { ...ctx, trace, run: { turnsSent: res.turnsSent, replies: res.replies, totalTurns: turns.length, stdout: res.stdout } });
     } catch (err) {
       verdict = { pass: false, reason: `checker crashed: ${String(err).slice(0, 80)}` };
     }

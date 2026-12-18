@@ -6,6 +6,7 @@
 export {
   analyticsConfigWrite,
   analyticsEnabled,
+  analyticsStateDir,
   currentRunMode,
   flushAnalytics,
   globalProps,
@@ -15,6 +16,7 @@ export {
   onAnalyticsEnabledChange,
   refreshRunMode,
   sendingAllowed,
+  supportId,
   track,
   trackFromRenderer,
 } from "./core.js";
@@ -27,14 +29,17 @@ export {
   appClosing,
   appOpened,
   beginSession,
+  lastWindowClosedKeptRunning,
   launchBackendSettled,
+  macCloseSends,
   noteOrphanReaped,
   noteSessionTrouble,
+  quitHow,
   turnEnded,
   windowCrashed,
   windowShown,
 } from "./lifecycle.js";
-export { ChatTurnTracker, type TurnSummary } from "./chat-turns.js";
+export { ChatTurnTracker, type TurnRoute, type TurnSummary } from "./chat-turns.js";
 export {
   configureDownloads,
   downloadCancelRequested,
@@ -57,12 +62,14 @@ export {
   shouldReportSwitch,
   switchBegin,
   switchEnd,
+  turnRoute,
 } from "./setup.js";
 export {
   agentImportDone,
   composioConfigWrite,
   composioStep,
   debugReportSaved,
+  importFactsStep,
   overnightStarted,
   skillAction,
   skillInstalled,
@@ -70,6 +77,7 @@ export {
   taskCreated,
   telegramConfigWrite,
   telegramStep,
+  telegramTokenChecked,
   tuiImportDone,
   voiceEnded,
   voiceFrame,

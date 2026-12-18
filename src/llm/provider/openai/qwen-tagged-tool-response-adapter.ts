@@ -26,7 +26,7 @@ type OfferedToolLookup = (emittedName: string) => OfferedTool | undefined;
  *  - the Hermes / ChatML form, `{"name": NAME, "arguments": {…}}`, whose
  *    values are already typed JSON (`args`).
  */
-type TaggedCall =
+export type TaggedCall =
   | {
       name: string;
       parameters: Array<{ name: string; value: string }>;
@@ -260,7 +260,7 @@ function parseTaggedCalls(source: string): TaggedCall[] | null {
 }
 
 /** The inside of one block, in whichever dialect it is written. */
-function parseTaggedCallBody(body: string): TaggedCall | null {
+export function parseTaggedCallBody(body: string): TaggedCall | null {
   const trimmed = body.trim();
   if (trimmed.length === 0) return null;
   const qwen = QWEN_FUNCTION_RE.exec(trimmed);

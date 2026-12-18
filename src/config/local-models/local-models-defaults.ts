@@ -21,10 +21,14 @@ export function createLocalModelsDefaults(): UserLocalModelsConfig {
     url: DEFAULT_EXTERNAL_LLAMA_URL,
     mode: "external",
     completionMaxTokens: 16384,
+    // Same 5 minutes as `ENV_DEFAULTS.REQUEST_TIMEOUT_MS` (ATO-922).
+    requestTimeoutMs: 300_000,
     useServerTemplate: "auto",
     thinking: "auto",
     reasoningBudgetTokens: 0,
     drySampler: false,
+    modelSampling: true,
+    strictToolArgs: false,
     managed: {
       engine: "atomic-core",
       modelId: null,
@@ -33,6 +37,8 @@ export function createLocalModelsDefaults(): UserLocalModelsConfig {
       autoUpdate: true,
       stopOnExit: true,
       autoRestart: true,
+      promptDiskCache: false,
+      share: false,
       device: "auto",
       backendVariant: "auto",
       coreBackendVariant: "auto",
@@ -40,6 +46,9 @@ export function createLocalModelsDefaults(): UserLocalModelsConfig {
       tensorSplit: [],
       parallel: "auto",
       swaFull: "auto",
+      cpuMoe: "auto",
+      rpcServers: [],
+      draftModel: "off",
     },
     embeddings: {
       enabled: false,

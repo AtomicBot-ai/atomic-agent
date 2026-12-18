@@ -1,6 +1,8 @@
 import { createInterface } from "node:readline/promises";
 
+import { reportUpdateInstalled, type UpdateInstalledContext } from "../analytics/index.js";
 import { getConfig } from "../config/index.js";
+import { getAppVersion } from "../version.js";
 import {
   checkForAppUpdate,
   runAppUpdate,
@@ -8,6 +10,7 @@ import {
   detectInstallSource,
   detectShadowedPackage,
   packagedUpdateRefusal,
+  requiredUpdateText,
   shadowedPackageNotice,
 } from "../update/index.js";
 
@@ -42,6 +45,12 @@ export interface UpdateCommandDeps {
   isTTY?: () => boolean;
   /** Interactive y/n confirmation. Defaults to a readline prompt. */
   confirm?: (prompt: string) => Promise<boolean>;
+  /**
+   * Count a successful update (`update_installed`, so the metrics digest
+   * does not read its archive download as a new install). Defaults to a
+   * one-shot analytics send that honours `analytics.enabled`; never throws.
+   */
+  reportInstalled?: (context: UpdateInstalledContext) => Promise<void>;
 }
 
 const HELP =
@@ -141,6 +150,7 @@ export async function updateCommand(
     deps.isTTY ??
     (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
   const confirm = deps.confirm ?? defaultConfirm;
+  const reportInstalled = deps.reportInstalled ?? defaultReportInstalled;
   const repo = getRepo();
 
   const parsed = parseArgs(args);
@@ -194,6 +204,7 @@ export async function updateCommand(
       }
       await run({ repo, version: parsed.version, onLine: streamUpdateLine });
       process.stdout.write(`updated to ${parsed.version}\n`);
+      await reportInstalled({ version: parsed.version, via: "cli" });
       return 0;
     }
 
@@ -205,6 +216,8 @@ export async function updateCommand(
         process.stdout.write(
           `update available: ${result.currentVersion} → ${result.latestVersion}\n`,
         );
+        const required = requiredUpdateText(result.requiredReason);
+        if (required) process.stdout.write(`${required}\n`);
       }
       return 0;
     }
@@ -224,6 +237,8 @@ export async function updateCommand(
     process.stdout.write(
       `current: ${result.currentVersion} → latest: ${result.latestVersion}\n`,
     );
+    const required = requiredUpdateText(result.requiredReason);
+    if (required) process.stdout.write(`${required}\n`);
     if (isTTY()) {
       const ok = await confirm(`update to ${result.latestVersion}? [y/N] `);
       if (!ok) {
@@ -237,11 +252,26 @@ export async function updateCommand(
       onLine: streamUpdateLine,
     });
     process.stdout.write(`updated to ${result.latestVersion}\n`);
+    await reportInstalled({ version: result.latestVersion, via: "cli" });
     return 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`update failed: ${message}\n`);
     return 1;
+  }
+}
+
+async function defaultReportInstalled(context: UpdateInstalledContext): Promise<void> {
+  try {
+    const cfg = getConfig();
+    await reportUpdateInstalled({
+      stateDir: cfg.paths.stateDir,
+      version: getAppVersion(),
+      enabled: cfg.analytics.enabled,
+      context,
+    });
+  } catch {
+    // Analytics is best-effort; the update already succeeded.
   }
 }
 

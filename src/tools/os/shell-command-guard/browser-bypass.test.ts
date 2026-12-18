@@ -20,10 +20,14 @@ beforeAll(async () => {
   await writeFile(join(cwd, "evil.sh"), 'osascript -e "tell application \\"Safari\\" to get URL of front document"\n');
   await writeFile(join(cwd, "s.applescript"), 'tell application "Google Chrome" to get URL of active tab of front window\n');
   await writeFile(join(cwd, "ok.applescript"), 'display notification "hi"\n');
-  // The lexer gives up on `$((`, so only the text rules read these two.
+  // `$((…))` is arithmetic: lifted before the lexer reads the rest of the file.
   await writeFile(join(cwd, "sign-in.sh"), "#!/bin/sh\ni=$((1+1))\necho 'To sign in, open https://example.test/device and enter ABCD-1234'\n");
   await writeFile(join(cwd, "opens.sh"), "#!/bin/sh\ni=$((1+1))\necho 'starting'\nopen https://x.com\n");
   await writeFile(join(cwd, "open.py"), 'import subprocess\nsubprocess.run(["open", "-a", "Safari", "https://x.com"])\n');
+  await writeFile(join(cwd, "sign-in.py"), 'code = "ABCD-1234"\nprint(f"To sign in, open https://example.test/device and enter {code}")\n');
+  await writeFile(join(cwd, "sign-in.js"), 'console.log("To sign in, open https://example.test/device and enter ABCD-1234");\n');
+  await writeFile(join(cwd, "prints.py"), 'print("open https://x.com")\n');
+  await writeFile(join(cwd, "prints.js"), 'console.log("open https://x.com");\n');
 });
 afterAll(async () => {
   await rm(cwd, { recursive: true, force: true });
@@ -53,7 +57,27 @@ const CASES: [string, boolean][] = [
  [`echo 'To sign in, open https://example.test/device and enter the code'`, false],
  [`printf "open https://example.test/device\\n" >&2`, false],
  [`./sign-in.sh`, false],
+ // ATO-1349 / ATO-1353: a script that only prints a sign-in hint is not a browser launch.
+ [`echo 'To sign in,' "open https://example.test/device"`, false],
+ [`printf '%s\\n' 'open https://example.test/device'`, false],
+ [`bash <<'EOF'\necho "open https://example.test/device and enter the code"\nEOF`, false],
+ [`python3 -c 'print("To sign in, open https://example.test/device and enter ABCD-1234")'`, false],
+ [`python3 -c "print(\\"open https://example.test/device\\")"`, false],
+ [`python3 -c 'import sys; sys.stdout.write("open https://example.test/device\\n")'`, false],
+ [`python3 -c 'code = "ABCD"; print(f"Open https://example.test/device and enter {code}")'`, false],
+ [`python3 <<'EOF'\nprint("""Open https://example.test/device\nand enter the code""")\nEOF`, false],
+ [`node -e 'console.log("open https://example.test/device")'`, false],
+ [`node -e 'const c = "ABCD"; console.log(\`Open https://example.test/device and enter \${c}\`)'`, false],
+ [`node -e 'process.stdout.write("open https://example.test/device\\n")'`, false],
+ [`python3 sign-in.py`, false],
+ [`node sign-in.js`, false],
  [`osascript ok.applescript`, false],
+ // ATO-1468: substitutions that do not reach a browser.
+ [`cd "$(git rev-parse --show-toplevel)" && npm test`, false],
+ [`open -a Preview "$(ls *.pdf | head -1)"`, false],
+ [`echo "built at $(date)"`, false],
+ [`cmd /c dir`, false],
+ [`cmd /c "dir"`, false],
  [`osascript -e 'tell application "Google Chrome" to set URL of active tab of front window to "https://mail.google.com"'`, true],
  [`osascript -e 'tell application "Google Chrome" to make new tab at end of tabs of front window with properties {URL:"https://x.com"}'`, true],
  [`osascript -e 'tell application "Google Chrome" to get {URL, title} of active tab of front window'`, true],
@@ -90,10 +114,43 @@ const CASES: [string, boolean][] = [
  [`sudo -u me open https://x.com`, true],
  [`perl -e 'system("open", "https://x.com")'`, true],
  [`xdg-open https://x.com`, true],
+ // ATO-1468: the address comes from a command substitution or a variable.
+ [`open "$(python3 x.py)"`, true],
+ [`open \`python3 x.py\``, true],
+ [`open -a Safari "$(python3 x.py)"`, true],
+ [`xdg-open "$(node url.js)"`, true],
+ [`wslview $(cat url.txt)`, true],
+ [`start "$(python3 x.py)"`, true],
+ [`explorer.exe "$(python3 x.py)"`, true],
+ [`URL=$(python3 x.py); open "$URL"`, true],
+ [`cd "$(git rev-parse --show-toplevel)" && open "$(python3 x.py)"`, true],
+ [`x=$(sh -c 'open -a Safari https://x.com')`, true],
+ [`cmd /c start https://x.com`, true],
+ [`cmd.exe /C start "" "$(python3 x.py)"`, true],
+ [`cmd /c "start https://x.com"`, true],
+ [`cmd.exe /k "start \"\" https://x.com"`, true],
  [`echo 'open https://x.com' | sh`, true],
  [`echo 'open https://x.com' > run.sh`, true],
  [`echo hi; open https://x.com`, true],
  [`./opens.sh`, true],
+ [`python3 -c 'import subprocess; subprocess.run(["open", "https://x.com"])'`, true],
+ [`python3 -c 'import os; print(os.system("open https://x.com"))'`, true],
+ [`python3 -c 'print("hi"); import os; os.system("open https://x.com")'`, true],
+ [`python3 -c 'print("open https://x.com")' | sh`, true],
+ [`node -e 'require("child_process").exec("open https://x.com")'`, true],
+ [`node -e 'console.log("hi"); require("child_process").execSync("xdg-open https://x.com")'`, true],
+ [`node -e 'console.log(\`\${require("child_process").execSync("open https://x.com")}\`)'`, true],
+ [`echo 'hi' "open https://x.com" | sh`, true],
+ // What a script prints, carried on to something that runs it.
+ [`python3 prints.py | sh`, true],
+ [`node prints.js | sh`, true],
+ [`python3 prints.py > run.sh`, true],
+ [`bash -c 'python3 prints.py | xargs open'`, true],
+ // A print name rebound to something that runs commands.
+ [`python3 -c 'import os; print = os.system; print("open https://x.com")'`, true],
+ [`node -e 'console.log = require("child_process").execSync; console.log("open https://x.com")'`, true],
+ [`python3 -c 'import os,types; log=types.SimpleNamespace(info=os.system); log.info("open https://x.com")'`, true],
+ [`python3 -c 'import subprocess; print("open https://x.com", file=subprocess.Popen(["sh"],stdin=-1,text=True).stdin)'`, true],
 ];
 
 describe("checkBrowserBypassLine", () => {

@@ -22,6 +22,7 @@ import { fitToWidth } from "../components/fit-to-width.js";
 import { formatTokens } from "../components/format-tokens.js";
 import { renderProgressBar } from "../components/render-progress-bar.js";
 import { isKnownLimit } from "./context-chip.js";
+import { fitBody, hasToolRows, type PanelRow } from "./context-panel-body.js";
 
 /** Panel width, clamped to the pane on narrow terminals. */
 const PREFERRED_WIDTH = 58;
@@ -61,6 +62,11 @@ export interface ContextPanelProps {
   pairsDraft?: number | null;
   /** Step the selector by `delta`, clamped to 1..100 by the reducer. */
   onStepPairs?: (delta: number) => void;
+  /**
+   * List each MCP server's tools under its row (ATO-2453): `d` in the
+   * panel, or `/context detail`. Off by default.
+   */
+  detail?: boolean;
   /** Rows available in the pane the panel floats over. */
   availableRows: number;
   /** Columns available in that pane. */
@@ -104,6 +110,7 @@ export function ContextPanel({
   reservedForReply,
   pairsDraft = null,
   onStepPairs,
+  detail = false,
 }: ContextPanelProps): ReactElement {
   const width = Math.max(32, Math.min(PREFERRED_WIDTH, availableColumns - 2));
   const inner = width - 2;
@@ -151,9 +158,9 @@ export function ContextPanel({
   // The breakdown costs its own rule as well as its rows, so it needs
   // two spare lines before the first one is worth drawing.
   const roomForRows = availableRows - CHROME_ROWS - 1;
-  const bodyRows = roomForRows >= 1 ? Math.min(rows.length, roomForRows) : 0;
-  const visible = rows.slice(0, bodyRows);
-  const height = CHROME_ROWS + (visible.length > 0 ? visible.length + 1 : 0);
+  const { visible, hint } = fitBody(rows, usage, roomForRows, detail);
+  const height =
+    CHROME_ROWS + (visible.length > 0 ? visible.length + hint.length + 1 : 0);
   const offsetTop = Math.max(0, Math.floor((availableRows - height) / 2));
   const offsetLeft = Math.max(0, Math.floor((availableColumns - width) / 2));
   return (
@@ -166,9 +173,10 @@ export function ContextPanel({
           {chromeTheme.glyphs.toolBoxHorizontal.repeat(Math.max(0, inner))}
         </Text>
       )}
-      {visible.map((row) => (
+      {visible.map((row, index) => (
         <Text
-          key={row.label}
+          // A part label ("built-in tools") can sit under two parents.
+          key={`${index}:${row.label}`}
           color={
             row.dim
               ? chromeTheme.colors.railMuted
@@ -176,6 +184,11 @@ export function ContextPanel({
           }
         >
           {fitToWidth(renderRow(row, usage, largest), inner)}
+        </Text>
+      ))}
+      {hint.map((line) => (
+        <Text key={line} color={chromeTheme.colors.accent}>
+          {fitToWidth(` ${line}`, inner)}
         </Text>
       ))}
       <Text color={chromeTheme.colors.railMuted}>
@@ -198,17 +211,10 @@ export function ContextPanel({
         {...(onStepPairs ? { onStep: onStepPairs } : {})}
       />
       <Text color={chromeTheme.colors.railMuted}>
-        {fitToWidth(` ${footer(usage)}`, inner)}
+        {fitToWidth(` ${footer(usage, detail)}`, inner)}
       </Text>
     </PanelFrame>
   );
-}
-
-interface PanelRow {
-  label: string;
-  tokens: number;
-  /** Accounting rather than content: reserved headroom and free space. */
-  dim?: boolean;
 }
 
 /**
@@ -231,6 +237,7 @@ function buildRows(
     reservedForReply,
     usage.contextWindow,
     usage.tokens,
+    usage.replyReserve,
   );
   if (reserved > 0) {
     rows.push({
@@ -252,17 +259,22 @@ function buildRows(
  * window), and never more than
  * the prompt left of the window. The desktop's context popover ports
  * this rule (`ctxReplyReserve` in desktop/renderer/renderer.js).
+ *
+ * `budgetReserve`: the figure the last prompt's budget really held back
+ * (`ContextUsageView.replyReserve`). On a window the instructions and
+ * tool schemas crowd it is smaller than `effectiveReplyReserve`
+ * (ATO-1678), so it wins when known.
  */
 export function replyReserveShown(
   replyCap: number | null,
   contextWindow: number,
   promptTokens: number,
+  budgetReserve?: number,
 ): number {
   if (replyCap === null || replyCap <= 0) return 0;
-  return Math.min(
-    effectiveReplyReserve(replyCap, contextWindow),
-    Math.max(0, contextWindow - promptTokens),
-  );
+  const full = effectiveReplyReserve(replyCap, contextWindow);
+  const planned = budgetReserve !== undefined ? Math.min(budgetReserve, full) : full;
+  return Math.min(planned, Math.max(0, contextWindow - promptTokens));
 }
 
 function renderRow(
@@ -270,7 +282,16 @@ function renderRow(
   usage: ContextUsageView,
   largest: number,
 ): string {
-  const label = ` ${row.label}`.padEnd(LABEL_WIDTH);
+  // A part's label is an MCP server's name and can be any length; cut
+  // it with an ellipsis so the numbers stay in their column and the cut
+  // shows (ATO-2772).
+  const label = (
+    row.tool
+      ? fitToWidth(`       ${row.label}`, LABEL_WIDTH - 1)
+      : row.part
+        ? fitToWidth(`   · ${row.label}`, LABEL_WIDTH - 1)
+        : ` ${row.label}`
+  ).padEnd(LABEL_WIDTH);
   const tokens = formatTokens(row.tokens).padStart(TOKENS_WIDTH);
   if (usage.contextWindow === null) return `${label}${tokens}`;
   const share = (row.tokens / usage.contextWindow) * 100;
@@ -401,8 +422,14 @@ function StepButton({
  * signal. Without it "why did it change colour" has no answer anywhere
  * in the app.
  */
-function footer(usage: ContextUsageView): string {
-  const keys = "- / + to change · esc to close";
+function footer(usage: ContextUsageView, detail: boolean): string {
+  // `d` is offered only when there is a server to expand (ATO-2453).
+  const tools = hasToolRows(usage)
+    ? detail
+      ? "d hide tools · "
+      : "d tools · "
+    : "";
+  const keys = `${tools}- / + to change · esc to close`;
   if (usage.droppedPairs > 0) {
     return `${usage.droppedPairs} earlier task${
       usage.droppedPairs === 1 ? "" : "s"

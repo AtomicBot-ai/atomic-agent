@@ -1,4 +1,3 @@
-import { getConfig } from "../../config/index.js";
 import { resolveLlmProviderApiKey } from "../../config/resolve-llm-api-key.js";
 import { isAsciiOnly } from "../../llm/provider/openai/ascii-header-guard.js";
 import {
@@ -8,60 +7,32 @@ import {
 } from "../../config/llm-provider-commands.js";
 import { findProviderPreset } from "./provider-presets.js";
 import { wizardKeyIsOptional } from "./providers-wizard-target.js";
-import {
-  AIMLAPI_DEFAULT_CHAT_MODEL,
-  GEMINI_DEFAULT_CHAT_MODEL,
-  LOCAL_EMBEDDING_CHOICE_ID,
-  OPENROUTER_DEFAULT_CHAT_MODEL,
-} from "./providers-model-options.js";
-import {
-  buildProviderEntryFromWizard,
-  type BuiltWizardProvider,
-} from "./providers-wizard-build-entry.js";
-import {
-  subscriptionCliForWizardKind,
-  type ProvidersWizardKind,
-  type ProvidersWizardState,
-} from "./providers-wizard-state.js";
-import {
-  registerBuiltInCliAdapters,
-  resolveCliAdapter,
-} from "../../llm/provider/subscription-cli/index.js";
+import type { BuiltWizardProvider } from "./providers-wizard-build-entry.js";
+import type { ProvidersWizardState } from "./providers-wizard-state.js";
+import { buildWizardSaveEntry } from "./wizard-key-env-var.js";
 
-function defaultChatModelForKind(kind: ProvidersWizardKind): string {
-  const cli = subscriptionCliForWizardKind(kind);
-  if (cli) {
-    registerBuiltInCliAdapters();
-    return resolveCliAdapter(cli).defaultChatModel;
-  }
-  if (kind === "aimlapi") return AIMLAPI_DEFAULT_CHAT_MODEL;
-  if (kind === "gemini") return GEMINI_DEFAULT_CHAT_MODEL;
-  return OPENROUTER_DEFAULT_CHAT_MODEL;
+export { networkComputerKeyEnvVar } from "./wizard-key-env-var.js";
+
+export interface SaveProviderWizardOptions {
+  /**
+   * The value a key typed as a reference (`op://…`) names, as the key
+   * gate already read it (`verifyWizardBeforeSave`). Passed through so
+   * the save does not ask 1Password, and Touch ID, a second time
+   * (ATO-3133).
+   */
+  resolvedKey?: string;
 }
 
 export function saveProviderWizardToConfig(
   wizard: ProvidersWizardState,
+  options: SaveProviderWizardOptions = {},
 ): BuiltWizardProvider {
   const kind = wizard.kind;
   if (!kind) {
     throw new Error("wizard kind is missing");
   }
 
-  const providers = getConfig().llm?.providers ?? [];
-  const built = buildProviderEntryFromWizard({
-    kind,
-    presetId: wizard.presetId,
-    existingProviderId: wizard.mode === "configure" ? wizard.providerId : null,
-    takenProviderIds: providers.map((provider) => provider.id),
-    chatModelId: wizard.selectedChatModelId ?? defaultChatModelForKind(kind),
-    embeddingChoiceId:
-      wizard.selectedEmbeddingChoiceId ?? LOCAL_EMBEDDING_CHOICE_ID,
-    baseUrl: wizard.baseUrlLine,
-    customChatModel: wizard.chatModelLine,
-    customEmbeddingModel: wizard.embeddingModelLine,
-  });
-
-  const existing = providers.find((provider) => provider.id === built.entry.id);
+  const { built, existing, networkKeyEnvVar } = buildWizardSaveEntry({ ...wizard, kind });
   let entry = built.entry;
   // Reconfiguring must not wipe what the wizard has no screen for: a
   // subscription-cli entry can carry a hand-set binPath / extraArgs /
@@ -104,9 +75,17 @@ export function saveProviderWizardToConfig(
         "API key contains non-ASCII characters. Use a plain ASCII key.",
       );
     }
-    writeProviderApiKeyToDotenv(kind, wizard.apiKeyBuffer, preset?.envVar);
+    writeProviderApiKeyToDotenv(
+      kind,
+      wizard.apiKeyBuffer,
+      preset?.envVar ?? networkKeyEnvVar,
+      options.resolvedKey,
+    );
+    if (networkKeyEnvVar) entry = { ...entry, apiKeyEnvVar: networkKeyEnvVar };
   } else if (existing?.apiKey) {
     entry = { ...entry, apiKey: existing.apiKey };
+  } else if (networkKeyEnvVar && existing?.apiKeyEnvVar) {
+    entry = { ...entry, apiKeyEnvVar: existing.apiKeyEnvVar };
   } else if (
     !keyOptional &&
     !resolveLlmProviderApiKey(entry) &&

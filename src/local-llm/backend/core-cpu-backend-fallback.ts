@@ -24,12 +24,13 @@ export const CORE_CPU_RECORDED_LINE =
   'recorded coreBackendVariant "cpu" in config.json — to try the GPU build again (e.g. after a driver update), set it to "auto" and run: atomic-agent models update';
 
 /**
- * llama.cpp's own words for a model it cannot read: an architecture or a
- * tensor type it does not know, a damaged or truncated file. Any build
- * fails these the same way.
+ * llama.cpp's own words for a model it cannot read: an architecture, a
+ * tokenizer (ATO-4601: Qwen 4's "unknown pre-tokenizer type") or a tensor
+ * type it does not know, a damaged or truncated file. Any build fails
+ * these the same way.
  */
 const MODEL_LEVEL =
-  /unknown (model )?architecture|unknown (tensor|ggml) type|invalid ggml type|tensor .*(out of|not within) .*bounds|wrong number of tensors|corrupt/i;
+  /unknown (model )?architecture|unknown pre-tokenizer type|unknown (tensor|ggml) type|invalid ggml type|tensor .*(out of|not within) .*bounds|wrong number of tensors|corrupt/i;
 
 /**
  * Failures the CPU build would hit just the same, so they never cause the

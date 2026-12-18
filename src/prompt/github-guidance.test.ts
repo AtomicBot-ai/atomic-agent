@@ -73,6 +73,9 @@ describe("the ### integrations prefix section", () => {
       "os.git.commit",
       "github.pr.create",
       "github.issue.create",
+      "github.pr.checks",
+      "github.pr.autofix",
+      "github.pr.review.reply",
     ]) {
       expect(GITHUB_GUIDANCE).toContain(name);
     }

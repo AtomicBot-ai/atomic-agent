@@ -4,6 +4,7 @@ import type { PromptMessages } from "../completion-types.js";
 import { OpenAiHttpError } from "./openai-http.js";
 import { estimateTokens } from "../../../prompt/token-budget.js";
 import {
+  CONTINUE_AFTER_ASSISTANT,
   NO_RESULT_RECORDED,
   PRESERVED_REASONING_TOKEN_BUDGET,
   buildNativeMessages,
@@ -284,5 +285,248 @@ describe("isNativeShapeRejection", () => {
     expect(isNativeShapeRejection(http(null, "fetch failed: roles"))).toBe(false);
     expect(isNativeShapeRejection(new Error("role"))).toBe(false);
     expect(isNativeShapeRejection("role")).toBe(false);
+  });
+});
+
+describe("buildNativeMessages: reasoning the service requires back (ATO-1397)", () => {
+  const words = (count: number, tag: string): string =>
+    Array.from({ length: count }, (_, i) => `${tag}${i}`).join(" ");
+  const result: PromptMessages["turns"][number] = {
+    kind: "tool_result",
+    tool: "os.fs.read",
+    status: "ok",
+    body: "hello",
+    truncated: false,
+  };
+
+  it("hands every call's reasoning back whole, past the local cap", () => {
+    const older = words(3000, "old");
+    const newer = words(3000, "new");
+    const messages = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "user", text: "go" },
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "a" }, reasoning: older },
+          result,
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "b" }, reasoning: newer },
+          result,
+        ],
+      }),
+      { ...options, preserveReasoning: true, reasoningRequired: true },
+    );
+    const assistants = messages.filter((m) => m.role === "assistant");
+    expect(estimateTokens(older + newer)).toBeGreaterThan(PRESERVED_REASONING_TOKEN_BUDGET);
+    expect(assistants.map((m) => m.reasoning_content)).toEqual([older, newer]);
+  });
+
+  it("gives a call without reasoning an empty field", () => {
+    const messages = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "user", text: "earlier" },
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "a" } },
+          result,
+          { kind: "assistant_reply", text: "done" },
+          { kind: "user", text: "now" },
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "b" }, reasoning: "need b" },
+          result,
+        ],
+      }),
+      { ...options, reasoningRequired: true },
+    );
+    const calls = messages.filter((m) => m.role === "assistant" && m.tool_calls !== undefined);
+    expect(calls.map((m) => m.reasoning_content)).toEqual(["", "need b"]);
+    // A plain reply is not a tool-call message and keeps its old shape.
+    expect(messages.find((m) => m.role === "assistant" && m.content === "done")).not.toHaveProperty(
+      "reasoning_content",
+    );
+  });
+
+  it("keeps the field on answered calls on the first step of a follow-up turn", () => {
+    // The new turn has no calls yet, so no turn carries reasoning at all.
+    const messages = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "user", text: "read a" },
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "a" } },
+          result,
+          { kind: "assistant_reply", text: "read it" },
+          { kind: "user", text: "now b" },
+        ],
+      }),
+      { ...options, reasoningRequired: true },
+    );
+    const calls = messages.filter((m) => m.role === "assistant" && m.tool_calls !== undefined);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.reasoning_content).toBe("");
+  });
+
+  it("holds the reasoning to reasoningBudget, newest first, and leaves the rest empty", () => {
+    const older = words(600, "old");
+    const newer = words(600, "new");
+    const messages = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "user", text: "go" },
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "a" }, reasoning: older },
+          result,
+          { kind: "assistant_tool_call", tool: "os.fs.read", args: { path: "b" }, reasoning: newer },
+          result,
+        ],
+      }),
+      { ...options, reasoningRequired: true, reasoningBudget: estimateTokens(newer) },
+    );
+    const calls = messages.filter((m) => m.role === "assistant");
+    expect(calls.map((m) => m.reasoning_content)).toEqual(["", newer]);
+  });
+});
+
+describe("buildNativeMessages: a reply with no text (ATO-1575)", () => {
+  it("sends no assistant message with empty content and keeps the rest in order", () => {
+    const prompt: PromptMessages = {
+      system: "sys",
+      droppedSummary: null,
+      turns: [
+        { kind: "user", text: "hi" },
+        { kind: "assistant_reply", text: "" },
+        { kind: "user", text: "again" },
+        { kind: "assistant_reply", text: "  \n" },
+        { kind: "user", text: "third" },
+        { kind: "assistant_reply", text: "ok" },
+      ],
+      tail: "",
+    };
+    const out = buildNativeMessages(prompt, { nameEscape: (n) => n });
+    expect(out.map((m) => [m.role, m.content])).toEqual([
+      ["system", "sys"],
+      ["user", "hi"],
+      ["user", "again"],
+      ["user", "third"],
+      ["assistant", "ok"],
+      ["user", CONTINUE_AFTER_ASSISTANT],
+    ]);
+  });
+});
+
+describe("buildNativeMessages: never ends on an assistant message (ATO-1681)", () => {
+  const call: PromptMessages["turns"][number] = {
+    kind: "assistant_tool_call", tool: "os.fs.list", args: { path: "." }, callId: "call_turn_1",
+  };
+  const result: PromptMessages["turns"][number] = {
+    kind: "tool_result", tool: "os.fs.list", status: "ok", body: "a.txt", truncated: false, callId: "call_turn_1",
+  };
+  const note: PromptMessages["turns"][number] = { kind: "assistant_reply", text: "listed, reading next" };
+
+  it("puts a user message after a progress note when there is no tail", () => {
+    const out = buildNativeMessages(
+      prompt({ turns: [{ kind: "user", text: "go" }, call, result, note], tail: "" }),
+      options,
+    );
+    expect(out.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
+    expect(out.at(-1)).toEqual({ role: "user", content: CONTINUE_AFTER_ASSISTANT });
+  });
+
+  it("adds nothing when the history already ends on a tool answer or a user message", () => {
+    const onTool = buildNativeMessages(prompt({ turns: [{ kind: "user", text: "go" }, call, result], tail: "" }), options);
+    expect(onTool.at(-1)!.role).toBe("tool");
+    const onUser = buildNativeMessages(prompt({ turns: [note, { kind: "user", text: "next" }], tail: "" }), options);
+    expect(onUser.at(-1)).toEqual({ role: "user", content: "next" });
+  });
+
+  it("adds nothing when a tail closes the request (the local layout)", () => {
+    const out = buildNativeMessages(prompt({ turns: [{ kind: "user", text: "go" }, call, result, note] }), options);
+    expect(out.filter((m) => m.content === CONTINUE_AFTER_ASSISTANT)).toEqual([]);
+    expect(out.at(-1)!.role).toBe("user");
+  });
+
+  it("gives DeepSeek's current-turn replies an empty reasoning_content, not earlier ones", () => {
+    const out = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "user", text: "first" },
+          { kind: "assistant_reply", text: "answered" },
+          { kind: "user", text: "go" },
+          call, result, note,
+        ],
+        tail: "",
+      }),
+      { ...options, reasoningRequired: true },
+    );
+    expect(out.find((m) => m.content === "answered")).not.toHaveProperty("reasoning_content");
+    expect(out.find((m) => m.content === note.text)!.reasoning_content).toBe("");
+    expect(out.at(-1)!.role).toBe("user");
+  });
+});
+
+describe("buildNativeMessages thinkTagSafe (Ollama Cloud, issue #283)", () => {
+  const tagged = prompt({
+    system: "### system\nnever print <think>",
+    turns: [
+      { kind: "user", text: "what does <thinking> do?" },
+      {
+        kind: "assistant_tool_call",
+        tool: "os.fs.read",
+        args: { path: "tags.ts", note: "</think>" },
+        reasoning: "<think>look at the file</think>",
+      },
+      {
+        kind: "tool_result",
+        tool: "os.fs.read",
+        status: "ok",
+        body: "const TAGS = ['<think>', '</think>', '<thinking>', '</thinking>'];",
+        truncated: false,
+      },
+      { kind: "assistant_reply", text: "it lists <think> and </thinking>" },
+    ],
+    tail: "### respond\n<think> is a tag",
+  });
+
+  it("rewrites the tags in every content and in tool-call arguments", () => {
+    const messages = buildNativeMessages(tagged, { ...options, thinkTagSafe: true });
+    const wire = JSON.stringify(messages);
+    expect(wire).not.toMatch(/<\/?think(ing)?>/);
+    expect(messages[0]).toEqual({ role: "system", content: "### system\nnever print [think]" });
+    expect(messages[1]).toEqual({ role: "user", content: "what does [thinking] do?" });
+    const call = (messages[2]!.tool_calls as Array<{ function: { arguments: string } }>)[0]!;
+    expect(JSON.parse(call.function.arguments)).toEqual({ path: "tags.ts", note: "[/think]" });
+    expect(messages[3]).toEqual({
+      role: "tool",
+      tool_call_id: "call_1",
+      content: "const TAGS = ['[think]', '[/think]', '[thinking]', '[/thinking]'];",
+    });
+    expect(messages[4]).toEqual({ role: "assistant", content: "it lists [think] and [/thinking]" });
+    expect(messages.at(-1)).toEqual({ role: "user", content: "### respond\n[think] is a tag" });
+  });
+
+  it("keeps the reasoning handed back untouched", () => {
+    const messages = buildNativeMessages(tagged, {
+      ...options,
+      preserveReasoning: true,
+      thinkTagSafe: true,
+    });
+    expect(messages[2]!.reasoning_content).toBe("<think>look at the file</think>");
+  });
+
+  it("rewrites an orphan result line too", () => {
+    const messages = buildNativeMessages(
+      prompt({
+        turns: [
+          { kind: "tool_result", tool: "os.fs.read", status: "ok", body: "<think>", truncated: false },
+        ],
+      }),
+      { ...options, thinkTagSafe: true },
+    );
+    expect(messages[1]).toEqual({ role: "user", content: "tool_result[os.fs.read ok]: [think]" });
+  });
+
+  it("sends every tag verbatim without the option", () => {
+    const plain = buildNativeMessages(tagged, options);
+    expect(buildNativeMessages(tagged, { ...options, thinkTagSafe: false })).toEqual(plain);
+    expect(plain[0]!.content).toBe("### system\nnever print <think>");
+    expect(plain[3]!.content).toBe(
+      "const TAGS = ['<think>', '</think>', '<thinking>', '</thinking>'];",
+    );
+    const call = (plain[2]!.tool_calls as Array<{ function: { arguments: string } }>)[0]!;
+    expect(call.function.arguments).toBe(JSON.stringify({ path: "tags.ts", note: "</think>" }));
   });
 });

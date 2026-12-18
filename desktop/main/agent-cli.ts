@@ -13,20 +13,39 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, unlinkSync, wr
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 
-import { commandOf, resolveBinary } from "./agent-client.js";
+import { commandOfAsync, resolveBinary } from "./agent-client.js";
 // r5 item 9 — every `atag` subprocess runs on the DESKTOP's state directory.
-import { agentEnv, DESKTOP_STATE_DIR } from "./state-dir.js";
+import { AGENT_HOME_DIRNAME, agentEnv, DESKTOP_STATE_DIR } from "./state-dir.js";
 import { localLlamaKeyFor, managedDataDir } from "./local-llama-key.js";
+import { askLlamaModels } from "./llama-models-probe.js";
+import { modelsDirOf } from "./disk-space.js";
 import { BUNDLED_CORE_VERSION } from "./core-bundle.js";
 
 // Moved next to the key lookup that needs it; main.ts still imports it from here.
 export { managedDataDir } from "./local-llama-key.js";
 // r7 models — the description + RAM figures `atag models list` cannot print.
 import { curatedMeta } from "./model-catalog.js";
+import { describeQuant, type ModelQuant } from "./model-quant.js";   // ATO-3986
+import { quantWarningAfterStart } from "./quant-warning.js";   // ATO-4601
 import { projectorOnDisk } from "./pull-projector.js";
 import { pruneIncompleteProviders } from "./provider-hygiene.js";
+// ATO-1639: keys in the OS keychain, saved and read through the agent.
+import {
+  cachedKeychainValue,
+  isKeychainSecretName,
+  keychainHeldNames,
+  keychainProviderEnvVar,
+  keychainStoreOn,
+  KEY_ONE_LINE,
+  readKeychainValue,
+  saveSecretThroughAgent,
+  type KeychainDeps,
+  type SecretsRoute,
+} from "./keychain-keys.js";
 import { defaultProviderModelMode, type ModelMode } from "./provider-model-mode.js";
-import { SUBSCRIPTION_CLI_KIND, subscriptionCliModels } from "./subscription-cli-models.js";
+import { secretSources, type SecretSourceLabel } from "./secret-source-labels.js";
+import { SUBSCRIPTION_CLI_KIND, SUBSCRIPTION_OAUTH_KIND, subscriptionCliModels, subscriptionOauthModels } from "./subscription-cli-models.js";
+import { linearSecretValueError } from "./linear-key-check.js";   // ATO-2464
 
 const run = promisify(execFile);
 
@@ -51,6 +70,8 @@ export interface CliResult {
   error?: string;
   /** The process's exit code when it exited non-zero (ATO-416: 3 is "config changed since it was read"). */
   exitCode?: number;
+  /** ATO-2745 (upsertProvider): the OS keychain store is on, but the key was kept in config.json. */
+  keychainFallback?: boolean;
 }
 
 /**
@@ -112,12 +133,16 @@ export function inCliStandIn(): boolean {
    `remoteModels` too. `models search` (cloud catalogs) is not a local model.
    --------------------------------------------------------------- */
 export interface RemoteModels {
-  text(view: "list" | "status"): Promise<string | null>;
+  text(view: "list" | "status" | "list-embeddings"): Promise<string | null>;
 }
 let remoteModels: RemoteModels | null = null;
 /** main.ts: the remote agent's models while connected to one, null otherwise. */
 export function useRemoteModels(route: RemoteModels | null): void {
   remoteModels = route;
+}
+/** True while the app runs chats on another computer (its models are managed there). */
+export function remoteModelsActive(): boolean {
+  return remoteModels !== null;
 }
 /** Said for a models command while the app runs chats on another computer. */
 export const REMOTE_MODELS_HERE =
@@ -132,10 +157,13 @@ async function remoteModelsCall(route: RemoteModels, args: string[]): Promise<Cl
     : { ok: true, stdout: text, stderr: "" };
 }
 
-/** ATO-577/579: `atag doctor` and `atag data`, whose stdout counts even when they exit non-zero. */
-export function atagRun(args: string[], timeout: number): Promise<CliResult> {
-  return cli(args, timeout);
+/** ATO-577/579: `atag doctor` and `atag data`, whose stdout counts even when they exit non-zero. ATO-1102: `skill eval` also passes a cwd and a stop signal. */
+export function atagRun(args: string[], timeout: number, cwd?: string, signal?: AbortSignal): Promise<CliResult> {
+  return cli(args, timeout, cwd, signal);
 }
+
+/** What `cli` says when there is no agent binary to run (ATO-1195 reads it as `no_binary`). */
+export const NO_BINARY = "no atomic-agent binary found";
 
 async function cli(args: string[], timeout = 30_000, cwd?: string, signal?: AbortSignal, input?: string): Promise<CliResult> {
   /* ATO-416: anything but a read, run inside a config-lock hold, may have
@@ -150,7 +178,7 @@ async function cli(args: string[], timeout = 30_000, cwd?: string, signal?: Abor
   // `models search` reads a cloud provider's catalog, not this computer's models: it stays here.
   if (remoteModels && args[0] === "models" && args[1] !== "search") return remoteModelsCall(remoteModels, args);
   const binary = resolveBinary();
-  if (!binary) return { ok: false, stdout: "", stderr: "", error: "no atomic-agent binary found" };
+  if (!binary) return { ok: false, stdout: "", stderr: "", error: NO_BINARY };
   try {
     const pending = run(binary, args, {
       timeout,
@@ -503,10 +531,24 @@ export interface CatalogModel {
   projectorMissing?: boolean;
   /** Recommendation order, 1 first (catalogue `recommendRank`). */
   recommendRank?: number;
+  /** ATO-492: what it is for (everyday / vision / coding / reasoning). */
+  purpose?: string;
+  /** ATO-492: mixture of experts (catalogue `moe`). */
+  moe?: boolean;
+  /** ATO-3986: how the catalogue's weights file is quantized (model-quant.ts). */
+  quant?: ModelQuant;
+  /** ATO-2455: fits this machine with experts in RAM (moe-fit.ts, from the agent). */
+  expertsInRam?: { tier: "fits" | "tight"; speed: string | null };
   tag?: string;
   uncensored?: boolean;
   /** A launch's model: the chat's "New: <name>" card (catalogue `spotlight`). */
   spotlight?: boolean;
+}
+
+/** ATO-3986: the catalogue file's quant, as a spreadable field; nothing when the name names none. */
+function quantOf(filename: string): { quant?: ModelQuant } {
+  const quant = describeQuant(filename);
+  return quant === null ? {} : { quant };
 }
 
 /**
@@ -523,7 +565,7 @@ export async function modelsList(): Promise<{ ok: boolean; models?: CatalogModel
   if (!res.ok) return { ok: false, error: res.error };
   const models: CatalogModel[] = [];
   // The table says whether the weights are on disk, and nothing about the projector.
-  const modelsDir = remoteModels ? null : join(managedDataDirNow(), "models");
+  const modelsDir = remoteModels ? null : modelsDirOf(managedDataDirNow());
   for (const line of res.stdout.split("\n")) {
     if (!line.includes("|")) continue;
     const cells = line.split("|").map((c) => c.trim());
@@ -549,6 +591,9 @@ export async function modelsList(): Promise<{ ok: boolean; models?: CatalogModel
             vision: meta.vision,
             ...(meta.vision && downloaded && modelsDir && !projectorOnDisk(join(modelsDir, id)) ? { projectorMissing: true } : {}),
             ...(meta.recommendRank ? { recommendRank: meta.recommendRank } : {}),
+            ...(meta.purpose ? { purpose: meta.purpose } : {}),
+            ...(meta.moe ? { moe: true } : {}),
+            ...quantOf(meta.filename),
             ...(meta.tag ? { tag: meta.tag } : {}),
             ...(meta.uncensored ? { uncensored: true } : {}),
             ...(meta.spotlight ? { spotlight: true } : {}),
@@ -634,6 +679,48 @@ export function modelsPull(
           : { ok: false, stdout, stderr, error: `download exited with code ${code ?? "null"}` },
       ),
     );
+    child.on("error", (err) => resolve({ ok: false, stdout, stderr, error: err.message }));
+  });
+  return { done, cancel: () => child.kill("SIGTERM") };
+}
+
+/**
+ * ATO-1049 / decision 75: `atomic-agent whisper install --json`, the agent's
+ * first-use download of whisper.cpp (Windows/Linux) and the speech model
+ * into the shared models folder, verified against the published SHA-256.
+ * One JSON object per stdout line (`progress` / `done` / `error`), relayed
+ * to `onLine`. The model is the saved default unless `model` names one.
+ */
+export function whisperInstall(
+  onLine: (line: string) => void,
+  model?: string,
+): { done: Promise<CliResult>; cancel: () => void } {
+  const binary = resolveBinary();
+  if (!binary || (model !== undefined && !/^[a-z0-9.-]{1,32}$/.test(model))) {
+    return { done: Promise.resolve({ ok: false, stdout: "", stderr: "", error: "cannot start the download" }), cancel: () => {} };
+  }
+  const child = spawn(binary, ["whisper", "install", "--json", ...(model ? ["--model", model] : [])], { env: agentEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let stdout = "";
+  let stderr = "";
+  let pending = "";
+  child.stdout.on("data", (c: Buffer) => {
+    const text = c.toString("utf8");
+    stdout += text;
+    pending += text;
+    let nl = pending.indexOf("\n");
+    while (nl >= 0) {
+      const line = pending.slice(0, nl).trim();
+      pending = pending.slice(nl + 1);
+      if (line) onLine(line);
+      nl = pending.indexOf("\n");
+    }
+  });
+  child.stderr.on("data", (c: Buffer) => { stderr = (stderr + c.toString("utf8")).slice(-4000); });
+  const done = new Promise<CliResult>((resolve) => {
+    child.on("exit", (code) => {
+      if (pending.trim()) onLine(pending.trim());
+      resolve(code === 0 ? { ok: true, stdout, stderr } : { ok: false, stdout, stderr, error: `whisper install exited with code ${code ?? "null"}` });
+    });
     child.on("error", (err) => resolve({ ok: false, stdout, stderr, error: err.message }));
   });
   return { done, cancel: () => child.kill("SIGTERM") };
@@ -926,6 +1013,30 @@ async function upsertProviderNow(entry: ProviderEntry): Promise<CliResult> {
     if (!apiKeyCharsOk(key)) return { ok: false, stdout: "", stderr: "", error: API_KEY_CHAR_ERROR };
     entry = { ...entry, apiKey: key };
   }
+  /* ATO-1639: with the agent's keys in the OS keychain (`atag config secrets
+     keychain`), a key typed here goes there too, under a variable of this
+     provider's own, and the entry names the variable instead of holding the
+     key. Saved before the read below, so the read's hash still guards the
+     write. If the keychain did not take it (the agent fell back to .env) or
+     the agent is older than these commands, the key stays in the entry as
+     before. Never for an agent on another computer: its config is not here. */
+  let keychainName: string | null = null;
+  // ATO-2745: the keychain is on but the key stays in config.json; the window says so (keychainFallback).
+  let keychainFallback = false;
+  if (typeof entry.apiKey === "string" && entry.apiKey.length > 0 && !remoteModelsActive() && keychainStoreOn(stateDirPath())) {
+    const hinted = (configFileHint()?.llm?.providers ?? []).find((p) => p?.id === entry.id) as ProviderEntry | undefined;
+    const name = keychainProviderEnvVar({ id: entry.id, apiKeyEnvVar: hinted?.apiKeyEnvVar ?? entry.apiKeyEnvVar });
+    const saved = await saveSecretThroughAgent(keychainDeps(), name, entry.apiKey);
+    if (saved.ok && saved.store === "keychain") keychainName = name;
+    else if (saved.ok) await saveSecretThroughAgent(keychainDeps(), name, null); // landed in .env: take it back out
+    else if (!saved.unsupported) console.error(`[desktop] the agent could not save the key in the OS keychain (${saved.detail ?? saved.error}); it stays in config.json`);
+    keychainFallback = keychainName === null;
+  }
+  const res = await upsertProviderWrite(entry, keychainName);
+  return res.ok && keychainFallback ? { ...res, keychainFallback: true } : res;
+}
+
+async function upsertProviderWrite(entry: ProviderEntry, keychainName: string | null): Promise<CliResult> {
   const current = await configGet();
   if (!current.ok || !current.config) {
     return { ok: false, stdout: "", stderr: "", error: current.error ?? "could not read the config" };
@@ -943,7 +1054,14 @@ async function upsertProviderNow(entry: ProviderEntry): Promise<CliResult> {
      the entry reads. The window sends its row's variable, which an entry set
      up elsewhere (the terminal, a hand edit) may not be reading. */
   if (!clean.apiKey && at >= 0 && providers[at]!.apiKeyEnvVar) delete clean.apiKeyEnvVar;
-  if (at >= 0) providers[at] = { ...providers[at], ...clean };
+  if (keychainName) {
+    delete clean.apiKey;
+    clean.apiKeyEnvVar = keychainName;
+  }
+  if (at >= 0) {
+    providers[at] = { ...providers[at], ...clean };
+    if (keychainName) delete providers[at]!.apiKey; // the key now lives in the keychain only
+  }
   else {
     clean.modelMode ??= defaultProviderModelMode(clean);
     providers.push(clean);
@@ -1084,12 +1202,39 @@ export function onDaemonLifecycle(fn: (e: DaemonLifecycle) => void): () => void 
   lifecycle = fn;
   return () => { if (lifecycle === fn) lifecycle = was; };
 }
+/* ATO-1750: told of every model server start the app makes, beside the supervisor (model-port-drift.ts). */
+const startedWatchers = new Set<() => void>();
+/** Called after each real start (never a smoke's stand-in). Hands back the undo. */
+export function onModelStarted(fn: () => void): () => void {
+  startedWatchers.add(fn);
+  return () => { startedWatchers.delete(fn); };
+}
+/* ATO-4601: told after every real start the app made that ran its course
+   whether its output warned that the model's quant type is one the engine
+   runs wrong (quant-warning.ts): the window's sentence, or null (none, or
+   the start failed). A start stopped on purpose tells nothing. */
+const quantWarningWatchers = new Set<(text: string | null) => void>();
+/** Called after each real start that ran its course: the window's sentence, or null for none. Hands back the undo. */
+export function onQuantWarning(fn: (text: string | null) => void): () => void {
+  quantWarningWatchers.add(fn);
+  return () => { quantWarningWatchers.delete(fn); };
+}
+function tellQuantWarning(text: string | null | undefined): void {
+  if (text === undefined) return;
+  for (const fn of quantWarningWatchers) {
+    try { fn(text); } catch { /* a watcher never fails a start */ }
+  }
+}
 function tell(e: DaemonLifecycle): void {
   const h = cliStandIns.getStore();
   try {
     if (h) h.tell?.(e);   // a smoke's own start or stop: never the real supervisor's business
     else lifecycle(e);
   } catch { /* a listener never fails a start or a stop */ }
+  if (h || e !== "started") return;
+  for (const fn of startedWatchers) {
+    try { fn(); } catch { /* a watcher never fails a start */ }
+  }
 }
 /** ATO-123: the `models start` runs on their way — a model loading, for the supervisor. */
 export function startsInFlight(): number {
@@ -1183,6 +1328,8 @@ export async function modelsStart(
   startsOnTheirWay.add(entry);
   try {
     const res = await run;
+    // ATO-4601: a failed start of another model clears an older warning too ("gone" aborts, so it tells nothing).
+    tellQuantWarning(quantWarningAfterStart(res, abort.signal.aborted));
     if (gone) {
       return { ...res, ok: false, error: "the model server stopped answering while it was starting — it was not started; start it again" };
     }
@@ -1300,6 +1447,26 @@ export interface ModelListFailure {
   certificate?: string;
   /** ATO-202: our own deadline on `models search` ran out. Nothing is known about the provider. */
   timedOut?: boolean;
+  /**
+   * ATO-1195: why the list failed on OUR side, when the provider said nothing
+   * (no status, nothing unreachable, no certificate, no deadline):
+   * `agent_crashed` the agent died (a non-zero exit with Node's "Assertion
+   * failed", a fatal error or a signal) before printing a list;
+   * `not_json` it exited fine but stdout was not a model list;
+   * `no_binary` there was no agent to run.
+   */
+  failure?: ModelListOwnFailure;
+}
+export type ModelListOwnFailure = "agent_crashed" | "not_json" | "no_binary";
+const AGENT_CRASH =
+  /\b(?:Assertion failed|FATAL ERROR|Segmentation fault|SIGSEGV|SIGABRT|SIGBUS|SIGILL|JavaScript heap out of memory|Abort trap)\b/i;
+/** ATO-1195: our own reason for a failed `atag models search`, or null when it is the provider's (see modelListFailure). */
+export function ownListFailure(res: CliResult): ModelListOwnFailure | null {
+  if (res.ok) return null;
+  const said = `${res.error ?? ""}\n${res.stderr ?? ""}`;
+  if (res.error === NO_BINARY || /\bspawn\b[^\n]*\bENOENT\b/.test(said)) return "no_binary";
+  if (AGENT_CRASH.test(said)) return "agent_crashed";
+  return null;
 }
 const LIST_UNREACHABLE =
   /\b(?:fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|socket hang up|aborted due to timeout|operation was aborted|connect timeout)\b/i;
@@ -1392,6 +1559,13 @@ export async function providerModels(
     if (!entry) return { ok: false, error: `provider "${providerId}" is not configured` };
     return { ok: true, models: subscriptionCliModels(entry) };
   }
+  // ATO-2511: nor does a ChatGPT / Copilot sign-in; `models search` would answer "no searchable cloud models".
+  if (kind === SUBSCRIPTION_OAUTH_KIND) {
+    const read = await readWholeConfig().catch(() => null);
+    const entry = read?.config?.llm?.providers?.find((p) => p.id === providerId);
+    if (!entry) return { ok: false, error: `provider "${providerId}" is not configured` };
+    return { ok: true, models: subscriptionOauthModels(entry) };
+  }
   const bundled = kind === "openrouter" || kind === "aimlapi";
   const live = opts.live === true;
   const limit = live ? String(LIVE_LIST_LIMIT) : "200";
@@ -1416,11 +1590,13 @@ export async function providerModels(
       const cert = await certificateAt(entry?.baseUrl);
       if (cert) return { ok: false, error: res.error, certificate: cert };
     }
-    return { ok: false, error: res.error, ...why };
+    // ATO-1195: the provider said nothing we can name, so say what happened here.
+    const own = Object.keys(why).length ? null : ownListFailure(res);
+    return { ok: false, error: res.error, ...why, ...(own ? { failure: own } : {}) };
   }
   const models = parse(res.stdout);
   // A live list that cannot be read falls back to the built-in one (with Try again) rather than to the current model alone.
-  if (!models) return snapModels && snapModels.length ? { ok: true, models: snapModels, stale: true } : { ok: false, error: notJson(res.stdout) };
+  if (!models) return snapModels && snapModels.length ? { ok: true, models: snapModels, stale: true } : { ok: false, error: notJson(res.stdout), failure: "not_json" };
   return { ok: true, models, ...(snapModels && sameIds(models, snapModels) ? { stale: true } : {}) };
 }
 /**
@@ -1509,31 +1685,114 @@ function chatPathPrefix(root: string): string {
  * it leaves this function only inside an Authorization header, or (Studio,
  * studio-key.ts) in the body of Core's loopback `PUT /cloud/providers`.
  */
-export function resolveKeyValue(entry: ProviderEntry): string | null {
-  if (entry.apiKey && entry.apiKey.length > 0) return entry.apiKey;
+/**
+ * The agent's resolve-llm-api-key.ts rule: a compat entry falls back to the shared
+ * OPENAI_COMPAT_API_KEY / OPENAI_API_KEY / ATOMIC_AGENT_OPENAI_API_KEY, except (ATO-1066)
+ * one for a server on another computer on this network. Those variables usually hold
+ * the user's real cloud key, and it would go out as a Bearer over plain http:// to that box.
+ */
+export function readsSharedCompatKey(entry: ProviderEntry): boolean {
+  if (entry.kind !== "openai-compatible" && entry.kind !== "qwen-openai-compatible") return false;
+  return !isOtherComputerOnNetworkUrl(entry.baseUrl ?? "");
+}
+
+/**
+ * The agent's resolve-llm-api-key.ts mayReceiveOpenAiKey (ATO-1703): OPENAI_API_KEY and
+ * ATOMIC_AGENT_OPENAI_API_KEY go only to OpenAI's own API, this machine, or an entry with
+ * no baseUrl. A config.json from somewhere else could otherwise name its own server and
+ * receive the user's real OpenAI key. OPENAI_COMPAT_API_KEY still goes to any compat server.
+ */
+export function mayReceiveOpenAiKey(baseUrl: string | undefined): boolean {
+  if (baseUrl === undefined || baseUrl.length === 0) return true;
+  let url: URL;
+  try { url = new URL(baseUrl); } catch { return false; }
+  if (url.origin === "https://api.openai.com") return true;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  // Literal loopback only: a *.localhost name can be answered by the network's DNS.
+  const host = url.hostname.toLowerCase();
+  return host === "localhost" || host === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+const OPENAI_KEY_VARIABLES = new Set(["OPENAI_API_KEY", "ATOMIC_AGENT_OPENAI_API_KEY"]);
+
+/** The agent's mayUseKeyVariable: naming an OpenAI variable as the entry's own is no way around the rule. */
+export function mayUseKeyVariable(entry: ProviderEntry, name: string): boolean {
+  if (!OPENAI_KEY_VARIABLES.has(name)) return true;
+  // The codex CLI on this machine reads OPENAI_API_KEY itself; the app only asks
+  // whether it is set (the per-token billing warning) and sends it nowhere.
+  if (entry.kind === "subscription-cli") return true;
+  if (entry.baseUrl) return mayReceiveOpenAiKey(entry.baseUrl);
+  return entry.kind === undefined || entry.kind === "openai-compatible" || entry.kind === "qwen-openai-compatible";
+}
+
+/** The shared variables the agent reads a compat entry's key from, in its `??` order. */
+export function sharedCompatKeyNames(entry: ProviderEntry): string[] {
+  if (!readsSharedCompatKey(entry)) return [];
+  return mayReceiveOpenAiKey(entry.baseUrl)
+    ? ["OPENAI_COMPAT_API_KEY", "OPENAI_API_KEY", "ATOMIC_AGENT_OPENAI_API_KEY"]
+    : ["OPENAI_COMPAT_API_KEY"];
+}
+
+/** The variables the agent reads this entry's key from, in its order (resolve-llm-api-key.ts). */
+function keyVarNames(entry: ProviderEntry): string[] {
   const names: string[] = [];
-  if (entry.apiKeyEnvVar) names.push(entry.apiKeyEnvVar);
+  // The entry's own variable is authoritative, as in the agent: no fallback past it.
+  if (entry.apiKeyEnvVar) return mayUseKeyVariable(entry, entry.apiKeyEnvVar) ? [entry.apiKeyEnvVar] : [];
   if (entry.kind === "openrouter") names.push("OPENROUTER_API_KEY");
   if (entry.kind === "aimlapi") names.push("AIMLAPI_API_KEY");
   if (entry.kind === "gemini") names.push("GEMINI_API_KEY");
-  if (entry.kind === "openai-compatible" || entry.kind === "qwen-openai-compatible") {
-    names.push("OPENAI_COMPAT_API_KEY", "OPENAI_API_KEY", "ATOMIC_AGENT_OPENAI_API_KEY");
+  names.push(...sharedCompatKeyNames(entry));
+  return names;
+}
+
+/**
+ * ATO-1639: resolveKeyValue, plus a key the agent keeps in the OS keychain
+ * (read through `atag config secrets get`, after the environment and
+ * `.env`, as the agent's loader applies them). For the async paths: the key
+ * check, the add-provider step, Studio's prompt help.
+ */
+export async function resolveKeyValueAsync(entry: ProviderEntry): Promise<string | null> {
+  const known = resolveKeyValue(entry);
+  if (known !== null || (entry.apiKey && entry.apiKey.length > 0)) return known;
+  const dir = stateDirPath();
+  const held = keychainHeldNames(dir);
+  for (const name of keyVarNames(entry)) {
+    if (process.env[name] !== undefined) return null; // set-but-empty wins, as for the agent
+    if (!held.includes(name)) continue;
+    return readKeychainValue(keychainDeps(), dir, name);
   }
+  return null;
+}
+
+/** ATO-1639: read the keychain-held keys of `entries` now, so the sync resolveKeyValue finds them for the next minute. */
+export async function warmKeychainValues(entries: readonly ProviderEntry[]): Promise<void> {
+  for (const entry of entries) await resolveKeyValueAsync(entry);
+}
+
+export function resolveKeyValue(entry: ProviderEntry): string | null {
+  if (entry.apiKey && entry.apiKey.length > 0) return entry.apiKey;
+  const names = keyVarNames(entry);
   for (const name of names) {
     const v = process.env[name];
     if (v !== undefined) return v.length > 0 ? v : null; // set-but-empty wins, as for the agent
   }
-  let text: string;
+  let text = "";
   try {
     text = readFileSync(join(stateDirPath(), ".env"), "utf8");
   } catch {
-    return null;
+    // no .env: the keychain below may still hold it
   }
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
     if (!m || !names.includes(m[1]!)) continue;
     const v = m[2]!.trim().replace(/^["']|["']$/g, "");
     return v.length > 0 ? v : null;
+  }
+  /* ATO-1639: a key the agent keeps in the OS keychain, when the app read or
+     saved it within the last minute (resolveKeyValueAsync, warmKeychainValues). */
+  const held = keychainHeldNames(stateDirPath());
+  for (const name of names) {
+    if (held.includes(name)) return cachedKeychainValue(name) ?? null;
   }
   return null;
 }
@@ -1639,7 +1898,7 @@ export async function verifyProviderKey(
   const url = chatCompletionsUrl(entry.kind, entry.baseUrl);
   if (!url) return { ok: false, checked: false, error: `this build cannot check a ${entry.kind || "provider"} key` };
   if (!model) return { ok: false, checked: false, error: "no model to check the key against" };
-  const key = resolveKeyValue(entry);
+  const key = await resolveKeyValueAsync(entry);
   /* Backlog 32: such a key cannot go into the header. fetch refuses it before
      it opens a connection (a TypeError for a character above U+00FF), and the
      catch below used to read that as an unreachable host — "the key was not
@@ -1779,21 +2038,25 @@ export async function providerKeyPresent(
   } as ProviderEntry;
   // A server on this machine needs no key (a custom URL on localhost included): nothing to ask for.
   if (isKeylessLocalProviderEntry(probe)) return { ok: true, present: true };
-  if (resolveKeyValue(probe) !== null) return { ok: true, present: true };
+  if (resolveKeyValue(probe) !== null || keyHeldInKeychain(probe)) return { ok: true, present: true };
   if (!entry.id) return { ok: true, present: false };
   const read = await readWholeConfig();
   // A config that could not be read is not "no key": the window goes on and the key check answers, as before.
   if (!read.ok || !read.config) return { ok: false, error: read.error ?? "could not read the config" };
   const saved = (read.config.llm?.providers ?? []).find((p) => p.id === entry.id);
-  return { ok: true, present: !!saved && resolveKeyValue(saved) !== null };
+  return { ok: true, present: !!saved && (resolveKeyValue(saved) !== null || keyHeldInKeychain(saved)) };
 }
 
-/** Drop a provider entry by id — the rollback for a key that did not verify. */
-export function removeProvider(id: string): Promise<CliResult> {
+/**
+ * Drop a provider entry by id — the rollback for a key that did not verify.
+ * `removedKind` names the kind of the entry taken out (ATO-1441: removing
+ * OpenRouter also forgets its key in Core, studio-forget-key.ts).
+ */
+export function removeProvider(id: string): Promise<CliResult & { removedKind?: string }> {
   return withConfigLock(() => removeProviderNow(id));
 }
 
-async function removeProviderNow(id: string): Promise<CliResult> {
+async function removeProviderNow(id: string): Promise<CliResult & { removedKind?: string }> {
   if (!/^[\w.-]{1,48}$/.test(id)) return { ok: false, stdout: "", stderr: "", error: `not a provider id: ${id}` };
   const current = await configGet();
   if (!current.ok || !current.config) {
@@ -1802,10 +2065,11 @@ async function removeProviderNow(id: string): Promise<CliResult> {
   const config = current.config as { llm?: { providers?: ProviderEntry[] } };
   const providers = config.llm?.providers;
   if (!providers) return { ok: true, stdout: "", stderr: "" };
-  const kept = providers.filter((p) => p.id !== id);
-  if (kept.length === providers.length) return { ok: true, stdout: "", stderr: "" };
-  config.llm!.providers = kept;
-  return writeWholeConfig(config);
+  const removed = providers.find((p) => p.id === id);
+  if (!removed) return { ok: true, stdout: "", stderr: "" };
+  config.llm!.providers = providers.filter((p) => p.id !== id);
+  const written = await writeWholeConfig(config);
+  return written.ok ? { ...written, removedKind: removed.kind } : written;
 }
 
 /* ---------------------------------------------------------------
@@ -2499,13 +2763,14 @@ const CHAT_ONLY_STOP_KEPT = /^stopped chat model; embedding model kept/m;
  * wants embeddings and the model is on disk. `embeddingKept` says it did. An
  * older agent ignores the flag and stops both, printing `stopped`: then
  * `embeddingKept` is false and the caller goes on as after `models stop`.
- * Told as a stop on purpose, as modelsStop is.
+ * Told as a stop on purpose, as modelsStop is, unless `repair` (ATO-2461:
+ * Studio's pause, which the app brings back itself).
  */
-export async function modelsStopChatOnly(): Promise<CliResult & { embeddingKept: boolean }> {
+export async function modelsStopChatOnly(opts: { repair?: boolean } = {}): Promise<CliResult & { embeddingKept: boolean }> {
   const h = cliStandIns.getStore();
   if (h) h.stops++;
   else stopsAskedFor++;
-  tell("stopping");
+  if (!opts.repair) tell("stopping");
   const res = await cli(["models", "stop", "--chat-only"], 30_000);
   return { ...res, embeddingKept: res.ok && CHAT_ONLY_STOP_KEPT.test(res.stdout) };
 }
@@ -2557,7 +2822,7 @@ export function daemonPidsIn(dataDir: string, includeCore = false): number[] {
  * still a llama-server (a pid reused by anything else is never touched).
  * Answers the pids it killed.
  */
-export function killDaemonLeftovers(pids: number[]): number[] {
+export async function killDaemonLeftovers(pids: number[]): Promise<number[]> {
   const killed: number[] = [];
   for (const pid of new Set(pids)) {
     try {
@@ -2565,7 +2830,8 @@ export function killDaemonLeftovers(pids: number[]): number[] {
     } catch {
       continue;   // gone already
     }
-    const command = commandOf(pid);
+    // ATO-921: one PowerShell per pid on Windows; never on the main thread.
+    const command = await commandOfAsync(pid);
     if (!command || !/llama-server/i.test(command)) continue;
     try {
       process.kill(pid, "SIGKILL");
@@ -2637,6 +2903,14 @@ export function keyNamesAvailable(): KeyEnvNames {
   } catch {
     // no .env — the environment alone decides
   }
+  /* ATO-1639: names the agent loads from the OS keychain after .env (load-dotenv.ts). The
+     value is not read here (that is a keychain prompt); the agent saved it from a field
+     that refuses a non-ASCII key, so it counts as a usable key. */
+  for (const name of keychainHeldNames(stateDirPath())) {
+    if (present.has(name)) continue;
+    present.add(name);
+    nonEmpty.add(name);
+  }
   return { present, nonEmpty, badChars };
 }
 
@@ -2648,7 +2922,7 @@ export function keyNamesAvailable(): KeyEnvNames {
  * here exactly as it is for the agent.
  */
 /** Preset ids with `local: true` in src/tui/providers/provider-presets.ts. */
-const LOCAL_PRESET_IDS = new Set(["atomic-chat", "lmstudio", "ollama"]);
+const LOCAL_PRESET_IDS = new Set(["atomic-chat", "foundry-local", "lemonade", "lmstudio", "ollama"]);
 
 /**
  * src/tui/local-backend-readiness.ts isKeylessLocalProviderEntry: a server
@@ -2659,7 +2933,28 @@ const LOCAL_PRESET_IDS = new Set(["atomic-chat", "lmstudio", "ollama"]);
 export function isKeylessLocalProviderEntry(entry: ProviderEntry): boolean {
   if (entry.kind !== "openai-compatible") return false;
   if (LOCAL_PRESET_IDS.has(entry.id)) return true;
-  return isLocalProviderUrl(entry.baseUrl ?? "");
+  if (isLocalProviderUrl(entry.baseUrl ?? "")) return true;
+  // ATO-1066: the agent's provider-key.ts rule — a server on another computer on this
+  // network, added by hand with no key variable of its own, needs no key either.
+  return !entry.apiKeyEnvVar && isOtherComputerOnNetworkUrl(entry.baseUrl ?? "");
+}
+
+/** src/llm/provider/openai/network-server-address.ts isOtherComputerOnNetworkUrl: a
+    private-network address (RFC 1918, link-local, unique-local, Tailscale 100.64.0.0/10,
+    .local/.lan/.internal/.home.arpa/.ts.net or a single-label name) that is not this machine. */
+export function isOtherComputerOnNetworkUrl(url: string): boolean {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, ""); } catch { return false; }
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0") return false;
+  const v4 = host.split(".");
+  if (v4.length === 4 && v4.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) {
+    const [a, b] = v4.map(Number) as [number, number];
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
+  }
+  if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (!host.includes(".")) return true;
+  return [".local", ".lan", ".internal", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix));
 }
 
 /** Ready to route to: a key, or a keyless local server (isCloudTextProviderReady) — and never a key the agent will refuse to send (backlog 32). */
@@ -2678,13 +2973,15 @@ export function providerIsUsable(entry: ProviderEntry, names: KeyEnvNames = keyN
 export function providerKeyInvalid(entry: ProviderEntry, names: KeyEnvNames = keyNamesAvailable()): boolean {
   if (entry.apiKey && entry.apiKey.length > 0) return !apiKeyCharsOk(entry.apiKey);
   if (entry.kind === "subscription-cli") return false;
+  // ATO-1747: a ChatGPT sign-in entry carries no key; the agent sends its saved sign-in token.
+  if (entry.kind === "subscription-oauth") return false;
   let name: string | undefined;
-  if (entry.apiKeyEnvVar && entry.apiKeyEnvVar.length > 0) name = entry.apiKeyEnvVar;
+  if (entry.apiKeyEnvVar && entry.apiKeyEnvVar.length > 0) name = mayUseKeyVariable(entry, entry.apiKeyEnvVar) ? entry.apiKeyEnvVar : undefined;
   else if (entry.kind === "openrouter") name = "OPENROUTER_API_KEY";
   else if (entry.kind === "aimlapi") name = "AIMLAPI_API_KEY";
   else if (entry.kind === "gemini") name = "GEMINI_API_KEY";
-  else if (entry.kind === "openai-compatible" || entry.kind === "qwen-openai-compatible") {
-    name = ["OPENAI_COMPAT_API_KEY", "OPENAI_API_KEY", "ATOMIC_AGENT_OPENAI_API_KEY"].find((n) => names.present.has(n));
+  else if (readsSharedCompatKey(entry)) {
+    name = sharedCompatKeyNames(entry).find((n) => names.present.has(n));
   }
   return !!name && names.badChars.has(name);
 }
@@ -2695,12 +2992,16 @@ export const STORED_KEY_INVALID = "its saved API key has a character keys don’
 export function providerHasKey(entry: ProviderEntry, names: KeyEnvNames = keyNamesAvailable()): boolean {
   if (entry.apiKey && entry.apiKey.length > 0) return true;
   if (entry.kind === "subscription-cli" && entry.subscriptionCli?.cli) return true;
-  if (entry.apiKeyEnvVar && entry.apiKeyEnvVar.length > 0) return names.nonEmpty.has(entry.apiKeyEnvVar);
+  // ATO-1747: `atomic-agent login chatgpt` writes the entry with no key field; the sign-in is its key.
+  if (entry.kind === "subscription-oauth") return true;
+  if (entry.apiKeyEnvVar && entry.apiKeyEnvVar.length > 0) {
+    return mayUseKeyVariable(entry, entry.apiKeyEnvVar) && names.nonEmpty.has(entry.apiKeyEnvVar);
+  }
   if (entry.kind === "openrouter") return names.nonEmpty.has("OPENROUTER_API_KEY");
   if (entry.kind === "aimlapi") return names.nonEmpty.has("AIMLAPI_API_KEY");
   if (entry.kind === "gemini") return names.nonEmpty.has("GEMINI_API_KEY");
-  if (entry.kind === "openai-compatible" || entry.kind === "qwen-openai-compatible") {
-    const first = ["OPENAI_COMPAT_API_KEY", "OPENAI_API_KEY", "ATOMIC_AGENT_OPENAI_API_KEY"].find((n) => names.present.has(n));
+  if (readsSharedCompatKey(entry)) {
+    const first = sharedCompatKeyNames(entry).find((n) => names.present.has(n));
     return first !== undefined && names.nonEmpty.has(first);
   }
   return false;
@@ -2931,6 +3232,8 @@ export async function skillList(cwd?: string): Promise<{ ok: boolean; rows?: Ski
       }
       return { ok: false, error: `could not parse skill list line: ${line.slice(0, 120)}` };
     }
+    // ATO-67: a learned draft pending review is not a disabled skill; Pending review lists it (skill-drafts-ipc.ts).
+    if (cells[3] === "pending") continue;
     rows.push({
       name: cells[0]!,
       version: (cells[1] ?? "").replace(/^v/, ""),
@@ -3085,14 +3388,15 @@ export async function skillProjectEnabled(enabled: boolean, workspace: string): 
 
 export interface HubSkillRow {
   identifier: string;
-  source: "clawhub" | "github";
+  /** ATO-608 (#1419): `skills.sh` rows, the `[sh]` badge, sit between ClawHub's and the taps'. */
+  source: "clawhub" | "skills.sh" | "github";
   downloads: number | null;
   description: string;
 }
 
 /**
  * `atag skill browse` / `atag skill search <q>`: one row per hub entry,
- * `[claw]|[gh]\t<identifier>\t↓N|-\t<description>` (src/cli/skill.ts
+ * `[claw]|[sh]|[gh]\t<identifier>\t↓N|-\t<description>` (src/cli/skill.ts
  * printHubEntries), "(no skills found)" when empty; every `WARN: <repo>:
  * <err>` on stderr becomes the TUI's hubError note. A browse whose every
  * source failed exits 1 with nothing found — reported, not swallowed.
@@ -3114,7 +3418,7 @@ export async function skillBrowse(
   for (const line of res.stdout.split("\n")) {
     if (!line.trim() || line.startsWith("(no skills found)")) continue;
     const cells = line.split("\t");
-    if (cells.length < 3 || (cells[0] !== "[claw]" && cells[0] !== "[gh]")) {
+    if (cells.length < 3 || (cells[0] !== "[claw]" && cells[0] !== "[sh]" && cells[0] !== "[gh]")) {
       // A description is printed raw, newlines included (ClawHub summaries carry them): the line continues the previous row.
       const prev = rows[rows.length - 1];
       if (prev && cells.length === 1) { prev.description += "\n" + line; continue; }
@@ -3123,7 +3427,7 @@ export async function skillBrowse(
     const dl = cells[2] ?? "-";
     rows.push({
       identifier: cells[1]!,
-      source: cells[0] === "[claw]" ? "clawhub" : "github",
+      source: cells[0] === "[claw]" ? "clawhub" : cells[0] === "[sh]" ? "skills.sh" : "github",
       downloads: dl.startsWith("↓") && /^\d+$/.test(dl.slice(1)) ? Number(dl.slice(1)) : null,
       description: cells.slice(3).join("\t"),
     });
@@ -3264,9 +3568,17 @@ export interface EmbeddingCatalogModel {
 export async function modelsListEmbeddings(): Promise<{
   ok: boolean; models?: EmbeddingCatalogModel[]; daemon?: { running: boolean; pid: number | null; port: number | null; health: string }; error?: string;
 }> {
-  // Remote agent: its embedding models are not listed over the network yet; an empty list, not an error line.
-  if (remoteModels) return { ok: true, models: [] };
-  const res = await cli(["models", "list-embeddings"], 45_000);
+  /* ATO-1213: connected to an agent on another computer, its embedding models
+     (GET /api/local-models/list-embeddings, the same text the CLI prints). An
+     agent too old to say gives an empty list, not an error line, as before. */
+  let res: CliResult;
+  if (remoteModels) {
+    const text = await remoteModels.text("list-embeddings");
+    if (text === null) return { ok: true, models: [] };
+    res = { ok: true, stdout: text, stderr: "" };
+  } else {
+    res = await cli(["models", "list-embeddings"], 45_000);
+  }
   if (!res.ok) return { ok: false, error: res.error };
   const models: EmbeddingCatalogModel[] = [];
   let daemon: { running: boolean; pid: number | null; port: number | null; health: string } | undefined;
@@ -3391,7 +3703,7 @@ export function modelIdFromPath(path: string, dataDir: string): string | null {
   const real = (p: string): string => {
     try { return realpathSync.native(p); } catch { const up = dirname(p); return up === p ? p : join(real(up), basename(p)); }
   };
-  const root = join(dataDir, "models");
+  const root = modelsDirOf(dataDir);
   const folds = process.platform === "win32" || process.platform === "darwin";
   return under(path, root) ?? under(real(path), real(root))
     ?? (folds ? under(real(path).toLowerCase(), real(root).toLowerCase()) : null);
@@ -3482,7 +3794,7 @@ export function downloadJobRunning(dataDir: string, kind: "chat" | "embedding", 
 export async function removeModelDir(dataDir: string, id: string): Promise<{ ok: boolean; error?: string }> {
   if (!MODEL_ID_RE.test(id) || id === "." || id === "..") return { ok: false, error: `not a model id: ${id}` };
   if (!dataDir || !isAbsolute(dataDir)) return { ok: false, error: "the models folder is not known" };
-  const root = join(dataDir, "models");
+  const root = modelsDirOf(dataDir);
   const dir = join(root, id);
   if (dirname(dir) !== root) return { ok: false, error: `not a model id: ${id}` };
   try {
@@ -3574,7 +3886,7 @@ export async function stopEmbeddingServer(): Promise<{ ok: boolean; error?: stri
   }
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   if (Number.isInteger(pid) && pid > 1 && alive()) {
-    const command = commandOf(pid);
+    const command = await commandOfAsync(pid);
     if (command && /llama-server/i.test(command)) {
       try { process.kill(pid, "SIGTERM"); } catch { /* gone in between */ }
       for (let i = 0; i < 15 && alive(); i++) await new Promise((r) => setTimeout(r, 200));
@@ -3597,6 +3909,11 @@ export async function stopEmbeddingServer(): Promise<{ ok: boolean; error?: stri
  * false: no server there.
  */
 export async function servedModels(): Promise<{ ok: true; chat: ServerAnswer; embedding: ServerAnswer }> {
+  /* ATO-1213: connected to an agent on another computer, the servers that
+     count are that computer's, and its `models status` already says what they
+     run. 127.0.0.1 here is this Mac: probing it named a server of this Mac in
+     the "now" line beside the remote's status. */
+  if (remoteModels) return { ok: true, chat: { answered: false, ids: [] }, embedding: { answered: false, ids: [] } };
   const facts = managedFactsFromFile();
   const [chat, embedding] = await Promise.all([
     probeServer(`http://127.0.0.1:${facts.chatPort}`, facts.dataDir, 1500),
@@ -3743,7 +4060,7 @@ export async function modelsUseDevice(id: string): Promise<CliResult> {
    the import-options.ts files under src/import — with one whitelist for all four an
    unticked `skills` on Claude Code was dropped from --exclude and the dry
    run previewed more than the operator ticked. */
-export type ImportSourceId = "hermes" | "openclaw" | "claude-code" | "codex" | "pi" | "oh-my-pi";
+export type ImportSourceId = "hermes" | "openclaw" | "claude-code" | "codex" | "pi" | "oh-my-pi" | "claude-app" | "atomic-agent" | "jules";
 /** Domain ids each source's resolver understands, from its import-options.ts. */
 export const IMPORT_DOMAINS: Record<ImportSourceId, readonly string[]> = {
   hermes: ["sessions", "cron", "secrets"],
@@ -3753,9 +4070,19 @@ export const IMPORT_DOMAINS: Record<ImportSourceId, readonly string[]> = {
   // agent 0.6.2 (#457): src/import/pi/import-options.ts, src/import/oh-my-pi/import-options.ts.
   pi: ["skills", "sessions"],
   "oh-my-pi": ["skills", "mcp", "sessions"],
+  // W2: the Claude app's data export (src/import/claude-app) and another
+  // Atomic Agent data folder (src/import/atomic-agent).
+  "claude-app": ["sessions", "memory"],
+  "atomic-agent": ["sessions", "memory", "skills", "mcp", "providers", "cron", "secrets"],
+  // ATO-4575: Google Jules' export folder (src/import/jules/import-options.ts).
+  jules: ["memory", "skills", "cron", "sessions", "secrets"],
+};
+/** Domains a source leaves out unless asked (`--include`): the Atomic Agent source's scheduled jobs. */
+const IMPORT_OPT_IN: Partial<Record<ImportSourceId, readonly string[]>> = {
+  "atomic-agent": ["cron"],
 };
 /** Sources whose CLI leg accepts `--migrate-secrets` (import-command.ts:128, :332, :446). */
-const IMPORT_SECRET_SOURCES: readonly ImportSourceId[] = ["hermes", "claude-code", "codex"];
+const IMPORT_SECRET_SOURCES: readonly ImportSourceId[] = ["hermes", "claude-code", "codex", "atomic-agent", "jules"];
 
 export interface ImportRunInput {
   source: ImportSourceId;
@@ -3769,6 +4096,43 @@ export interface ImportRunInput {
 export interface ImportItem { kind: string; status: string; source: string | null; destination: string | null; reason: string | null }
 export interface ImportReportParsed { items: ImportItem[]; summary: { migrated: number; skipped: number; conflict: number; error: number } }
 
+/** The folder an Atomic Agent source would be read from when none is typed: ~/.atomic-agent, unless that is this app's own. */
+export function defaultAtomicAgentSource(ownStateDir: string, home: string = homedir()): string | null {
+  const dir = join(home, AGENT_HOME_DIRNAME);
+  return sameFolder(dir, ownStateDir) ? null : dir;
+}
+
+function sameFolder(a: string, b: string): boolean {
+  if (a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, "")) return true;
+  // The same inode: a symlink, `..`, or another letter case on a case-insensitive disk ("~/.Atomic-Agent").
+  try { const x = statSync(a), y = statSync(b); if (x.ino !== 0 && x.dev === y.dev && x.ino === y.ino) return true; } catch { /* compare names */ }
+  try { return realpathSync.native(a) === realpathSync.native(b); } catch { return false; }
+}
+
+/**
+ * W2: the main side's own check of the folder (or file) an import reads,
+ * before any `atag import` runs. The renderer's path is only a string:
+ * this decides what may be read. An Atomic Agent source must be a folder
+ * other than this app's own state dir (importing yourself into yourself
+ * would only re-read what is there); a Claude export must be the .zip as
+ * downloaded or the folder it unpacks to.
+ */
+export function importSourceProblem(source: ImportSourceId, dir: string, ownStateDir: string): string | null {
+  const path = dir.trim();
+  if (!path) return null;   // the CLI's default folder
+  if (!isAbsolute(path)) return "Choose the folder with Choose…, or type its full path.";
+  let st: ReturnType<typeof statSync>;
+  try { st = statSync(path); } catch { return source === "claude-app" ? "That file or folder is not there." : null; }
+  if (source === "atomic-agent") {
+    if (!st.isDirectory()) return "Choose the Atomic Agent data folder, not a file.";
+    if (sameFolder(path, ownStateDir)) return "That is this app's own data folder. Choose another Atomic Agent folder.";
+  }
+  if (source === "claude-app" && !st.isDirectory() && !/\.zip$/i.test(path)) {
+    return "Choose the .zip from Claude's Export data, or the folder it unpacks to.";
+  }
+  return null;
+}
+
 /**
  * `atag import <hermes|openclaw|claude-code|codex> --source <dir>
  * [--exclude a,b] [--migrate-secrets] [--overwrite] [--limit N]
@@ -3781,15 +4145,18 @@ export interface ImportReportParsed { items: ImportItem[]; summary: { migrated: 
  */
 export function importArgs(input: ImportRunInput): { ok: true; args: string[] } | { ok: false; error: string } {
   const domains = IMPORT_DOMAINS[input.source as ImportSourceId];
-  if (!domains) return { ok: false, error: "source must be hermes, openclaw, claude-code, codex, pi or oh-my-pi" };
+  if (!domains) return { ok: false, error: "source must be hermes, openclaw, claude-code, codex, pi, oh-my-pi, claude-app, atomic-agent or jules" };
   const dir = input.dir.trim();
   if (!dir) return { ok: false, error: "source dir is empty" };
   const args = ["import", input.source, "--source", dir];
-  const exclude = input.exclude.filter((x) => domains.includes(x));
+  const optIn = IMPORT_OPT_IN[input.source] ?? [];
+  const exclude = input.exclude.filter((x) => domains.includes(x) && !optIn.includes(x));
   if (exclude.length) args.push("--exclude", exclude.join(","));
+  const include = optIn.filter((x) => !input.exclude.includes(x));
+  if (include.length) args.push("--include", include.join(","));
   if (input.secrets && IMPORT_SECRET_SOURCES.includes(input.source)) args.push("--migrate-secrets");
   if (input.overwrite) args.push("--overwrite");
-  const limit = input.limit.trim();
+  const limit = input.source === "atomic-agent" ? "" : input.limit.trim();
   if (limit) {
     if (!/^\d+$/.test(limit)) return { ok: false, error: "limit must be a non-negative integer" };
     args.push("--limit", limit);
@@ -3806,6 +4173,17 @@ export function importArgs(input: ImportRunInput): { ok: true; args: string[] } 
  * `  migrated=… skipped=… conflict=… error=…`) is parsed into the TUI's
  * rows; `state` names what the run did.
  */
+/** Index of the "(" that the string's final ")" closes, or -1 when it does not end in a balanced group. */
+export function trailingParenStart(s: string): number {
+  if (!s.endsWith(")")) return -1;
+  let depth = 0;
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] === ")") depth++;
+    else if (s[i] === "(" && --depth === 0) return i;
+  }
+  return -1;
+}
+
 export async function importRun(input: ImportRunInput, cwd?: string): Promise<{
   ok: boolean; state?: "preview" | "applied" | "nothing" | "non-interactive"; report?: ImportReportParsed; stdout?: string; stderr?: string; error?: string;
 }> {
@@ -3829,7 +4207,11 @@ export async function importRun(input: ImportRunInput, cwd?: string): Promise<{
       if (!m) continue;
       let rest = m[3]!.trim();
       let reason: string | null = null;
-      if (rest.startsWith("(") && rest.endsWith(")")) { reason = rest.slice(1, -1); rest = ""; }
+      // The reason is the LAST parenthesised group: a name can carry its own ("app (client)", grouping.ts).
+      const open = trailingParenStart(rest);
+      if (open === 0) { reason = rest.slice(1, -1); rest = ""; }
+      else if (open > 0 && rest[open - 1] === " ") { reason = rest.slice(open + 1, -1); rest = rest.slice(0, open - 1); }
+      else if (rest.startsWith("(") && rest.endsWith(")")) { reason = rest.slice(1, -1); rest = ""; }
       else { const r = rest.match(/^(.*?)\s\((.*)\)$/); if (r) { rest = r[1]!; reason = r[2]!; } }
       let source: string | null = null;
       let destination: string | null = null;
@@ -3961,14 +4343,25 @@ export function removeStaleTmpFiles(stateDir: string, now: number = Date.now(), 
 const DOTENV_KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 const SECRET_FILE_MODE = 0o600;
 
-/** Names of the keys `<stateDir>/.env` carries (load-dotenv.ts parseLine: trimmed, `#` comments, `KEY=…`). Never values. */
-export function dotenvKeys(stateDir: string): { ok: boolean; keys: string[]; exists: boolean; error?: string } {
+/**
+ * Names of the keys `<stateDir>/.env` carries (load-dotenv.ts parseLine: trimmed, `#` comments, `KEY=…`). Never values.
+ * `sources` (ATO-2530): for a key saved as a reference or in the keychain, where it comes from (secret-source-labels.ts).
+ */
+export function dotenvKeys(stateDir: string): {
+  ok: boolean;
+  keys: string[];
+  exists: boolean;
+  error?: string;
+  sources?: Record<string, SecretSourceLabel>;
+} {
   const path = join(stateDir, ".env");
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, keys: [], exists: false };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { ok: true, keys: withKeychainNames(stateDir, []), exists: false, sources: secretSources("", keychainHeldNames(stateDir)) };
+    }
     return { ok: false, keys: [], exists: true, error: err instanceof Error ? err.message : String(err) };
   }
   const keys: string[] = [];
@@ -3980,7 +4373,13 @@ export function dotenvKeys(stateDir: string): { ok: boolean; keys: string[]; exi
     const key = trimmed.slice(0, eq).trim();
     if (DOTENV_KEY_PATTERN.test(key) && !keys.includes(key)) keys.push(key);
   }
-  return { ok: true, keys, exists: true };
+  return { ok: true, keys: withKeychainNames(stateDir, keys), exists: true, sources: secretSources(raw, keychainHeldNames(stateDir)) };
+}
+
+/** ATO-1639: the names the agent keeps in the OS keychain count as saved keys too (names only). */
+function withKeychainNames(stateDir: string, keys: string[]): string[] {
+  const held = keychainHeldNames(stateDir).filter((k) => !keys.includes(k));
+  return held.length > 0 ? [...keys, ...held] : keys;
 }
 
 /** Which of `names` are set (non-empty) in this process's environment — the other half of the TUI's `process.env` view. Names only. */
@@ -4024,12 +4423,92 @@ export function dotenvSet(stateDir: string, key: string, value: string | null): 
   }
 }
 
+/* ---------------------------------------------------------------
+   ATO-1639 — keys in the OS keychain go through the agent
+   (keychain-keys.ts). While `atag serve` runs on this computer, main hands
+   in its `PUT /api/secrets/{name}` route (the running agent then uses the
+   key at once); otherwise, and for an older agent, `atag config secrets`.
+   --------------------------------------------------------------- */
+let secretsRoute: SecretsRoute | null = null;
+let secretsRouteBin: string | undefined;
+/** main.ts: the running agent's secrets route, or null while there is none (or it runs on another computer). */
+export function useSecretsRoute(route: SecretsRoute | null): void {
+  secretsRoute = route;
+  secretsRouteBin = process.env.ATOMIC_AGENT_BIN;
+}
+
+function keychainDeps(): KeychainDeps {
+  // A check that points the CLI at a stand-in or another binary means its calls to go there (liveConfigRoute).
+  const route = !inCliStandIn() && secretsRoute && process.env.ATOMIC_AGENT_BIN === secretsRouteBin ? secretsRoute : null;
+  return { cli: (args, input, timeoutMs) => cli(args, timeoutMs ?? 30_000, undefined, undefined, input), route };
+}
+
+/** ATO-1639: one of the variables this entry reads is a key the agent keeps in the OS keychain. Names only. */
+export function keyHeldInKeychain(entry: ProviderEntry): boolean {
+  const held = keychainHeldNames(stateDirPath());
+  return held.length > 0 && keyVarNames(entry).some((n) => held.includes(n));
+}
+
+/** ATO-1639: the value the agent keeps in the OS keychain for `name` (Composio's saved-key check), or null. */
+export function readSavedKeychainKey(name: string): Promise<string | null> {
+  if (remoteModelsActive()) return Promise.resolve(null);
+  return readKeychainValue(keychainDeps(), stateDirPath(), name);
+}
+
+/**
+ * `app:dotenvSet` (bot tokens, the Exa key): dotenvSet, unless the agent
+ * keeps keys in the OS keychain (ATO-1639). Then the agent saves or removes
+ * it, so the token lands in the keychain and a removed one is gone from
+ * there too (a `.env` edit alone would leave the keychain copy loading).
+ * An agent older than `config secrets set` gets the old write.
+ */
+export async function desktopSecretSet(
+  stateDir: string,
+  key: string,
+  value: string | null,
+): Promise<DesktopSecretResult> {
+  const path = join(stateDir, ".env");
+  const keychainOn = keychainStoreOn(stateDir);
+  const viaAgent = stateDir === stateDirPath() && !remoteModelsActive() && isKeychainSecretName(key)
+    && (keychainOn || keychainHeldNames(stateDir).includes(key));
+  if (viaAgent) {
+    const saved = await saveSecretThroughAgent(keychainDeps(), key, value);
+    if (saved.ok) {
+      return { ok: true, path, preexisting: existsSync(path), changed: true, ...storedWhere(value, saved.store === "keychain", keychainOn) };
+    }
+    if (!saved.unsupported) {
+      return { ok: false, path, preexisting: false, changed: false, error: saved.error, ...(saved.detail ? { detail: saved.detail } : {}) };
+    }
+  }
+  const res = dotenvSet(stateDir, key, value);
+  if (!res.ok) return { ...res, error: SECRET_FILE_FAILED, ...(res.error ? { detail: res.error } : {}) };
+  return { ...res, ...storedWhere(value, false, keychainOn && viaAgent) };
+}
+
+/* ATO-2745: where a saved key really went, so the window says it (Settings ›
+   Telegram said "a file only your user account can read" with the keychain
+   on). `keychainFallback`: the keychain store is on, yet the key is in the
+   private .env file (the agent fell back, or is older than the keychain
+   commands). Nothing for a removal. The storage itself is unchanged. */
+export type DesktopSecretResult = {
+  ok: boolean; path: string; preexisting: boolean; changed: boolean;
+  error?: string; detail?: string;
+  storedIn?: "keychain" | "file"; keychainFallback?: boolean;
+};
+export const SECRET_FILE_FAILED = "The key could not be written to the app's private settings file.";
+function storedWhere(value: string | null, inKeychain: boolean, keychainWanted: boolean): Pick<DesktopSecretResult, "storedIn" | "keychainFallback"> {
+  if (value === null) return {};
+  return inKeychain ? { storedIn: "keychain" } : { storedIn: "file", ...(keychainWanted ? { keychainFallback: true } : {}) };
+}
+
 /* The .env keys the window may write through `app:dotenvSet`, and nothing
    else: the Telegram bot token (the TUI's telegram-settings.ts setToken) and,
    since ATO-328, the Exa key web search reads (`web.search.exa.apiKeyEnv`,
    default EXA_API_KEY; the agent has no config.json field for it, so its
    environment, loaded from this file at start, is the only way in). */
-export const DESKTOP_DOTENV_KEYS: readonly string[] = ["TELEGRAM_BOT_TOKEN", "EXA_API_KEY"];
+// ATO-516: DISCORD_BOT_TOKEN for Settings › Connections › Discord (the TUI's discord-settings.ts writeDiscordToken).
+// ATO-2464: LINEAR_API_KEY and LINEAR_WEBHOOK_SECRET for Settings › Connections › Linear (src/channels/linear/linear-setup.ts saveLinearSecret).
+export const DESKTOP_DOTENV_KEYS: readonly string[] = ["TELEGRAM_BOT_TOKEN", "EXA_API_KEY", "DISCORD_BOT_TOKEN", "LINEAR_API_KEY", "LINEAR_WEBHOOK_SECRET"];
 
 /* Why an Exa key cannot be written as given, or null. One line of printable
    ASCII with no spaces, 8 to 256 characters: the renderer's exaKeyClean rule
@@ -4048,12 +4527,22 @@ export function exaKeyValueError(value: string): string | null {
    that is, a second variable the agent loads. */
 export function desktopDotenvError(key: unknown, value: unknown): string | null {
   if (typeof key !== "string" || !DESKTOP_DOTENV_KEYS.includes(key)) {
-    return `only ${DESKTOP_DOTENV_KEYS.join(" and ")} may be written from the desktop`;
+    return `only ${DESKTOP_DOTENV_KEYS.join(", ")} may be written from the desktop`;
   }
   if (value !== null && typeof value !== "string") return "value must be a string or null";
-  if (value !== null && /[\r\n\0]/.test(value)) return "value must be one line";
+  if (value !== null && /[\r\n\0]/.test(value)) return KEY_ONE_LINE;
   if (key === "EXA_API_KEY" && value !== null) return exaKeyValueError(value);
+  if (key === "DISCORD_BOT_TOKEN" && value !== null) return discordTokenValueError(value);
+  if ((key === "LINEAR_API_KEY" || key === "LINEAR_WEBHOOK_SECRET") && value !== null) return linearSecretValueError(key, value);
   return null;
+}
+
+/* ATO-516: why a Discord bot token cannot be written as given, or null. One
+   run of printable ASCII with no spaces, 20 to 200 characters: the renderer's
+   dcTokenClean rule (renderer/discord-settings.js), checked again here because
+   the value crosses IPC. Never quoted back. */
+export function discordTokenValueError(value: string): string | null {
+  return /^[\x21-\x7e]{20,200}$/.test(value) ? null : "That does not look like a Discord bot token.";
 }
 
 function applyDotenvMutation(original: string, key: string, value: string | null): string | null {
@@ -4112,6 +4601,10 @@ export interface LlamaProbeResult {
   ollama: boolean;
   /** looksLikeAtomicChatUrl(): Atomic Chat's Local API Server port (1337). */
   atomicChat: boolean;
+  /** ATO-2012: a passing /health whose /v1/models list is empty (llama-models-probe.ts). */
+  noModels?: true;
+  /** ATO-2012: a passing /health whose /v1/models still says "Loading model". */
+  loading?: true;
 }
 
 /** src/llm/llama-endpoint-url.ts llamaEndpointUrl, verbatim. */
@@ -4174,16 +4667,21 @@ function bodyLooksLikeLlamaLoading(text: string): boolean {
 function describeLlamaHealthFailure(kind: LlamaProbeResult["kind"], error: string | null, url: string): string {
   switch (kind) {
     case "openai-compat":
+      /* ATO-1445: since ATO-816 / ATO-1418 the apps you run yourself (Ollama,
+         LM Studio, Atomic Chat) and any OpenAI-compatible URL are added under
+         "Custom" — the first-run wizard's Custom list and Settings › Models ›
+         Custom alike — never under Cloud. The same sentence reaches both
+         screens, so it names only what both call "Custom". */
       if (looksLikeOllamaUrl(url)) {
         return isLocalProviderUrl(url)
-          ? `${url} answers like Ollama (its default port), not llama.cpp. Add it as a cloud provider instead: LLM tab › Cloud › n › Ollama (local), base URL ${url}.`
-          : `${url} answers like Ollama (its default port), not llama.cpp. Add it as a cloud provider instead: LLM tab › Cloud › n › openai-compatible, base URL ${url} (any API key value passes — a stock Ollama has no auth).`;
+          ? `${url} answers like Ollama (its default port), not llama.cpp. Add it as Ollama under Custom instead, base URL ${url}.`
+          : `${url} answers like Ollama (its default port), not llama.cpp. Add it under Custom as an OpenAI-compatible API instead, base URL ${url} (any API key value passes, a stock Ollama has no auth).`;
       }
       // Same reasoning as Ollama: the preset row saves its own 127.0.0.1:1337, so name it only for a server on this machine.
       if (looksLikeAtomicChatUrl(url) && isLocalProviderUrl(url)) {
-        return `${url} answers like Atomic Chat's Local API Server, not llama.cpp. Add it as a cloud provider instead: LLM tab › Cloud › n › Atomic Chat (local), base URL ${url}.`;
+        return `${url} answers like Atomic Chat's Local API Server, not llama.cpp. Add it as Atomic Chat under Custom instead, base URL ${url}.`;
       }
-      return `${url} answers like an OpenAI-compatible server, not llama.cpp. Add it as a cloud provider instead: LLM tab › Cloud › n › openai-compatible, base URL ${url}.`;
+      return `${url} answers like an OpenAI-compatible server, not llama.cpp. Add it under Custom as an OpenAI-compatible API instead, base URL ${url}.`;
     case "llama-loading":
       return `${url} is a llama.cpp server still loading its model. Give it a minute and save the URL again.`;
     case "llama-auth":
@@ -4226,6 +4724,8 @@ export async function llamaProbe(rawUrl: string, timeoutMs = 8000): Promise<{ ok
           error: apiKey ? `http ${response.status} — the server rejected the configured API key` : `http ${response.status} — the server requires an API key (--api-key)` };
       }
     } catch { /* keep the passing /health */ }
+    // ATO-2012: a router with no model passes /health; the model list says so. Only adds a flag.
+    if (result.reachable) Object.assign(result, await askLlamaModels(llamaEndpointUrl(url, "/v1/models"), headers));
   } else if (result.kind === "unknown" && (result.status === 200 || result.status === 404)) {
     try {
       const response = await fetch(llamaEndpointUrl(url, "/v1/models"), { method: "GET", headers, signal: AbortSignal.timeout(timeoutMs) });
@@ -4614,6 +5114,9 @@ const IMPORT_AGENT_LABELS: Record<ImportSourceId, string> = {
   codex: "Codex",
   pi: "Pi",
   "oh-my-pi": "Oh-My-Pi",
+  "claude-app": "Claude",
+  "atomic-agent": "Atomic Agent",
+  jules: "Jules",
 };
 
 export function importAgentDir(id: ImportSourceId, home = homedir(), env = process.env): string {
@@ -4631,6 +5134,14 @@ export function importAgentDir(id: ImportSourceId, home = homedir(), env = proce
       return env["PI_STATE_DIR"] ?? join(home, ".pi", "agent");
     case "oh-my-pi":
       return env["OMP_STATE_DIR"] ?? join(home, ".omp", "agent");
+    // Picked by the person (an export .zip, or another data folder): no fixed home.
+    case "claude-app":
+      return "";
+    case "atomic-agent":
+      return join(home, AGENT_HOME_DIRNAME);
+    // The folder Google Jules' export script writes (not a state dir).
+    case "jules":
+      return env["JULES_EXPORT_DIR"] ?? join(home, "jules-export");
   }
 }
 
@@ -4657,6 +5168,13 @@ function hasImportableState(id: ImportSourceId, dir: string): boolean {
       return existsSync(join(dir, "skills")) || existsSync(join(dir, "sessions"));
     case "oh-my-pi":
       return existsSync(join(dir, "skills")) || existsSync(join(dir, "sessions")) || existsSync(join(dir, "mcp.json"));
+    // Never auto-detected: the Claude export and another Atomic Agent folder are picked by hand.
+    case "claude-app":
+    case "atomic-agent":
+      return false;
+    // src/import/jules/jules-source.ts julesExportPresent.
+    case "jules":
+      return ["sessions.json", "sessions", "repos", "scheduled-tasks.json", "env-variables.json"].some((f) => existsSync(join(dir, f)));
   }
 }
 

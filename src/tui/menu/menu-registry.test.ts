@@ -35,6 +35,12 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "list built-in tools (fs, shell, browser, memory, vision): `/tools` | `/tools <query>`",
   },
+  // ATO-41: find any config.json setting from the TUI.
+  {
+    name: "settings",
+    description:
+      "find a config setting with its default and description: `/settings` | `/settings <words>`",
+  },
   {
     name: "theme",
     description:
@@ -109,17 +115,34 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "always show steps: `/steps` toggles | `/steps on` keeps finished turns open | `/steps off` folds them",
   },
+  // ATO-34: a plain note per step, and /why for the last one.
+  {
+    name: "verbose",
+    description:
+      "one plain note per step under its tool card: `/verbose` toggles | `/verbose on` | `/verbose off`",
+  },
+  // ATO-2513: the terminal pet in the top bar.
+  {
+    name: "pet",
+    description:
+      "a small face in the top bar that shows what the agent is doing: `/pet` toggles | `/pet on` | `/pet off`",
+  },
   {
     name: "session",
     description: "show current session id",
   },
   {
     name: "sessions",
-    description: "open session picker to switch threads",
+    description: "open session picker to switch threads · `/sessions --deleted` lists chats in Trash · `/sessions --restore <n>` brings one back",
   },
   {
     name: "new",
     description: "start a fresh session (keeps warm runtime)",
+  },
+  // ATO-586.
+  {
+    name: "incognito",
+    description: "start an incognito chat: nothing saved to memory, deleted when you leave it",
   },
   {
     name: "skills",
@@ -130,6 +153,12 @@ const V0_2_2_SLASH_COMMANDS = [
     name: "skill",
     description:
       "skill subcommand: `/skill enable <name>` | `/skill disable <name>`",
+  },
+  // Added with self-learning (ATO-67).
+  {
+    name: "learn",
+    description:
+      "skills the agent learned by itself after long tasks: `/learn` lists them · `/learn undo <id>` takes one back · `/learn show <id>` reads a draft pending review · `/learn approve|discard <id>` for it",
   },
   {
     name: "memory",
@@ -143,7 +172,7 @@ const V0_2_2_SLASH_COMMANDS = [
     // handler answers has to be reachable from here, or it exists only
     // for whoever types an invalid one and reads the usage line.
     description:
-      "open LLM Local/Cloud/External/Fallback panel · `/llm provider <id>` switch text provider · `/llm model-mode [local|cloud|inherit] [provider-id] [model-id]` select context policy · `/llm check` test the active route's streaming tool contract · `/llm fallback` edit the fallover chain · `/llm restart` bounce the local model server",
+      "open LLM Local/Cloud/External/Fallback panel · `/llm provider <id>` switch text provider · `/llm model-mode [local|cloud|inherit] [provider-id] [model-id]` select context policy · `/llm check` test the active route's streaming tool contract · `/llm fallback` edit the fallover chain · `/llm fallback local-first on|off` start each turn on the local model · `/llm restart` bounce the local model server",
   },
   {
     name: "mcp",
@@ -158,8 +187,20 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "model",
     description:
-      "open chat model picker · subcommands: pull <id> | use <id> | status | <base-url>",
+      "open chat model picker · subcommands: pull <id> | use <id> | favorite [add|remove] | status | <base-url> · ctrl+p switches to the next favorite",
     aliases: ["models", "local"],
+  },
+  // ATO-2490: the model servers running here, and their actions.
+  {
+    name: "servers",
+    description:
+      "Ollama, LM Studio and the Llama app running here · start | load | unload | pull | rm | adopt <ollama|lmstudio> [model]",
+  },
+  // Added with the reasoning level (ATO-490).
+  {
+    name: "think",
+    description:
+      "how hard the model thinks on the next turns: `/think` shows the level · `/think auto|low|medium|high` sets it for this window",
   },
   {
     name: "tasks",
@@ -178,7 +219,7 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "import",
     description:
-      "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi or Oh-My-Pi)",
+      "open the Import tab (Hermes, OpenClaw, Claude Code, Codex, Pi, Oh-My-Pi or Jules)",
   },
   {
     name: "privacy",
@@ -193,7 +234,17 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "queue",
     description:
-      "parked messages: `/queue` list | `/queue <msg>` park one | `/queue clear` | `/queue mode` make Enter queue",
+      "parked messages: `/queue` list | `/queue <msg>` park one | `/queue next <n>` send it next | `/queue move <n> <place>` | `/queue clear` | `/queue mode` make Enter queue",
+  },
+  // ATO-2437: the agent's background jobs, and stopping them.
+  {
+    name: "ps",
+    description:
+      "background jobs the agent started in this chat: command, state, monitor | `/stop <id>` stops one",
+  },
+  {
+    name: "stop",
+    description: "stop the agent's background jobs in this chat: `/stop` all running | `/stop <id>` one",
   },
   {
     name: "steer",
@@ -207,6 +258,29 @@ const V0_2_2_SLASH_COMMANDS = [
       "what the running turn is doing: plan, now, last result, blocked on an approval, time, steps",
   },
   {
+    name: "why",
+    description:
+      "the agent's last step in plain words: what it called and with what, what came back, tokens, and its reasoning when the model gave one",
+  },
+  // ATO-1152: a side question that is not saved to the session.
+  {
+    name: "btw",
+    description:
+      "ask a quick side question: `/btw <question>` — the model sees this chat, runs no tools, and nothing is saved to the session",
+  },
+  // ATO-2432: several models answer, rank each other, a chairman writes the answer.
+  {
+    name: "council",
+    description:
+      "ask several models at once: `/council <question>`. They answer, rank each other with the names hidden, and a chairman writes the final answer; nothing is saved to the chat",
+  },
+  // ATO-2133: web research with checked quotes.
+  {
+    name: "research",
+    description:
+      "research a question: `/research <question>` runs research.deep on the web (`--docs` for your My files documents only, `--both` for both) and saves a report with checked quotes in the working folder",
+  },
+  {
     name: "window",
     description: "open a new terminal window running atomic-agent (ctrl+n)",
     aliases: ["newwindow"],
@@ -216,14 +290,20 @@ const V0_2_2_SLASH_COMMANDS = [
     description:
       "mouse support on/off/status (off restores the terminal's drag-to-select)",
   },
+  // ATO-662: vim keys in the composer.
+  {
+    name: "vim",
+    description:
+      "vim keys in the prompt (NORMAL / INSERT): `/vim` toggles | `/vim on` | `/vim off`",
+  },
   {
     name: "context",
-    description: "show where this session's context window went",
+    description: "show where this session's context window went · `/context detail` also lists each MCP server's tools",
   },
   // ATO-569: the cost and limit breakdown behind the composer readout.
   {
     name: "usage",
-    description: "show this session's cost and the account's rate limits",
+    description: "show this session's cost and limits, and tokens per day over every chat",
     aliases: ["cost"],
   },
   // The rail's fold toggle: the mouse has the « control, this is the
@@ -241,11 +321,19 @@ const V0_2_2_SLASH_COMMANDS = [
     name: "report",
     description:
       "file a GitHub issue with your logs attached — you choose how much leaves this machine",
+    aliases: ["bug"],
+  },
+  // ATO-1465: the community server, right after /report.
+  {
+    name: "discord",
+    description:
+      "open our Discord server in the browser (the link is printed too, for SSH sessions)",
   },
   {
     name: "runmode",
     description:
       "where the chat runs: `/runmode` opens the switch · `/runmode local|cloud|fusion` sets one · `/runmode status`",
+    keywords: ["fusion", "local", "cloud"],
   },
   // The way back into first-run setup once it was skipped or finished.
   {
@@ -256,11 +344,23 @@ const V0_2_2_SLASH_COMMANDS = [
   },
   {
     name: "compact",
-    description: "summarize older context; show displays the saved summary",
+    description: "summarize older context; add text to say what to keep; show displays the saved summary",
   },
   {
     name: "enhance",
     description: "rewrite a prompt into a clearer one in the composer; nothing is sent",
+  },
+  // ATO-1057; ATO-2467 restores files too.
+  {
+    name: "rewind",
+    description:
+      "take the chat back to an earlier message of yours; choose chat and files, chat only or files only",
+  },
+  // ATO-1054.
+  {
+    name: "export",
+    description:
+      "save this chat as a file: `/export` writes Markdown to the current folder · `/export md|docx|pdf|html [path]`",
   },
   // Added with the plugin loader (ATO-954).
   {
@@ -271,7 +371,13 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "goal",
     description:
-      "keep working until an acceptance list is green: `/goal <criteria; …>` | `/goal check add <cmd>` | `/goal status` | `/goal pause|resume|clear`",
+      "keep working until an acceptance list is green: `/goal <criteria; …>` | `/goal check add <cmd>` | `/goal tokens <n>|off` | `/goal status` | `/goal pause|resume|clear`",
+  },
+  // Added with personas (ATO-54).
+  {
+    name: "persona",
+    description:
+      "named instructions for the agent: `/persona` lists them · `/persona use <name|default>` · `/persona bind <name|default>` ties one to this folder; applies from the next session",
   },
   {
     name: "worker",
@@ -281,7 +387,25 @@ const V0_2_2_SLASH_COMMANDS = [
   {
     name: "fusion",
     description:
-      "a fusion run cut off by a restart: `/fusion` lists them · `/fusion resume [id]` continues from the unfinished wave · `/fusion discard [id]` drops it",
+      "a fusion run cut off by a restart: `/fusion` lists them · `/fusion resume [id]` continues from the unfinished wave · `/fusion discard [id]` drops it · to turn Fusion on, use `/runmode fusion`",
+  },
+  // ATO-448: a chat reply a restart cut off, continued only by the person.
+  {
+    name: "resume",
+    description:
+      "continue the last reply a restart cut off: starts a new turn from it, once (the model checks before repeating commands or writes)",
+  },
+  // Added with the external editor (ATO-655).
+  {
+    name: "edit",
+    description:
+      "open the prompt in your $VISUAL / $EDITOR; save and close to put it back in the composer, nothing is sent",
+  },
+  // The interview invite's permanent entry (ATO-1467).
+  {
+    name: "feedback",
+    description:
+      "15 min call with the team, $50 in OpenRouter credits after it: `/feedback` opens the form · `/feedback never` hides the invite",
   },
   {
     name: "uninstall",

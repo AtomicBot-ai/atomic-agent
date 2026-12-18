@@ -1,5 +1,10 @@
 import type { ToolCallTransport } from "../llm/provider/completion-types.js";
-import { COMPOSIO_GUIDANCE, isComposioActive } from "./composio-guidance.js";
+import {
+  COMPOSIO_GUIDANCE,
+  buildComposioAccountsGuidance,
+  isComposioActive,
+  type ComposioAccountHint,
+} from "./composio-guidance.js";
 import { GITHUB_GUIDANCE, isGithubActive } from "./github-guidance.js";
 import { buildFusionGuidance, isFusionActive } from "./fusion-guidance.js";
 import {
@@ -7,6 +12,7 @@ import {
   buildAnswerStyleGuidance,
   type AnswerStyleInput,
 } from "./answer-style.js";
+import { buildPersonaBlock, PERSONA_HEADER, type PersonaPromptInput } from "./persona-block.js";
 import type { FusionMachineFacts } from "./fusion-machine-facts.js";
 import {
   formatSkillCatalogLine,
@@ -76,6 +82,12 @@ export interface CapabilitiesSummary {
   hasNotifications: boolean;
   /** The agent's own e-mail address (Atomic Mail), when an inbox exists. */
   emailAddress?: string | null;
+  /**
+   * ATO-1721: `16 GB RAM, Intel Core i5-8250U, no GPU, Windows 10`, read
+   * once per runtime (`machine-line.ts`). Only fixed facts, so the prefix
+   * stays byte-stable; dropped for a model not served on this machine.
+   */
+  machine?: string | null;
 }
 
 export interface SkillCatalogEntry {
@@ -149,12 +161,26 @@ export interface StablePrefixInput {
    */
   answerStyle?: AnswerStyleInput;
   /**
+   * The user's active persona (ATO-54, `persona-block.ts`): rendered as
+   * `### persona` after `### rules` / `### answer-style`, added to the
+   * built-in system text rather than replacing it. Latched per session
+   * by the caller, so stable within a session. Omitted, no block and
+   * the prefix is byte-identical to before personas existed.
+   */
+  persona?: PersonaPromptInput;
+  /**
    * Render the compact scaffold (`compact-prompt.ts`): authored short
    * tool forms, compact tiers, shorter persona / rules / instructions.
    * Decided once per session by the caller so the prefix stays
    * byte-stable. Omitted or `false` keeps the full prefix byte-identical.
    */
   compact?: boolean;
+  /**
+   * `composio.accounts` (ATO-1494): which named account each app acts
+   * through, one line under the Composio guidance. Read only while
+   * Composio is mounted; omitted or empty adds nothing.
+   */
+  composioAccounts?: readonly ComposioAccountHint[];
 }
 
 /** Header of the out-of-role names line — pinned by tests, read by the model. */
@@ -200,6 +226,7 @@ const SYSTEM_PERSONA_SHARED_LINES = [
   "When a line in `### skills` matches the user's request, emit `skill.view` first — the catalog line is a stub, the body has the actual procedure — unless that skill is already under `### loaded-skills`. This applies to every skill, including text-only workflows; do not guess the answer from the catalog summary. Rare tool? `tool.view` first. Loop: tools, read `### world` / `### conversation`, then more tools or `reply`. `browser.navigate` / `browser.search` refresh the world; avoid redundant `read_aria`. Do not invent facts — use `reply` to ask if stuck.",
   "Web — READ THIS BEFORE ANY WEB ACTION. DEFAULT and ALWAYS-FIRST path: use `os.web.search` to search the web and `os.web.fetch` to read ANY page (clean markdown, no browser). The `browser.*` tools are a LAST RESORT, not the default: use them ONLY when (a) the user explicitly says to use the browser, or (b) the page genuinely needs JS/login/clicks that `os.web.fetch` cannot deliver. Opening `browser.navigate` / `browser.search` just to read a page or run a search is WRONG — it wastes the turn and bloats context. If you catch yourself reaching for the browser, stop and use `os.web.search` or `os.web.fetch` instead.",
   "Large directories: `os.fs.list` only shows up to maxEntries matches—use extensions, pattern, sort, or `os.fs.glob` to narrow before assuming a file type is absent. For many PDFs or resumes prefer filename `os.fs.glob` patterns plus `os.fs.read_document` on a short candidate list; avoid sweeping `os.fs.grep` with `glob` over huge `*.pdf` trees.",
+  "You run on the user's own computer: for questions about it (hardware, OS, disk, processes) check with `os.shell.run`; never say you lack access or suggest the cloud.",
   "Commands: run task steps yourself with `os.shell.run` (installs such as `brew`, `npm i -g`, `pip`; clones, builds, servers) — never print commands for the user to type; approval keeps them in control. Hand over only a step that needs them (browser sign-in, password or `sudo`, keychain, a terminal question), then continue.",
   "Deleting files or directories: when the user asks to delete, remove, erase, or trash paths, call `os.fs.trash` with concrete absolute paths in `paths` (use `os.fs.list` / `os.fs.glob` first if you need to discover names). Do not use `os.shell.run` with `rm`, `unlink`, or `rmdir` for that unless the user explicitly demands permanent irreversible shell deletion. To move, rename, or sort files into folders, use `os.fs.move` (it creates missing folders), not `mv`/`mkdir` in the shell.",
   "Memory: persist with `memory.profile.*` and `memory.notes.*` as needed. Use `### lessons` (pointer view of distilled rules from past episodes — call `memory.lessons.recall { id }` to read the full principle), `### procedures` (pointer view of advisory how-to templates — call `memory.procedures.recall { id }` to read the `steps[]`; templates are guidance, not law — follow them or consciously deviate), `### recalled` / `### memory-index` and `memory.notes.recall` for past context. Store distilled facts, not full dumps. `### notice` in the tail is a hard nudge to change strategy.",
@@ -248,6 +275,7 @@ const COMPACT_PERSONA_SHARED_LINES = [
   "Do the work with tools until you have a real result, then `reply` with it. If something blocks you, say so in `reply`. Never invent output, file contents or facts. If the request fixes an answer format, the `reply` text is exactly that and nothing else.",
   "Skills: if a `### skills` line fits the request, call `skill.view` first. Tools under `# extras` need `tool.view` before their first use.",
   "Web: `os.web.search` to search, `os.web.fetch` to read a page. `browser.*` only when the user asks for the browser or the page needs JS or a login.",
+  "You run on the user's computer: check its hardware, OS, disk or processes with `os.shell.run`; never say you lack access or suggest the cloud.",
   "Run commands yourself with `os.shell.run`. Delete with `os.fs.trash`, move or rename with `os.fs.move`, not the shell.",
   "Memory: `memory.notes.*` and `memory.profile.set` keep durable facts. `### notice` in the tail means change strategy.",
 ];
@@ -358,8 +386,12 @@ export function buildStablePrefix(input: StablePrefixInput): string {
   // Same contract for GitHub: the `github.*` descriptors are only in
   // the catalog while the hub holds a token.
   const githubActive = isGithubActive(input.toolDescriptors);
+  const composioAccountsLine = composioActive
+    ? buildComposioAccountsGuidance(input.composioAccounts)
+    : null;
   const integrationsBlock = [
     ...(composioActive ? [COMPOSIO_GUIDANCE] : []),
+    ...(composioAccountsLine !== null ? [composioAccountsLine] : []),
     ...(githubActive ? [GITHUB_GUIDANCE] : []),
   ];
   // Same contract as the Composio block: present only while the tool it
@@ -448,6 +480,9 @@ export function buildStablePrefix(input: StablePrefixInput): string {
     ``,
     ...(input.answerStyle !== undefined
       ? [ANSWER_STYLE_HEADER, buildAnswerStyleGuidance(input.answerStyle), ``]
+      : []),
+    ...(input.persona !== undefined
+      ? [PERSONA_HEADER, buildPersonaBlock(input.persona), ``]
       : []),
     `### skills`,
     skills,
@@ -545,6 +580,7 @@ export function formatToolForLoadedTail(
 export function formatCapabilities(caps: CapabilitiesSummary): string {
   return [
     `platform: ${caps.platform}/${caps.arch}`,
+    ...(caps.machine ? [`machine: ${caps.machine}`] : []),
     `browser: ${caps.browserChannel}`,
     `working_dir: ${caps.workingDir}`,
     `clipboard: ${caps.hasClipboard ? "yes" : "no"}`,

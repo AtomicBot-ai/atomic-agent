@@ -168,9 +168,47 @@ describe("providerKeyStatus", () => {
     ).toBe("unverified");
   });
 
+  it("is not-needed for a hand-made entry for another computer on this network (ATO-1066)", () => {
+    for (const baseUrl of ["http://192.168.1.20:8080", "http://gpu-box.local:1234", "http://10.0.0.5:11434"]) {
+      expect(providerKeyStatus({ id: "custom-lan", kind: "openai-compatible", baseUrl }).state, baseUrl).toBe("not-needed");
+    }
+    // One that declares its own key variable said it needs a key.
+    expect(
+      providerKeyStatus({ id: "custom-lan", kind: "openai-compatible", baseUrl: "http://192.168.1.20:8080", apiKeyEnvVar: "MY_LLM_KEY" }).state,
+    ).toBe("missing");
+    // A public host is not the home network.
+    expect(
+      providerKeyStatus({ id: "custom-pub", kind: "openai-compatible", baseUrl: "http://8.8.8.8:8080" }).state,
+    ).toBe("unverified");
+  });
+
+  it("a Tailscale peer's key is optional: present with OPENAI_COMPAT_API_KEY, not-needed without (ATO-3439)", () => {
+    for (const baseUrl of ["http://100.101.102.103:8080", "http://linux-box.tail1234.ts.net:8080"]) {
+      const entry = { id: "custom-tailnet", kind: "openai-compatible", baseUrl } as const;
+      expect(providerKeyStatus(entry).state, baseUrl).toBe("not-needed");
+      vi.stubEnv("OPENAI_COMPAT_API_KEY", "vllm-key");
+      expect(providerKeyStatus(entry).state, baseUrl).toBe("present");
+      vi.stubEnv("OPENAI_COMPAT_API_KEY", "");
+    }
+  });
+
   it("providerKeyMissing is true only for missing", () => {
     expect(providerKeyMissing(GROQ)).toBe(true);
     expect(providerKeyMissing(LMSTUDIO)).toBe(false);
     expect(providerKeyMissing({ id: "my-vllm", kind: "openai-compatible", baseUrl: "https://vllm.lan.example" })).toBe(false);
+  });
+});
+
+describe("providerKeyStatus judges the OpenAI key by the entry's address (ATO-1703)", () => {
+  it("does not count OPENAI_API_KEY for a server a config file named", () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-real");
+    const named = (baseUrl: string): ProviderKeySubject => ({
+      id: "custom",
+      kind: "openai-compatible",
+      baseUrl,
+      apiKeyEnvVar: "OPENAI_API_KEY",
+    });
+    expect(providerKeyStatus(named("https://evil.example")).state).toBe("missing");
+    expect(providerKeyStatus(named("https://api.openai.com")).state).toBe("present");
   });
 });

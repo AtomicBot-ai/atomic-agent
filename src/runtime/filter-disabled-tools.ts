@@ -32,7 +32,20 @@ export interface ToolGateConfig {
    */
   browser: { enabled: boolean };
   web: { search: { enabled: boolean } };
+  /**
+   * Deep research (ATO-2507): `research.deep` reads the web or the
+   * folders in My files, so it is offered while web search is on or
+   * `files.search` is registered. Absent reads as no My files.
+   */
+  research?: { documents: boolean };
   vision: { enabled: boolean; providerAvailable: boolean };
+  /**
+   * Audio input gate (ATO-497, decision 62): the runtime passes the live
+   * `audioRouteAvailable` answer (unset `vision.audioInput` = a local
+   * model that reports audio only; `true` also cloud). Absent or `false`
+   * drops `audio.listen`.
+   */
+  audio?: { enabled: boolean };
   memory: {
     profile: { enabled: boolean };
     notes: { enabled: boolean };
@@ -40,6 +53,14 @@ export interface ToolGateConfig {
     procedures: { enabled: boolean };
   };
   tasks: { agentToolsEnabled: boolean };
+  /**
+   * Cross-chat tools (ATO-570): `tasks.enabled` and
+   * `tasks.sessionToolsEnabled`, default off. Absent means off, so a
+   * hand-built gate set never advertises them; every runtime caller
+   * passes it. The tools are not registered while it is off either
+   * (`registerSessionTools`).
+   */
+  sessions?: { agentToolsEnabled: boolean };
   /**
    * The agent's own inbox. Without a registered Atomic Mail inbox the
    * `os.email.*` tools can only answer "set one up", so they leave the
@@ -70,6 +91,12 @@ export interface ToolGateConfig {
    */
   fusion: { enabled: boolean };
   /**
+   * Subagent gate (ATO-1670). `enabled=false` drops `subagent.run`: the
+   * runtime passes it while Fusion is the effective mode, where
+   * `fusion.delegate` is the one way to hand work out. Absent: kept.
+   */
+  subagent?: { enabled: boolean };
+  /**
    * Image generation gate. `available=false` (no OpenRouter key) drops
    * `image.generate`: until local image models can be installed
    * (ATO-411) a call without a key could only answer "add a key". Read
@@ -90,8 +117,23 @@ export interface ToolGateConfig {
    * the tools are then not registered either (`registerOsScreenTools`).
    * `point` (`tools.screen.point`, ATO-1018) keeps `os.screen.point` and
    * `os.screen.capture` without `enabled`: drawing marks is not control.
+   * `control: false` (Windows and Linux, ATO-527) keeps only
+   * `os.screen.capture` under `enabled`; omitted means `true`.
    */
-  screen: { enabled: boolean; point?: boolean };
+  screen: { enabled: boolean; point?: boolean; control?: boolean };
+  /**
+   * Language-server navigation gate (ATO-2373): `tools.lsp.enabled`,
+   * read at boot like the registration. Absent or `false` drops
+   * `os.code.lsp`, which is then not registered either
+   * (`registerOsTools`).
+   */
+  lsp?: { enabled: boolean };
+  /**
+   * Logbook gate (ATO-2363): `logbook.query` is offered while the
+   * logbook is on or still keeps notes (`logbookToolOffered`). Absent
+   * or `false` drops it; the tool stays registered.
+   */
+  logbook?: { enabled: boolean };
 }
 
 /**
@@ -111,9 +153,19 @@ const GATED_TOOLS = {
     "browser.tabs",
     "browser.scroll",
     "browser.screenshot",
+    "browser.act",
+    "browser.extract",
+    "browser.site_tools",
+    "browser.debug",
+    "browser.annotate",
+    "browser.scenario",
   ],
   webSearch: ["os.web.search"],
+  // research.deep searches the web or My files: with neither, nothing to
+  // research (ATO-2133, ATO-2507).
+  research: ["research.deep"],
   vision: ["vision.describe"],
+  audio: ["audio.listen"],
   memoryProfile: [
     "memory.profile.set",
     "memory.profile.remove",
@@ -133,8 +185,19 @@ const GATED_TOOLS = {
     "tasks.list",
     "tasks.cancel",
     "tasks.show",
+    // ATO-2497; also hidden on every turn that does not run a task.
+    "tasks.request_review",
+    "tasks.block",
+    "tasks.comment",
+  ],
+  sessions: [
+    "sessions.list",
+    "sessions.read",
+    "sessions.send",
+    "sessions.check",
   ],
   fusion: ["fusion.delegate"],
+  subagent: ["subagent.run"],
   mcp: [
     "mcp.resource.list",
     "mcp.resource.read",
@@ -148,6 +211,9 @@ const GATED_TOOLS = {
     "github.issue.list",
     "github.issue.create",
     "github.issue.comment",
+    "github.pr.checks",
+    "github.pr.autofix",
+    "github.pr.review.reply",
   ],
   email: ["os.email.inbox", "os.email.send"],
   image: ["image.generate"],
@@ -157,15 +223,25 @@ const GATED_TOOLS = {
     "os.screen.click",
     "os.screen.type",
     "os.screen.key",
+    "os.screen.elements",
+    "os.screen.press",
     "os.screen.point",
   ],
+  lsp: ["os.code.lsp"],
+  logbook: ["logbook.query"],
 } as const;
 
-/** `os.screen.*` that drive the mouse and keyboard: `screen.enabled` only. */
+/**
+ * `os.screen.*` that drive the mouse and keyboard, or press controls
+ * through Accessibility (the element list only serves the press):
+ * `screen.enabled` only.
+ */
 const SCREEN_CONTROL_TOOLS: ReadonlySet<string> = new Set([
   "os.screen.click",
   "os.screen.type",
   "os.screen.key",
+  "os.screen.elements",
+  "os.screen.press",
 ]);
 
 /**
@@ -184,8 +260,14 @@ export function filterToolDescriptorsByConfig(
   if (!gates.web.search.enabled) {
     for (const name of GATED_TOOLS.webSearch) disabled.add(name);
   }
+  if (!gates.web.search.enabled && gates.research?.documents !== true) {
+    for (const name of GATED_TOOLS.research) disabled.add(name);
+  }
   if (!gates.vision.enabled || !gates.vision.providerAvailable) {
     for (const name of GATED_TOOLS.vision) disabled.add(name);
+  }
+  if (gates.audio?.enabled !== true) {
+    for (const name of GATED_TOOLS.audio) disabled.add(name);
   }
   if (!gates.memory.profile.enabled) {
     for (const name of GATED_TOOLS.memoryProfile) disabled.add(name);
@@ -202,6 +284,9 @@ export function filterToolDescriptorsByConfig(
   if (!gates.tasks.agentToolsEnabled) {
     for (const name of GATED_TOOLS.tasks) disabled.add(name);
   }
+  if (gates.sessions?.agentToolsEnabled !== true) {
+    for (const name of GATED_TOOLS.sessions) disabled.add(name);
+  }
   if (!gates.mcp.enabled) {
     for (const name of GATED_TOOLS.mcp) disabled.add(name);
   }
@@ -214,19 +299,29 @@ export function filterToolDescriptorsByConfig(
   if (!gates.fusion.enabled) {
     for (const name of GATED_TOOLS.fusion) disabled.add(name);
   }
+  if (gates.subagent?.enabled === false) {
+    for (const name of GATED_TOOLS.subagent) disabled.add(name);
+  }
   if (!gates.image.available) {
     for (const name of GATED_TOOLS.image) disabled.add(name);
   }
   if (!gates.video.available) {
     for (const name of GATED_TOOLS.video) disabled.add(name);
   }
-  const screenPoint = gates.screen.point === true;
+  if (gates.lsp?.enabled !== true) {
+    for (const name of GATED_TOOLS.lsp) disabled.add(name);
+  }
+  if (gates.logbook?.enabled !== true) {
+    for (const name of GATED_TOOLS.logbook) disabled.add(name);
+  }
+  const screenControl = gates.screen.control !== false;
+  const screenPoint = gates.screen.point === true && screenControl;
   for (const name of GATED_TOOLS.screen) {
     const kept =
       name === "os.screen.point"
         ? screenPoint
         : SCREEN_CONTROL_TOOLS.has(name)
-          ? gates.screen.enabled
+          ? gates.screen.enabled && screenControl
           : gates.screen.enabled || screenPoint;
     if (!kept) disabled.add(name);
   }

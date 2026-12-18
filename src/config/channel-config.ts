@@ -1,6 +1,10 @@
 import { ConfigValidationError } from "./config-validation-error.js";
 import { parseBool, parseNonEmptyString } from "./config-primitives.js";
 import { parseNullableString } from "./config-values.js";
+import {
+  parseTelegramAllowedUsers,
+  type TelegramAllowedUser,
+} from "./telegram-allowed-users.js";
 
 /**
  * Telegram parse mode applied to *agent replies* on outbound. Slash
@@ -11,9 +15,19 @@ import { parseNullableString } from "./config-values.js";
 export type TelegramParseMode = "plain" | "html";
 
 /**
- * Telegram channel configuration. Single-operator semantics: only
- * messages whose `from.id` matches `ownerUserId` are dispatched into
- * the agent loop. Group chats are dropped unconditionally.
+ * Whether agent replies stream into the owner's DM while the model
+ * writes them (ATO-634): `"private"` streams there, `"off"` keeps the
+ * one-message-at-the-end path. Groups and forum topics never stream:
+ * they get the editable status message and one final answer.
+ */
+export type TelegramStreamReplies = "off" | "private";
+
+/**
+ * Telegram channel configuration. One owner (`ownerUserId`) drives the
+ * bot from a DM or from a group. In a group the bot answers only when
+ * addressed (an @mention, a reply to it, or `/cmd@bot`). Users listed in
+ * `allowedUsers` may also address it in a group, as guests with
+ * read-only tools (ATO-2221); everyone else is dropped.
  */
 export interface TelegramConfig {
   /** Master kill switch. When `false`, the channel is constructed but never started. */
@@ -42,6 +56,20 @@ export interface TelegramConfig {
    * `true` via the defaults-fallback in `parseUserConfigFile`.
    */
   progressIndicator: boolean;
+  /**
+   * Live streamed replies (ATO-634). Optional and presence-driven: an
+   * absent key means the built-in default (`"private"`), so older files
+   * need no migration. `ATOMIC_AGENT_TELEGRAM_STREAM_REPLIES` overrides
+   * it for one process.
+   */
+  streamReplies?: TelegramStreamReplies;
+  /**
+   * Guests besides the owner (ATO-2221). Optional and presence-driven:
+   * absent means no guests, so older files need no migration. Guests are
+   * heard in groups only, mention-gated like the owner, with read-only
+   * tools; their approvals go to the owner's DM.
+   */
+  allowedUsers?: TelegramAllowedUser[];
 }
 
 /**
@@ -253,6 +281,17 @@ export function parseDiscordOwnerUserIds(
  * Accepts `"plain"` and `"html"` only — `markdownV2` is intentionally
  * excluded (see `TelegramParseMode` doc-comment for rationale).
  */
+export function parseTelegramStreamReplies(
+  raw: unknown,
+  field: string,
+): TelegramStreamReplies {
+  if (raw === "off" || raw === "private") return raw;
+  throw new ConfigValidationError(
+    field,
+    `expected one of off|private, got ${JSON.stringify(raw)}`,
+  );
+}
+
 function parseTelegramParseMode(
   raw: unknown,
   field: string,
@@ -324,6 +363,22 @@ export function parseTelegramConfig(
           readDefaults().progressIndicator,
         "telegram.progressIndicator",
       ),
+      ...(raw.streamReplies !== undefined
+        ? {
+            streamReplies: parseTelegramStreamReplies(
+              raw.streamReplies,
+              "telegram.streamReplies",
+            ),
+          }
+        : {}),
+      ...(raw.allowedUsers !== undefined
+        ? {
+            allowedUsers: parseTelegramAllowedUsers(
+              raw.allowedUsers,
+              "telegram.allowedUsers",
+            ),
+          }
+        : {}),
     };
 }
 

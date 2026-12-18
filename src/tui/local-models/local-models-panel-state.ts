@@ -5,6 +5,7 @@ import type {
   LocalModelDef,
   LocalModelId,
 } from "../../local-llm/index.js";
+import { createInitialModelsDirState, type ModelsDirPanelState } from "./models-dir-state.js";
 
 export type LocalModelsPanelMode =
   | "list"
@@ -14,7 +15,9 @@ export type LocalModelsPanelMode =
   /** Naming a Hugging Face repo — the shared reference editor. */
   | "hfRef"
   /** Choosing which GGUF from the repo just resolved. */
-  | "hfPick";
+  | "hfPick"
+  /** ATO-2504: where the models are, and moving them (models-dir-state.ts). */
+  | "modelsDir";
 
 /**
  * The Models pane's "add a model from Hugging Face" branch, in the same
@@ -72,6 +75,11 @@ export interface LocalModelRow {
    * versa, although less common).
    */
   mmprojStatus: MmprojStatus;
+  /**
+   * External server mode (review round 1, ATO-4069): what engine build the
+   * model needs, shown because the person's own server's build is unknown.
+   */
+  engineNote?: string;
 }
 
 /**
@@ -168,7 +176,12 @@ export interface LocalModelsDaemonInfo {
 export type DaemonPhase = "idle" | "starting" | "stopping";
 
 /** Where a download's end-of-job ping may go, as offered by the prompt. */
-export type LocalModelsNotifyChoice = "telegram" | "discord" | "email" | "off";
+export type LocalModelsNotifyChoice =
+  | "telegram"
+  | "discord"
+  | "email"
+  | "push"
+  | "off";
 
 /**
  * The "tell me when it lands?" modal. `label` names the download it is
@@ -203,8 +216,8 @@ export interface LocalModelsPanelState {
    */
   dataDir: string | null;
   /**
-   * Total physical RAM reported by `os.totalmem()` rounded to whole GB
-   * (decimal). `null` until the first snapshot lands. Used by the list
+   * Total physical RAM from `os.totalmem()` in whole GB as the machine
+   * is sold (`marketedRamGb`, ATO-1442). `null` until the first snapshot lands. Used by the list
    * view to flag models whose `minRamGb` / `recommendedRamGb` exceed
    * what the host can realistically load.
    */
@@ -239,6 +252,8 @@ export interface LocalModelsPanelState {
    */
   /** "Add a model from Hugging Face" — see {@link LocalModelsHfState}. */
   hf: LocalModelsHfState;
+  /** ATO-2504: the models folder screen (`F`). */
+  modelsDir: ModelsDirPanelState;
   embeddingOnboardingPrompt: {
     modelId: EmbeddingModelId;
     name: string;
@@ -343,6 +358,7 @@ export function createInitialLocalModelsPanelState(
     embeddingDaemon: null,
     embeddingRemoveConfirmId: null,
     hf: createInitialLocalModelsHfState(),
+    modelsDir: createInitialModelsDirState(),
     embeddingOnboardingPrompt: null,
     notifyPrompt: null,
     coreFailure: null,

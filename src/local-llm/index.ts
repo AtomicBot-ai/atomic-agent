@@ -18,6 +18,23 @@ export {
 } from "./catalog/models-catalog.js";
 export { spotlightModelFor } from "./catalog/spotlight-model.js";
 export {
+  estimateRamGbFromFileSize,
+  modelDisplayName,
+  modelMemoryFit,
+  modelMemoryNeedGb,
+  modelMemoryNeedWords,
+  type ModelMemoryFit,
+  type ModelRamFigures,
+} from "./catalog/model-memory-words.js";
+export {
+  engineRunsModel,
+  engineTooOldMessage,
+  engineRequirementNote,
+  engineUpstreamBuild,
+  isOfferedOnEngine,
+} from "./catalog/engine-model-gate.js";
+export { quantWarningForModelFile } from "./catalog/quant-engine-gate.js";
+export {
   recommendedModelFor,
   type RecommendedModelOptions,
 } from "./catalog/recommended-model.js";
@@ -38,7 +55,25 @@ export {
   probeMachineForModels,
   type ProbeMachineInput,
 } from "./backend/machine-for-models.js";
+export { hostRamGb, marketedRamGb } from "./backend/host-ram.js";
 export {
+  estimateMemoryBandwidth,
+  type MemoryBandwidth,
+} from "./backend/memory-bandwidth.js";
+export {
+  forecastDecodeSpeed,
+  formatSpeedEstimate,
+  pickBestQuant,
+  quantBitsFromName,
+  quantFitFor,
+  rateQuant,
+  type QuantFit,
+  type QuantFitTier,
+  type QuantRating,
+  type SpeedForecast,
+} from "./catalog/quant-fit.js";
+export {
+  probeConfiguredMachine,
   readRecommendSnapshot,
   startModelUpgrade,
   type RecommendSnapshot,
@@ -50,6 +85,7 @@ export {
   resolvePlatformAsset,
   UnsupportedPlatformError,
   WINDOWS_ARM64_NO_BACKEND_MESSAGE,
+  wantedAssetForInstalled,
   type PlatformAsset,
 } from "./backend/platform-assets.js";
 
@@ -93,6 +129,21 @@ export {
   resolveEmbeddingPidFilePath,
   resolveEmbeddingLogFilePath,
 } from "./backend-paths.js";
+export {
+  getModelsDirOverride,
+  modelsDirUnreachableMessage,
+  setModelsDirOverride,
+  unreachableModelsDir,
+  type ModelsDirOverrideSource,
+} from "./models-dir-override.js";
+export { moveModelsDir, ModelsDirMoveError, type ModelsDirMoveBytes } from "./models-dir-move.js";
+export {
+  acquireModelsDirMoveLock,
+  assertNoModelsDirMove,
+  MODELS_DIR_MOVE_BUSY_MESSAGE,
+  ModelsDirMoveBusyError,
+  modelsDirMoveOwner,
+} from "./models-dir-move-lock.js";
 
 export {
   DEFAULT_GIVE_UP_AFTER_MS,
@@ -158,6 +209,15 @@ export {
   writeDownloadNotify,
   type DownloadNotifyChannel,
 } from "./downloads/download-notify-file.js";
+export {
+  cancelDownloadJob,
+  downloadJobPartialPaths,
+  pauseDownloadJob,
+  resumeDownloadJob,
+  type DownloadControlOptions,
+  type DownloadControlResult,
+  type ResumeDownloadResult,
+} from "./downloads/download-job-control.js";
 export {
   downloadWorkerArgs,
   looksLikeDownloadWorker,
@@ -282,8 +342,19 @@ export {
   type EmbeddingMemoryVerdict,
 } from "./server/embedding-memory-gate.js";
 export {
+  CHAT_START_PENDING_FILE,
+  chatStartPending,
+  markChatStartPending,
+  withChatStartPending,
+} from "./server/chat-start-pending.js";
+export {
+  explainManagedEngineLiveness,
   readManagedEngineLiveness,
+  readManagedModelProcess,
   type ManagedEngineLiveness,
+  type ManagedEngineLivenessReason,
+  type ManagedEngineLivenessReport,
+  type ManagedModelProcess,
 } from "./server/engine-liveness.js";
 export {
   classifyPrefixReuse,
@@ -322,7 +393,19 @@ export {
   type DedicatedGpuAutoContext,
 } from "./server/context-growth.js";
 export { readLogTail, type LogTailResult } from "./server/log-tail.js";
-export { describeServerFault, type ServerFault, type ServerFaultKind } from "./server/server-fault.js";
+export {
+  classifyEngineExitReason,
+  readEngineExitReason,
+  type EngineExitReason,
+} from "./server/engine-exit-reason.js";
+export { ENGINE_TOO_OLD_SENTENCE, withEngineTooOldHintFor } from "./server/engine-too-old-hint.js";
+export {
+  classifyLocalFault,
+  describeServerFault,
+  type LocalFaultTag,
+  type ServerFault,
+  type ServerFaultKind,
+} from "./server/server-fault.js";
 export {
   assertPortFree,
   fetchServedModelIds,
@@ -334,6 +417,11 @@ export {
   type ReclaimOutcome,
   type ReclaimRequest,
 } from "./server/port-reclaim.js";
+export {
+  loraAdapterForModel,
+  loraAdapterKey,
+  type LoraAdapter,
+} from "./server/lora-adapter.js";
 
 export {
   huggingFaceToken,

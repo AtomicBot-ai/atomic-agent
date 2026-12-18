@@ -1,6 +1,7 @@
 import type { FailedAttempt } from "./failed-attempts.js";
 import type { FallbackTiming } from "./fallback-config.js";
 import { isOutageFailure } from "./link-failure-kind.js";
+import type { TurnHeadCooldown } from "./turn-head-cooldown.js";
 
 /**
  * A single provider's circuit-breaker state. All timestamps are epoch
@@ -68,6 +69,31 @@ export interface PartitionState {
    * failed probe moving the pointer onto the same link again.
    */
   servingId: string | null;
+  /**
+   * The link this partition's turn starts on ahead of the configured
+   * chain (`setTurnPrimary`): the provider the model router picked for
+   * the turn (ATO-483). Null = the configured chain as it is.
+   */
+  turnPrimaryId: string | null;
+  /**
+   * The active provider this partition's running turn started on
+   * (`freezeTurnPrimary`, ATO-3920): the chain is resolved with it as
+   * the primary until the turn ends, so a switch of the active provider
+   * mid-turn lands on the next turn. Null = the live active provider.
+   */
+  frozenPrimaryId: string | null;
+  /**
+   * Turn heads that failed and rest before they head a turn again
+   * (`turn-head-cooldown.ts`, ATO-2435). Survives `clearOverride`.
+   */
+  readonly headCooldowns: Map<string, TurnHeadCooldown>;
+  /**
+   * The turn left its head because the head's answer was weak
+   * (`escalateTurnHead`, ATO-2434), not because it failed: the head is
+   * not probed back while the override stands. Cleared with the override
+   * (`clearOverride`), so the next turn starts on its head again.
+   */
+  headEscalated: boolean;
 }
 
 export function freshPartition(): PartitionState {
@@ -79,6 +105,10 @@ export function freshPartition(): PartitionState {
     overrideServed: false,
     fallbackServed: false,
     servingId: null,
+    turnPrimaryId: null,
+    frozenPrimaryId: null,
+    headCooldowns: new Map(),
+    headEscalated: false,
   };
 }
 
@@ -138,4 +168,5 @@ export function clearOverride(p: PartitionState): void {
   p.overrideServed = false;
   p.fallbackServed = false;
   p.servingId = null;
+  p.headEscalated = false;
 }

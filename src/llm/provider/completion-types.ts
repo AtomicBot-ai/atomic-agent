@@ -4,6 +4,8 @@
  * agent loop stays provider-agnostic above the registry seam.
  */
 
+import type { ModelSamplingDefaults } from "../../local-llm/catalog/gguf-sampling.js";
+
 export type ToolCallTransport = "grammar" | "native_tools";
 
 /**
@@ -26,6 +28,14 @@ export interface CompletionUsage {
    * when the service did not report it.
    */
   cachedTokens?: number;
+  /**
+   * Prompt tokens this call wrote to the service's prompt cache
+   * (`prompt_tokens_details.cache_write_tokens` on Kimi). A subset of
+   * `promptTokens`, disjoint from `cachedTokens`, priced at the model's
+   * `cacheWrite` rate when one is known (ATO-912). Absent when the
+   * service did not report it.
+   */
+  cacheWriteTokens?: number;
   /**
    * What the service itself says the call cost, in USD (OpenRouter's
    * `usage.cost`). Preferred over any price-table estimate because it
@@ -60,6 +70,12 @@ export type PromptTurn =
        * layout ignores it.
        */
       reasoning?: string;
+      /**
+       * Gemini 3's thought signature of the step that emitted this call,
+       * on the step's first recorded call (ATO-1680). Only a Gemini body
+       * writes it back; every other layout ignores it.
+       */
+      thoughtSignature?: string;
     }
   | {
       kind: "tool_result";
@@ -145,6 +161,14 @@ export interface CompletionRequest {
    */
   reasoningEffort?: ReasoningEffort;
   /**
+   * The reasoning level a person picked for this chat (ATO-490,
+   * `reasoning-levels.ts`). Unlike `reasoningEffort` it beats the
+   * model's own `params` and `extraBody`, and it is sent only to a model
+   * that reasons (`cloudTakesReasoningOverride`); anything else gets the
+   * body it got without it. Absent, nothing changes.
+   */
+  reasoningOverride?: ReasoningEffort;
+  /**
    * Ask the server to skip the reasoning channel for this request
    * (`chat_template_kwargs: { enable_thinking: false }`). Sent only to an
    * OpenAI-compatible server on a local or private-network address, where
@@ -156,6 +180,23 @@ export interface CompletionRequest {
   seed?: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  /**
+   * The serving model's own recommended sampling (ATO-2202), attached by
+   * the llama-server provider from the model profile. The llama-server
+   * client uses it under this request's explicit fields and the
+   * `ATOMIC_AGENT_LLAMA_*` overrides, over its built-in defaults, and only
+   * when `localModels.modelSampling` is on. Ignored by other providers.
+   */
+  modelSampling?: ModelSamplingDefaults;
+  /**
+   * The person's own sampling for the serving model (ATO-2482,
+   * `localModels.modelSamplingOverrides` or an added model's
+   * `sampling`), attached by the llama-server provider. Used over
+   * `modelSampling` whether `localModels.modelSampling` is on or not;
+   * the request's explicit fields and the env overrides still win.
+   * Ignored by other providers.
+   */
+  userSampling?: ModelSamplingDefaults;
   sessionId?: string;
   signal?: AbortSignal;
   /**
@@ -169,6 +210,12 @@ export interface CompletionRequest {
   imageData?: ReadonlyArray<{ id: number; data: string }>;
   /** OpenAI tools path — ignored by grammar-only providers. */
   tools?: ReadonlyArray<Record<string, unknown>>;
+  /**
+   * Qualified tool name -> the wire name `tools` offers it under, only
+   * where that is not the plain escape (ATO-1365). The history's
+   * `tool_calls` are named through it. Never serialized.
+   */
+  toolWireNames?: ReadonlyMap<string, string>;
   toolChoice?: unknown;
   parallelToolCalls?: boolean;
   /**
@@ -233,6 +280,21 @@ export interface CompletionTiming {
   predictedMs: number;
   promptTokens: number;
   predictedTokens: number;
+  /**
+   * Decode speed as the server stated it (llama.cpp
+   * `timings.predicted_per_second`), tokens per second. Absent when the
+   * provider does not report one; `stepSpeedFromCompletion` then
+   * derives it from `predictedTokens` / `predictedMs` where it can.
+   */
+  predictedPerSecond?: number;
+  /**
+   * Speculative decoding (llama.cpp `timings.draft_n` /
+   * `draft_n_accepted`): tokens the draft model proposed this request,
+   * and how many of them the main model kept. Absent unless the server
+   * runs with a draft model.
+   */
+  draftTokens?: number;
+  draftAcceptedTokens?: number;
 }
 
 /**
@@ -320,6 +382,52 @@ export interface CompletionResult {
    * can be looked up at the provider.
    */
   generationId?: string;
+  /**
+   * Tools the provider left out of the request that produced this
+   * completion, in the order it dropped them: the server refused the
+   * JSON schema of each one, so the request was sent again without it
+   * (ATO-1399). The model never saw them. The agent loop turns each into
+   * a `tool_disabled` event so the person is told (ATO-1417). Absent
+   * when every tool the caller sent went out.
+   */
+  droppedTools?: readonly DroppedTool[];
+  /**
+   * The request carried a GBNF grammar and the server got it without
+   * one: this server refused our grammar with a 400 earlier, so the
+   * llama-server client stopped sending it there (ATO-1675). Nothing held
+   * the reply to the call shape, so the step reads plain prose as a
+   * reply, as on native tools. Absent when the grammar went out.
+   */
+  grammarSkipped?: true;
+  /**
+   * The subscription CLI that served this completion is older than the
+   * oldest version Atomic Agent supports (ATO-1685's `--version` check).
+   * The agent loop turns it into one `cli_outdated` event per session
+   * (ATO-2523), so the person is told before a flag it lacks breaks a
+   * turn. Absent when the version is new enough or could not be read.
+   */
+  cliOutdated?: CliOutdated;
+}
+
+/** An outdated subscription CLI (`CompletionResult.cliOutdated`). */
+export interface CliOutdated {
+  cli: "claude" | "codex";
+  /** "Claude Code" or "Codex". */
+  productName: string;
+  /** `x.y.z` as `--version` printed it. */
+  version: string;
+  /** The oldest `x.y.z` Atomic Agent works with. */
+  minimum: string;
+  /** The update command(s) for this platform, plain text, in the order to offer them. */
+  updateCommands: readonly string[];
+}
+
+/** One tool a provider left out of a request (`CompletionResult.droppedTools`). */
+export interface DroppedTool {
+  /** The tool's own name, as the registry knows it (not its wire name). */
+  name: string;
+  /** `schema_rejected`: the server did not accept the tool's JSON schema. */
+  reason: "schema_rejected";
 }
 
 export interface OpenAiToolCall {
@@ -329,6 +437,12 @@ export interface OpenAiToolCall {
     name: string;
     arguments: string;
   };
+  /**
+   * Gemini 3's `extra_content.google.thought_signature` on this call,
+   * which the next request must hand back (ATO-1680). Absent from every
+   * other service.
+   */
+  thoughtSignature?: string;
 }
 
 export interface StreamChunk {

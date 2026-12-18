@@ -43,7 +43,7 @@ export function deriveSetupState(panel: TelegramPanelState): SetupView {
       step: "pairing_active",
       title: "Open Telegram and send your bot the code",
       body: "From the account you want to register as the owner, send /start followed by the 6-digit code shown when pairing started. Other messages are ignored.",
-      cta: "Esc to cancel",
+      cta: "esc to cancel",
       isTerminal: false,
     };
   }

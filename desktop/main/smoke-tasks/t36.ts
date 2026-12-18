@@ -140,11 +140,15 @@ export async function checks36(js: Js, check: Check): Promise<void> {
       summary(dflt),
     );
 
-    // The smallest window the app allows: still no scrolling, and the controls' band is clear.
+    // The smallest window the app allows: the controls' band is clear and every row is reached whole.
+    // Wave 11 took the nav to 15 rows (Usage, Logbook, Meetings), more than 454px holds, so here the
+    // nav may scroll, as on the short window below, with the open section's row in view.
     const small = await at(min[0] || 940, min[1] || 620);
+    const smallFits = small.scroll.height <= small.scroll.client + 1;
     check(
-      "T36: on the smallest window the app allows all nine rows show whole, under the band the window controls sit over",
-      !small.err && allWhole(small) && small.scroll.height <= small.scroll.client + 1 && placed(small) && inside(small),
+      "T36: on the smallest window the app allows every row is reached whole, under the band the window controls sit over",
+      !small.err && allWhole(small) && (smallFits || (small.scroll.overflow === "auto" && small.onWhole))
+        && small.heights.every((h) => h === small.heights[0] && h >= 32) && placed(small) && inside(small),
       summary(small),
     );
 

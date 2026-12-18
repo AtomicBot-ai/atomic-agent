@@ -31,15 +31,27 @@ function composerLocalEngineRows(leg) {
     active: !leg || seat === 'local-llama',
   }];
 }
+/** ATO-1401: whether a provider entry points at a server on this computer. */
+function composerProviderOnThisComputer(p) {
+  if (!p || !p.baseUrl) return false;
+  try { return ['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'].includes(new URL(p.baseUrl).hostname.toLowerCase()); }
+  catch (err) { return false; }
+}
 function composerFusionEngineRows(leg) {
   const rm = rmNow();
   const chosen = leg === 'worker' ? rm.workerProviderId : rm.orchestratorProviderId;
   const other = leg === 'worker' ? rm.orchestratorProviderId : rm.workerProviderId;
-  // Both seats may use one cloud provider (two of its models).
+  // Both seats may use one provider (two of its models).
   const cloud = selProviders().map((p) => ({
     type:'fusionLeg', leg, id:p.id, label:p.id,
     // A saved key the provider turned down says so, as the provider rows do (T32).
-    detail: BSW.readyIds.includes(p.id) ? 'Cloud provider'
+    /* ATO-1401: Ollama, LM Studio, Atomic Chat (any server on this computer) are
+       local, whatever kind of provider entry carries them. Judged by the address,
+       not the preset id: an Ollama on another machine is not on this one. */
+    detail: composerProviderOnThisComputer(p) ? 'An app on this computer'
+      /* ATO-1066: a server on another computer on this network is the user's own box, not the cloud (lan-provider.js). */
+      : typeof lanIsOtherComputerUrl === 'function' && lanIsOtherComputerUrl(p.baseUrl) ? 'A computer on your network'
+      : BSW.readyIds.includes(p.id) ? 'Cloud provider'
       : typeof savedKeyInvalid === 'function' && savedKeyInvalid(p) ? 'saved key is invalid · paste it again' : 'No API key',
     active:p.id === chosen,
   }));
@@ -58,10 +70,26 @@ function composerModelProvider() {
   const leg = composerModelSeat();
   return leg ? fzSeats()[leg === 'worker' ? 'works' : 'plans'].provider : selActiveProviderId();
 }
+/* ATO-1563: a llama.cpp server that is not the built-in one (local-llama) serves the
+   model it loaded and ignores the one a request names, so its seat has no model choice.
+   The entry, or null. LM Studio and Ollama are openai-compatible entries and keep their list. */
+const COMPOSER_SERVER_PICK = 'This server runs the model it has loaded. Change the model on the server itself.';
+function composerForeignLlamaServer(id) {
+  if (!id || id === 'local-llama' || typeof LIVE_CONFIG === 'undefined' || !LIVE_CONFIG || !LIVE_CONFIG.llm) return null;
+  const p = (LIVE_CONFIG.llm.providers || []).find((e) => e.id === id);
+  return p && p.kind === 'llama-server' ? p : null;
+}
 function composerSeatModelRows() {
   const leg = composerModelSeat();
   const id = composerModelProvider();
   const seat = fzSeats()[leg === 'worker' ? 'works' : 'plans'];
+  const server = composerForeignLlamaServer(id);
+  if (server) {
+    // The configured name, not a /props probe: the TUI row reads the entry's chatModel the same way.
+    const loaded = server.defaultChatModel || server.model || '';
+    return [{type:'seatModel', leg, id:loaded, label:loaded ? 'Loaded on the server: ' + loaded : 'Loaded on the server',
+      detail:'Change the model on the server', active:true, disabled:COMPOSER_SERVER_PICK}];
+  }
   if (id === 'local-llama') {
     return [{type:'action', id:'downloadMore', label:'Download more models…', detail:'opens Settings › Models', active:false}]
       .concat(selLocalMatches().filter((m) => m.downloaded).map((m) => ({
@@ -97,6 +125,7 @@ async function composerPickEngine(row) {
   render(); selEnterModelPane();
 }
 async function composerPickSeatModel(row) {
+  if (row.disabled) { toast('Model not changed', row.disabled); return; }
   const held = restartStopsTurn();
   if (held) { restartRefusedToast(held); return; }
   const before = fzBefore('Selecting model…');

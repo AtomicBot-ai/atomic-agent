@@ -14,6 +14,9 @@ import { getAppVersion } from "../../version.js";
 import { Chip, tracked } from "./chip.js";
 import { sessionTitleLine } from "./session-title.js";
 import { planStatusTag } from "./plan-strip.js";
+import { LogbookChip, logbookChipLabel, useLogbookChipState } from "./logbook-chip.js";
+import { PetChip } from "../pet/pet-chip.js";
+import { PET_CHIP_MAX_CELLS } from "../pet/pet-sprite.js";
 import {
   planUpdateBanner,
   UpdateBanner,
@@ -75,7 +78,11 @@ export function StatusBar({
   // `plan 3/7` beside the title (ATO-486); its cells come out of the
   // budget the chip and the banner share.
   const planTag = planStatusTag(state.plan);
-  const planCells = planTag === null ? 0 : planTag.length + 4;
+  // ATO-2363: `● logbook` while screenshots are taken; its cells come out of the same budget.
+  const logbookState = useLogbookChipState();
+  const logbookLabel = logbookChipLabel(logbookState);
+  // ATO-2513: the pet (`/pet`, off by default) takes its widest frame and word from the same budget.
+  const planCells = (planTag === null ? 0 : planTag.length + 4) + (logbookLabel === null ? 0 : logbookLabel.length + 2) + (state.pet ? PET_CHIP_MAX_CELLS : 0);
   const { columns } = useTerminalSize();
   // The banner outlives the modal (`updateBanner` survives
   // `update_dismissed`) and then narrates the whole lifecycle: the
@@ -100,7 +107,7 @@ export function StatusBar({
       (state.session.sessionId ? 0 : SESSION_TAG),
   );
   const bannerPlan = banner
-    ? planUpdateBanner(banner.latest, bannerBudget, bannerPhase)
+    ? planUpdateBanner(banner.latest, bannerBudget, bannerPhase, banner.required)
     : null;
   return (
     // One row, always. The bar is empty on a fresh session now that the
@@ -128,6 +135,8 @@ export function StatusBar({
           <Sep />
         </>
       ) : null}
+      <LogbookChip state={logbookState} />
+      {state.pet ? <PetChip view={state} /> : null}
       {/* Nothing on the chat surface: `RUN` named a place nobody is
           confused about being in, and it sat where the session's own
           name goes. The menu is still Esc, and the rail — restored by
@@ -185,6 +194,7 @@ export function StatusBar({
             latest={banner.latest}
             phase={bannerPhase}
             budget={bannerBudget}
+            required={banner.required}
           />
         </>
       ) : null}

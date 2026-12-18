@@ -309,6 +309,89 @@ describe("ProvidersOrchestrator.ensureInlineModels", () => {
   });
 });
 
+describe("non-chat ids in a live openai-compatible list", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function configWithGroq(): AtomicAgentConfig {
+    return {
+      ...completeConfigBaseline(),
+      llm: {
+        activeTextProvider: "groq",
+        activeEmbeddingProvider: "local-llama-embed",
+        toolTransport: "auto",
+        providers: [
+          {
+            id: "groq",
+            kind: "openai-compatible",
+            baseUrl: "https://api.groq.com/openai/v1",
+            defaultChatModel: "llama-3.3-70b-versatile",
+          },
+        ],
+      },
+    };
+  }
+
+  function stubGroqModels(): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          data: [
+            { id: "canopylabs/orpheus-v1-english" },
+            { id: "playai-tts" },
+            { id: "whisper-large-v3" },
+            { id: "meta-llama/llama-prompt-guard-2-22m" },
+            { id: "openai/gpt-oss-120b" },
+            { id: "llama-3.3-70b-versatile" },
+          ],
+        }),
+      })),
+    );
+  }
+
+  it("leaves them out of the Cloud pane's inline model list", async () => {
+    currentConfig = configWithGroq();
+    stubGroqModels();
+    const { ProvidersOrchestrator } = await importFreshOrchestrator();
+    const bus = fakeBus();
+    const orchestrator = new ProvidersOrchestrator(
+      {} as AgentRuntime,
+      bus as never,
+    );
+
+    await orchestrator.ensureInlineModels("groq");
+
+    expect(bus.emit).toHaveBeenCalledWith({
+      type: "providers_inline_models_loaded",
+      providerId: "groq",
+      generation: 1,
+      models: ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"],
+    });
+  });
+
+  it("leaves them out of the chat model picker", async () => {
+    currentConfig = configWithGroq();
+    stubGroqModels();
+    const { ProvidersOrchestrator } = await importFreshOrchestrator();
+    const bus = fakeBus();
+    const orchestrator = new ProvidersOrchestrator(
+      {} as AgentRuntime,
+      bus as never,
+    );
+
+    await orchestrator.openChatModelPicker("groq");
+
+    expect(bus.emit).toHaveBeenCalledWith({
+      type: "providers_chat_model_picker_loaded",
+      generation: 1,
+      models: ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"],
+    });
+  });
+});
+
 describe("ProvidersOrchestrator.completeWizard", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

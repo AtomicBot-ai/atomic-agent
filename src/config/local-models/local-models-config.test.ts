@@ -40,6 +40,32 @@ describe("local model configuration domain seams", () => {
       .toMatchObject({ field: "synthetic.cap", reason: "expected integer in [64, 131072], got 63" });
   });
 
+  it("keeps the prompt disk cache off unless the file turns it on (ATO-456)", () => {
+    expect(createLocalModelsDefaults().managed.promptDiskCache).toBe(false);
+    expect(parseLocal({}).managed.promptDiskCache).toBe(false);
+    expect(parseLocal({ managed: { promptDiskCache: true } }).managed.promptDiskCache).toBe(true);
+    expect(() => parseLocal({ managed: { promptDiskCache: 7 } })).toThrow();
+  });
+
+  it("keeps model sharing off unless the file turns it on (ATO-2336)", () => {
+    expect(createLocalModelsDefaults().managed.share).toBe(false);
+    expect(parseLocal({}).managed.share).toBe(false);
+    expect(parseLocal({ managed: { share: true } }).managed.share).toBe(true);
+    expect(() => parseLocal({ managed: { share: 7 } })).toThrow();
+  });
+
+  it("reads the shared model's listener as this computer on 8787 unless the file says otherwise (ATO-2483)", () => {
+    expect(parseLocal({}).managed.shareNetwork).toBeUndefined();
+    expect(parseLocal({}).managed.sharePort).toBeUndefined();
+    expect(parseLocal({ managed: { share: true, shareNetwork: true, sharePort: 9000 } }).managed).toMatchObject({ shareNetwork: true, sharePort: 9000 });
+    // An off by any path forgets the network: it is read only while sharing is on.
+    expect(parseLocal({ managed: { share: false, shareNetwork: true } }).managed.shareNetwork).toBeUndefined();
+    expect(parseLocal({ managed: { shareNetwork: true } }).managed.shareNetwork).toBeUndefined();
+    expect(() => parseLocal({ managed: { shareNetwork: "maybe" } })).toThrow();
+    expect(() => parseLocal({ managed: { sharePort: 70000 } })).toThrow();
+    expect(() => parseLocal({ managed: { sharePort: 0 } })).toThrow();
+  });
+
   it("looks for an External llama.cpp on llama-server's own default port 9931 when no url is stored", () => {
     expect(createLocalModelsDefaults().url).toBe("http://127.0.0.1:9931");
     expect(parseLocal({}).url).toBe("http://127.0.0.1:9931");
@@ -53,8 +79,10 @@ describe("local model configuration domain seams", () => {
     const root = schema.parseUserConfigFile({}).localModels;
     expect(parsed).toStrictEqual(defaults);
     expect(root).toStrictEqual(defaults);
-    expect(Object.keys(defaults)).toEqual(["url", "mode", "completionMaxTokens", "useServerTemplate", "thinking", "reasoningBudgetTokens", "drySampler", "managed", "embeddings", "download", "customModels"]);
-    expect(Object.keys(defaults.managed)).toEqual(["engine", "modelId", "port", "dataDirOverride", "autoUpdate", "stopOnExit", "autoRestart", "device", "backendVariant", "coreBackendVariant", "contextSize", "tensorSplit", "parallel", "swaFull"]);
+    expect(Object.keys(defaults)).toEqual(["url", "mode", "completionMaxTokens", "requestTimeoutMs", "useServerTemplate", "thinking", "reasoningBudgetTokens", "drySampler", "modelSampling", "strictToolArgs", "managed", "embeddings", "download", "customModels"]);
+    // Order-independent and open-ended: each managed key has its own test,
+    // and parallel PRs add keys here (wave 10: cpuMoe, rpcServers, share).
+    expect(Object.keys(defaults.managed)).toEqual(expect.arrayContaining(["engine", "modelId", "port", "dataDirOverride", "autoUpdate", "stopOnExit", "autoRestart", "promptDiskCache", "device", "backendVariant", "coreBackendVariant", "contextSize", "tensorSplit", "parallel", "swaFull"]));
     expect(defaults.managed).not.toBe(other.managed);
     expect(defaults.embeddings).not.toBe(other.embeddings);
     expect(defaults.download).not.toBe(other.download);
@@ -324,6 +352,33 @@ describe("local model configuration domain seams", () => {
     // The migration touches the budget only.
     expect(parsed.thinking).toBe("on");
     expect(parsed.managed.port).toBe(19555);
+  });
+
+  it.each([
+    { version: 79, raw: false, expected: true },
+    { version: 74, raw: false, expected: true },
+    { version: 79, raw: true, expected: true },
+    { version: 79, raw: undefined, expected: true },
+    { version: 80, raw: false, expected: false },
+    { version: 80, raw: true, expected: true },
+    { version: 80, raw: undefined, expected: true },
+  ])("moves the schema's old false model sampling to true at v80 (v$version / $raw)", ({ version, raw, expected }) => {
+    const input = { thinking: "on", drySampler: false, modelSampling: raw, managed: { port: 19555 } };
+    const parsed = schema.parseUserConfigFile({ version, localModels: input }).localModels;
+    expect(parsed.modelSampling).toBe(expected);
+    expect(parseLocal(input, version).modelSampling).toBe(expected);
+    // The migration touches model sampling only.
+    expect(parsed.drySampler).toBe(false);
+    expect(parsed.thinking).toBe("on");
+    expect(parsed.managed.port).toBe(19555);
+  });
+
+  it("writes v80 so a later false model sampling survives reloads (ATO-2480)", () => {
+    const migrated = schema.parseUserConfigFile({ version: 79, localModels: { modelSampling: false } });
+    expect(migrated.localModels.modelSampling).toBe(true);
+    expect(migrated.version).toBe(80);
+    migrated.localModels.modelSampling = false;
+    expect(schema.parseUserConfigFile(JSON.parse(JSON.stringify(migrated))).localModels.modelSampling).toBe(false);
   });
 
   it("writes the current version so a later 1500 choice survives reloads", () => {

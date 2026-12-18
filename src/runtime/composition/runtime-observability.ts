@@ -12,13 +12,33 @@ import {
   captureLocalEngineFailed,
   captureModelConfigured,
   captureOnboardingStep,
+  captureStarterSuggestionShown,
+  captureUiAction,
+  createUiActionCap,
+  isNavigationAction,
+  captureUpdateChecked,
+  captureUpdateInstalled,
   createTelemetryToggle,
+  INTERVIEW_INVITE_EVENTS,
   detectOtherSurfaceInstalled,
   resolveAnalyticsDimensions,
+  resolveInstallPage,
   type AnalyticsDisabledVia,
   type LocalEngineFailedContext,
+  type UiActionVia,
+  type UpdateCheckedContext,
+  type UpdateInstalledContext,
 } from "../../analytics/index.js";
+import {
+  capturePostReplyOffer,
+  type PostReplyOfferEventKind,
+  type PostReplyOfferEventProps,
+} from "../../analytics/post-reply-offer-events.js";
 import { getAppVersion } from "../../version.js";
+import { captureTerminalProductEvent, type TerminalProductEvent } from "../../analytics/index.js";
+import { downloadResultWord, onboardingStepWord, uiActionWord } from "../../analytics/index.js";
+import { createRuntimeAppSession } from "./runtime-app-session.js";
+import { SENTRY_RATE_LIMIT_FILE } from "../../error-reporting/index.js";
 
 export function createRuntimeObservability(
   config: AtomicAgentConfig,
@@ -57,16 +77,23 @@ export function createRuntimeObservability(
   );
   // `surface` picks the "sent" flag: desktop and terminal share the state
   // file but each reports its own `app_installed` once (ATO-1227).
-  const appInstalledContext = () => ({
-    installChannel: analyticsDimensions.installChannel,
-    surface: analyticsDimensions.surface,
-    otherSurfaceInstalled: detectOtherSurfaceInstalled(
-      analyticsDimensions.surface,
-      undefined,
-      undefined,
-      config.paths.stateDir,
-    ),
-  });
+  // `installPage` (which atomicagent.io article the install came from) is
+  // read on every attempt, so a retry after a failed delivery sees the
+  // marker as it is now. Sent on `app_installed` only.
+  const appInstalledContext = () => {
+    const installPage = resolveInstallPage(config.paths.stateDir);
+    return {
+      installChannel: analyticsDimensions.installChannel,
+      ...(installPage !== undefined ? { installPage } : {}),
+      surface: analyticsDimensions.surface,
+      otherSurfaceInstalled: detectOtherSurfaceInstalled(
+        analyticsDimensions.surface,
+        undefined,
+        undefined,
+        config.paths.stateDir,
+      ),
+    };
+  };
   // Both clients are `let` (not `const`) so `setAnalyticsEnabled` can
   // hot-swap them without a process restart. The `runTurn` / `onEvent` /
   // `shutdown` closures read these variables at call time, so a reassign
@@ -86,6 +113,8 @@ export function createRuntimeObservability(
       dimensions: analyticsDimensions,
       version: getAppVersion(),
       logger,
+      // ATO-1286: the "10 identical per hour" budget survives restarts.
+      sentryRateLimitPath: resolve(config.paths.stateDir, SENTRY_RATE_LIMIT_FILE),
     });
   let { analytics, errorReporter } = buildTelemetry(config.analytics.enabled);
   // Not awaited: delivery is confirmed in the background, and only then
@@ -98,6 +127,9 @@ export function createRuntimeObservability(
   if (options.interactiveLaunch === true) {
     captureAppOpened(analytics);
   }
+
+  // ATO-4755: this run's turns and last actions, for `app_closed`.
+  const appSession = createRuntimeAppSession(() => analytics);
 
   const createControls = () => {
 
@@ -140,6 +172,7 @@ export function createRuntimeObservability(
     // without re-registering anything.
     const reportOnboardingStep = (step: string, outcome?: string): void => {
       captureOnboardingStep(analytics, step, outcome);
+      appSession.noteAction(onboardingStepWord(step));
     };
     const reportModelConfigured = (
       provider: string,
@@ -150,7 +183,69 @@ export function createRuntimeObservability(
     const reportLocalEngineFailed = (context: LocalEngineFailedContext): void => {
       captureLocalEngineFailed(analytics, context);
     };
-    return { setAnalyticsEnabled, reportOnboardingStep, reportModelConfigured, reportLocalEngineFailed };
+    // ATO-4756: at most 200 navigation `ui_action` (`tab:` / `menu:` /
+    // `backend:`) per process, as the desktop caps it per app session;
+    // navigation can fire one per key. Slash commands stay uncapped.
+    const uiActionCap = createUiActionCap();
+    const reportUiAction = (action: string, via: UiActionVia): void => {
+      appSession.noteAction(uiActionWord(action));
+      if (!isNavigationAction(action)) {
+        captureUiAction(analytics, action, via);
+        return;
+      }
+      if (!uiActionCap.allows()) return;
+      if (captureUiAction(analytics, action, via)) uiActionCap.count();
+    };
+    const reportUpdateChecked = (context: UpdateCheckedContext): void => {
+      captureUpdateChecked(analytics, context);
+    };
+    const reportStarterSuggestionShown = (): void => {
+      captureStarterSuggestionShown(analytics);
+    };
+    const reportUpdateInstalled = (context: UpdateInstalledContext): void => {
+      captureUpdateInstalled(analytics, context);
+    };
+    // ATO-1467: the interview invite reads the id and the install age
+    // only while analytics is on; its events carry fixed words only.
+    const interviewInviteIdentity = () => {
+      if (!analytics) return null;
+      return {
+        installId: analyticsStateStore.getSharedInstallId(true, analyticsDimensions.surface),
+        daysSinceInstall: analyticsStateStore.getDaysSinceInstall(),
+      };
+    };
+    const reportInterviewInvite = (
+      kind: keyof typeof INTERVIEW_INVITE_EVENTS,
+      props: { via?: string; reason?: string },
+    ): void => {
+      analytics?.capture(INTERVIEW_INVITE_EVENTS[kind], { ...props });
+    };
+    // ATO-4571: the terminal's side of the desktop's product events.
+    const reportProductEvent = (event: TerminalProductEvent): void => {
+      captureTerminalProductEvent(analytics, event);
+      if (event.name === "model_download_finished") appSession.noteAction(downloadResultWord(event.result));
+    };
+    // ATO-4569 / ATO-4570: the post-reply offers, fixed words only.
+    const reportPostReplyOffer = (
+      kind: PostReplyOfferEventKind,
+      props: PostReplyOfferEventProps,
+    ): void => {
+      capturePostReplyOffer(analytics, kind, props);
+    };
+    return {
+      setAnalyticsEnabled,
+      reportOnboardingStep,
+      reportModelConfigured,
+      reportLocalEngineFailed,
+      reportUiAction,
+      reportUpdateChecked,
+      reportStarterSuggestionShown,
+      reportUpdateInstalled,
+      interviewInviteIdentity,
+      reportInterviewInvite,
+      reportProductEvent,
+      reportPostReplyOffer,
+    };
   };
 
   return {
@@ -159,6 +254,7 @@ export function createRuntimeObservability(
     analyticsStateStore,
     getAnalytics: () => analytics,
     getErrorReporter: () => errorReporter,
+    appSession,
     createControls,
   };
 }

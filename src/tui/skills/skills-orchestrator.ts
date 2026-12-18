@@ -18,6 +18,8 @@ import {
   listStarterSkillNames,
   parseClawHubIdentifier,
   searchClawHub,
+  searchSkillsSh,
+  SkillsShClient,
   stageSkill,
   uninstallSkill,
   type HubSkillEntry,
@@ -25,11 +27,21 @@ import {
   type SkillTap,
   type StagedSkillInstall,
 } from "../../skills/index.js";
-import { listPluginCommands, renderPluginCommand } from "../../plugins/plugin-commands.js";
+import type { UserCommandOptions } from "../../plugins/user-commands.js";
+import { commandRunsShell, defaultClaudeCommandsDir, listCommandCatalog, prepareCommand, prepareCommandNow } from "../../plugins/command-catalog.js";
+import { createRegistryShellRunner } from "../../plugins/command-shell-runner.js";
+import { userCommandWarnings, type UserCommandWarning } from "./user-command-warnings.js";
+import { noteCommandTurnModel } from "./command-model-note.js";
+import { NEW_CHAT_COMMAND_SESSION_ID } from "../commands/command-shell-session.js";
+import { createProjectCommandTrust } from "../../skills/project-trust.js";
+import { expandFileMentions } from "../../mentions/expand-file-mentions.js";
 import type { AgentRuntime } from "../../runtime/bootstrap.js";
 import type { TuiEventBus } from "../tui-app.js";
 import type { HubSkillRow } from "./skills-panel-state.js";
 import { toSkillSummaryRows } from "./skills-summary.js";
+import { runLearnCommand, type LearnCommand } from "../../skills/learning/learn-command.js";
+import { takenSkillNames } from "../../skills/learning/learn-targets.js";
+import { skillCuratorPaths } from "../../skills/curator/skill-curator-config.js";
 import { createEmptySessionState, type SessionState } from "../../session/session-state.js";
 import { setSkillDisabled as setWorkspaceSkillDisabled, setProjectSkillsEnabled } from "../../config/skill-policy-commands.js";
 import { readUserConfigFileSync } from "../../config/config-file.js";
@@ -82,8 +94,11 @@ export class SkillsOrchestrator {
   } | null = null;
   /** Last plugin-command listing error, so a repeating failure is reported once. */
   private pluginCommandsError: string | null = null;
+  /** Keys of the command-file warnings already shown (ATO-2773). */
+  private readonly reportedCommandWarnings = new Set<string>();
   /** Memoised ClawHub client, rebuilt when the configured apiBase changes. */
   private clawHub: { client: ClawHubClient; apiBase: string } | null = null;
+  private readonly skillsSh = new SkillsShClient();
 
   constructor(
     private readonly runtime: AgentRuntime,
@@ -107,17 +122,47 @@ export class SkillsOrchestrator {
   /** Validate live policy; the model still loads the body through skill.view. */
   prepareInvocation(name: string, input: string): string {
     const workspace = this.workspace();
-    if (!workspace) throw new Error("Skill slash commands require cloud mode");
-    workspace.skills.assertAvailable(name);
+    if (workspace) workspace.skills.assertAvailable(name);
+    else {
+      // Local mode: the boot registry is what the local prompt and skill.view see.
+      if (this.runtime.skillRegistry.isDisabled(name)) throw new Error(`skill ${name} is disabled`);
+      this.runtime.skillRegistry.get(name);
+    }
     return `Use the ${JSON.stringify(name)} skill. Load its instructions with skill.view(${JSON.stringify({ name })}) before proceeding.`
       + (input ? `\n\n${input}` : "");
   }
 
-  /** Render a plugin command template; the result is sent as the user's message. */
-  preparePluginCommand(name: string, args: string): string {
-    const text = renderPluginCommand(this.runtime.config.paths.stateDir, name, args);
-    rememberRenderedCommand(text, args);
-    return text;
+  /**
+   * Render the operator's own command (ATO-2229) or a plugin command
+   * template; the result is sent as the user's message. Own commands win,
+   * matching the palette; plugin names always contain `:`. Own commands
+   * inline `@path` files like a typed message; plugin templates stay plain
+   * text. An own command with shell lines (ATO-2441) comes back as a
+   * promise: each line runs through `os.shell.run` with the normal
+   * approval, asked in `sessionId` (the chat on screen). An own
+   * command's `model:` picks the model of the turn it starts (ATO-2285).
+   */
+  preparePluginCommand(name: string, args: string, sessionId?: string): string | Promise<string> {
+    const options = this.userCommandOptions();
+    const expandMentions = (text: string) => expandFileMentions(text, options.workingDir);
+    const sent = ({ text, model }: { text: string; model?: string }): string => {
+      rememberRenderedCommand(text, args);
+      noteCommandTurnModel({ name, text, model, activeProviderId: () => this.runtime.providerRegistry.activeTextProviderId },
+        (line, variant) => this.bus.emit(variant ? { type: "system_message", text: line, variant } : { type: "runtime_info", line }));
+      return text;
+    };
+    if (!commandRunsShell(options, name)) return sent(prepareCommandNow(options, name, args, expandMentions));
+    const runShell = createRegistryShellRunner({ registry: this.runtime.toolRegistry,
+      sessionId: sessionId ?? this.currentSession()?.id ?? NEW_CHAT_COMMAND_SESSION_ID, workingDir: options.workingDir });
+    return prepareCommand(options, name, args, { runShell, expandMentions }).then(sent);
+  }
+
+  /** Project commands load one by one, each once its exact text was trusted (ATO-2531), read live. */
+  private userCommandOptions(): UserCommandOptions {
+    const workingDir = this.currentSession()?.workingDir ?? this.runtime.capabilities.workingDir;
+    const { paths, skills } = this.runtime.config;
+    return { stateDir: paths.stateDir, workingDir, claudeCommandsDir: defaultClaudeCommandsDir(),
+      isProjectCommandTrusted: createProjectCommandTrust(paths.userConfigFile, skills.projectTrust, workingDir) };
   }
 
   /**
@@ -127,11 +172,14 @@ export class SkillsOrchestrator {
    */
   private refreshPluginCommands(): void {
     try {
-      const { commands } = listPluginCommands(this.runtime.config.paths.stateDir);
+      const options = this.userCommandOptions();
+      const catalog = listCommandCatalog(options);
+      // One line per file that did not load, an untrusted one included ("not trusted yet"), once per session.
+      this.reportUserCommandWarnings(userCommandWarnings(catalog.own, options.workingDir));
       this.bus.emit({
         type: "skills_plugin_commands_set",
-        commands: commands.map(c => ({ name: c.name, command: c.command, description: c.description,
-          ...(c.argumentHint ? { argumentHint: c.argumentHint } : {}) })),
+        commands: catalog.rows.map(c => ({ name: c.name, command: c.command, description: c.description,
+          ...(c.source === "plugin" ? {} : { source: c.source }), ...(c.argumentHint ? { argumentHint: c.argumentHint } : {}) })),
       });
       this.pluginCommandsError = null;
     } catch (err) {
@@ -139,6 +187,15 @@ export class SkillsOrchestrator {
       // Refresh runs on every palette open and every 5 s: report a failure once.
       if (msg !== this.pluginCommandsError) this.bus.emit({ type: "runtime_info", line: `plugin commands refresh failed: ${msg}` });
       this.pluginCommandsError = msg;
+    }
+  }
+
+  /** ATO-2773: each skipped or half-read command file once, in the chat. */
+  private reportUserCommandWarnings(warnings: readonly UserCommandWarning[]): void {
+    for (const warning of warnings) {
+      if (this.reportedCommandWarnings.has(warning.key)) continue;
+      this.reportedCommandWarnings.add(warning.key);
+      this.bus.emit({ type: "system_message", text: warning.text, variant: "warn" });
     }
   }
 
@@ -268,6 +325,7 @@ export class SkillsOrchestrator {
           throw new Error(`plugin not installed: ${pluginSkill.plugin}`);
         }
         this.bus.emit({ type: "skills_toggle_settled", name, disabled });
+        this.runtime.reportProductEvent?.({ name: "skill_action", action: disabled ? "disable" : "enable" });
         this.bus.emit({ type: "runtime_info", line: disabled ? `skill disabled: ${name}` : `skill enabled: ${name}` });
         await this.runtime.refreshSkills();
         this.refresh();
@@ -290,6 +348,7 @@ export class SkillsOrchestrator {
       resetConfigCache();
       this.runtime.skillRegistry.setDisabledNames(nextDisabled);
       this.bus.emit({ type: "skills_toggle_settled", name, disabled });
+      this.runtime.reportProductEvent?.({ name: "skill_action", action: disabled ? "disable" : "enable" });
       this.bus.emit({
         type: "runtime_info",
         line: disabled ? `skill disabled: ${name}` : `skill enabled: ${name}`,
@@ -352,6 +411,34 @@ export class SkillsOrchestrator {
   }
 
   /**
+   * `/learn` (ATO-67): list what the experience review saved and the
+   * drafts pending review, undo one change, approve or discard a draft.
+   * An undo or an approve changes a skill folder, so the registry and the
+   * stable prefix are rebuilt after it like after an uninstall.
+   */
+  async runLearnCommand(command: LearnCommand): Promise<void> {
+    const paths = this.runtime.config.paths;
+    const result = await runLearnCommand(command, {
+      stateDir: paths.stateDir,
+      skillsDir: paths.globalSkillsDir,
+      takenNames: async () => takenSkillNames({
+        records: this.runtime.skillRegistry.listAll().map((e) => e.record),
+        starterNames: await listStarterSkillNames(),
+        globalSkillsDir: paths.globalSkillsDir,
+        archiveDir: skillCuratorPaths(paths.stateDir).archiveDir,
+      }),
+    });
+    this.bus.emit({ type: "system_message", text: result.text });
+    if (!result.skillsChanged) return;
+    try {
+      await this.runtime.refreshSkills();
+      this.refresh();
+    } catch (err) {
+      this.bus.emit({ type: "runtime_info", line: `skills refresh failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  /**
    * Delete the global skill directory for `name`, drop any stale entry
    * from `skills.disabled`, then rebuild the registry + stable-prefix
    * consumers. On failure the modal stays open with the error so the
@@ -372,6 +459,7 @@ export class SkillsOrchestrator {
       this.pruneDisabledEntry(name);
       this.bus.emit({ type: "skills_remove_confirm_closed" });
       this.bus.emit({ type: "runtime_info", line: `skill removed: ${name}` });
+      this.runtime.reportProductEvent?.({ name: "skill_action", action: "remove" });
       await this.runtime.refreshSkills();
       this.refresh();
     } catch (err) {
@@ -443,6 +531,11 @@ export class SkillsOrchestrator {
       );
       return [] as HubSkillEntry[];
     });
+    // skills.sh has no browse, only search. Its failure is a warning in
+    // the log line, never a hub error.
+    const shEntries = await searchSkillsSh(this.skillsSh, trimmed, {
+      warn: (line) => this.bus.emit({ type: "runtime_info", line }),
+    });
 
     let githubEntries: HubSkillEntry[] = [];
     try {
@@ -459,7 +552,7 @@ export class SkillsOrchestrator {
       );
     }
 
-    const merged = [...clawEntries, ...githubEntries];
+    const merged = [...clawEntries, ...shEntries, ...githubEntries];
     if (merged.length === 0 && errors.length > 0) {
       this.bus.emit({
         type: "skills_hub_results",
@@ -549,7 +642,9 @@ export class SkillsOrchestrator {
           downloads: row.downloads,
           body: null,
           bodyError:
-            "preview unavailable for GitHub taps (SKILL.md is pulled at install)",
+            row.source === "skills.sh"
+              ? "preview unavailable for skills.sh rows (SKILL.md is pulled from GitHub at install)"
+              : "preview unavailable for GitHub taps (SKILL.md is pulled at install)",
         },
       });
       return;
@@ -622,6 +717,7 @@ export class SkillsOrchestrator {
       // — emitting only a `runtime_info` chat line left the operator with
       // no feedback while on the Skills tab.
       this.bus.emit({ type: "skills_install_failed", error: msg });
+      this.runtime.reportProductEvent?.({ name: "skill_installed", result: "error", riskAcknowledged: false });
       this.bus.emit({
         type: "runtime_info",
         line: `install ${identifier} failed: ${msg}`,
@@ -643,6 +739,7 @@ export class SkillsOrchestrator {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.bus.emit({ type: "skills_install_confirm_closed" });
+      this.runtime.reportProductEvent?.({ name: "skill_installed", result: "error", riskAcknowledged: true });
       this.bus.emit({
         type: "runtime_info",
         line: `install ${identifier} failed: ${msg}`,
@@ -671,6 +768,7 @@ export class SkillsOrchestrator {
     });
     this.bus.emit({ type: "skills_install_confirm_closed" });
     this.bus.emit({ type: "skills_hub_closed" });
+    this.runtime.reportProductEvent?.({ name: "skill_installed", result: "ok", riskAcknowledged: staged.scan.verdict !== "ok" });
     this.bus.emit({
       type: "runtime_info",
       line: `installed ${result.manifest.name} (v${result.manifest.version}) from ${staged.identifier}`,

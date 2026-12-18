@@ -1,0 +1,32 @@
+{
+  "scheduledTasks": [
+    {
+      "name": "scheduledTasks/st-daily",
+      "sourceId": "sources/github/acme/web",
+      "prompt": "Update dependencies and open a PR if tests pass",
+      "frequency": "DAILY",
+      "timeOfDay": { "hours": 7, "minutes": 30 },
+      "timeZone": "Europe/Berlin",
+      "enabled": true
+    },
+    {
+      "name": "scheduledTasks/st-weekly",
+      "sourceId": "sources/github/acme/api",
+      "prompt": "Look for flaky tests",
+      "cadence": "WEEKLY",
+      "dayOfWeek": "FRIDAY",
+      "enabled": true
+    },
+    {
+      "name": "scheduledTasks/st-paused",
+      "prompt": "Old cleanup job",
+      "frequency": "DAILY",
+      "state": "PAUSED"
+    },
+    {
+      "name": "scheduledTasks/st-odd",
+      "prompt": "Summarise open issues",
+      "recurrenceRule": "FREQ=MONTHLY;BYDAY=1MO"
+    }
+  ]
+}

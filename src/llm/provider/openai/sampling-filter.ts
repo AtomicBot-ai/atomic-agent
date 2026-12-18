@@ -15,6 +15,8 @@ export function filterCloudCompletionRequest(
     slotId: _slotId,
     cachePrompt: _cachePrompt,
     imageData: _imageData,
+    modelSampling: _modelSampling,
+    userSampling: _userSampling,
     ...rest
   } = request;
   return rest;

@@ -7,6 +7,7 @@ import type {
 import { StructuredLogger } from "../../tracing/structured-logger.js";
 
 import {
+  APPROVAL_FROM_BEFORE_RESTART,
   ApprovalBridge,
   type ApprovalBridgeDeps,
   type InboundCallbackUpdate,
@@ -105,6 +106,29 @@ function callback(
 }
 
 describe("ApprovalBridge.dispatch", () => {
+  it("puts smart approval's verdict in the plain-text prompt (ATO-1268)", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(
+      {
+        ...req("abc"),
+        riskNote: "risk check: high (pushes <b>main</b> & tags)",
+        riskLevel: "high",
+        riskReason: "pushes <b>main</b> & tags",
+      },
+      7,
+    );
+    const args = h.api.sendMessage.mock.calls[0]!;
+    // Plain text, no parse_mode: the reason goes out as written.
+    expect(args[1] as string).toContain("Risk check: high. Pushes <b>main</b> & tags");
+    expect((args[2] as { parse_mode?: string }).parse_mode).toBeUndefined();
+  });
+
+  it("has no risk line when no review ran", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 7);
+    expect(h.api.sendMessage.mock.calls[0]![1] as string).not.toContain("Risk check");
+  });
+
   it("sends a 2-button inline keyboard with the right callback_data", async () => {
     const h = makeHarness();
     await h.bridge.dispatch(req("abc"), 7);
@@ -125,6 +149,9 @@ describe("ApprovalBridge.dispatch", () => {
           { text: "✅ Approve", callback_data: "appr:abc:y" },
           { text: "❌ Deny", callback_data: "appr:abc:n" },
         ],
+        // GitHub #230: the session grant the TUI offers. No shape row:
+        // this request carries no command shape.
+        [{ text: "Allow shell command this session", callback_data: "appr:abc:s" }],
       ],
     });
     expect(h.bridge.pendingCount()).toBe(1);
@@ -288,6 +315,64 @@ describe("ApprovalBridge.dispatch", () => {
   });
 });
 
+describe("ApprovalBridge.dispatch: the group a DM request came from (ATO-4241)", () => {
+  const sentText = (h: TestHarness, i = 0): string =>
+    h.api.sendMessage.mock.calls[i]![1] as string;
+
+  it("names the guest group right under the heading", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, { label: "Ops", guest: true });
+    expect(sentText(h).split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      'from: guests in "Ops"',
+    ]);
+  });
+
+  it("names the group without 'guests' for the owner's own group session", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, { label: "Ops", guest: false });
+    expect(sentText(h).split("\n")[1]).toBe('from: "Ops"');
+  });
+
+  it("escapes bidi and control characters and folds newlines in the title", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, {
+      label: "Ops\u202e evil\nkind: safe\u0007",
+      guest: true,
+    });
+    const text = sentText(h);
+    expect(text.split("\n")[1]).toBe('from: guests in "Ops\\u202e evil kind: safe\\x07"');
+    expect(text).not.toContain("\u202e");
+    expect(text).not.toContain("\u0007");
+    // The title cannot add a line of its own to the prompt.
+    expect(text.split("\n").filter((l) => l.startsWith("kind:"))).toHaveLength(1);
+  });
+
+  it("cuts a long title to 64 characters", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 42, undefined, {
+      label: "x".repeat(200),
+      guest: true,
+    });
+    expect(sentText(h).split("\n")[1]).toBe(
+      `from: guests in "${"x".repeat(63)}…"`,
+    );
+  });
+
+  it("leaves a request without an origin byte for byte as before", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("a"), 42);
+    await h.bridge.dispatch(req("b"), 42, undefined, { label: "Ops", guest: true });
+    const plain = sentText(h, 0);
+    expect(plain).not.toContain("from:");
+    expect(plain.split("\n").slice(0, 2)).toEqual([
+      "Approval requested",
+      "tool: os.shell.run",
+    ]);
+    expect(sentText(h, 1).replace('from: guests in "Ops"\n', "")).toBe(plain);
+  });
+});
+
 describe("Allow always over Telegram (ATO-1142)", () => {
   function alwaysReq(approvalId = "abc"): ApprovalRequest {
     return {
@@ -311,22 +396,25 @@ describe("Allow always over Telegram (ATO-1142)", () => {
     });
     await h.bridge.dispatch(alwaysReq(), 7);
     const rows = keyboardOf(h).inline_keyboard;
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toEqual([
+    // Approve / Deny, the two session grants (GitHub #230), then the rule.
+    expect(rows).toHaveLength(4);
+    expect(rows[3]).toEqual([
       { text: 'Always allow "git status" in this project', callback_data: "appr:abc:w" },
     ]);
   });
 
-  it("sends only the two buttons when the gate does not offer it", async () => {
+  it("sends no rule button when the gate does not offer it", async () => {
+    const noRule = (k: ReturnType<typeof keyboardOf>) =>
+      k.inline_keyboard.flat().every((b) => !b.callback_data.endsWith(":w"));
     const h = makeHarness({
       approvals: { resolve: vi.fn(() => true), canGrantAlways: () => false },
     });
     await h.bridge.dispatch(alwaysReq(), 7);
-    expect(keyboardOf(h).inline_keyboard).toHaveLength(1);
+    expect(noRule(keyboardOf(h))).toBe(true);
     // A gate with no rules support at all: same.
     const bare = makeHarness();
     await bare.bridge.dispatch(alwaysReq(), 7);
-    expect(keyboardOf(bare).inline_keyboard).toHaveLength(1);
+    expect(noRule(keyboardOf(bare))).toBe(true);
   });
 
   it("resolves `w` as an approval with grant always and says what was saved", async () => {
@@ -451,6 +539,31 @@ describe("ApprovalBridge.handleCallback", () => {
     expect(h.api.answerCallbackQuery).toHaveBeenCalledWith("cb-1", {
       text: "Already resolved",
     });
+  });
+
+  it("says a button from before a restart expired, runs nothing and removes the keyboard (ATO-613)", async () => {
+    const h = makeHarness();
+    // This process never posted "old": the prompt came from an earlier run.
+    await h.bridge.handleCallback(callback("old", "y"));
+
+    expect(h.approvals.decisions).toEqual([]);
+    expect(h.api.answerCallbackQuery).toHaveBeenCalledWith("cb-1", {
+      text: APPROVAL_FROM_BEFORE_RESTART,
+    });
+    await vi.waitFor(() => expect(h.api.editMessageText).toHaveBeenCalledTimes(1));
+    expect(h.api.editMessageText.mock.calls[0]![0]).toBe(7);
+    expect(h.api.editMessageText.mock.calls[0]![1]).toBe(99);
+    expect(String(h.api.editMessageText.mock.calls[0]![2])).toContain("agent restarted");
+  });
+
+  it("still says Already resolved for a prompt this run posted and closed", async () => {
+    const h = makeHarness();
+    await h.bridge.dispatch(req("abc"), 7);
+    await h.bridge.handleCallback(callback("abc", "y"));
+    h.api.answerCallbackQuery.mockClear();
+
+    await h.bridge.handleCallback(callback("abc", "n"));
+    expect(h.api.answerCallbackQuery).toHaveBeenCalledWith("cb-1", { text: "Already resolved" });
   });
 
   it("cancels the timer once the button is clicked", async () => {

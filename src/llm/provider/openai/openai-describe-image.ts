@@ -3,6 +3,9 @@ import type { OpenAiHttpDeps } from "./openai-http.js";
 import { openAiPostJson } from "./openai-http.js";
 import { normaliseMessageContent } from "./openai-normalise-response.js";
 import { modelParamProfile, resolveTemperature } from "./model-params.js";
+import { neutralizeThinkTags } from "./think-tag-safe.js";
+import { temperatureLessonFromError } from "./allowed-temperature.js";
+import { bodyAfterTemperatureLesson } from "./temperature-resend.js";
 
 /**
  * The provider's body passthrough, applied to the describe call the way
@@ -12,6 +15,12 @@ import { modelParamProfile, resolveTemperature } from "./model-params.js";
 export interface DescribeImageBodyOptions {
   extraBody?: Record<string, unknown>;
   modelParams?: Record<string, unknown>;
+  /**
+   * Ollama Cloud (issue #283): the text parts go out with literal
+   * thinking tags as visible brackets (`think-tag-safe.ts`). Absent, the
+   * parts are sent as given.
+   */
+  thinkTagSafe?: boolean;
 }
 
 const RESERVED_KEYS = ["model", "messages", "stream", "tools"] as const;
@@ -24,10 +33,7 @@ export async function describeImageViaOpenAi(
   providerPreferences?: Record<string, unknown>,
   bodyOptions: DescribeImageBodyOptions = {},
 ): Promise<VisionResult> {
-  const userContent: Array<
-    | { type: "image_url"; image_url: { url: string } }
-    | { type: "text"; text: string }
-  > = [];
+  const userContent: OpenAiUserContentPart[] = [];
   for (const img of request.images) {
     const b64 = Buffer.from(img.bytes).toString("base64");
     userContent.push({
@@ -36,14 +42,54 @@ export async function describeImageViaOpenAi(
     });
   }
   userContent.push({ type: "text", text: request.prompt });
+  return postUserPartsViaOpenAi(
+    deps,
+    defaultChatModel,
+    userContent,
+    request,
+    apiPathPrefix,
+    providerPreferences,
+    bodyOptions,
+  );
+}
+
+/** One part of the single user message a describe-style call sends. */
+export type OpenAiUserContentPart =
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: string } }
+  | { type: "text"; text: string };
+
+/**
+ * POST one user message of `userContent` parts as a non-streamed chat
+ * completion and return its text. Shared by the image describe call
+ * above and the audio one (`openai-describe-audio.ts`): same per-model
+ * parameter rules, same routing preferences, same passthrough.
+ */
+export async function postUserPartsViaOpenAi(
+  deps: OpenAiHttpDeps,
+  defaultChatModel: string,
+  userContent: OpenAiUserContentPart[],
+  request: Pick<VisionRequest, "maxTokens" | "temperature" | "signal">,
+  apiPathPrefix = "/v1",
+  providerPreferences?: Record<string, unknown>,
+  bodyOptions: DescribeImageBodyOptions = {},
+): Promise<VisionResult> {
   // Same per-model rules as a turn (`model-params.ts`): OpenAI's
   // reasoning models get no temperature and `max_completion_tokens`,
-  // Kimi K3.1 gets its one allowed temperature.
+  // the newer Claude models get no temperature, Kimi K3.1 gets its one
+  // allowed temperature.
   const profile = modelParamProfile(defaultChatModel);
   const temperature = resolveTemperature(profile, request.temperature, 0.1);
   const base: Record<string, unknown> = {
     model: defaultChatModel,
-    messages: [{ role: "user", content: userContent }],
+    messages: [
+      {
+        role: "user",
+        content: bodyOptions.thinkTagSafe
+          ? userContent.map(neutralizePart)
+          : userContent,
+      },
+    ],
     // Reasoning models (Qwen3.8, DeepSeek-R1) spend completion tokens on
     // their think channel before any visible description. The old 512
     // cap left them truncating mid-thought and returning empty or
@@ -59,12 +105,19 @@ export async function describeImageViaOpenAi(
   };
   const body = withPassthrough(base, bodyOptions, profile);
   const start = Date.now();
-  const json = await openAiPostJson(
-    deps,
-    `${apiPathPrefix}/chat/completions`,
-    body,
-    request,
-  );
+  const path = `${apiPathPrefix}/chat/completions`;
+  let json: Record<string, unknown>;
+  try {
+    json = await openAiPostJson(deps, path, body, request);
+  } catch (err) {
+    // A 400 that refused the temperature or named the one it takes gets
+    // one resend that obeys it, like a turn (#1554).
+    const resend = request.signal?.aborted
+      ? undefined
+      : bodyAfterTemperatureLesson(defaultChatModel, temperatureLessonFromError(err), body);
+    if (resend === undefined) throw err;
+    json = await openAiPostJson(deps, path, resend, request);
+  }
   const message =
     (
       json.choices as Array<{ message?: Record<string, unknown> }> | undefined
@@ -78,6 +131,12 @@ export async function describeImageViaOpenAi(
     text = message.reasoning_content.trim();
   }
   return { text, durationMs: Date.now() - start };
+}
+
+function neutralizePart(part: OpenAiUserContentPart): OpenAiUserContentPart {
+  return part.type === "text"
+    ? { type: "text", text: neutralizeThinkTags(part.text) }
+    : part;
 }
 
 function withPassthrough(
@@ -99,6 +158,11 @@ function withPassthrough(
   // `buildOpenAiChatBody`.
   if (profile.temperature.kind === "fixed" && profile.temperature.learned) {
     merged.temperature = profile.temperature.value;
+  } else if (
+    profile.temperature.kind === "forbidden" &&
+    profile.temperature.learned
+  ) {
+    delete merged.temperature;
   }
   return merged;
 }

@@ -532,7 +532,7 @@ describe("toStrictJsonSchema", () => {
    * knowingly — either the schema loses a bound it does not need, or
    * the tool joins this list.
    */
-  it("converts all but eight of the sampled built-in tool schemas", () => {
+  it("converts all but eleven of the sampled built-in tool schemas", () => {
     const refused: string[] = [];
     let converted = 0;
     for (const name of DEFAULT_TOOL_NAMES) {
@@ -542,6 +542,8 @@ describe("toStrictJsonSchema", () => {
       else refused.push(name);
     }
     expect(refused).toEqual([
+      // minItems on `options`, whose items nest an object.
+      "ask_user",
       // minItems / maxItems on the task list.
       "fusion.delegate",
       // `arguments` is a map of arbitrary string keys.
@@ -550,20 +552,24 @@ describe("toStrictJsonSchema", () => {
       "os.fs.archive.extract",
       // minItems/maxItems on `moves`, whose items nest an object.
       "os.fs.move",
+      // minItems/maxItems on `slides`, whose items nest an object.
+      "os.fs.write_pptx",
       // `headers` is a map; `body` may be any object.
       "os.http.request",
       // `minItems` keeps it off the strict path: its items nest an object.
       "plan.update",
+      // `maxItems` on `env`, whose items nest an object (ATO-2530).
+      "skill.run_script",
       // `env` is a map of arbitrary variable names.
       "verify.run",
       // maxItems on `paths`.
       "vision.describe",
     ]);
     expect(converted).toBe(DEFAULT_TOOL_NAMES.length - refused.length);
-    // 93 registered schemas, 85 of them strict. Pinned as a number so
+    // 98 registered schemas, 87 of them strict. Pinned as a number so
     // the sample cannot quietly shrink.
-    expect(DEFAULT_TOOL_NAMES.length).toBe(93);
-    expect(converted).toBe(85);
+    expect(DEFAULT_TOOL_NAMES.length).toBe(98);
+    expect(converted).toBe(87);
   });
 
   /**
@@ -631,6 +637,7 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "os.fs.patch",
   "os.fs.restore",
   "os.fs.move",
+  "os.fs.write_pptx",
   "os.fs.watch",
   "os.git.status",
   "os.git.log",
@@ -663,6 +670,7 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "skill.view",
   "tool.view",
   "plan.update",
+  "ask_user",
   "skill.run_script",
   "memory.profile.set",
   "memory.profile.remove",
@@ -688,7 +696,7 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "fusion.delegate",
   "verify.syntax",
   "verify.run",
-  // The nine from `github-tool-args-schemas.ts`, spread into the same
+  // The twelve from `github-tool-args-schemas.ts`, spread into the same
   // registry. Left out of this list, a bound added to one of them would
   // have joined the refusal set silently — the exact surprise the pin
   // exists to prevent. Strict wire contracts: ../../docs/profiles.md.
@@ -701,6 +709,9 @@ const DEFAULT_TOOL_NAMES: readonly string[] = [
   "github.issue.list",
   "github.issue.create",
   "github.issue.comment",
+  "github.pr.checks",
+  "github.pr.autofix",
+  "github.pr.review.reply",
   "reply",
   "finish",
 ].sort();

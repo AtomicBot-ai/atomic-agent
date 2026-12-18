@@ -10,7 +10,7 @@ import {
 } from "./import-sources.js";
 
 describe("import sources registry", () => {
-  it("offers all six agents in a fixed cycle order", () => {
+  it("offers all seven sources in a fixed cycle order", () => {
     expect(IMPORT_SOURCE_IDS).toEqual([
       "hermes",
       "openclaw",
@@ -18,6 +18,7 @@ describe("import sources registry", () => {
       "codex",
       "pi",
       "oh-my-pi",
+      "jules",
     ]);
   });
 
@@ -27,8 +28,9 @@ describe("import sources registry", () => {
     expect(nextImportSource("claude-code", 1)).toBe("codex");
     expect(nextImportSource("codex", 1)).toBe("pi");
     expect(nextImportSource("pi", 1)).toBe("oh-my-pi");
-    expect(nextImportSource("oh-my-pi", 1)).toBe("hermes");
-    expect(nextImportSource("hermes", -1)).toBe("oh-my-pi");
+    expect(nextImportSource("oh-my-pi", 1)).toBe("jules");
+    expect(nextImportSource("jules", 1)).toBe("hermes");
+    expect(nextImportSource("hermes", -1)).toBe("jules");
     expect(nextImportSource("codex", -1)).toBe("claude-code");
   });
 
@@ -47,6 +49,13 @@ describe("import sources registry", () => {
     expect(ids("codex")).toEqual(["skills", "memory", "sessions", "secrets"]);
     expect(ids("pi")).toEqual(["skills", "sessions"]);
     expect(ids("oh-my-pi")).toEqual(["skills", "mcp", "sessions"]);
+    expect(ids("jules")).toEqual([
+      "memory",
+      "skills",
+      "cron",
+      "sessions",
+      "secrets",
+    ]);
     expect(importSourceSupports("openclaw", "secrets")).toBe(false);
     expect(importSourceSupports("codex", "mcp")).toBe(false);
     expect(importSourceSupports("claude-code", "mcp")).toBe(true);
@@ -64,5 +73,6 @@ describe("import sources registry", () => {
     expect(importSourcePlaceholder("codex")).toBe("~/.codex");
     expect(importSourcePlaceholder("pi")).toBe("~/.pi/agent");
     expect(importSourcePlaceholder("oh-my-pi")).toBe("~/.omp/agent");
+    expect(importSourcePlaceholder("jules")).toBe("~/jules-export");
   });
 });

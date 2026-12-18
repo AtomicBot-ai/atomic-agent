@@ -1,5 +1,6 @@
 import { compressToolResult } from "../../../compressor/result-compressor.js";
 import type { ToolDefinition } from "../../tool-registry.js";
+import { refuseOptionLike } from "./git-arg-guard.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
 /**
@@ -30,6 +31,7 @@ export const osGitBlameTool: ToolDefinition = {
       typeof rawArgs.revision === "string" && rawArgs.revision.length > 0
         ? rawArgs.revision
         : "HEAD";
+    refuseOptionLike("os.git.blame", "revision", revision);
     const startLine = parseLine(rawArgs.startLine, "startLine");
     const endLine = parseLine(rawArgs.endLine, "endLine");
     if (
@@ -40,7 +42,9 @@ export const osGitBlameTool: ToolDefinition = {
       throw new Error("os.git.blame: endLine must be >= startLine");
     }
 
-    const args: string[] = ["blame", "--porcelain"];
+    // `--no-textconv`: blame would otherwise run the file through a
+    // textconv program the repo's `.gitattributes` names (ATO-3443).
+    const args: string[] = ["blame", "--porcelain", "--no-textconv"];
     if (startLine !== undefined || endLine !== undefined) {
       const lo = startLine ?? 1;
       const hi = endLine ?? startLine ?? lo;
@@ -51,6 +55,7 @@ export const osGitBlameTool: ToolDefinition = {
     const result = await runGit({
       repo,
       workingDir: ctx.workingDir,
+      guest: ctx.guest,
       args,
       signal: ctx.signal,
       timeoutMs: 30_000,

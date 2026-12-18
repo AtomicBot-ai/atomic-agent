@@ -5,6 +5,8 @@ import {
   CodexSource,
   HermesImporter,
   HermesSource,
+  JulesImporter,
+  JulesSource,
   OhMyPiImporter,
   OhMyPiSource,
   OpenclawImporter,
@@ -12,11 +14,13 @@ import {
   OPENCLAW_DEFAULT_AGENT,
   PiImporter,
   PiSource,
+  groupImportReport,
   type ClaudeCodeOptionId,
   type CodexOptionId,
   type ImportAgentId,
   type ImportOptionId,
   type ImportReport,
+  type JulesOptionId,
   type OhMyPiOptionId,
   type OpenclawOptionId,
   type PiOptionId,
@@ -52,6 +56,24 @@ export interface ImportRunner {
  * "import OpenClaw" to mean all of it.
  */
 export function buildImportRunner(
+  runtime: AgentRuntime,
+  id: ImportAgentId,
+  dir: string,
+): ImportRunner {
+  const inner = buildSourceRunner(runtime, id, dir);
+  // The chats keep the projects and folders they had at the source
+  // (src/import/grouping.ts), the same step `atag import` runs.
+  return {
+    run: async (input) =>
+      groupImportReport(await inner.run(input), {
+        stateDir: runtime.config.paths.stateDir,
+        execute: input.execute,
+      }),
+    close: () => inner.close(),
+  };
+}
+
+function buildSourceRunner(
   runtime: AgentRuntime,
   id: ImportAgentId,
   dir: string,
@@ -167,6 +189,26 @@ export function buildImportRunner(
         close: () => {},
       };
     }
+    case "jules": {
+      const importer = new JulesImporter({
+        source: new JulesSource(dir),
+        sessionStore: runtime.sessionStore,
+        memoryStore: runtime.notesStore,
+        taskStore: runtime.taskStore,
+        stateDir: config.paths.stateDir,
+        globalSkillsDir: config.paths.globalSkillsDir,
+        maxAttempts: config.tasks.maxAttempts,
+        workingDirFallback,
+      });
+      return {
+        run: (input) =>
+          importer.run({
+            ...input,
+            options: input.options.filter(isJulesOption),
+          }),
+        close: () => {},
+      };
+    }
   }
 }
 
@@ -199,6 +241,16 @@ function isCodexOption(id: string): id is CodexOptionId {
 
 function isPiOption(id: string): id is PiOptionId {
   return id === "skills" || id === "sessions";
+}
+
+function isJulesOption(id: string): id is JulesOptionId {
+  return (
+    id === "memory" ||
+    id === "skills" ||
+    id === "cron" ||
+    id === "sessions" ||
+    id === "secrets"
+  );
 }
 
 function isOhMyPiOption(id: string): id is OhMyPiOptionId {

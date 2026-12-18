@@ -10,8 +10,10 @@ with the local chat model `studio-gpu-share.ts`. Preload:
 `desktop/preload/preload.ts` (`studio` namespace). Keep this file and those in
 step.
 
-Core shapes are cited from **atomic-chat-core v0.18.6** (the pinned
-`BUNDLED_CORE_VERSION`, `desktop/main/core-bundle.ts`):
+Core shapes are cited from **atomic-chat-core v0.18.6**; the routes below
+are unchanged at v0.24.16, the pinned `BUNDLED_CORE_VERSION`
+(`desktop/main/core-bundle.ts`), whose recipes may leave out `steps`,
+`cfgScale` and `seed` for a cloud job:
 types in `src/contracts/diffusion.ts` and `src/contracts/media.ts`, routes in
 `src/server/control/routes/diffusion.ts`, `diffusion-video.ts`, `media.ts`,
 `cloud.ts`, events in `src/diffusion/session.ts`, remote rules in
@@ -345,7 +347,10 @@ run from `studio-media.ts`, `daemon-watch.ts` and main's `agent:chat`.
 - Before a local generation, when the local chat model (Local models, or
   Fusion with a local seat) and the image/video model do not both fit, the
   chat model is **paused** for it: stopped as Studio's, never shown as a
-  crash, and the auto-restart holds still. Under Atomic Core (the default
+  crash, and the auto-restart holds still. Only the chat model goes
+  (`models stop --chat-only`, ATO-2461): the small embedding model stays, so
+  memory search keeps working, and the restart starts only the chat model.
+  Under Atomic Core (the default
   engine) this is always the case: Core 0.18.6 keeps one local model per GPU.
   On the plain llama-server engine both stay loaded when they fit (chat model
   + diffusion need ≤ 90 % of `machine.budgetBytes`), and the diffusion model
@@ -434,6 +439,7 @@ interface StudioItem {
   prompt: string
   model: { id, name, provider }  // provider 'local' or e.g. 'openrouter'
   recipe: unknown                // Core's ImageRecipe / VideoRecipe, verbatim: "Restore settings"
+  costUsd: number | null         // what the provider reported for this item (recipe.engine.costUsd); null = not reported (ATO-814)
 }
 ```
 
@@ -473,7 +479,8 @@ disk. Same once-per-session rule and the same silent failure.
 
 ```ts
 interface PriceParams { kind; count?: number; resolution?: string; durationSecs?: number; audio?: boolean; mode?: string }
-interface StudioPrice { usd: number; maxUsd: number | null; basis: string }   // whole request
+interface StudioPrice { usd: number | null; maxUsd: number | null; basis: string;   // whole request; usd null = billed per token
+  perToken?: { usdPerMillion: number; maxUsdPerMillion: number | null } | null }   // published rate per 1M output tokens (ATO-814)
 ```
 
 Show `~$0.20` (or `~$0.32–0.40` with `maxUsd`) on the Generate button; `null`

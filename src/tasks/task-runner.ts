@@ -26,10 +26,19 @@ import {
   type TaskRunSummaryCollector,
 } from "./task-run-summary.js";
 import { isRecurring, resolveScheduledFor } from "./task-schedule.js";
-import { formatRunTime, remainingCostUsd, remainingDurationMs } from "./task-budget.js";
+import { readyTaskBatch } from "./task-ready-batch.js";
+import {
+  finishHeartbeatRun,
+  planHeartbeatRun,
+  recordHeartbeatOutcome,
+  type HeartbeatPlan,
+  type TaskHeartbeatOptions,
+} from "./task-heartbeat-run.js";
+import { approvalLevelAllows, formatRunTime, remainingCostUsd, remainingDurationMs } from "./task-budget.js";
 import { formatUsd } from "../llm/provider/usage-cost.js";
 import { startTaskSnapshots, type TaskSnapshotSink } from "./task-snapshot.js";
 import {
+  TaskStateError,
   TaskValidationError,
   type TaskRecord,
   type TaskSchedule,
@@ -38,6 +47,13 @@ import {
 } from "./task-types.js";
 import type { TaskCreateInput, TaskStore } from "./task-store.js";
 import { TASK_OWNER_GONE_ERROR } from "./task-store.js";
+import { holdBlockedCard, tripBoardFuse } from "./task-board-fuse.js";
+import {
+  assigneeMessage,
+  assigneeNotice,
+  type AssigneeResolver,
+  type AssigneeRun,
+} from "./task-board-assignee.js";
 
 /**
  * Subset of `AgentRuntime` consumed by the task runner. Declared
@@ -60,6 +76,10 @@ export interface TaskRunnerRuntime {
       taskMaxDurationMs?: number;
       /** What the task may still spend, USD (`TaskRecord.maxCostUsd`). */
       taskMaxCostUsd?: number;
+      /** The assignee profile's tool list (ATO-2498). */
+      toolFilter?: (name: string) => boolean;
+      /** The assignee profile's provider (ATO-2498). */
+      providerId?: string;
     },
   ): Promise<RunTurnResult>;
 }
@@ -93,6 +113,12 @@ export interface TaskRunnerOptions {
   store: TaskStore;
   runtime: TaskRunnerRuntime;
   sessionLoader: TaskRunnerSessionLoader;
+  /**
+   * The agent profile a card is assigned to (ATO-2498): runs it with the
+   * profile's instructions, tools and model. Absent: the assignee is a
+   * label only, as before.
+   */
+  assignee?: AssigneeResolver;
   /**
    * Session factory used for lazy session creation on one-shot tasks
    * and auto-recreation on recurring tasks. Optional for backwards
@@ -148,7 +174,25 @@ export interface TaskRunnerOptions {
    */
   snapshotSink?: TaskSnapshotSink;
   snapshotCadence?: { everySteps: number; everyMs: number } | null;
+  /**
+   * Heartbeats (ATO-454): recurring `interval` tasks with a checklist
+   * whose runs stay silent when the model answers `NO_REPLY`
+   * (`task-heartbeat-run.ts`). Absent: every task runs as an ordinary one.
+   */
+  heartbeat?: TaskHeartbeatOptions;
   logger?: StructuredLogger;
+  /**
+   * This process's live approval level (ATO-1324). A task that recorded
+   * another level than this one is blocked with `approval_level_mismatch:`
+   * instead of run. Omitted (tests, hosts without a gate): no check.
+   */
+  approvalLevel?: () => number;
+  /**
+   * Sleep inhibitor held while a drain runs (ATO-592,
+   * `tasks.keepAwake`, `src/scheduler/keep-awake.ts`). Absent or `off`:
+   * the computer may sleep mid-task, as before.
+   */
+  keepAwake?: { hold(): () => void };
   metrics?: AgentMetrics;
   /**
    * Test seam for the inter-attempt sleep. Production uses the real
@@ -226,11 +270,14 @@ export class TaskRunner {
   private readonly sleep: (ms: number) => Promise<void>;
   /**
    * The runs in progress, by task id. A task is claimed by one run at a
-   * time (`markRunning` only claims a `pending` row), so the id is enough.
+   * time (`markRunning` only claims a `pending` row, or a `paused` one
+   * for "Run now"), so the id is enough.
    */
   private readonly runs = new Map<string, InFlightRun>();
   /** Set by `stop`: nothing is claimed after it. */
   private stopping = false;
+  /** Set by `stop({ crashed: true })`: interrupted runs are put back as crashes (ATO-1419). */
+  private stoppingCrashed = false;
   /** Summary collectors of the runs in progress, for `liveStatus`. */
   private readonly live = new Map<
     string,
@@ -319,6 +366,7 @@ export class TaskRunner {
     const shouldEagerDrain =
       this.options.enabled &&
       this.options.runOnCreate &&
+      record.status === "pending" &&
       (record.scheduledFor === null || record.scheduledFor <= now) &&
       record.sessionId !== null;
     if (shouldEagerDrain) {
@@ -339,23 +387,65 @@ export class TaskRunner {
    * regardless of outcome. Returns `null` when the task vanished or was
    * already claimed by a concurrent runner — callers must treat this as
    * "skipped, try the next one".
+   *
+   * A `paused` task is left alone (returned as is) unless `evenIfPaused`
+   * is set: the operator's "Run now" (ATO-590). Then it runs this one
+   * attempt and stays paused: when the run would leave the row `pending`
+   * (a recurring task armed for its next firing, a retry, an
+   * interrupted run) it goes back to `paused`, so nothing fires again
+   * until it is resumed. An end that closes the task for good
+   * (a one-shot completed, failed, blocked or cancelled) stays as it is.
+   * The run is logged in the history like any other.
    */
   async runOne(
     taskId: string,
     runtimeSignal?: AbortSignal,
+    options: { evenIfPaused?: boolean } = {},
+  ): Promise<TaskRecord | null> {
+    if (!options.evenIfPaused) return this.runAttempt(taskId, runtimeSignal);
+    const claim: { fromPaused: boolean } = { fromPaused: false };
+    const result = await this.runAttempt(taskId, runtimeSignal, claim);
+    // Not claimed from `paused` by this call (it was pending, or another
+    // run got it): nothing to put back.
+    if (!claim.fromPaused) return result;
+    if (!result || result.status !== "pending") return result;
+    try {
+      return this.options.store.pause(taskId) ?? result;
+    } catch (err) {
+      // Claimed or cancelled in between: that newer state wins.
+      if (err instanceof TaskStateError) return this.options.store.get(taskId);
+      throw err;
+    }
+  }
+
+  /**
+   * One attempt, as `runOne` describes. With `pausedClaim` a `paused`
+   * row may be claimed too, and `pausedClaim.fromPaused` says whether
+   * this call did so.
+   */
+  private async runAttempt(
+    taskId: string,
+    runtimeSignal?: AbortSignal,
+    pausedClaim?: { fromPaused: boolean },
   ): Promise<TaskRecord | null> {
     if (this.stopping) return null;
     const task = this.options.store.get(taskId);
     if (!task) return null;
-    if (task.status !== "pending") return task;
+    const fromPaused = pausedClaim !== undefined && task.status === "paused";
+    if (task.status !== "pending" && !fromPaused) return task;
 
     const resolvedTask = this.ensureSessionBeforeClaim(task);
     if (!resolvedTask) {
       return this.options.store.get(task.id);
     }
 
-    const claimed = this.options.store.markRunning(resolvedTask.id);
+    const claimed = this.options.store.markRunning(
+      resolvedTask.id,
+      undefined,
+      { fromPaused },
+    );
     if (!claimed) return this.options.store.get(resolvedTask.id);
+    if (pausedClaim) pausedClaim.fromPaused = fromPaused;
 
     this.options.metrics?.recordTaskStarted({
       taskId: claimed.id,
@@ -394,6 +484,24 @@ export class TaskRunner {
       return blocked;
     }
 
+    // Started under another approval level (an interrupted overnight
+    // run, ATO-1324): resuming it here would allow what it denied, or
+    // wait for a person who is not there. Blocked with a plain reason
+    // rather than left pending, where it would sit at the head of the
+    // due queue forever and hold up every other task.
+    const processLevel = this.options.approvalLevel?.();
+    if (!approvalLevelAllows(claimed, processLevel)) {
+      const blocked = this.options.store.markBlocked(claimed.id, {
+        category: "tool",
+        message:
+          `approval_level_mismatch: started at approval level ${claimed.approvalLevel}, ` +
+          `this agent runs at ${processLevel}; start it again with \`atomic-agent overnight\``,
+      });
+      this.recordTerminal(blocked);
+      this.maybeReport(blocked, null);
+      return blocked;
+    }
+
     // The same for the time limit: a resume after a restart, clean or
     // not, gets what is left of it, not a new one.
     const timeLeft = remainingDurationMs(claimed);
@@ -407,6 +515,17 @@ export class TaskRunner {
       this.recordTerminal(blocked);
       this.maybeReport(blocked, null);
       return blocked;
+    }
+
+    // A heartbeat outside its active hours, or with an empty checklist,
+    // has nothing to do this time: no turn, no report, next firing as usual.
+    const heartbeat = planHeartbeatRun(
+      claimed,
+      this.options.heartbeat,
+      this.options.logger,
+    );
+    if (heartbeat.kind === "skip") {
+      return this.skipHeartbeat(claimed, heartbeat);
     }
 
     this.stampWakeReason(session, claimed);
@@ -426,8 +545,10 @@ export class TaskRunner {
     // a sink is wired — every other task pays zero per-event cost (no
     // hook is passed at all), and only reporting tasks show in
     // `liveStatus`.
+    // A heartbeat always collects: its reply decides whether it is news.
     const collector =
-      claimed.notify !== null && this.options.reportSink
+      (claimed.notify !== null && this.options.reportSink) ||
+      heartbeat.kind === "run"
         ? createTaskRunSummaryCollector()
         : null;
     const liveInfo = {
@@ -435,8 +556,14 @@ export class TaskRunner {
       userMessage: claimed.userMessage,
       startedAt: claimed.startedAt ?? Date.now(),
     };
+    // No live status for a heartbeat: most of its runs say nothing.
+    // Live snapshots are one edited Telegram message (ATO-965); a push
+    // task gets its one ping at the end and nothing in between.
     const snapshots =
-      collector && this.options.snapshotSink
+      collector &&
+      this.options.snapshotSink &&
+      heartbeat.kind !== "run" &&
+      claimed.notify === "telegram"
         ? startTaskSnapshots({
             sink: this.options.snapshotSink,
             cadence: this.options.snapshotCadence,
@@ -525,10 +652,19 @@ export class TaskRunner {
         if (run.signal.aborted) throw new Error("stopped before resuming");
         turnStarted = true;
         runStartedAt = Date.now();
+        const assignee = this.assigneeRunFor(claimed, session.workingDir);
+        const message =
+          plan.kind === "resume"
+            ? plan.message
+            : heartbeat.kind === "run"
+              ? heartbeat.message
+              : claimed.userMessage;
         result = await this.options.runtime.runTurn(
           session,
-          plan.kind === "resume" ? plan.message : claimed.userMessage,
+          assignee ? assigneeMessage(assignee, message) : message,
           {
+            ...(assignee?.toolFilter ? { toolFilter: assignee.toolFilter } : {}),
+            ...(assignee?.providerId !== undefined ? { providerId: assignee.providerId } : {}),
             maxSteps,
             origin: "scheduler",
             signal: run.signal,
@@ -620,8 +756,27 @@ export class TaskRunner {
       // the requeued row is `pending` again and would fail the
       // terminal-status guard inside `maybeReport`.
       const facts = runFacts(result);
-      this.maybeReport(completed, facts.summary?.replyText ?? null, facts);
-      return this.maybeRequeueRecurring(completed);
+      const replyText = facts.summary?.replyText ?? null;
+      if (heartbeat.kind === "run" && this.options.heartbeat) {
+        // A heartbeat that found nothing new is not delivered anywhere.
+        finishHeartbeatRun({
+          task: completed,
+          config: heartbeat.config,
+          replyText,
+          options: this.options.heartbeat,
+          report: () => this.maybeReport(completed, replyText, facts),
+          at: Date.now(),
+          ...(this.options.logger ? { logger: this.options.logger } : {}),
+        });
+      } else {
+        this.maybeReport(completed, replyText, facts);
+      }
+      // A card the agent blocked in this run waits for a person (ATO-2497).
+      return holdBlockedCard(
+        this.options.store,
+        this.maybeRequeueRecurring(completed),
+        claimed.startedAt,
+      );
     } finally {
       snapshots?.stop();
       this.live.delete(claimed.id);
@@ -712,6 +867,49 @@ export class TaskRunner {
   }
 
   /**
+   * The assignee profile of `task`'s card for this run (ATO-2498), or
+   * `null` when the card names none, no resolver is wired, or the profile
+   * is not found. What could not be applied is said in a card comment;
+   * a missing profile never stops the run.
+   */
+  private assigneeRunFor(task: TaskRecord, workingDir: string): AssigneeRun | null {
+    const resolve = this.options.assignee;
+    const profile = this.options.store.boardEntry(task.id)?.assignee ?? null;
+    if (!resolve || profile === null) return null;
+    let run: AssigneeRun | null = null;
+    try {
+      run = resolve(profile, { task, workingDir });
+    } catch (err) {
+      this.options.logger?.warn("could not read the card's agent profile", {
+        taskId: task.id,
+        profile,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    const notice = assigneeNotice(profile, run);
+    if (notice !== null) {
+      this.options.store.addBoardComment(task.id, { author: "system", kind: "comment", text: notice });
+    }
+    return run;
+  }
+
+  /**
+   * The task this runner is running in `sessionId` right now, or `null`
+   * (ATO-2497): the card the board tools (`tasks.request_review`,
+   * `tasks.block`, `tasks.comment`) act on. Only runs of this process
+   * count; a session runs one task at a time (per-session FIFO).
+   */
+  runningTaskInSession(sessionId: string): TaskRecord | null {
+    for (const taskId of this.runs.keys()) {
+      const record = this.options.store.get(taskId);
+      if (record && record.status === "running" && record.sessionId === sessionId) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  /**
    * What each task this runner is running right now has done so far
    * (ATO-965): the same deterministic summary the final report carries,
    * snapshotted mid-run. Oldest run first. Read by Telegram `/status`.
@@ -758,8 +956,20 @@ export class TaskRunner {
    * sweep takes them back once it is gone (`recoverInterrupted`). The
    * timer is not `unref`'d, for the reason `TurnsInFlight` gives.
    */
-  async stop(graceMs: number): Promise<number> {
+  async stop(
+    graceMs: number,
+    options: {
+      /**
+       * ATO-1419: the agent is ending itself as unhealthy (the memory
+       * guard), not stopping cleanly. A one-shot task this interrupts is
+       * put back as `TASK_OWNER_GONE_ERROR`, a crash, so its resume is
+       * counted against `agent.task.maxResumes` rather than run for free.
+       */
+      crashed?: boolean;
+    } = {},
+  ): Promise<number> {
     this.stopping = true;
+    if (options.crashed) this.stoppingCrashed = true;
     const runs = [...this.runs.values()];
     if (runs.length === 0) return 0;
     for (const run of runs) run.controller.abort();
@@ -847,10 +1057,11 @@ export class TaskRunner {
   async drainPending(opts: DrainOptions = {}): Promise<DrainOutcome> {
     if (!this.options.enabled) return emptyOutcome();
     const limit = opts.limit ?? 1_000;
-    const pending = this.options.store.listPending({
+    const pending = this.readyBatch(limit, (n, offset) => this.options.store.listPending({
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
-      limit,
-    });
+      limit: n,
+      offset,
+    }));
     return this.drainBatch(pending, opts.signal);
   }
 
@@ -866,8 +1077,14 @@ export class TaskRunner {
     signal?: AbortSignal,
   ): Promise<DrainOutcome> {
     if (!this.options.enabled) return emptyOutcome();
-    const due = this.options.store.listDue(now, limit);
+    const due = this.readyBatch(limit, (n, offset) => this.options.store.listDue(now, n, offset));
     return this.drainBatch(due, signal);
+  }
+
+  /** A batch without the cards still waiting on others (`readyTaskBatch`). */
+  private readyBatch(limit: number, page: (limit: number, offset: number) => TaskRecord[]): TaskRecord[] {
+    const store = this.options.store;
+    return readyTaskBatch(page, limit, store.boardDependencyMap(), (id) => store.boardWaitingOn(id));
   }
 
   private async drainBatch(
@@ -875,13 +1092,22 @@ export class TaskRunner {
     signal?: AbortSignal,
   ): Promise<DrainOutcome> {
     const outcome = emptyOutcome();
-    if (tasks.length === 0) return outcome;
-    const grouped = groupBySession(tasks);
-    await Promise.all(
-      [...grouped.values()].map((group) =>
-        this.drainSessionGroup(group, signal, outcome),
-      ),
-    );
+    // A card waiting on cards not yet done is left for a later drain
+    // (ATO-2498); an explicit runOne ("Run now") still runs it. The
+    // batch already pages past them (`readyBatch`); this is the guard.
+    const ready = tasks.filter((t) => this.options.store.boardWaitingOn(t.id).length === 0);
+    if (ready.length === 0) return outcome;
+    const grouped = groupBySession(ready);
+    const release = this.options.keepAwake?.hold();
+    try {
+      await Promise.all(
+        [...grouped.values()].map((group) =>
+          this.drainSessionGroup(group, signal, outcome),
+        ),
+      );
+    } finally {
+      release?.();
+    }
     return outcome;
   }
 
@@ -971,7 +1197,12 @@ export class TaskRunner {
       attempt: retried.attempts,
       maxAttempts: retried.maxAttempts,
     });
-    return retried;
+    // The board (ATO-2497): a card the agent blocked, or one that keeps
+    // failing, is paused in Blocked rather than tried again unattended.
+    return tripBoardFuse(
+      this.options.store,
+      holdBlockedCard(this.options.store, retried, task.startedAt),
+    );
   }
 
   /**
@@ -1015,11 +1246,12 @@ export class TaskRunner {
       return requeued;
     }
     if (interrupted) {
+      const lastError =
+        interruptedError ??
+        (this.stoppingCrashed ? TASK_OWNER_GONE_ERROR : undefined);
       const pending = this.options.store.markInterrupted(task.id, {
         nextScheduledFor: null,
-        ...(interruptedError !== undefined
-          ? { lastError: interruptedError }
-          : {}),
+        ...(lastError !== undefined ? { lastError } : {}),
       });
       if (!pending) return this.options.store.get(task.id);
       this.options.logger?.info("task run interrupted; left pending", {
@@ -1179,6 +1411,33 @@ export class TaskRunner {
    * `scheduled_for`. `session_id` is preserved so the next firing
    * lands on the same persistent session.
    */
+  /**
+   * End a heartbeat firing that had nothing to do (outside its active
+   * hours, or an empty checklist) without a turn: completed, unreported,
+   * requeued for its next firing.
+   */
+  private skipHeartbeat(
+    claimed: TaskRecord,
+    plan: Extract<HeartbeatPlan, { kind: "skip" }>,
+  ): TaskRecord {
+    const completed = this.options.store.markCompleted(claimed.id);
+    this.recordTerminal(completed);
+    if (this.options.heartbeat) {
+      recordHeartbeatOutcome(
+        this.options.heartbeat,
+        claimed.id,
+        plan.outcome,
+        Date.now(),
+        this.options.logger,
+      );
+    }
+    this.options.logger?.info("heartbeat skipped", {
+      taskId: claimed.id,
+      reason: plan.outcome,
+    });
+    return this.maybeRequeueRecurring(completed);
+  }
+
   private maybeRequeueRecurring(completed: TaskRecord): TaskRecord {
     if (!completed.recurring || !completed.schedule) return completed;
     const next = resolveNextRecurring(

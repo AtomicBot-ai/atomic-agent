@@ -113,7 +113,7 @@ describe("deriveSetupState", () => {
       }),
     );
     expect(view.step).toBe("pairing_active");
-    expect(view.cta).toMatch(/Esc/);
+    expect(view.cta).toMatch(/esc/);
   });
 
   it("step=ready when token + up + owner are all present", () => {

@@ -18,6 +18,7 @@ import {
 } from "../backend-paths.js";
 import { resolvePartialMetaPath, resolvePartialPath } from "./download-file.js";
 import { downloadJobId, readDownloadJob } from "./download-jobs.js";
+import { requestDownloadPause } from "./download-pause-request.js";
 import { initialDownloadJob, runDownloadWorker } from "./download-worker.js";
 import { getEmbeddingModelDef, getLocalModelDef } from "../catalog/models-catalog.js";
 
@@ -351,6 +352,52 @@ describe("download-worker", () => {
     expect(await pending).toBe("done");
   });
 
+  it("ends paused, not cancelled, when a pause was asked for before the stop", async () => {
+    const releaseGate: { release: (() => void) | null } = { release: null };
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (releaseGate.release === null) {
+          controller.enqueue(Buffer.from("ab"));
+          await new Promise<void>((resolve) => {
+            releaseGate.release = resolve;
+          });
+          controller.enqueue(Buffer.from("cd"));
+          return;
+        }
+        controller.close();
+      },
+    });
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(body, { status: 200, headers: { "content-length": "4" } }),
+    ) as typeof fetch;
+
+    const controller = new AbortController();
+    const jobId = downloadJobId("chat", CHAT.id);
+    const pending = runDownloadWorker({
+      dataDir,
+      kind: "chat",
+      modelId: CHAT.id,
+      mode: "gguf-only",
+      signal: controller.signal,
+      log: (l) => log.push(l),
+      writeIntervalMs: 0,
+    });
+    const dest = resolveModelFilePath(dataDir, CHAT.id, CHAT.filename);
+    // The gate is set when the body is built, before the worker has read
+    // or written anything; the stop must land once "ab" is on disk.
+    await waitFor(() => partialText(dest) === "ab");
+    requestDownloadPause(dataDir, jobId);
+    controller.abort();
+    releaseGate.release?.();
+
+    await pending;
+    expect(readDownloadJob(dataDir, jobId)?.status).toBe("paused");
+    expect(readFileSync(resolvePartialPath(dest), "utf-8")).toBe("ab");
+    // The request is consumed: a later stop is an ordinary cancel.
+    expect(existsSync(join(dataDir, "downloads", `${jobId}.pause`))).toBe(false);
+  });
+
   it("ends cancelled when the signal fires, with the partial kept for resume", async () => {
     const releaseGate: { release: (() => void) | null } = { release: null };
     const body = new ReadableStream({
@@ -381,14 +428,15 @@ describe("download-worker", () => {
       log: (l) => log.push(l),
       writeIntervalMs: 0,
     });
-    await waitFor(() => releaseGate.release !== null);
+    const dest = resolveModelFilePath(dataDir, CHAT.id, CHAT.filename);
+    // Same as the pause case: cancel only once the first chunk is on disk.
+    await waitFor(() => partialText(dest) === "ab");
     controller.abort();
     releaseGate.release?.();
 
     expect(await pending).toBe("cancelled");
     const job = readDownloadJob(dataDir, downloadJobId("chat", CHAT.id));
     expect(job?.status).toBe("cancelled");
-    const dest = resolveModelFilePath(dataDir, CHAT.id, CHAT.filename);
     expect(existsSync(dest)).toBe(false);
     expect(readFileSync(resolvePartialPath(dest), "utf-8")).toBe("ab");
   });
@@ -457,17 +505,16 @@ describe("download-worker", () => {
     // weights leg is no longer cancelled by the projector's 404.
     const releaseGgufGate: { release: (() => void) | null } = { release: null };
     const ggufDest = resolveModelFilePath(dataDir, VISION.id, VISION.filename);
+    let projectorAnswered!: () => void;
+    const projectorFailed = new Promise<void>((resolve) => {
+      projectorAnswered = resolve;
+    });
     globalThis.fetch = vi.fn(async (url: unknown) => {
       if (String(url) === VISION.mmprojUrl) {
         // Fail only once the weights have bytes on disk, so the test
-        // shows the cancel keeps them rather than racing the first chunk.
-        await waitFor(() => {
-          try {
-            return readFileSync(resolvePartialPath(ggufDest), "utf-8") === "ab";
-          } catch {
-            return false;
-          }
-        });
+        // shows the projector's 404 lands while the GGUF is mid-flight.
+        await waitFor(() => partialText(ggufDest) === "ab");
+        projectorAnswered();
         return new Response(null, { status: 404, statusText: "Not Found" });
       }
       const body = new ReadableStream({
@@ -497,6 +544,10 @@ describe("download-worker", () => {
       log: (l) => log.push(l),
       writeIntervalMs: 0,
     });
+    // The weights stay parked at "ab" until the projector has answered:
+    // releasing them earlier let the GGUF finish and rename its partial
+    // away before the projector's check could see it.
+    await projectorFailed;
     await waitFor(() => releaseGgufGate.release !== null);
     releaseGgufGate.release?.();
     const outcome = await pending;
@@ -713,8 +764,7 @@ describe("download-worker", () => {
     await waitFor(
       () =>
         existsSync(resolveModelFilePath(dataDir, CHAT.id, CHAT.filename)) &&
-        existsSync(resolvePartialPath(mmproj)) &&
-        readFileSync(resolvePartialPath(mmproj), "utf-8") === "ab",
+        partialText(mmproj) === "ab",
     );
     controller.abort();
     releaseGate.release?.();
@@ -735,10 +785,28 @@ describe("download-worker", () => {
   });
 });
 
-async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+/**
+ * Polls a real condition (bytes on disk, a record field), never a fixed
+ * sleep. The bound only turns a hang into a readable failure; it is well
+ * past anything a loaded CI runner needs and below the 15s test timeout.
+ */
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
     if (predicate()) return;
+    if (Date.now() > deadline) throw new Error("waitFor timed out");
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error("waitFor timed out");
+}
+
+/** What the `.part` file next to `dest` holds now, or null when absent. */
+function partialText(dest: string): string | null {
+  try {
+    return readFileSync(resolvePartialPath(dest), "utf-8");
+  } catch {
+    return null;
+  }
 }

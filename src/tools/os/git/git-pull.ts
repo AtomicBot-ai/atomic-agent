@@ -13,7 +13,9 @@ import {
   runGitRemote,
   type GitRemoteToolOptions,
 } from "./git-remote-policy.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
+import { refuseOptionLike } from "./git-arg-guard.js";
 
 const TOOL = "os.git.pull";
 const NETWORK_TIMEOUT_MS = 120_000;
@@ -37,6 +39,8 @@ export function buildOsGitPullTool(
       const remote = optionalString(rawArgs.remote) ?? "origin";
       const branch = optionalString(rawArgs.branch);
       const rebase = rawArgs.rebase === true;
+      refuseOptionLike(TOOL, "remote", remote);
+      refuseOptionLike(TOOL, "branch", branch);
       const refused = refuseWhenRemoteSyncOff(TOOL, options, { remote, branch });
       if (refused) return refused;
 
@@ -68,12 +72,21 @@ export function buildOsGitPullTool(
         },
         ctx.signal,
       );
+      // Programs the repo's own config starts here: named in a second approval.
+      const programs = await confirmRepoPrograms({
+        tool: TOOL,
+        probe: { repo, workingDir: ctx.workingDir, signal: ctx.signal },
+        kinds: ["filters", "transport"],
+        ask: askRepoPrograms(options, ctx.sessionId, TOOL, ctx.signal),
+      });
+      if (programs !== null) return programs;
       const result = await runGitRemote(options, {
         repo,
         workingDir: ctx.workingDir,
         args,
         signal: ctx.signal,
         timeoutMs: NETWORK_TIMEOUT_MS,
+        // No repository hooks (ATO-3447): post-merge / post-rewrite do not run.
       });
       if (result.exitCode !== 0) {
         return gitFailureResult(TOOL, result, { remote, branch, rebase, repoRoot });

@@ -1,0 +1,4 @@
+[
+  { "name": "sources/github/acme/web", "id": "github/acme/web" },
+  { "name": "sources/github/acme/api", "id": "github/acme/api" }
+]

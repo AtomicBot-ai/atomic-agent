@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { CompletionResult } from "../llm/llama-server-client.js";
+import { getConfig } from "../config/index.js";
+
+import { describeToolCall } from "../tools/describe-tool-call.js";
 
 import { startTestHarness, type Harness } from "./test-harness.js";
 import { MAX_PARKED_STEERS } from "./undelivered-steers.js";
+
+/** `tui.nextStepSuggestions` (ATO-1096), set on the live config the routes read. */
+function setNextStepSuggestions(on: boolean): void {
+  (getConfig().tui as unknown as { nextStepSuggestions: boolean }).nextStepSuggestions = on;
+}
 
 describe("/api/sessions", () => {
   let harness: Harness;
@@ -44,6 +52,60 @@ describe("/api/sessions", () => {
     expect(byId.get(unnamed.id)?.title).toBeNull();
   });
 
+  it("carries a fresh next-step suggestion on list rows and the full state (ATO-1093)", async () => {
+    setNextStepSuggestions(true);
+    const fresh = harness.runtime.createSession({
+      metadata: { nextStep: { text: "Add tests for the parser", afterTurn: 0, at: 1 } },
+    });
+    const stale = harness.runtime.createSession({
+      metadata: { nextStep: { text: "Old idea", afterTurn: 4, at: 1 } },
+    });
+    const list = (await (await fetch(`${harness.baseUrl}/api/sessions`)).json()) as {
+      sessions: Array<{ id: string; nextStep: string | null }>;
+    };
+    const byId = new Map(list.sessions.map((s) => [s.id, s]));
+    expect(byId.get(fresh.id)?.nextStep).toBe("Add tests for the parser");
+    expect(byId.get(stale.id)?.nextStep).toBeNull();
+    const full = (await (await fetch(`${harness.baseUrl}/api/sessions/${fresh.id}`)).json()) as {
+      nextStep: string | null;
+    };
+    expect(full.nextStep).toBe("Add tests for the parser");
+  });
+
+  it("answers GET /api/sessions/{id}/next-step with the fresh suggestion or null (ATO-1093)", async () => {
+    setNextStepSuggestions(true);
+    const fresh = harness.runtime.createSession({
+      metadata: { nextStep: { text: "Add tests for the parser", afterTurn: 0, at: 1 } },
+    });
+    const none = harness.runtime.createSession();
+    const ask = (id: string) => fetch(`${harness.baseUrl}/api/sessions/${id}/next-step`);
+    const first = await ask(fresh.id);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ sessionId: fresh.id, suggestion: "Add tests for the parser" });
+    expect(await (await ask(none.id)).json()).toEqual({ sessionId: none.id, suggestion: null });
+    expect((await ask("no-such-session")).status).toBe(404);
+  });
+
+  it("serves no stored next-step suggestion once tui.nextStepSuggestions is off (ATO-1093)", async () => {
+    setNextStepSuggestions(false);
+    const stored = harness.runtime.createSession({
+      metadata: { nextStep: { text: "Add tests for the parser", afterTurn: 0, at: 1 } },
+    });
+    const route = await fetch(`${harness.baseUrl}/api/sessions/${stored.id}/next-step`);
+    expect(route.status).toBe(200);
+    expect(await route.json()).toEqual({ sessionId: stored.id, suggestion: null });
+    const list = (await (await fetch(`${harness.baseUrl}/api/sessions`)).json()) as {
+      sessions: Array<{ id: string; nextStep: string | null }>;
+    };
+    expect(list.sessions.find((s) => s.id === stored.id)?.nextStep).toBeNull();
+    const full = (await (await fetch(`${harness.baseUrl}/api/sessions/${stored.id}`)).json()) as {
+      nextStep: string | null;
+      metadata: Record<string, unknown>;
+    };
+    expect(full.nextStep).toBeNull();
+    expect(full.metadata).not.toHaveProperty("nextStep");
+  });
+
   it("returns the full session state for a known id", async () => {
     const session = harness.runtime.createSession();
     const response = await fetch(
@@ -59,9 +121,77 @@ describe("/api/sessions", () => {
     expect(Array.isArray(body.turns)).toBe(true);
   });
 
+  it("labels each tool call in the history the way the live stream did (ATO-1382)", async () => {
+    const session = harness.runtime.createSession();
+    harness.runtime.sessionStore.save({
+      ...session,
+      turns: [
+        { kind: "user", text: "open an issue", at: 1 },
+        { kind: "assistant_tool_call", tool: "mcp.github.create_issue", args: { title: "x" }, at: 2 },
+        { kind: "tool_result", tool: "mcp.github.create_issue", status: "ok", summary: "ok", at: 3 },
+        { kind: "assistant_reply", text: "done", at: 4 },
+      ],
+    });
+    const response = await fetch(`${harness.baseUrl}/api/sessions/${session.id}`);
+    const body = (await response.json()) as {
+      turns: Array<{ kind: string; done_line?: string }>;
+    };
+    const expected = describeToolCall({
+      name: "mcp.github.create_issue",
+      args: { title: "x" },
+      ok: true,
+    }).line;
+    expect(body.turns[1]?.done_line).toBe(expected);
+    expect(body.turns[0]?.done_line).toBeUndefined();
+    expect(body.turns[2]?.done_line).toBeUndefined();
+    // Built for the answer only; the stored row stays as it was.
+    const stored = harness.runtime.sessionStore.load(session.id);
+    expect(stored?.turns[1]).not.toHaveProperty("done_line");
+  });
+
   it("returns 404 for an unknown session id", async () => {
     const response = await fetch(`${harness.baseUrl}/api/sessions/missing`);
     expect(response.status).toBe(404);
+  });
+
+  // ATO-1149: GET /api/sessions/search, routed before /api/sessions/{id}.
+  it("searches the chat lines of stored sessions", async () => {
+    const session = harness.runtime.createSession({ metadata: { title: "Budget" } });
+    harness.runtime.sessionStore.save({
+      ...session,
+      turns: [
+        { kind: "user", text: "what was the marketing budget for march?", at: 1 },
+        { kind: "assistant_reply", text: "The march budget was 4000 dollars.", at: 2 },
+      ],
+      updatedAt: session.updatedAt + 1,
+    });
+    const response = await fetch(`${harness.baseUrl}/api/sessions/search?q=budget%20march`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      query: string;
+      pending: number;
+      hits: Array<{ sessionId: string; title: string | null; line: number; kind: string; snippet: string }>;
+    };
+    expect(body.query).toBe("budget march");
+    expect(body.pending).toBe(0);
+    expect(body.hits.map((h) => [h.sessionId, h.line])).toEqual(
+      expect.arrayContaining([
+        [session.id, 0],
+        [session.id, 1],
+      ]),
+    );
+    expect(body.hits[0]?.title).toBe("Budget");
+    const limited = await fetch(`${harness.baseUrl}/api/sessions/search?q=budget&limit=1&scope=all`);
+    expect(((await limited.json()) as { hits: unknown[] }).hits).toHaveLength(1);
+  });
+
+  it("rejects an empty search query or a bad limit", async () => {
+    expect((await fetch(`${harness.baseUrl}/api/sessions/search`)).status).toBe(400);
+    expect((await fetch(`${harness.baseUrl}/api/sessions/search?q=%20`)).status).toBe(400);
+    expect((await fetch(`${harness.baseUrl}/api/sessions/search?q=x&limit=0`)).status).toBe(400);
+    expect(
+      (await fetch(`${harness.baseUrl}/api/sessions/search?q=${"a".repeat(501)}`)).status,
+    ).toBe(400);
   });
 
   it("deletes a session idempotently", async () => {

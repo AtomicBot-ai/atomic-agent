@@ -6,6 +6,7 @@ import { ROOT_PADDING_LEFT } from "../layout.js";
 import { useOnboardingInputs } from "./use-onboarding-inputs.js";
 import { useOnboardingLifecycle } from "./use-onboarding-lifecycle.js";
 import { useOnboardingUrlActions } from "./use-onboarding-url-actions.js";
+import { useOnboardingLocalDetection } from "./use-onboarding-local-detection.js";
 import {
   buildLocalModelPicks,
   buildLocalPickRows,
@@ -14,7 +15,7 @@ import {
   orderLocalModelPicks,
 } from "./local-model-picks.js";
 import {
-  ONBOARDING_SUBTITLES,
+  onboardingSubtitleFor,
   onboardingFooterFor,
 } from "./onboarding-chrome.js";
 import {
@@ -51,11 +52,19 @@ export interface OnboardingScreenCallbacks {
   /** Report the screen the first-run flow just reached (analytics). */
   onOnboardingStep?(step: string, outcome?: string): void;
   /** Start a model pull. Owned by `LocalModelsOrchestrator`. */
-  onLocalModelsPullRequested?(modelId: LocalModelId): void;
+  onLocalModelsPullRequested?(
+    modelId: LocalModelId,
+    mode?: "with-mmproj" | "gguf-only" | "mmproj-only",
+    trigger?: import("../../analytics/index.js").ModelDownloadTrigger,
+  ): void;
   /** Run the import step's write; the flow has no dry-run screen. */
   onOnboardingImportRequested?(
     plan: import("./import-step.js").OnboardingImportPlan,
   ): void;
+  /** ATO-2013: look for Ollama / LM Studio / the Llama app running here. */
+  onDetectLocalServers?(): Promise<
+    readonly import("../../llm/provider/presets/detect-local-servers.js").DetectedLocalServer[]
+  >;
 }
 
 /** Named once — the offer screens quote it back at the operator. */
@@ -146,6 +155,13 @@ export function OnboardingScreen(props: {
   const wizardState = props.state.providersPanel.wizard;
 
   useOnboardingInputs({ state: props.state, dispatch, callbacks });
+  useOnboardingLocalDetection({
+    onboarding,
+    dispatch,
+    ...(callbacks.onDetectLocalServers === undefined
+      ? {}
+      : { detect: () => callbacks.onDetectLocalServers!() }),
+  });
   const { probeAndAdvance, saveEmbeddingUrl } = useOnboardingUrlActions({
     onboarding,
     dispatch,
@@ -180,7 +196,7 @@ export function OnboardingScreen(props: {
     rows: size.rows,
     step: onboarding.step,
     fit,
-    subtitle: ONBOARDING_SUBTITLES[onboarding.step],
+    subtitle: onboardingSubtitleFor(onboarding.step),
     picks,
     cursor: blockCursor,
     ramGb,
@@ -195,6 +211,7 @@ export function OnboardingScreen(props: {
     hfError: onboarding.step === "local_hf_ref" ? onboarding.error : null,
     importAgents: onboarding.importAgents,
     importReport: onboarding.importReport,
+    ...(onboarding.detectedLocal ? { detectedLocal: onboarding.detectedLocal } : {}),
   });
 
   return (
@@ -235,7 +252,7 @@ export function OnboardingScreen(props: {
             fit={fit}
             columns={size.columns}
             viewportRows={placement.rows}
-            subtitle={ONBOARDING_SUBTITLES[onboarding.step]}
+            subtitle={onboardingSubtitleFor(onboarding.step)}
             picks={picks}
             pickCursor={pickCursor}
             ramGb={ramGb}

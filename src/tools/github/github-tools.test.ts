@@ -10,7 +10,7 @@ import {
   runGitRaw,
   writeRepoFile,
 } from "../os/git/test-helpers.js";
-import { buildGithubTools } from "./github-tools.js";
+import { GITHUB_OFFLINE_PAUSED, buildGithubTools } from "./github-tools.js";
 
 function approveAll(): ApprovalGate {
   const gate = new ApprovalGate({
@@ -101,13 +101,14 @@ function fakeApiWithManyPrs(count: number): GithubApi {
 
 function toolsWith(
   api: GithubApi,
-  opts: { gate?: ApprovalGate; token?: string | null } = {},
+  opts: { gate?: ApprovalGate; token?: string | null; offline?: boolean } = {},
 ): Map<string, ToolDefinition> {
   const list = buildGithubTools({
     approvals: opts.gate ?? approveAll(),
     approvalRequired: true,
     resolveToken: () => (opts.token === undefined ? "ghp_x" : opts.token),
     apiFactory: () => api,
+    isOffline: () => opts.offline === true,
   });
   return new Map(list.map((t) => [t.name, t]));
 }
@@ -131,16 +132,26 @@ describe("github.* tools", () => {
     await rm(repo, { recursive: true, force: true });
   }, 30_000);
 
-  it("registers the six tools with the read/write split", () => {
+  it("registers the nine tools with the read/write split", () => {
     const tools = toolsWith(fakeApi());
     expect([...tools.keys()].sort()).toEqual([
       "github.issue.comment",
       "github.issue.create",
       "github.issue.list",
+      "github.pr.autofix",
+      "github.pr.checks",
       "github.pr.create",
       "github.pr.list",
+      "github.pr.review.reply",
       "github.whoami",
     ]);
+    expect(tools.get("github.pr.review.reply")?.readonly).toBe(false);
+    expect(tools.get("github.pr.checks")?.readonly).toBe(true);
+    expect(tools.get("github.pr.checks")?.untrustedOutput).toBe("GitHub CI logs and review comments");
+    // ATO-2481: lists carry titles and names other people wrote.
+    expect(tools.get("github.pr.list")?.untrustedOutput).toBe("GitHub pull requests");
+    expect(tools.get("github.issue.list")?.untrustedOutput).toBe("GitHub issues");
+    expect(tools.get("github.pr.autofix")?.readonly).toBe(false);
     expect(tools.get("github.whoami")?.readonly).toBe(true);
     expect(tools.get("github.pr.list")?.readonly).toBe(true);
     expect(tools.get("github.issue.list")?.readonly).toBe(true);
@@ -149,11 +160,22 @@ describe("github.* tools", () => {
     expect(tools.get("github.issue.comment")?.readonly).toBe(false);
   });
 
+  it("every tool refuses with the offline reason while offline mode is on", async () => {
+    const api = fakeApi();
+    const tools = toolsWith(api, { offline: true });
+    for (const tool of tools.values()) {
+      await expect(
+        tool.run({ title: "t", number: 1, commentId: 1, body: "b" }, makeCtx(repo)),
+      ).rejects.toThrow(GITHUB_OFFLINE_PAUSED);
+    }
+    expect(GITHUB_OFFLINE_PAUSED).toContain("offline mode is on");
+  });
+
   it("every tool refuses with the hub pointer when there is no token", async () => {
     const tools = toolsWith(fakeApi(), { token: null });
     for (const tool of tools.values()) {
       await expect(
-        tool.run({ title: "t", number: 1, body: "b" }, makeCtx(repo)),
+        tool.run({ title: "t", number: 1, commentId: 1, body: "b" }, makeCtx(repo)),
       ).rejects.toThrow(GITHUB_NOT_CONNECTED);
     }
   });

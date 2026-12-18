@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { AtomicAgentConfig } from "../../config/index.js";
 import { attachFailingLink } from "../../llm/fallback/index.js";
-import { LocalEngineDownError, TransportError } from "../../llm/index.js";
+import { LlamaServerError, LocalEngineDownError, LocalPortTakenError, TransportError } from "../../llm/index.js";
 import { describeLlmFailure, type LlmFailureContextDeps } from "./llm-failure-context.js";
 
 /** Only the fields the description reads: the provider list and local-model mode. */
@@ -143,14 +143,147 @@ describe("describeLlmFailure", () => {
       expect(readEngineLiveness).not.toHaveBeenCalled();
     });
 
+    it("carries why the engine was judged so, and the lock as read (ATO-1275)", () => {
+      const explainEngineLiveness = vi.fn(() => ({ state: "unknown" as const, reason: "lock_held" as const, lock: "held" as const }));
+      const d = { ...deps(config({}), "no_pid"), explainEngineLiveness };
+      expect(describeLlmFailure({ error: refusedError() }, d)).toMatchObject({
+        engineLiveness: "unknown",
+        engineLivenessReason: "lock_held",
+        engineLock: "held",
+      });
+      expect(explainEngineLiveness).toHaveBeenCalledWith("/state/models");
+    });
+
+    it("an explaining probe that throws reports unknown with no reason", () => {
+      const d = { ...deps(config({})), explainEngineLiveness: () => { throw new Error("EACCES"); } };
+      const context = describeLlmFailure({ error: refusedError() }, d);
+      expect(context.engineLiveness).toBe("unknown");
+      expect(context.engineLivenessReason).toBeUndefined();
+    });
+
     it("a liveness probe that throws reports unknown", () => {
       const d = { ...deps(config({})), readEngineLiveness: () => { throw new Error("EACCES"); } };
       expect(describeLlmFailure({ error: refusedError() }, d).engineLiveness).toBe("unknown");
     });
   });
 
+  describe("the managed engine's fault from its log (ATO-1279)", () => {
+    it("reads it for a managed local-llama failure", () => {
+      const readLocalFault = vi.fn(() => "out_of_memory" as const);
+      const context = describeLlmFailure(
+        { error: new Error("llama-server returned http 500") },
+        { ...deps(config({}), "alive"), readLocalFault },
+      );
+      expect(context).toMatchObject({ providerId: "local-llama", daemonState: "alive", localFault: "out_of_memory" });
+      expect(readLocalFault).toHaveBeenCalledWith("/state/models");
+    });
+
+    it("never reads it for an external server or a cloud link", () => {
+      const readLocalFault = vi.fn(() => "none" as const);
+      describeLlmFailure({ error: new Error("x") }, { ...deps(config({ mode: "external" })), readLocalFault });
+      const cloud = config({ llm: { activeTextProvider: "openrouter", providers: [{ id: "openrouter", kind: "openrouter" }] } });
+      describeLlmFailure({ error: new Error("x") }, { ...deps(cloud), readLocalFault });
+      expect(readLocalFault).not.toHaveBeenCalled();
+    });
+
+    it("a log read that throws reports unknown", () => {
+      const readLocalFault = vi.fn((): "none" => {
+        throw new Error("EACCES");
+      });
+      const context = describeLlmFailure({ error: new Error("x") }, { ...deps(config({})), readLocalFault });
+      expect(context.localFault).toBe("unknown");
+    });
+  });
+
   it("a config read that throws still returns the outage numbers", () => {
     const d = { readConfig: () => { throw new Error("no config"); }, readDaemonPidState: vi.fn() };
     expect(describeLlmFailure({ error: new Error("x"), outage }, d)).toEqual({ outageWaitedMs: 30_000, outageAttempts: 4 });
+  });
+});
+
+describe("describeLlmFailure: a taken managed port (ATO-1277)", () => {
+  it("marks a LocalPortTakenError as a port held by another program", () => {
+    const url = "http://127.0.0.1:9931/completion";
+    const err = new LocalPortTakenError("local-llama", url, new LlamaServerError("llama-server returned http 401", 401, url));
+    const context = describeLlmFailure({ error: err }, deps(config({}), "no_pid"));
+    expect(context).toMatchObject({ portHeldByOther: true, daemonState: "no_pid", requestUrl: url });
+  });
+
+  it("a plain 401 carries no such mark", () => {
+    const url = "http://127.0.0.1:9931/completion";
+    const context = describeLlmFailure({ error: new LlamaServerError("llama-server returned http 401", 401, url) }, deps(config({}), "alive"));
+    expect(context.portHeldByOther).toBeUndefined();
+  });
+});
+
+describe("describeLlmFailure: what the outage wait decided on (ATO-1432)", () => {
+  it("carries the first and last verdict from the outage, as the turn read them", () => {
+    const context = describeLlmFailure({
+      error: new Error("fetch failed"),
+      outage: {
+        waitedMs: 300_000,
+        attempts: 13,
+        engineVerdicts: {
+          first: { state: "unknown", reason: "lock_held" },
+          last: { state: "unknown", reason: "lock_held" },
+        },
+      },
+    }, deps(config({})));
+    expect(context).toMatchObject({
+      engineWaitVerdict: "unknown",
+      engineWaitReason: "lock_held",
+      engineWaitFirstVerdict: "unknown",
+      engineWaitFirstReason: "lock_held",
+    });
+  });
+
+  it("an outage with no verdict carries none", () => {
+    const context = describeLlmFailure({ error: new Error("x"), outage }, deps(config({})));
+    expect(context.engineWaitVerdict).toBeUndefined();
+    expect(context.engineWaitReason).toBeUndefined();
+  });
+});
+
+describe("describeLlmFailure: why the engine's process is gone (ATO-1435)", () => {
+  function refusedError(): Error {
+    const errno = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:19091"), { code: "ECONNREFUSED" });
+    return new TransportError("fetch failed", null, "http://127.0.0.1:19091/v1/chat/completions", { cause: errno });
+  }
+  const explain = (state: "dead" | "no_pid" | "alive" | "unknown") =>
+    vi.fn(() => ({ state, reason: "pid_dead" as const, lock: "free" as const }));
+
+  it.each(["dead", "no_pid"] as const)("reads it for a refusal with the engine %s", (state) => {
+    const readEngineExitReason = vi.fn(() => "model_file_missing" as const);
+    const d = { ...deps(config({})), explainEngineLiveness: explain(state), readEngineExitReason };
+    expect(describeLlmFailure({ error: refusedError() }, d).engineExitReason).toBe("model_file_missing");
+    expect(readEngineExitReason).toHaveBeenCalledWith("/state/models");
+  });
+
+  it.each(["alive", "unknown"] as const)("never reads it with the engine %s", (state) => {
+    const readEngineExitReason = vi.fn(() => "out_of_memory" as const);
+    const d = { ...deps(config({})), explainEngineLiveness: explain(state), readEngineExitReason };
+    expect(describeLlmFailure({ error: refusedError() }, d).engineExitReason).toBeUndefined();
+    expect(readEngineExitReason).not.toHaveBeenCalled();
+  });
+
+  it("reads it for a start that never got its model up (start_pending, ATO-421)", () => {
+    const readEngineExitReason = vi.fn(() => "model_file_corrupt" as const);
+    const pending = vi.fn(() => ({ state: "unknown" as const, reason: "start_pending" as const, lock: "free" as const }));
+    const d = { ...deps(config({})), explainEngineLiveness: pending, readEngineExitReason };
+    expect(describeLlmFailure({ error: refusedError() }, d).engineExitReason).toBe("model_file_corrupt");
+  });
+
+  it("never reads it for an external server or a failure that was not a refusal", () => {
+    const readEngineExitReason = vi.fn(() => "out_of_memory" as const);
+    const external = { ...deps(config({ mode: "external" })), explainEngineLiveness: explain("dead"), readEngineExitReason };
+    expect(describeLlmFailure({ error: refusedError() }, external).engineExitReason).toBeUndefined();
+    const managed = { ...deps(config({})), explainEngineLiveness: explain("dead"), readEngineExitReason };
+    expect(describeLlmFailure({ error: new Error("fetch failed") }, managed).engineExitReason).toBeUndefined();
+    expect(readEngineExitReason).not.toHaveBeenCalled();
+  });
+
+  it("a log read that throws reports unknown", () => {
+    const d = { ...deps(config({})), explainEngineLiveness: explain("dead"), readEngineExitReason: () => { throw new Error("EACCES"); } };
+    expect(describeLlmFailure({ error: refusedError() }, d).engineExitReason).toBe("unknown");
   });
 });

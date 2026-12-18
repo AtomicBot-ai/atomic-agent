@@ -55,7 +55,7 @@ export function ThemePicker(props: ThemePickerProps): ReactElement {
       flexDirection="column"
     >
       <Text color={theme.colors.muted}>
-        themes ({THEME_NAMES.length}) — ↑↓ preview · Enter apply · Esc cancel
+        themes ({THEME_NAMES.length}) — ↑↓ preview · enter apply · esc cancel
       </Text>
       {hiddenBefore > 0 ? (
         <Text color={theme.colors.muted}>↑ {hiddenBefore} above</Text>

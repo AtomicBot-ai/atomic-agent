@@ -1,14 +1,21 @@
+import type { StarterSuggestionsView } from "./starter-suggestions/starter-suggestions-actions.js";
 import type { ProjectTrustPrompt } from "./project-trust/project-trust-state.js";
+import type { AppendLocalPrompt } from "./append-local-question/append-local-question-state.js";
+import type { PostReplyOfferPrompt } from "./post-reply-offer/post-reply-offer-state.js";
 import {
   clampApprovalLevel,
   type ApprovalLevel,
 } from "../approval/approval-level.js";
 import type { CodingMode } from "./coding-mode/coding-mode.js";
+import type { ModelRingState } from "./model-ring/model-ring.js";
+import type { ReasoningLevel } from "../llm/reasoning-levels.js";
 import type { ProviderWaitCause } from "../llm/reliability/provider-wait-cause.js";
 import { EMPTY_CONTEXT_USAGE } from "./context-usage-from-prompt.js";
 import type { ContextUsageState } from "../session/context-usage.js";
 import type { PlanSnapshot } from "../agent/plan/plan-snapshot.js";
 import type { SessionUsageState } from "../session/usage-meter.js";
+import type { StepSpendByStep } from "./step-spend.js";
+import type { StepSpeed } from "../llm/step-speed.js";
 import type { ComposerSwitchState } from "./composer-switch/composer-switch-state.js";
 import type { ContextMenuState } from "./context-menu/context-menu-state.js";
 import type { ApprovalRequest } from "../approval/approval-gate.js";
@@ -68,6 +75,8 @@ import {
   type IntegrationsPanelState,
 } from "./integrations/integrations-panel-state.js";
 import type { IssueReportState } from "./issue-report/issue-report-state.js";
+import type { RewindPoint } from "../session/session-rewind.js";
+import type { RewindScope } from "../runtime/session-rewind-service.js";
 import {
   createInitialPluginsPanelState,
   type PluginsPanelState,
@@ -89,6 +98,7 @@ import {
   type FallbackPanelState,
 } from "./llm-panel/fallback/fallback-panel-state.js";
 import type { UninstallFlowState } from "./uninstall/uninstall-state.js";
+import type { ModelUpgradePrompt } from "./local-models/model-upgrade-prompt.js";
 
 /**
  * High-level lifecycle of the TUI. Mirrors the underlying `SessionState`
@@ -179,8 +189,21 @@ export interface ChatMessage {
    * `configure-fallback` is set on the notice a provider fallover
    * leaves in the chat: the switch changed which model answers, and the
    * pane that changes it back is one most operators have never opened.
+   * `add-cloud-provider` is set on the notice a cloud or Fusion pick
+   * leaves when no cloud provider exists yet: the agent stays on local,
+   * and the button opens the add-provider wizard (ATO-1460).
+   * `fix-key` is set on the "Turn failed" notice when the provider
+   * refused the API key (`auth_rejected`, ATO-1457): a refused key never
+   * fixes itself, and the button opens that provider's key field.
    */
-  action?: "configure-fallback";
+  action?: "configure-fallback" | "add-cloud-provider" | "fix-key";
+  /**
+   * The provider whose API key was refused, for the `[check key]`
+   * button. Set with `action: "fix-key"` when the error names it, and
+   * on a fallover notice whose cause was a refused key (that notice
+   * keeps `configure-fallback` and shows both buttons).
+   */
+  fixKeyProviderId?: string;
   /**
    * A session this notice offers to open, rendered as a `[switch back]`
    * button beside `[copy]`. Set on the notices that name a thread the
@@ -219,6 +242,13 @@ export interface ToolCardEntry {
   details?: Record<string, unknown>;
   startedAt: number;
   finishedAt: number | null;
+  /**
+   * What this card's step cost in dollars (ATO-34, `/why`), stamped when
+   * the card finishes and only when every model call of the step was
+   * priced. Absent for a local or plan-billed step, an unpriced model, or
+   * a card rebuilt from a saved session.
+   */
+  stepCostUsd?: number;
 }
 
 /**
@@ -264,6 +294,12 @@ export interface FeedEntry {
   /** Ink `color` prop — controls the left gutter glyph colouring. */
   color: "green" | "red" | "yellow" | "blue" | "gray" | "magenta" | "white";
   timestamp: number;
+  /**
+   * The model a fusion leg's line is about, when the runtime named one.
+   * The feed draws its brand badge in front of the line (ATO-1635); the
+   * line text itself is unchanged.
+   */
+  brandModel?: string;
 }
 
 export interface RollingMetrics {
@@ -279,6 +315,13 @@ export interface RollingMetrics {
   totalTokens: number;
   toolsOk: number;
   toolsError: number;
+  /**
+   * The last model step's speed (ATO-631): decode rate, how much of the
+   * prompt the KV cache served, prefill time, draft acceptance. Drawn in
+   * the composer bar so a slow reply says why. Per-turn like the other
+   * `*Last` fields; optional so older fixtures need not spell it.
+   */
+  stepSpeedLast?: StepSpeed | null;
 }
 
 /**
@@ -354,6 +397,12 @@ export interface SessionPickerEntry {
    * an entry is built.
    */
   pinned: boolean;
+  /**
+   * The desktop chat folder this session is in (ATO-1180,
+   * `<stateDir>/chat-folders.json`), stamped by the rail orchestrator;
+   * absent when it is in none.
+   */
+  folder?: string;
 }
 
 /**
@@ -367,6 +416,41 @@ export interface SessionDeleteConfirm {
   cursor: "yes" | "cancel";
 }
 
+/** The open `/rewind` picker (ATO-1057). */
+export interface RewindPickerState {
+  readonly points: readonly RewindPoint[];
+  /** Highlighted row in `points`. */
+  readonly cursor: number;
+  /**
+   * ATO-2467: after a point is picked, what to take back ("Chat and
+   * files", "Chat only", "Files only"). Absent while the list shows.
+   */
+  readonly choice?: RewindChoiceState | null;
+}
+
+/** What a rewind to the picked point would touch (ATO-2467). */
+export interface RewindChoiceFacts {
+  /** Files the agent changed after the point that would be put back or removed. */
+  readonly fileCount: number;
+  /** Files changed without a saved copy: they stay as they are. */
+  readonly notRestorableCount: number;
+  /** Some older copies were dropped to stay in bounds. */
+  readonly incomplete: boolean;
+  /** Shell, git, archive, subagent or Fusion calls whose file changes stay. */
+  readonly uncoveredCount: number;
+}
+
+/** The "what to take back" step of `/rewind` (ATO-2467). */
+export interface RewindChoiceState {
+  readonly point: RewindPoint;
+  /** Null while the orchestrator works out which files would change. */
+  readonly facts: RewindChoiceFacts | null;
+  /** The choices offered, in order; file choices only when files would change. */
+  readonly options: readonly RewindScope[];
+  /** Highlighted row in `options`. */
+  readonly cursor: number;
+}
+
 export interface TuiState {
   /** Accepted locally; the runtime will echo it once the selected model is ready. */
   pendingModelMessage?: { sessionId: string; text: string } | null;
@@ -377,6 +461,13 @@ export interface TuiState {
   /** Timestamp of the running loop start, used to compute a live duration. */
   runStartedAt: number | null;
   /**
+   * How far a local model has read the current step's prompt before its
+   * first token (ATO-1001), from llama-server's `prompt_progress`. Null
+   * once output starts, at every step start, and on a server that does
+   * not report progress (cloud, external).
+   */
+  promptProgress?: { processed: number; total: number } | null;
+  /**
    * Legs of the fusion fan-out running right now, for the chat's own
    * readout. Empty off fusion and between turns. See
    * `fusion-live-workers.ts`.
@@ -385,6 +476,17 @@ export interface TuiState {
   feed: FeedEntry[];
   /** Chat transcript: human-friendly view onto the session turn list. */
   messages: ChatMessage[];
+  /**
+   * Questions (steers not counted) that `/clear` took off the screen
+   * while the session still holds them (ATO-1420). `[try again]` adds it
+   * to the questions it sees before the one clicked, so the position it
+   * hands the rollback is the session's, not the screen's. A failed
+   * question that never reached the session is counted here too: a count
+   * too high only makes the rollback refuse (and the button resend),
+   * never take back a different question. Reset when the transcript is
+   * rebuilt from the session (`session_switched`). Absent means 0.
+   */
+  clearedQuestions?: number;
   /** Counts tool steps inside the currently running turn. */
   currentTurnToolSteps: number;
   /**
@@ -416,6 +518,13 @@ export interface TuiState {
    */
   approvalPreviewPage: { approvalId: string; page: number } | null;
   /**
+   * The `approvalId` whose "allow always" chord was pressed once, or
+   * `null` (ATO-2759). The rule is saved for the project and outlives
+   * the app, so the chord asks to be pressed a second time; keyed by
+   * `approvalId` so an arm left on one prompt never saves on the next.
+   */
+  approvalAlwaysArmed: string | null;
+  /**
    * Whether the composer currently holds a text selection. Lifted out of
    * the editor for exactly one reason: Ctrl+C means "copy" while text is
    * selected and "stop / quit" otherwise, and the two handlers live in
@@ -433,6 +542,21 @@ export interface TuiState {
    * page off screen to acknowledge a keystroke.
    */
   composerNotice: string | null;
+  /**
+   * The next-step suggestion for the composer (ATO-1095), from the
+   * agent's `next_step_suggestion` event. Shown greyed while the buffer
+   * is empty; Tab fills the buffer with it. Typing, a new turn or a
+   * session change drops it.
+   */
+  nextStepSuggestion: string | null;
+  /**
+   * ATO-4566: three first tasks for the empty chat, built from the names
+   * at the top of the working folder (src/starter-suggestions/). Optional
+   * so state fixtures that predate it stay valid; absent reads as none.
+   */
+  starterSuggestions?: StarterSuggestionsView | null;
+  /** Highlighted suggestion row, `null` while the composer has the arrows. */
+  starterSuggestionCursor?: number | null;
   /**
    * Live provider outage, or `null` when the link is answering.
    *
@@ -575,6 +699,11 @@ export interface TuiState {
   /** The composer's context detail panel floats over the chat. */
   contextPanelOpen: boolean;
   /**
+   * The open panel lists each MCP server's tools under its row
+   * (ATO-2453). Every open through `/context` or the chip starts folded.
+   */
+  contextPanelDetail: boolean;
+  /**
    * Task count the operator is trying out in the open panel, before
    * committing it. `null` means the panel is reporting what the last
    * prompt actually did.
@@ -616,12 +745,44 @@ export interface TuiState {
    * and flipped with `/steps on|off` (persisted).
    */
   showSteps: boolean;
+  /**
+   * Verbose steps (ATO-34): every finished tool card carries one plain
+   * line under its header: step number, the call with its args, and what
+   * came back. Seeded from `tui.verboseSteps` and flipped with
+   * `/verbose` (persisted).
+   */
+  verboseSteps: boolean;
+  /**
+   * The terminal pet in the top bar (ATO-2513, `pet/pet-chip.tsx`).
+   * Seeded from `tui.pet` and flipped with `/pet` (persisted). Off by
+   * default.
+   */
+  pet: boolean;
+  /**
+   * Spend of each step of the running turn (ATO-34, `/why`), keyed by
+   * step index, from the `usage_updated` readings that arrive while it
+   * runs. Reset when a turn starts and when the session on screen
+   * changes. See `step-spend.ts`.
+   */
+  stepSpend: StepSpendByStep;
+  /**
+   * Vim keys in the composer (ATO-662). Seeded from `tui.vimMode` and
+   * flipped with `/vim on|off` (persisted). The NORMAL / INSERT mode
+   * itself lives in the editor, not here.
+   */
+  vimMode: boolean;
   /** Is the session picker overlay visible? */
   sessionPickerOpen: boolean;
   /** Entries shown in the picker, newest first. */
   sessionPickerList: readonly SessionPickerEntry[];
   /** Highlighted row in the picker. */
   sessionPickerCursor: number;
+  /**
+   * ATO-1153: the composer's text when the picker opened (the menu opens
+   * it with the draft still there, ATO-37). What is typed after it is the
+   * picker's search; the draft is put back on Esc and before a switch.
+   */
+  sessionPickerDraft: string;
   /** Theme picker overlay open (interactive `/theme` selection). */
   themePickerOpen: boolean;
   /** Highlighted row in the theme picker (index into `THEME_NAMES`). */
@@ -645,6 +806,22 @@ export interface TuiState {
    */
   projectTrustPrompt: ProjectTrustPrompt | null;
   /**
+   * Startup question about the old "local model as the last-resort
+   * fallback" switch (ATO-1461). Drives the AppendLocalQuestionModal.
+   */
+  appendLocalPrompt: AppendLocalPrompt | null;
+  /**
+   * ATO-4567: the bigger-model question after the starter (download it?
+   * then switch to it?). Drives the ModelUpgradeLine above the composer.
+   */
+  modelUpgradePrompt: ModelUpgradePrompt | null;
+  /**
+   * The one-line offer after a good answer (ATO-4569, ATO-4570): repeat
+   * the task on a schedule, or get results in Telegram. Drives the
+   * PostReplyOfferLine above the composer, in its own chat only.
+   */
+  postReplyOffer: PostReplyOfferPrompt | null;
+  /**
    * Persistent "a newer release exists" fact behind the status-bar
    * banner. Set alongside {@link updatePrompt} and — unlike the prompt —
    * NOT cleared by `update_dismissed`: skipping the modal means "not
@@ -652,7 +829,16 @@ export interface TuiState {
    * The bar hides it while an update is running or finished
    * (`updateStatus`), so no reducer case ever needs to null it.
    */
-  updateBanner: { current: string; latest: string } | null;
+  updateBanner: {
+    current: string;
+    latest: string;
+    /**
+     * ATO-1125: the latest release's policy lists the running version.
+     * `below-minimum` turns the offer into a warning; `broken` also
+     * blocks starting a new chat (`required-update.ts`).
+     */
+    required?: "broken" | "below-minimum" | null;
+  } | null;
   /**
    * Lifecycle of an accepted self-update. `running` while `install.sh`
    * executes; `done` / `failed` after it settles. Purely informational —
@@ -835,6 +1021,24 @@ export interface TuiState {
    */
   codingModeMenu: { readonly cursor: number } | null;
   /**
+   * `/think` (ATO-490): the reasoning level the next turns ask for.
+   * Session state like `codingMode`, never persisted; `auto` sends
+   * nothing. Optional so states built by tests need not carry it.
+   */
+  reasoningLevel?: ReasoningLevel;
+  /**
+   * ATO-2500: the favorite models (`/model favorite`, ctrl+p) as last
+   * read, for the composer bar's `fav 2/3`. Optional so states built by
+   * tests need not carry it; absent reads as no favorites.
+   */
+  modelRing?: ModelRingState;
+  /**
+   * `/rewind` (ATO-1057): the chat's earlier questions, newest first,
+   * or `null`/absent when the picker is closed. Enter takes the chat
+   * back to just before the highlighted one.
+   */
+  rewindPicker?: RewindPickerState | null;
+  /**
    * A plan is on screen and nothing has been done with it yet.
    *
    * Set when a turn completes in plan mode, cleared the moment the next
@@ -886,6 +1090,12 @@ export interface InitialTuiLayoutOptions {
   whileBusyMode?: WhileBusySubmitMode;
   /** Seeds {@link TuiState.showSteps} from `tui.showSteps`. */
   showSteps?: boolean;
+  /** Seeds {@link TuiState.vimMode} from `tui.vimMode`. */
+  vimMode?: boolean;
+  /** Seeds {@link TuiState.verboseSteps} from `tui.verboseSteps`. */
+  verboseSteps?: boolean;
+  /** Seeds {@link TuiState.pet} from `tui.pet` (ATO-2513). */
+  pet?: boolean;
   /**
    * Seeds the local-models slice's config-derived facts (mode + chosen
    * model), so the composer's route controls are right on the home
@@ -913,6 +1123,7 @@ export function createInitialTuiState(
     currentStep: 0,
     stepStartedAt: null,
     runStartedAt: null,
+    promptProgress: null,
     fusionLiveWorkers: [],
     feed: [],
     messages: [],
@@ -924,8 +1135,10 @@ export function createInitialTuiState(
     pendingApproval: null,
     approvalPathDraft: null,
     approvalPreviewPage: null,
+    approvalAlwaysArmed: null,
     composerHasSelection: false,
     composerNotice: null,
+    nextStepSuggestion: null,
     providerOutage: null,
     sessionDelete: null,
     uninstall: null,
@@ -945,6 +1158,7 @@ export function createInitialTuiState(
       totalTokens: 0,
       toolsOk: 0,
       toolsError: 0,
+      stepSpeedLast: null,
     },
     contextUsage: EMPTY_CONTEXT_USAGE,
     plan: null,
@@ -967,6 +1181,7 @@ export function createInitialTuiState(
     slashPaletteCursor: 0,
     menuOpen: false,
     contextPanelOpen: false,
+    contextPanelDetail: false,
     contextPanelPairsDraft: null,
     composerSwitch: null,
     contextMenu: null,
@@ -976,15 +1191,23 @@ export function createInitialTuiState(
     toolsExpandedById: {},
     turnsExpandedById: {},
     showSteps: layout?.showSteps ?? false,
+    verboseSteps: layout?.verboseSteps ?? false,
+    pet: layout?.pet ?? false,
+    stepSpend: {},
+    vimMode: layout?.vimMode ?? false,
     sessionPickerOpen: false,
     sessionPickerList: [],
     sessionPickerCursor: 0,
+    sessionPickerDraft: "",
     themePickerOpen: false,
     themePickerCursor: 0,
     themePickerOriginal: "",
     aborting: false,
     updatePrompt: null,
     projectTrustPrompt: null,
+    appendLocalPrompt: null,
+    modelUpgradePrompt: null,
+    postReplyOffer: null,
     updateBanner: null,
     updateStatus: "idle",
     ringBufferSize,
@@ -1025,6 +1248,8 @@ export function createInitialTuiState(
     abortArmed: false,
     codingMode: "default",
     codingModeMenu: null,
+    reasoningLevel: "auto",
+    rewindPicker: null,
     planHandoff: false,
     // `session` is optional in practice: several reducer tests build a
     // state with no session info at all, and a seed that assumed one

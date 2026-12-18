@@ -31,6 +31,13 @@ describe("describeToolCall (ATO-962)", () => {
     });
   });
 
+  it("says the My apps calls in plain words (ATO-2459)", () => {
+    expect(line("app.save", { name: "Converter" }, true)).toBe("Created an app in My apps");
+    expect(line("app.update", { id: "converter-a1b2c3" })).toBe("Editing an app in My apps");
+    expect(line("app.delete", { id: "converter-a1b2c3" }, true)).toBe("Removed an app from My apps");
+    expect(line("app.list", {}, true)).toBe("Looked at My apps");
+  });
+
   it("keeps the past tense for a command that ran and failed", () => {
     expect(line("os.shell.run", { cmd: "npm", args: ["test"] }, false)).toBe("Ran npm test \u00b7 failed");
     expect(line("os.shell.run", { cmd: "npm", args: ["test"] }, true)).toBe("Ran npm test");
@@ -91,8 +98,13 @@ describe("describeToolCall (ATO-962)", () => {
     expect(line("mcp.composio.GMAIL_SEND_EMAIL", {}, true)).toBe("Used Composio: gmail send email");
     expect(line("image.generate", { count: 2, prompt: "a cat" }, true)).toBe("Generated 2 images \u00b7 \u201ca cat\u201d");
     expect(line("video.generate", {}, true)).toBe("Generated a video");
+    expect(line("audio.transcribe", { path: "voice.ogg" }, true)).toBe("Transcribed voice.ogg");
+    expect(line("audio.transcribe", {})).toBe("Transcribing a recording");
+    expect(line("audio.listen", {}, true)).toBe("Listened to a recording");
     expect(line("fusion.delegate", { tasks: [{}, {}, {}] })).toBe("Delegating 3 tasks");
     expect(line("fusion_worker", {}, true)).toBe("Ran a worker");
+    expect(line("subagent.run", { tasks: [{}, {}] }, true)).toBe("Ran 2 subagents");
+    expect(line("subagent.run", { tasks: [{}] })).toBe("Running 1 subagent");
   });
 
   it("humanizes an unknown tool instead of showing its raw name", () => {

@@ -138,6 +138,31 @@ describe("step batch lifecycle owner seams", () => {
     expect(policy.progressNote?.args.text).toBe("new note");
   });
 
+  // ATO-1365: the repair parse decodes wire names against the list the
+  // request was BUILT from (`stepDescriptors`), not the full catalog.
+  it("parses the repaired native batch against the descriptors the request was built from", () => {
+    const { ctx, deps } = fixture();
+    deps.toolTransport = "native_tools";
+    register(deps, "mcp.srv.foo__bar");
+    register(deps, "mcp.srv.foo.bar");
+    const tool = (name: string) => ({ name, tier: "frequent" as const, summary: name, argsSchema: "" });
+    // Offered on the wire: both tools, so the underscored one went out
+    // as `mcp__srv__foo__bar_2`. The full catalog alone has no collision.
+    const prepared = {
+      stepDescriptors: [tool("mcp.srv.foo__bar"), tool("mcp.srv.foo.bar")],
+      stepToolDescriptors: [tool("mcp.srv.foo__bar")],
+      thinkingOff: false,
+    } as unknown as ReturnType<typeof prepareStepInference>;
+    const policy = createStepBatchPolicy(ctx, deps, () => false);
+    const completion: CompletionResult = {
+      ...result([]), content: "",
+      toolCalls: [{ id: "c1", type: "function", function: { name: "mcp__srv__foo__bar_2", arguments: "{}" } }],
+    };
+    const parsingArgs = { ctx, deps, prepared, completion, assumesOpenReasoning: () => false, policy };
+    const parsed = finishStepBatchRepair(parsingArgs, completion, { toolTransport: "native_tools", toolCallAdapter: null });
+    expect(parsed.batch.calls.map((call) => call.tool)).toEqual(["mcp.srv.foo__bar"]);
+  });
+
   it("holds an unsupported check claim once, preserves the refused call and merges the next-step notice", () => {
     const { ctx, deps, events } = fixture();
     register(deps, "reply");
@@ -157,6 +182,48 @@ describe("step batch lifecycle owner seams", () => {
     const second = prepareStepDispatch(ctx, deps, batch, result(batch.calls), policy);
     expect(second.suppressed).toBeNull();
     expect(second.calls[0]).toBe(call);
+  });
+
+  // ATO-1674: a name is resolved to its registered form before any check
+  // reads it. `functions.reply` used to reach the claim hold as a tool
+  // that is not `reply`, so an unverified claim went out unheld.
+  it("holds an unverified claim in a reply written as `functions.reply`", () => {
+    const { ctx, deps } = fixture();
+    register(deps, "reply");
+    let noticed = false;
+    deps.claimEvidence = { noticed: () => noticed, markNoticed: () => { noticed = true; } };
+    const prepared = prepareStepInference(ctx, deps);
+    const policy = createStepBatchPolicy(ctx, deps, () => false);
+    const completion = result([{ tool: "functions.reply", args: { text: "Tests pass." } }]);
+    const parsed = parseStepBatch({ ctx, deps, prepared, completion, assumesOpenReasoning: () => false, policy });
+    if (!parsed.ok) throw new Error("fixture must parse");
+    expect(parsed.batch.calls.map((call) => call.tool)).toEqual(["reply"]);
+    const admitted = prepareStepDispatch(ctx, deps, parsed.batch, completion, policy);
+    expect(noticed).toBe(true);
+    expect(admitted.calls).toEqual([]);
+    expect(admitted.suppressed?.call.tool).toBe("reply");
+    expect(admitted.suppressed?.result.details?.notDelivered).toBe(true);
+  });
+
+  it("trims a batch whose approval-gated call is spelled another way, as for its registered name", () => {
+    const { ctx, deps, events } = fixture();
+    register(deps, "os.fs.write");
+    register(deps, "os.fs.read");
+    const prepared = prepareStepInference(ctx, deps);
+    const policy = createStepBatchPolicy(ctx, deps, () => false);
+    const completion = result([
+      { tool: "functions.os.fs.write", args: { path: "a", content: "a" } },
+      { tool: "os.fs.read", args: { path: "b" } },
+    ]);
+    const parsed = parseStepBatch({ ctx, deps, prepared, completion, assumesOpenReasoning: () => false, policy });
+    // Not a parse failure sent to repair: the normal trim to the gated call.
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.batch.calls.map((call) => call.tool)).toEqual(["os.fs.write"]);
+    expect(policy.trimmedBatchNotice).toBeDefined();
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "batch_trimmed", kept: "os.fs.write", reason: "approval-gated-batched",
+    }));
   });
 
   it("commits results in model order after the second tool finishes first", async () => {

@@ -10,6 +10,8 @@ import { OS_FS_PATCH_CONTRACT } from "../tools/os/fs/fs-patch-contract.js";
 import { OS_FS_TRASH_CONTRACT } from "../tools/os/fs/fs-trash-contract.js";
 import { OS_FS_RESTORE_CONTRACT } from "../tools/os/fs/fs-restore-contract.js";
 import { OS_FS_MOVE_CONTRACT } from "../tools/os/fs/fs-move-contract.js";
+import { OS_FS_WRITE_PPTX_CONTRACT } from "../tools/os/pptx/pptx-contract.js";
+import { OS_FS_DOCX_CONTRACT, OS_FS_XLSX_CONTRACT } from "../tools/os/office/office-contracts.js";
 import { OS_FS_LOCATE_PROJECT_CONTRACT } from "../tools/os/fs/fs-locate-project-contract.js";
 /**
  * Per-tool JSON Schemas for the cloud `native_tools` transport.
@@ -44,6 +46,9 @@ import { OS_FS_LOCATE_PROJECT_CONTRACT } from "../tools/os/fs/fs-locate-project-
 
 import { OS_FS_HASH_CONTRACT } from "../tools/os/fs/fs-hash-contract.js";
 import { OS_FS_CODE_MAP_CONTRACT } from "../tools/os/code-map/code-map-contract.js";
+import { OS_CODE_SEARCH_CONTRACT } from "../tools/os/code/code-search-contract.js";
+import { OS_CODE_REWRITE_CONTRACT } from "../tools/os/code/code-rewrite-contract.js";
+import { OS_CODE_LSP_CONTRACT } from "../tools/os/code/code-lsp-contract.js";
 import { DOCUMENT_FORMATS } from "../tools/os/read-document/extractors/extractor-types.js";
 import type { ToolDescriptor } from "./stable-prefix.js";
 import { GITHUB_TOOL_ARGS_SCHEMAS } from "./github-tool-args-schemas.js";
@@ -116,11 +121,84 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         action: { type: "string", enum: ["list", "switch", "close", "new"] },
         index: integerSchema,
         url: stringSchema,
+        profile: { type: "string", enum: ["agent", "temp"] },
       },
       ["action"],
     ),
   ],
   ["browser.screenshot", obj({ ref: stringSchema, fullPage: booleanSchema })],
+  [
+    "browser.act",
+    obj(
+      {
+        action: {
+          type: "string",
+          enum: ["select", "upload", "back", "forward", "key", "hover", "dialog", "wait", "take_over"],
+        },
+        reason: stringSchema,
+        ref: stringSchema,
+        values: { type: "array", items: stringSchema },
+        paths: { type: "array", items: stringSchema },
+        key: stringSchema,
+        accept: booleanSchema,
+        text: stringSchema,
+        state: { type: "string", enum: ["visible", "hidden"] },
+        ms: numberSchema,
+        timeoutMs: numberSchema,
+      },
+      ["action"],
+    ),
+  ],
+  [
+    "browser.extract",
+    obj({ schema: { type: "object" }, instruction: stringSchema }, ["schema"]),
+  ],
+  [
+    "browser.site_tools",
+    obj(
+      {
+        action: { type: "string", enum: ["list", "call"] },
+        name: stringSchema,
+        arguments: { type: "object" },
+        timeoutMs: numberSchema,
+      },
+      ["action"],
+    ),
+  ],
+  [
+    "browser.debug",
+    obj(
+      {
+        action: { type: "string", enum: ["console", "network"] },
+        errorsOnly: booleanSchema,
+        limit: integerSchema,
+        clear: booleanSchema,
+      },
+      ["action"],
+    ),
+  ],
+  [
+    "browser.annotate",
+    obj(
+      {
+        action: { type: "string", enum: ["start", "read", "stop"] },
+        crops: booleanSchema,
+      },
+      ["action"],
+    ),
+  ],
+  [
+    "browser.scenario",
+    obj(
+      {
+        action: { type: "string", enum: ["start", "stop", "cancel", "run", "list", "delete"] },
+        name: stringSchema,
+        params: { type: "object" },
+        timeoutMs: numberSchema,
+      },
+      ["action"],
+    ),
+  ],
   [
     "browser.scroll",
     obj(
@@ -140,7 +218,7 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
   // ── os.shell ─────────────────────────────────────────────────────────────
   [
     "os.shell.run",
-    // Four forms share one schema: `{cmd, args, …}` runs a command;
+    // The forms share one schema: `{cmd, args, …}` runs a command;
     // `{wait}`, `{kill}` and `{jobs}` act on a job the default timeout
     // detached (F47). Nothing is required at the schema level because
     // each form requires a different key; the tool refuses a call that
@@ -155,6 +233,17 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
       wait: integerSchema,
       kill: integerSchema,
       jobs: booleanSchema,
+      // ATO-2358: come back at the first output line matching it.
+      until: stringSchema,
+      // ATO-2277: an interactive job, and typing into it.
+      tty: booleanSchema,
+      write: integerSchema,
+      text: stringSchema,
+      eof: booleanSchema,
+      // ATO-2436: keep listening to a job; matches arrive as notices later.
+      monitor: integerSchema,
+      // ATO-2486: what the job asks for; the user types the value.
+      secret: stringSchema,
     }),
   ],
 
@@ -163,11 +252,15 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
   [OS_FS_WRITE_CONTRACT.name, OS_FS_WRITE_CONTRACT.argsJsonSchema],
   [OS_FS_RESTORE_CONTRACT.name, OS_FS_RESTORE_CONTRACT.argsJsonSchema],
   [OS_FS_MOVE_CONTRACT.name, OS_FS_MOVE_CONTRACT.argsJsonSchema],
+  [OS_FS_WRITE_PPTX_CONTRACT.name, OS_FS_WRITE_PPTX_CONTRACT.argsJsonSchema],
   [OS_FS_TRASH_CONTRACT.name, OS_FS_TRASH_CONTRACT.argsJsonSchema],
   [OS_FS_LIST_CONTRACT.name, OS_FS_LIST_CONTRACT.argsJsonSchema],
   [OS_FS_GLOB_CONTRACT.name, OS_FS_GLOB_CONTRACT.argsJsonSchema],
   [OS_FS_LOCATE_PROJECT_CONTRACT.name, OS_FS_LOCATE_PROJECT_CONTRACT.argsJsonSchema],
   [OS_FS_CODE_MAP_CONTRACT.name, OS_FS_CODE_MAP_CONTRACT.argsJsonSchema],
+  [OS_CODE_SEARCH_CONTRACT.name, OS_CODE_SEARCH_CONTRACT.argsJsonSchema],
+  [OS_CODE_REWRITE_CONTRACT.name, OS_CODE_REWRITE_CONTRACT.argsJsonSchema],
+  [OS_CODE_LSP_CONTRACT.name, OS_CODE_LSP_CONTRACT.argsJsonSchema],
   [OS_FS_GREP_CONTRACT.name, OS_FS_GREP_CONTRACT.argsJsonSchema],
   [OS_FS_EDIT_CONTRACT.name, OS_FS_EDIT_CONTRACT.argsJsonSchema],
   [
@@ -194,6 +287,8 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
       ["path"],
     ),
   ],
+  [OS_FS_DOCX_CONTRACT.name, OS_FS_DOCX_CONTRACT.argsJsonSchema],
+  [OS_FS_XLSX_CONTRACT.name, OS_FS_XLSX_CONTRACT.argsJsonSchema],
   [
     "os.fs.archive.list",
     obj(
@@ -411,6 +506,21 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
       ["url"],
     ),
   ],
+  [
+    "os.web.crawl",
+    obj(
+      {
+        url: stringSchema,
+        maxPages: numberSchema,
+        maxDepth: numberSchema,
+        pathPrefix: stringSchema,
+        useSitemap: booleanSchema,
+        extractMode: { type: "string", enum: ["markdown", "text"] },
+        maxCharsPerPage: numberSchema,
+      },
+      ["url"],
+    ),
+  ],
 
   // ── os.clipboard / os.window / os.notify ─────────────────────────────────
   ["os.clipboard.read", obj({})],
@@ -466,7 +576,106 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
       ["items"],
     ),
   ],
+  // ATO-489. `minItems` is a real bound here and, as for plan.update, it
+  // keeps a schema whose items nest an object off the strict path. The
+  // runtime still checks the count, labels and lengths
+  // (`normalizeUserQuestion`).
+  [
+    "ask_user",
+    obj(
+      {
+        question: stringSchema,
+        options: {
+          type: "array",
+          minItems: 2,
+          items: obj({ label: stringSchema, description: stringSchema }, ["label"]),
+        },
+        multiSelect: booleanSchema,
+        allowOther: booleanSchema,
+      },
+      ["question", "options"],
+    ),
+  ],
   ["tool.search", obj({ query: stringSchema, limit: numberSchema }, ["query"])],
+  // ATO-1137. `series` nests an object, so its bound keeps the schema off
+  // the strict path like `plan.update`; the tool's parser owns the rest
+  // (one value per label, `html` or `chart`, numbers sent as strings).
+  [
+    "canvas.render",
+    obj(
+      {
+        title: stringSchema,
+        chart: { type: "string", enum: ["bar", "line", "area", "pie", "table"] },
+        labels: stringArraySchema,
+        series: {
+          type: "array",
+          minItems: 1,
+          maxItems: 8,
+          items: obj(
+            { name: stringSchema, values: { type: "array", items: numberSchema } },
+            ["name", "values"],
+          ),
+        },
+        values: { type: "array", items: numberSchema },
+        html: stringSchema,
+        subtitle: stringSchema,
+        name: stringSchema,
+      },
+      ["title"],
+    ),
+  ],
+  // ATO-2457. Nested arrays of objects keep it off the strict path like
+  // canvas.render; the tool's parser owns bounds, bare-string labels and
+  // the kind guessed from which list is given.
+  [
+    "ui.render",
+    obj(
+      {
+        kind: { type: "string", enum: ["decision", "form", "cards"] },
+        title: stringSchema,
+        text: stringSchema,
+        options: {
+          type: "array",
+          minItems: 2,
+          maxItems: 8,
+          items: obj({ label: stringSchema, description: stringSchema, message: stringSchema }, ["label"]),
+        },
+        fields: {
+          type: "array",
+          minItems: 1,
+          maxItems: 12,
+          items: obj(
+            {
+              label: stringSchema,
+              name: stringSchema,
+              type: { type: "string", enum: ["text", "textarea", "number", "select", "checkbox", "date"] },
+              options: stringArraySchema,
+              placeholder: stringSchema,
+              required: booleanSchema,
+              value: stringSchema,
+            },
+            ["label"],
+          ),
+        },
+        submit: stringSchema,
+        cards: {
+          type: "array",
+          minItems: 1,
+          maxItems: 12,
+          items: obj(
+            {
+              title: stringSchema,
+              text: stringSchema,
+              meta: stringSchema,
+              action: obj({ label: stringSchema, message: stringSchema }, ["label"]),
+            },
+            ["title"],
+          ),
+        },
+      },
+      ["kind", "title"],
+    ),
+  ],
   [
     "skill.run_script",
     obj(
@@ -474,6 +683,14 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         skill: stringSchema,
         script: stringSchema,
         args: stringArraySchema,
+        // The skill's own env_keys for this run (ATO-2530), a list of
+        // {name, value}. Its items nest an object, so `maxItems` keeps the
+        // tool off the strict path like `plan.update`.
+        env: {
+          type: "array",
+          maxItems: 16,
+          items: obj({ name: stringSchema, value: stringSchema }, ["name", "value"]),
+        },
         timeoutMs: numberSchema,
       },
       ["skill", "script"],
@@ -497,6 +714,11 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
   ["memory.profile.list", obj({})],
   ["memory.profile.history", obj({ key: stringSchema }, ["key"])],
 
+  // ── app (My apps, ATO-2459) ──────────────────────────────────────────────
+  ["app.save", obj({ name: stringSchema, html: stringSchema }, ["name", "html"])],
+  ["app.update", obj({ id: stringSchema, html: stringSchema, name: stringSchema, restoreVersion: integerSchema }, ["id"])],
+  ["app.delete", obj({ id: stringSchema }, ["id"])],
+  ["app.list", obj({ id: stringSchema })],
   // ── memory.notes ─────────────────────────────────────────────────────────
   [
     "memory.notes.store",
@@ -522,6 +744,50 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
   [
     "memory.procedures.recall",
     obj({ id: numberSchema, query: stringSchema, k: numberSchema }),
+  ],
+  [
+    "memory.sessions.search",
+    obj({
+      query: stringSchema,
+      scope: { type: "string", enum: ["all", "project"] },
+      limit: numberSchema,
+      sessionId: stringSchema,
+      line: numberSchema,
+      radius: numberSchema,
+    }),
+  ],
+  [
+    "conversation.history",
+    obj({ query: stringSchema, limit: numberSchema, from: numberSchema, count: numberSchema }),
+  ],
+  [
+    "files.search",
+    obj({ query: stringSchema, folder: stringSchema, topK: numberSchema }, ["query"]),
+  ],
+  [
+    "research.deep",
+    obj(
+      {
+        question: stringSchema,
+        sources: { type: "string", enum: ["web", "documents", "both"] },
+        folder: stringSchema,
+        maxSubQuestions: numberSchema,
+        pagesPerQuestion: numberSchema,
+        maxMinutes: numberSchema,
+      },
+      ["question"],
+    ),
+  ],
+  [
+    "logbook.query",
+    obj({
+      day: stringSchema,
+      part: { type: "string", enum: ["morning", "afternoon", "evening"] },
+      from: stringSchema,
+      to: stringSchema,
+      contains: stringSchema,
+      limit: numberSchema,
+    }),
   ],
 
   // ── tasks ────────────────────────────────────────────────────────────────
@@ -560,6 +826,29 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
   ],
   ["tasks.cancel", obj({ id: stringSchema }, ["id"])],
   ["tasks.show", obj({ id: stringSchema }, ["id"])],
+  // ATO-2497: the running task's board card.
+  ["tasks.request_review", obj({ note: stringSchema })],
+  ["tasks.block", obj({ reason: stringSchema }, ["reason"])],
+  ["tasks.comment", obj({ text: stringSchema }, ["text"])],
+
+  // ── sessions (ATO-570) ───────────────────────────────────────────────────
+  ["sessions.list", obj({ query: stringSchema, limit: numberSchema })],
+  [
+    "sessions.read",
+    obj({ sessionId: stringSchema, limit: numberSchema }, ["sessionId"]),
+  ],
+  [
+    "sessions.send",
+    obj(
+      {
+        message: stringSchema,
+        sessionId: stringSchema,
+        newSession: booleanSchema,
+      },
+      ["message"],
+    ),
+  ],
+  ["sessions.check", obj({ taskId: stringSchema }, ["taskId"])],
 
   // ── vision ───────────────────────────────────────────────────────────────
   [
@@ -578,6 +867,8 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
       ["prompt"],
     ),
   ],
+  // ── audio (ATO-497; gated by `vision.audioInput`, unset = local model that hears) ──
+  ["audio.listen", obj({ path: stringSchema, prompt: stringSchema }, ["path"])],
 
   // ── image ────────────────────────────────────────────────────────────────
   // Plain types only, so the schema stays strict-convertible: the tool's
@@ -613,6 +904,35 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         model: stringSchema,
       },
       ["prompt"],
+    ),
+  ],
+  [
+    "audio.transcribe",
+    obj(
+      {
+        path: stringSchema,
+        language: stringSchema,
+        model: stringSchema,
+        translate: booleanSchema,
+        make_default: booleanSchema,
+      },
+      ["path"],
+    ),
+  ],
+  // ATO-1164: one of `path` / `html`, checked by `parseRenderHtmlArgs`.
+  [
+    "video.render_html",
+    obj(
+      {
+        path: stringSchema,
+        html: stringSchema,
+        duration: numberSchema,
+        fps: integerSchema,
+        width: integerSchema,
+        height: integerSchema,
+        output: stringSchema,
+      },
+      [],
     ),
   ],
 
@@ -661,12 +981,21 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
               instructions: stringSchema,
               deliverable: stringSchema,
               files: { ...stringArraySchema, maxItems: 32 },
+              // The planner's time estimate (ATO-1363). Lower bound only,
+              // like the budgets: `readEtaSeconds` drops an estimate over
+              // a day silently, and a schema maximum would turn that
+              // cosmetic guess into a refused fan-out.
+              etaSeconds: { type: "integer", minimum: 1 },
               // Per-task budgets. No upper bound here: the runner
               // clamps them to a multiple of the configured default and
               // says so in the result, because a number too big is the
               // planner's estimate of the work, not a malformed call.
               maxSteps: { type: "integer", minimum: 1 },
               timeoutMs: { type: "integer", minimum: 1 },
+              // The planner's output-size estimate (ATO-1363), checked
+              // against the worker's time limit (`worker-fit.ts`).
+              outputTokens: { type: "integer", minimum: 1, maximum: 1_000_000 },
+              outputLines: { type: "integer", minimum: 1, maximum: 100_000 },
               // Models by role (ATO-943): the task runs on that role's
               // model, or on the named one from the `### fusion` list.
               role: {
@@ -674,6 +1003,9 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
                 enum: ["plan", "build", "review", "explore", "utility"],
               },
               model: stringSchema,
+              // A subagent profile by name (ATO-566): explore, review,
+              // research, or one the user defined.
+              profile: stringSchema,
             },
             ["id", "instructions"],
           ),
@@ -715,6 +1047,12 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
                 // Names match without meanings matching; this is the
                 // only part of a provide that carries semantics.
                 shape: stringSchema,
+                // One small call and a condition over its result `r`,
+                // run after the fan-out (ATO-1362). `page` for browser code.
+                example: obj(
+                  { call: stringSchema, expect: stringSchema, page: stringSchema },
+                  ["call", "expect"],
+                ),
               },
               ["task", "kind", "name"],
             ),
@@ -740,6 +1078,37 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         confirm: { ...stringArraySchema, maxItems: 16 },
       },
       [],
+    ),
+  ],
+  // ── subagent (ATO-1670) ──────────────────────────────────────────────────
+  // Item bounds as on fusion.delegate: they keep the nested task objects
+  // off the strict native path, and `parseSubagentArgs` still refuses an
+  // over-cap call in words. 4 = SUBAGENT_MAX_CHILDREN_PER_CALL.
+  [
+    "subagent.run",
+    obj(
+      {
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: obj(
+            {
+              id: stringSchema,
+              title: stringSchema,
+              instructions: stringSchema,
+              profile: stringSchema,
+              deliverable: stringSchema,
+              files: stringArraySchema,
+              // ATO-4179: another connected model for this task.
+              model: stringSchema,
+              provider: stringSchema,
+            },
+            ["id", "instructions"],
+          ),
+        },
+      },
+      ["tasks"],
     ),
   ],
   ["verify.syntax", obj({ files: stringArraySchema }, ["files"])],

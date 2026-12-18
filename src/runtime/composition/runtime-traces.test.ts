@@ -10,6 +10,9 @@ import type { TraceEvent } from "../../tracing/trace/index.js";
 import { StructuredLogger } from "../../tracing/structured-logger.js";
 import type { CreateAgentRuntimeOptions } from "../runtime-contract.js";
 import { createRuntimeTraces } from "./runtime-traces.js";
+import type { SentryClient } from "../../error-reporting/index.js";
+import { OpenAiHttpError } from "../../llm/provider/openai/openai-http.js";
+import { ToolExecutionError, TransportError } from "../../llm/reliability/llm-failures.js";
 
 const logger = new StructuredLogger({ level: "error", sinks: [] });
 
@@ -157,5 +160,71 @@ describe("runtime trace ownership and deferred event routing", () => {
     expect(getter).toHaveBeenCalledTimes(1);
     expect(hook).not.toHaveBeenCalled();
     expect(host).toHaveBeenCalledWith(event, undefined);
+  });
+
+  it("does not report Groq's plan-limit 413, and still reports other failures (ATO-1283)", () => {
+    const { traces } = fixture();
+    const capture = vi.fn();
+    const reporter = { capture } as unknown as SentryClient;
+    const routing = traces.createEventRouting({ emit: vi.fn() }, { handlers: {} }, () => reporter);
+    const groq = new OpenAiHttpError(
+      "openai provider 413: Request too large for model on tokens per minute (TPM): Limit 6000, Requested 9531",
+      413, "https://api.groq.com/openai/v1/chat/completions", false, null, "groq",
+    );
+    const planLimit = new TransportError("Groq refused the request (413)", 413, groq.url, { cause: groq });
+    routing.emitAgentLoopEventFor(undefined, { type: "loop_failed", error: planLimit, category: "transport" });
+    expect(capture).not.toHaveBeenCalled();
+    routing.emitAgentLoopEventFor(undefined, { type: "loop_failed", error: new Error("synthetic failure"), category: "transport" });
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report a near-miss unknown-tool streak, and still reports other tool failures (ATO-1674)", () => {
+    const { traces } = fixture();
+    const capture = vi.fn();
+    const reporter = { capture } as unknown as SentryClient;
+    const routing = traces.createEventRouting({ emit: vi.fn() }, { handlers: {} }, () => reporter);
+    const streak = new ToolExecutionError("os.grep", "tool not registered in this agent: os.grep", {
+      kind: "unregistered",
+      nameClass: "near_miss",
+    });
+    routing.emitAgentLoopEventFor(undefined, { type: "loop_failed", error: streak, category: "tool" });
+    expect(capture).not.toHaveBeenCalled();
+    routing.emitAgentLoopEventFor(undefined, {
+      type: "loop_failed",
+      error: new ToolExecutionError("os.fs.read", "EACCES"),
+      category: "tool",
+    });
+    expect(capture).toHaveBeenCalledTimes(1);
+    // A streak on a name close to no tool still reports, with its class.
+    routing.emitAgentLoopEventFor(undefined, {
+      type: "loop_failed",
+      error: new ToolExecutionError("function_name", "tool not registered in this agent: function_name", {
+        kind: "unregistered",
+        nameClass: "other",
+      }),
+      category: "tool",
+    });
+    expect(capture).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands every finished tool call of a session to the usage history (ATO-2442)", () => {
+    const { traces } = fixture();
+    const seen: Array<[string, boolean]> = [];
+    const routing = traces.createEventRouting({ emit: vi.fn() }, { handlers: {} }, () => null, (tool, failed) => {
+      seen.push([tool, failed]);
+    });
+    const executed = (tool: string, status: "ok" | "error"): AgentLoopEvent => ({
+      type: "llm_event",
+      event: {
+        type: "tool_call_executed",
+        result: { tool, status, summary: "", details: {}, truncated: false },
+        batchIndex: 0,
+        batchSize: 1,
+      },
+    });
+    routing.emitAgentLoopEventFor("s1", executed("fs.read", "ok"));
+    routing.emitAgentLoopEventFor("s1", executed("shell.run", "error"));
+    routing.emitAgentLoopEventFor("s1", { type: "llm_event", event: { type: "assistant_delta", text: "hi" } });
+    expect(seen).toEqual([["fs.read", false], ["shell.run", true]]);
   });
 });

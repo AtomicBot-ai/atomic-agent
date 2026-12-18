@@ -18,8 +18,10 @@ import type { McpManager } from "../../mcp/mcp-manager.js";
 import type { TelegramChannel } from "../../channels/telegram/telegram-channel.js";
 import type { DiscordChannel } from "../../channels/discord/discord-channel.js";
 import type { SwarmRegistry } from "../../channels/swarm/swarm-registry.js";
+import type { ChannelRegistry } from "../../channels/channel-registry.js";
 import type { AnalyticsClient } from "../../analytics/analytics-client.js";
 import type { SentryClient } from "../../error-reporting/sentry-client.js";
+import type { RuntimeShutdownOptions } from "../runtime-contract.js";
 
 export interface RuntimeLifecycleResources {
   readonly compaction?: { shutdown(): void };
@@ -31,6 +33,8 @@ export interface RuntimeLifecycleResources {
   readonly pendingSessionNamings: Set<AbortController>;
   /** In-flight `/enhance` passes (`runtime.enhancePrompt`), aborted with naming. */
   readonly pendingPromptEnhances?: Set<AbortController>;
+  /** In-flight `/btw` side questions (`runtime.askSideQuestion`), aborted with naming. */
+  readonly pendingSideQuestions?: Set<AbortController>;
   readonly turnsInFlight: Pick<TurnsInFlight, "settleCancelled">;
   readonly browserBackend: Pick<BrowserBackend, "shutdown">;
   readonly mcpManager: Pick<McpManager, "shutdown">;
@@ -47,11 +51,35 @@ export interface RuntimeLifecycleResources {
   readonly telegramChannelForShutdown: Pick<TelegramChannel, "stop"> | null;
   readonly discordChannelForShutdown: Pick<DiscordChannel, "stop"> | null;
   readonly swarmForShutdown: Pick<SwarmRegistry, "stopAll"> | null;
+  /** Catalog adapters (ATO-1169); the primaries above are skipped here. */
+  readonly channelsForShutdown?: Pick<ChannelRegistry, "stopAll"> | null;
+  /** Unwatch of the plugin MCP live stop (ATO-1407); cleared before the manager shuts down. */
+  readonly pluginMcpWatch?: (() => void) | null;
   readonly consolidatorJob: Pick<ConsolidatorJob, "stop"> | null;
   readonly taskStore: Pick<TaskStore, "close">;
   readonly analytics: Pick<AnalyticsClient, "shutdown"> | null;
+  /**
+   * ATO-4755: `app_closed` is captured when the host says how it ends;
+   * this is its last chance, right before the analytics flush, when that
+   * capture threw. A no-op once it went out. Must not throw.
+   */
+  readonly beforeAnalyticsFlush?: () => void;
   readonly errorReporter: Pick<SentryClient, "shutdown"> | null;
+  /**
+   * OpenTelemetry span export (ATO-496): ends the turns still open and
+   * sends what is queued, bounded. Never rejects.
+   */
+  readonly traceExport?: { shutdown(): Promise<void> } | null;
+  /** SessionEnd hooks for the sessions still open (ATO-2462); waited on for at most `SESSION_END_HOOKS_GRACE_MS`. */
+  readonly sessionHooks?: { endAll(): Promise<void> } | null;
 }
+
+/**
+ * How long shutdown waits for SessionEnd hooks, like Claude Code's 1.5 s
+ * default for them: a slow hook must not hold the quit (the desktop gives
+ * the whole teardown 4 s).
+ */
+export const SESSION_END_HOOKS_GRACE_MS = 1_500;
 
 /** Owns shutdown state and the existing ordered teardown, including its bounded grace. */
 export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
@@ -78,7 +106,22 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
     }
   };
   let shutdownCalled = false;
-  const shutdown = async (): Promise<void> => {
+  /**
+   * ATO-1688: the host has begun to stop (`beginShutdown`). `serve` drops its connections, which aborts the
+   * turns on them, before it calls `shutdown`: a turn that unwound in
+   * that moment wrote its own end as a person's Stop (`cancelled`, with
+   * the error it had before), over nothing yet, and the chat reopened
+   * with no word that its reply had been cut off by the quit and no
+   * Continue. A chat turn that ends cancelled while this is set ends as
+   * interrupted instead (`runtime-turn-service.ts`). `shutdown` alone
+   * does not set it: a host that stops its own turn and then shuts down
+   * (the TUI's quit) keeps that turn's own end.
+   */
+  let stopping = false;
+  const beginShutdown = (): void => {
+    stopping = true;
+  };
+  const shutdown = async (options: RuntimeShutdownOptions = {}): Promise<void> => {
     if (shutdownCalled) return;
     shutdownCalled = true;
     resources.compaction?.shutdown();
@@ -89,10 +132,27 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
     // own end before the store closes (below), or that throws and ends
     // through `releaseTurn`, replaces it with what really happened.
     releaseTurnsInterrupted({ keepMarks: true });
+    // SessionEnd hooks (ATO-2462), bounded: they inform, they never hold the quit.
+    if (resources.sessionHooks) {
+      let grace: NodeJS.Timeout | undefined;
+      await Promise.race([
+        resources.sessionHooks.endAll().catch((err: unknown) => {
+          logger.warn("SessionEnd hooks failed", { error: err instanceof Error ? err.message : String(err) });
+        }),
+        new Promise<void>((done) => {
+          grace = setTimeout(done, SESSION_END_HOOKS_GRACE_MS);
+          grace.unref?.();
+        }),
+      ]);
+      clearTimeout(grace);
+    }
     // Stop task ingress and abort every running task while both stores remain
     // open. This covers scheduler, run-on-create and explicit run requests.
+    // ATO-1419: a shutdown forced by the process itself (the memory guard)
+    // puts its tasks back as crashed, so their resume counts towards
+    // `agent.task.maxResumes` instead of looping for ever.
     const taskRunsStopped = resources.taskRunner
-      .stop(SHUTDOWN_TURN_GRACE_MS)
+      .stop(SHUTDOWN_TURN_GRACE_MS, options.crashed ? { crashed: true } : {})
       .catch((err: unknown) => {
         logger.warn("stopping task runs failed", {
           error: err instanceof Error ? err.message : String(err),
@@ -126,6 +186,8 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
     // And for a prompt rewrite nobody will read once the host is gone.
     for (const enhance of resources.pendingPromptEnhances ?? []) enhance.abort();
     resources.pendingPromptEnhances?.clear();
+    for (const side of resources.pendingSideQuestions ?? []) side.abort();
+    resources.pendingSideQuestions?.clear();
     // And for the embedding backfill: abort its in-flight embed now, and
     // wait for it (below) before the notes store it writes into closes.
     const backfillStopped = resources.embeddingBackfill?.stop().catch(() => {});
@@ -158,6 +220,15 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+    // Slack, Signal and the other catalog adapters (ATO-1169). Telegram
+    // and Discord were stopped above in their own order; `stopAll` logs
+    // and swallows each adapter's failure itself.
+    await resources.channelsForShutdown?.stopAll(new Set(["telegram", "discord"]));
+    try {
+      resources.pluginMcpWatch?.();
+    } catch {
+      // best-effort: an unwatch never blocks the rest of shutdown
     }
     try {
       // MCP manager closes every connected `McpClient` (transport
@@ -251,6 +322,11 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
     } catch {
       // already closed
     }
+    try {
+      resources.beforeAnalyticsFlush?.();
+    } catch {
+      // analytics never blocks the exit
+    }
     // Flush any queued analytics events before the process exits.
     // Fire-safe: `shutdown()` swallows its own errors.
     if (resources.analytics) {
@@ -260,7 +336,18 @@ export function createRuntimeLifecycle(resources: RuntimeLifecycleResources) {
     if (resources.errorReporter) {
       await resources.errorReporter.shutdown();
     }
+    // Last: the turns interrupted above have written their final rows.
+    try {
+      await resources.traceExport?.shutdown();
+    } catch {
+      // best-effort: telemetry never blocks the exit
+    }
   };
 
-  return { shutdown, isShutdown: () => shutdownCalled };
+  return {
+    shutdown,
+    beginShutdown,
+    isShutdown: () => shutdownCalled,
+    isStopping: () => stopping,
+  };
 }

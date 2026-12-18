@@ -1,3 +1,5 @@
+import type { ModelSamplingDefaults } from "../local-llm/catalog/gguf-sampling.js";
+
 export type ReasoningStyle = "none" | "think-tags" | "channel-tags";
 
 /**
@@ -28,6 +30,23 @@ interface BaseModelProfile {
    */
   prefixReuse?: PrefixReuse;
   /**
+   * The sampling the model's authors recommend, from its GGUF header's
+   * `general.sampling.*` keys or a sibling `generation_config.json`
+   * (`gguf-sampling.ts`, ATO-2202). Set by the profile manager from
+   * `/props.model_path`; the llama-server client uses it under the
+   * request's own values when `localModels.modelSampling` is on.
+   * Absent when the model names none.
+   */
+  sampling?: ModelSamplingDefaults;
+  /**
+   * The weights file the server reports (`/props.model_path`), stamped
+   * by the profile manager. The llama-server provider matches its file
+   * name against the model catalog to find the entry's own sampling and
+   * the person's per-model set (ATO-2482). Absent when `/props` names no
+   * path.
+   */
+  modelPath?: string;
+  /**
    * Physical context window in tokens, read from `llama-server /props`
    * (`default_generation_settings.n_ctx`, with a root `n_ctx` fallback).
    * Absent when the probe failed or an older llama.cpp build did not
@@ -53,6 +72,18 @@ interface BaseModelProfile {
    * server is text-only or the field is missing.
    */
   vision: VisionCapability;
+  /**
+   * Audio-input snapshot from `/props` (`modalities.audio`). Optional
+   * so hand-built profile constants need not carry it: absent reads as
+   * "no audio". `detectModelProfile` sets it only when `/props` says
+   * the model hears.
+   */
+  audio?: AudioCapability;
+}
+
+export interface AudioCapability {
+  supported: boolean;
+  source: "modalities.audio" | "absent";
 }
 
 export interface VisionCapability {
@@ -198,9 +229,31 @@ export const GEMMA4_THINK_PROFILE: TaggedReasoningModelProfile = {
   vision: VISION_ABSENT,
 };
 
+/**
+ * What decided the profile: `"template"` when the chat template alone
+ * identified the reasoning framing, `"name"` when an alias / GGUF file
+ * name hint was needed on top of the template, `"fallback"` when nothing
+ * matched and the model runs as `plain-instruct`. Logged on the
+ * "model profile resolved" line so a wrong profile can be traced to its
+ * cause from the boot log.
+ */
+export type ModelProfileMatch = "template" | "name" | "fallback";
+
+export interface DetectedModelProfile {
+  profile: ModelProfile;
+  matchedBy: ModelProfileMatch;
+}
+
 export function detectModelProfile(
   props: Record<string, unknown>,
 ): ModelProfile {
+  return detectModelProfileWithMatch(props).profile;
+}
+
+/** `detectModelProfile` plus which signal decided it (see `ModelProfileMatch`). */
+export function detectModelProfileWithMatch(
+  props: Record<string, unknown>,
+): DetectedModelProfile {
   const modelNames = readModelNameHints(props);
   const chatTemplate = readString(props.chat_template);
   const templateLower = chatTemplate.toLowerCase();
@@ -208,22 +261,25 @@ export function detectModelProfile(
   const supportsPreserveReasoning =
     readBoolean(caps.supports_preserve_reasoning) ?? false;
 
-  const base = selectBaseProfile(
+  const { profile: base, matchedBy } = selectBaseProfile(
     modelNames,
     templateLower,
     supportsPreserveReasoning,
   );
   const contextWindow = readContextWindow(props);
   const vision = detectVisionSupport(props);
+  const audio = detectAudioSupport(props);
   const enriched = {
     ...base,
     ...(templateLower.includes("enable_thinking")
       ? { supportsThinkingSwitch: true }
       : {}),
     vision,
+    // Only when present, so a text/vision profile keeps its exact shape.
+    ...(audio.supported ? { audio } : {}),
   } as ModelProfile;
-  if (contextWindow === null) return enriched;
-  return { ...enriched, contextWindow };
+  if (contextWindow === null) return { profile: enriched, matchedBy };
+  return { profile: { ...enriched, contextWindow }, matchedBy };
 }
 
 /**
@@ -231,9 +287,8 @@ export function detectModelProfile(
  * signals in priority order, newest llama.cpp surface first:
  *
  * 1. `modalities.vision: true` — current canonical surface (build
- *    `b1-*` and later). The companion `modalities.audio` flag is
- *    ignored here; vision is the only modality the runtime exposes
- *    via `vision.describe` today.
+ *    `b1-*` and later). The companion `modalities.audio` flag is read
+ *    separately by `detectAudioSupport` (for `audio.listen`).
  * 2. Top-level `has_multimodal: true` — older `mtmd` surface.
  * 3. Top-level `multimodal: true` — fork variant.
  * 4. Non-null `mmproj` object (path / n_embd / etc.) at root or
@@ -273,11 +328,28 @@ export function detectVisionSupport(
   return { supported: false, source: "absent" };
 }
 
+/**
+ * Whether the loaded model takes audio input: llama-server reports
+ * `modalities.audio: true` when the projector it loaded has an audio
+ * encoder. Only that field counts — the older `has_multimodal` /
+ * `mmproj` signals do not say which modality the projector serves, so
+ * they are not read as audio.
+ */
+export function detectAudioSupport(
+  props: Record<string, unknown>,
+): AudioCapability {
+  const modalities = readObject(props.modalities);
+  if (readBoolean(modalities.audio) === true) {
+    return { supported: true, source: "modalities.audio" };
+  }
+  return { supported: false, source: "absent" };
+}
+
 function selectBaseProfile(
   modelAlias: string,
   templateLower: string,
   supportsPreserveReasoning: boolean,
-): ModelProfile {
+): DetectedModelProfile {
   // The template is what the model was trained on; the alias is whatever
   // the operator (or our daemon) typed. A full Gemma 4 native thinking
   // template decides on its own, before any alias-gated branch: Gemma 4
@@ -286,7 +358,7 @@ function selectBaseProfile(
   // nemotron-named alias must not push a `<|turn>`-framed model onto the
   // ChatML `<think>` prefill.
   if (hasGemma4NativeThinkTemplate(templateLower)) {
-    return GEMMA4_THINK_PROFILE;
+    return { profile: GEMMA4_THINK_PROFILE, matchedBy: "template" };
   }
   if (
     looksLikeQwenThinkModel(
@@ -295,7 +367,7 @@ function selectBaseProfile(
       supportsPreserveReasoning,
     )
   ) {
-    return QWEN_THINK_PROFILE;
+    return { profile: QWEN_THINK_PROFILE, matchedBy: "name" };
   }
   // Nemotron needs its own detector but not its own profile. Its ChatML
   // template is qwen-shaped — `<think>`/`</think>` prefilled at the
@@ -305,12 +377,21 @@ function selectBaseProfile(
   // alias, which Nemotron's does not match, so without this branch it would
   // fall through to `plain-instruct` and lose its reasoning channel.
   if (looksLikeNemotronThinkModel(modelAlias, templateLower)) {
-    return QWEN_THINK_PROFILE;
+    return { profile: QWEN_THINK_PROFILE, matchedBy: "name" };
+  }
+  // No name hint, but the template itself is the ChatML + `<think>`
+  // framing QWEN_THINK_PROFILE reproduces (ATO-1294): a Qwen or Nemotron
+  // fine-tune served under a neutral `--alias` / file name keeps its
+  // reasoning channel. The signature is strict on purpose — see
+  // `hasChatMlThinkTemplate` — so GLM-style or Harmony templates that
+  // merely mention `<think>` stay plain.
+  if (hasChatMlThinkTemplate(templateLower, supportsPreserveReasoning)) {
+    return { profile: QWEN_THINK_PROFILE, matchedBy: "template" };
   }
   if (looksLikeGemma4ThinkModel(modelAlias, templateLower)) {
-    return GEMMA4_THINK_PROFILE;
+    return { profile: GEMMA4_THINK_PROFILE, matchedBy: "name" };
   }
-  return PLAIN_INSTRUCT_PROFILE;
+  return { profile: PLAIN_INSTRUCT_PROFILE, matchedBy: "fallback" };
 }
 
 /**
@@ -409,6 +490,46 @@ function hasGemma4NativeThinkTemplate(templateLower: string): boolean {
     templateLower.includes("<|think|>") &&
     templateLower.includes("<|turn>system") &&
     templateLower.includes("<|turn>model")
+  );
+}
+
+/**
+ * The ChatML thinking template, recognised from the template alone
+ * (ATO-1294). Qwen 3 and Nemotron both ship it: ChatML turn markers
+ * (`<|im_start|>` and `<|im_end|>`), a `<think>`/`</think>` pair, a
+ * thinking control (`enable_thinking` / `preserve_thinking`, or the
+ * server's `supports_preserve_reasoning` cap), and — the strict part — a
+ * generation prompt that opens the assistant turn and writes `<think>`
+ * itself. That last check reads only what follows the final
+ * `add_generation_prompt`, so a ChatML template that just strips old
+ * `<think>` blocks from history (a non-thinking fine-tune) does not
+ * qualify. GLM's `<|assistant|>` framing and Harmony's
+ * `<|start|>`/`<|channel|>` framing carry no ChatML markers and never
+ * match.
+ */
+function hasChatMlThinkTemplate(
+  templateLower: string,
+  supportsPreserveReasoning: boolean,
+): boolean {
+  if (
+    !templateLower.includes("<|im_start|>") ||
+    !templateLower.includes("<|im_end|>") ||
+    !templateLower.includes("<think>") ||
+    !templateLower.includes("</think>")
+  ) {
+    return false;
+  }
+  const hasThinkingControl =
+    templateLower.includes("enable_thinking") ||
+    templateLower.includes("preserve_thinking") ||
+    supportsPreserveReasoning;
+  if (!hasThinkingControl) return false;
+  const generationAt = templateLower.lastIndexOf("add_generation_prompt");
+  if (generationAt < 0) return false;
+  const generation = templateLower.slice(generationAt);
+  return (
+    generation.includes("<|im_start|>assistant") &&
+    generation.includes("<think>")
   );
 }
 

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 
+import { approvalRequestPayload, resolveApprovalResponse } from "./approval-payload.js";
 import { MessageRouter } from "./message-router.js";
 import { StdioProtocol } from "./stdio-protocol.js";
+import { TurnCancelScope } from "./turn-cancel-scope.js";
 import { getConfig } from "../config/index.js";
 import { checkLlamaServer } from "../llm/llama-server-health.js";
 import { activeTextProviderIsLlamaServer } from "../llm/provider/registry/active-text-provider.js";
 import { resolveLlmConfig } from "../llm/provider/registry/provider-registry.js";
 import { createAgentRuntime } from "../runtime/bootstrap.js";
+import { compactionInstructionsError } from "../runtime/compaction-instructions.js";
 import { installTransportDeadlines } from "../llm/transport-deadlines.js";
 import type { AgentRuntime } from "../runtime/bootstrap.js";
 import type { AgentLoopEvent } from "../agent/agent-contract.js";
@@ -15,6 +18,7 @@ import type {
   ApprovalResponsePayload,
   CancelPayload,
   GetSessionPayload,
+  CompactSessionPayload,
   SendMessagePayload,
   SteerMessagePayload,
   SkillInstallPayload,
@@ -24,11 +28,14 @@ import type {
 import type { SessionState } from "../session/index.js";
 import { installLocalSkill, scanApprovalFromIds, uninstallSkill } from "../skills/index.js";
 import { getAppVersion } from "../version.js";
+import type { CompressedToolResult } from "../compressor/result-compressor.js";
+import { canvasRecordOf } from "../tools/canvas/index.js";
 
 interface ActiveSession {
   session: SessionState;
   runtime: AgentRuntime;
-  controller: AbortController;
+  /** Fresh signal per cancel, so a turn after a cancel can run (ATO-1645). */
+  cancelScope: TurnCancelScope;
   eventSink: (event: AgentLoopEvent) => void;
 }
 
@@ -60,7 +67,7 @@ export async function bootstrapSidecar(): Promise<{
 
   const disposeActive = async (): Promise<void> => {
     if (!active) return;
-    active.controller.abort();
+    active.cancelScope.dispose();
     try {
       await active.runtime.shutdown();
     } catch {
@@ -116,6 +123,8 @@ export async function bootstrapSidecar(): Promise<{
               status: inner.result.status,
               summary: inner.result.summary,
               truncated: inner.result.truncated,
+              // ATO-1137: the canvas an ok `canvas.render` wrote.
+              ...canvasPayload(inner.result),
               // ATO-1145: approval records, auto-approvals included.
               ...(inner.result.approvals !== undefined &&
               inner.result.approvals.length > 0
@@ -224,15 +233,12 @@ export async function bootstrapSidecar(): Promise<{
           active?.eventSink(event);
         },
         onApprovalRequest: (request) => {
-          protocol.emitEvent("approval_request", {
-            approvalId: request.approvalId,
-            sessionId: request.sessionId,
-            tool: request.tool,
-            category: request.category,
-            reason: request.reason,
-            preview: request.preview,
-            affectedResources: request.affectedResources,
-          });
+          // All the fields a host needs to offer "in this chat" and
+          // "always", not only the prompt text (ATO-1270).
+          protocol.emitEvent(
+            "approval_request",
+            approvalRequestPayload(request, active?.runtime.approvals),
+          );
         },
         onSkillRegistryChange: (entries) => {
           protocol.emitEvent("skill_registry_updated", {
@@ -301,11 +307,10 @@ export async function bootstrapSidecar(): Promise<{
           ? { metadata: request.payload.metadata }
           : {}),
       });
-      const controller = new AbortController();
       active = {
         runtime,
         session,
-        controller,
+        cancelScope: new TurnCancelScope(),
         eventSink: forwardAgentEvent(session.id),
       };
       protocol.emitEvent("session_started", {
@@ -325,6 +330,9 @@ export async function bootstrapSidecar(): Promise<{
     }
     const { runtime } = active;
     const sessionId = request.payload.sessionId;
+    // Taken once, at arrival: a `cancel` aborts this signal and arms a
+    // new one for later messages (ATO-1645).
+    const signal = active.cancelScope.signal;
     // Route through the per-session turn controller so two rapid
     // `send_message` requests on the same NDJSON stream serialise
     // FIFO. Re-reading `active.session` inside the run callback is
@@ -335,7 +343,7 @@ export async function bootstrapSidecar(): Promise<{
     const result = await runtime.turnController.enqueue({
       sessionId,
       origin: "sidecar",
-      signal: active.controller.signal,
+      signal,
       run: async () => {
         if (!active || active.session.id !== sessionId) {
           throw new Error(
@@ -351,9 +359,13 @@ export async function bootstrapSidecar(): Promise<{
           // `typeof` rather than `=== undefined`: a JSON client may send
           // `null`, which the old `??` also treated as "not given".
           ...(typeof maxSteps === "number" ? { maxSteps } : {}),
-          signal: active.controller.signal,
+          signal,
           // The desktop app: picks the reply's `### answer-style`.
           origin: "sidecar",
+          // A person reads this chat and answers `approval_request`s, so
+          // a local model that runs out of memory is restarted with a
+          // smaller window only after they say yes (ATO-334, ATO-1290).
+          interactive: true,
         });
       },
     });
@@ -375,13 +387,10 @@ export async function bootstrapSidecar(): Promise<{
     "approval_response",
     (request) => {
       if (!active) return { resolved: false };
-      const resolved = active.runtime.approvals.resolve({
-        approvalId: request.payload.approvalId,
-        approved: request.payload.approved,
-        ...(request.payload.reason !== undefined
-          ? { reason: request.payload.reason }
-          : {}),
-      });
+      const resolved = resolveApprovalResponse(
+        request.payload,
+        active.runtime.approvals,
+      );
       return { resolved };
     },
   );
@@ -406,16 +415,19 @@ export async function bootstrapSidecar(): Promise<{
       if (!active) return { cancelled: false };
       const compacting = active.runtime.cancelSessionCompaction(request.payload.sessionId);
       if (active.session.id !== request.payload.sessionId) return { cancelled: compacting };
-      active.controller.abort();
+      active.cancelScope.cancel();
       return { cancelled: true };
     },
   );
 
-  router.register<GetSessionPayload, Awaited<ReturnType<AgentRuntime["compactSession"]>>>("compact_session", async (request) => {
+  router.register<CompactSessionPayload, Awaited<ReturnType<AgentRuntime["compactSession"]>>>("compact_session", async (request) => {
     if (!active) throw new Error("no active runtime — call start_session first");
     const id = request.payload.sessionId;
     if (typeof id !== "string" || !id) throw new Error("sessionId is required");
-    return active.runtime.compactSession(id);
+    const { instructions } = request.payload;
+    const invalid = compactionInstructionsError(instructions);
+    if (invalid) throw new Error(invalid);
+    return active.runtime.compactSession(id, typeof instructions === "string" ? { instructions } : {});
   });
   router.register<GetSessionPayload, ReturnType<AgentRuntime["getSessionCompaction"]>>("get_compaction", (request) => {
     if (!active) throw new Error("no active runtime — call start_session first");
@@ -514,4 +526,10 @@ if (invokedDirectly) {
   // monotone, so `createAgentRuntime` widening it later is free.
   installTransportDeadlines();
   void bootstrapSidecar();
+}
+
+/** `canvas` on a `tool_call_result` (ATO-1137): the file an ok `canvas.render` wrote. */
+function canvasPayload(result: CompressedToolResult): { canvas?: NonNullable<ReturnType<typeof canvasRecordOf>> } {
+  const canvas = canvasRecordOf(result);
+  return canvas === undefined ? {} : { canvas };
 }

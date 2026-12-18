@@ -31,7 +31,7 @@ export function UpdateModal(props: UpdateModalProps): ReactElement {
         {"  "}
         <Text color={theme.colors.muted}>latest:</Text> v{latest}
       </Text>
-      <Text color={theme.colors.muted}>y = update now · n / Esc = skip</Text>
+      <Text color={theme.colors.muted}>y = update now · n / esc = skip</Text>
     </Box>
   );
 }

@@ -186,6 +186,25 @@ describe("waitForOwnDaemon", () => {
     expect((err as Error).message).toContain("Log tail:");
   });
 
+  // ATO-4601: Qwen 4 on an engine older than llama.cpp b12969.
+  it("says first, in words, that a model is newer than the engine", async () => {
+    const child = fakeChild();
+    const wait = waitForOwnDaemon(
+      opts({
+        child,
+        port: await deadPort(),
+        readLog: () =>
+          "[atomic-agent] launch: model qwen4\n"
+          + "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n",
+      }),
+    );
+    setTimeout(() => child.emit("exit", 1, null), 30);
+    const err = await wait.catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(
+      /^health: This model is newer than the bundled engine\. Update Atomic Agent \(atomic-agent update\), then start it again\. llama-server exited \(code 1\)/,
+    );
+  });
+
   it("refuses a healthy port that serves a different model", async () => {
     const port = await llamaLike(["qwen-3.5-4b"]);
     const err = await waitForOwnDaemon(

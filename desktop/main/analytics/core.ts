@@ -12,13 +12,15 @@ import { join } from "node:path";
 import { app } from "electron";
 
 import { validateEvent, type Props } from "./validate.js";
-import { daysSince, DesktopFlagsStore, resolveInstallId, seedDesktopFlags, sharedIdPath } from "./identity.js";
+import { LastActions } from "./last-actions.js";
+import { daysSince, DesktopFlagsStore, readSupportId, resolveInstallId, seedDesktopFlags, sharedIdPath } from "./identity.js";
 import {
-  analyticsEnabledFor, desktopVersion, doNotTrackIn, explicitAnalyticsEnabled, inheritedOptOut, installChannelFor, isTestRun,
-  readConfigFile, runModeIn, setAgentGate,
+  analyticsEnabledFor, analyticsOffByEnv, desktopVersion, explicitAnalyticsEnabled, inheritedOptOut, installChannelFor, isTestRun,
+  readConfigFile, runModeIn, setAgentGate, teamRunIn,
 } from "./environment.js";
 import { writeAnalyticsSwitch } from "./opt-out.js";
 import { PostHogTransport, type QueuedEvent } from "./transport.js";
+import { desktopOffline, onDesktopOfflineChange } from "../offline-state.js";
 
 const UI_ACTION_CAP = 200;
 /** The quit drains at most this many batches (of 100) inside its 2 s. */
@@ -56,9 +58,21 @@ const S: State = {
 
 const enabledListeners: Array<(on: boolean) => void> = [];
 
+/* ATO-4757: the last actions for app_closed, fed only below, after validation. */
+const lastActions = new LastActions();
+
+/** The last actions recorded this app session (oldest first); empty while analytics is off. */
+export function lastActionsSnapshot(): string[] {
+  return S.enabled ? lastActions.snapshot() : [];
+}
+
+const TEAM_RUN = teamRunIn();
 const transport = new PostHogTransport({
-  canSend: () => S.enabled && !S.testRun,
+  // ATO-1085: offline mode (offline-state.ts) stops sending like the switch does.
+  canSend: () => S.enabled && !S.testRun && !desktopOffline(),
   distinctId: () => installId(),
+  // ATO-1247: read once; a marker file made while the app runs counts from the next launch.
+  team: () => TEAM_RUN,
   echo: process.env.ATOMIC_DESKTOP_ANALYTICS_LOG === "1"
     ? (e: QueuedEvent) => process.stderr.write(`[analytics] ${e.event} ${JSON.stringify(e.properties)}\n`)
     : undefined,
@@ -70,8 +84,9 @@ function readGate(): boolean {
   const tuiCfg = readConfigFile(S.tuiStateDir);
   S.inheritedOff = inheritedOptOut(cfg, tuiCfg);
   S.tuiOptedOut = explicitAnalyticsEnabled(tuiCfg) === false;
-  // DO_NOT_TRACK=1 in the environment wins over both files (ATO-1189).
-  if (doNotTrackIn()) return false;
+  // DO_NOT_TRACK=1 or ATOMIC_AGENT_ANALYTICS=off in the environment wins
+  // over both files (ATO-1189, ATO-760).
+  if (analyticsOffByEnv()) return false;
   return analyticsEnabledFor(cfg, tuiCfg);
 }
 
@@ -125,13 +140,41 @@ export function installId(): string | null {
   return S.installId;
 }
 
+/**
+ * ATO-1466: the support id (Settings › Diagnostics, Help › Report an Issue…).
+ * With analytics on it is the install id itself; with it off, whatever id is
+ * already on disk, read only. Null before `initAnalytics` or on a machine
+ * that never had one.
+ */
+export function supportId(): string | null {
+  const live = installId();
+  if (live) return live;
+  if (!S.stateDir) return null;
+  try {
+    return readSupportId(sharedIdPath(), installIdSources(S.tuiStateDir, S.stateDir, S.tuiOptedOut));
+  } catch {
+    return null;
+  }
+}
+
+/** The desktop state dir analytics was set up with; empty before `initAnalytics`. */
+export function analyticsStateDir(): string {
+  return S.stateDir;
+}
+
 export function analyticsEnabled(): boolean {
   return S.enabled;
 }
 
+/** Analytics on, not a test run, and not offline (ATO-1085): Sentry and the flag reads follow it too. */
 export function sendingAllowed(): boolean {
-  return S.enabled && !S.testRun;
+  return S.enabled && !S.testRun && !desktopOffline();
 }
+
+// ATO-1085: what was queued before offline mode went on never leaves later.
+onDesktopOfflineChange((on) => {
+  if (on) transport.clear();
+});
 
 export function flagsStore(): DesktopFlagsStore | null {
   return S.flags;
@@ -145,7 +188,7 @@ export function onAnalyticsEnabledChange(cb: (on: boolean) => void): void {
 function setEnabled(on: boolean): void {
   if (S.enabled === on) return;
   S.enabled = on;
-  if (!on) transport.clear();
+  if (!on) { transport.clear(); lastActions.clear(); }
   else refreshRunMode();   // not read while it was off
   for (const cb of enabledListeners) {
     try {
@@ -206,6 +249,7 @@ export function track(event: string, props: Props = {}): void {
     if (!S.enabled) return;
     const v = validateEvent(event, props, "main");
     if (!v) return;
+    lastActions.note(v.event, v.props);
     transport.enqueue(v.event, { ...v.props, ...globalProps() });
   } catch {
     /* never */
@@ -222,8 +266,12 @@ export function trackFromRenderer(payload: unknown): void {
     if (v.event === "ui_action") {
       // An action the renderer could not name is noise, not usage: dropped, and not counted.
       if (typeof v.props.action !== "string" || v.props.action === "other") return;
+      // ATO-4757: past the cap the event is not sent, but it still counts as the latest thing done.
+      lastActions.note(v.event, v.props);
       if (S.uiActions >= UI_ACTION_CAP) return;
       S.uiActions += 1;
+    } else {
+      lastActions.note(v.event, v.props);
     }
     transport.enqueue(v.event, { ...v.props, ...globalProps() });
   } catch {

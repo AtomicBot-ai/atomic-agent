@@ -6,6 +6,8 @@ import {
 } from "../../config/provider-auth-mode.js";
 import { resolveLlmProviderApiKey } from "../../config/resolve-llm-api-key.js";
 import { resolveLlmConfig } from "../../llm/provider/registry/index.js";
+import { forgetOpenRouterMedia } from "../../local-llm/core/core-image.js";
+import { openRouterImageKey } from "../../tools/image/openrouter-key.js";
 import { resolveRunMode } from "../../llm/run-mode/index.js";
 import type { AgentRuntime } from "../../runtime/bootstrap.js";
 import type { TuiEventBus } from "../tui-app.js";
@@ -29,6 +31,7 @@ import {
 } from "../../llm/provider/openrouter/fetch-openrouter-chat-catalog.js";
 import { fetchOpenAiCompatModels } from "../../llm/provider/openai/fetch-openai-compat-models.js";
 import { fetchGeminiModels } from "../../llm/provider/gemini/fetch-gemini-models.js";
+import { isNonChatModelId } from "../../cli/models-search-command.js";
 import { OPENAI_COMPAT_DEFAULT_BASE_URL } from "./providers-model-options.js";
 import { isProvidersAction } from "./providers-actions.js";
 import type { ProviderRow } from "./providers-panel-state.js";
@@ -156,7 +159,9 @@ export class ProvidersOrchestrator {
       // `fileEntry` carries this service's header contract
       // (`apiKeyHeader` / `headers`) when it came from a preset, so
       // discovery authenticates exactly the way chat turns will.
-      const models = await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry);
+      const models = chatModelIds(
+        await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry),
+      );
       this.bus.emit({
         type: "providers_chat_model_picker_loaded",
         generation,
@@ -208,7 +213,9 @@ export class ProvidersOrchestrator {
       const models =
         provider.kind === "gemini"
           ? await fetchGeminiModels(apiKey)
-          : await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry);
+          : chatModelIds(
+              await fetchOpenAiCompatModels(baseUrl, apiKey, fileEntry),
+            );
       this.bus.emit({
         type: "providers_inline_models_loaded",
         providerId: id,
@@ -256,6 +263,7 @@ export class ProvidersOrchestrator {
       rows,
       runMode: resolveRunMode(resolved, {
         managedModelId: config.localModels?.managed?.modelId ?? null,
+        ...(config.localModels?.url ? { localServerUrl: config.localModels.url } : {}),
       }),
     });
   }
@@ -435,7 +443,10 @@ export class ProvidersOrchestrator {
       // Both checks are over; from here Esc has nothing to cancel and
       // must not interrupt the save that follows.
       this.wizardVerifyAbort = null;
-      const built = saveProviderWizardToConfig(wizard);
+      const built = saveProviderWizardToConfig(
+        wizard,
+        gate.resolvedKey === undefined ? {} : { resolvedKey: gate.resolvedKey },
+      );
       const exists = this.runtime.providerRegistry
         .listIds()
         .includes(built.entry.id);
@@ -637,9 +648,16 @@ export class ProvidersOrchestrator {
         this.refresh();
         return;
       }
+      const removedKind = getConfig().llm?.providers?.find((p) => p.id === id)?.kind;
       removeLlmProvider(id);
       await this.runtime.providerRegistry.removeProvider(id);
       await this.runtime.reloadLlmProviders();
+      // ATO-425: Core keeps the OpenRouter key the image and video tools gave
+      // it; once no OpenRouter key is left, take it out of Core too. In the
+      // background: it may start Core for a moment.
+      if (removedKind === "openrouter" && openRouterImageKey(getConfig()) === undefined) {
+        void forgetOpenRouterMedia(getConfig().paths.localModelsDataDir);
+      }
       this.bus.emit({ type: "providers_remove_succeeded" });
       this.bus.emit({
         type: "runtime_info",
@@ -703,4 +721,13 @@ function listChatModelOptionsForEntry(
   if (entry.defaultChatModel) out.add(entry.defaultChatModel);
   if (entry.model) out.add(entry.model);
   return [...out];
+}
+
+/**
+ * A fetched `/v1/models` list without the ids the chat route cannot use
+ * (speech, transcription, guard models). Live lists only: a model the
+ * operator configured stays on its own row.
+ */
+function chatModelIds(ids: readonly string[]): readonly string[] {
+  return ids.filter((id) => !isNonChatModelId(id));
 }

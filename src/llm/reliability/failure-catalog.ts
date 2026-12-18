@@ -63,10 +63,22 @@ export const FAILURE_CATALOG = {
     phrase: "The local model isn't running.",
     action: "none",
   },
+  // ATO-1278: the Atomic Chat app's server refused the connection.
+  atomic_chat_not_running: {
+    phrase: "Atomic Chat is not running. Open it and try again.",
+    action: "retry",
+  },
   // Same sentence as `LOCAL_SERVER_NOT_FOUND_MESSAGE`; the host's
   // Reconnect button keys on the frame's `code`, not on this action.
   local_server_not_found: {
     phrase: "This address isn't a model server, or the model isn't loaded there.",
+    action: "none",
+  },
+  // ATO-1277: our engine is not running and another program answers on
+  // its port. The words that say which setting to change ride the
+  // frame's `advice` (`local-port-taken.ts`).
+  local_port_taken: {
+    phrase: "Another program is using the local model's port.",
     action: "none",
   },
   model_loading: {
@@ -78,6 +90,12 @@ export const FAILURE_CATALOG = {
   context_too_long: {
     phrase: "This chat is too long for the model.",
     action: "new-chat-summary",
+  },
+  // ATO-1678: the instructions and tool descriptions alone fill the
+  // window; a new chat would not help, a bigger context or fewer tools do.
+  context_window_too_small: {
+    phrase: "The model's context window is too small for the turned-on tools.",
+    action: "switch-model",
   },
 
   // Provider answered with a refusal.
@@ -113,6 +131,11 @@ export const FAILURE_CATALOG = {
     phrase: "The provider's app isn't installed or isn't signed in.",
     action: "none",
   },
+  // ATO-649: our own daily spend ceiling, not the provider's answer.
+  daily_limit_reached: {
+    phrase: "Today's cloud spending limit is reached, so cloud calls are paused.",
+    action: "switch-model",
+  },
 
   // No answer at all.
   connection_refused: {
@@ -141,9 +164,21 @@ export const FAILURE_CATALOG = {
     phrase: "The model sent back an empty answer.",
     action: "retry",
   },
+  // ATO-1578: a cloud model that answered empty again after the agent's
+  // own re-ask. "Retry" would almost surely give a third empty answer.
+  empty_response_repeated: {
+    phrase: "The model sent back an empty answer twice. Try another model.",
+    action: "switch-model",
+  },
   reply_cut_off: {
     phrase: "The model's reply was cut off before it finished.",
     action: "retry",
+  },
+  // ATO-1678: cut again after the agent told the model to think less and
+  // work in smaller pieces (`repeated-truncation.ts`).
+  reply_cut_off_repeated: {
+    phrase: "The model kept writing past its reply limit. Try another model.",
+    action: "switch-model",
   },
   unfinished_reply: {
     phrase: "The model stopped without finishing its reply.",
@@ -180,6 +215,13 @@ export const FAILURE_CATALOG = {
   tool_crashed: {
     phrase: "A tool failed unexpectedly.",
     action: "retry",
+  },
+  // ATO-1686: the unknown-tool streak ended the turn (`step-unknown-tools.ts`).
+  // Every call already got the closest real tool names; "Retry" would ask
+  // the same model again, so another model is the button.
+  unknown_tools_repeated: {
+    phrase: "This model keeps calling tools that don't exist. Try another model.",
+    action: "switch-model",
   },
 
   // Not a failure, and the catch-all.

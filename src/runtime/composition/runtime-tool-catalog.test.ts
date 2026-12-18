@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { getConfig, resetConfigCache, getStateSecretPaths, getTrustConfigPaths } from "../../config/index.js";
+import { getConfig, resetConfigCache, getStateSecretDirectories, getStateSecretPaths, getTrustConfigPaths } from "../../config/index.js";
 import type { CreateAgentRuntimeOptions } from "../runtime-contract.js";
 import { StructuredLogger } from "../../tracing/structured-logger.js";
 import { ApprovalGate } from "../../approval/approval-gate.js";
@@ -11,6 +11,7 @@ import type { BrowserBackend } from "../../tools/browser/browser-backend.js";
 import * as browserTools from "../../tools/browser/index.js";
 import * as osTools from "../../tools/os/index.js";
 import * as fusionTools from "../../tools/fusion/index.js";
+import * as subagentTools from "../../tools/subagent/index.js";
 import * as readScope from "../../tools/read-scope/index.js";
 import * as skillTools from "../../tools/skill/index.js";
 import { ProfileStore } from "../../memory/profile-store.js";
@@ -24,8 +25,11 @@ import * as mcp from "../../mcp/index.js";
 import type { McpToolMeta, McpSamplingHandler } from "../../mcp/index.js";
 import * as composio from "../../composio/index.js";
 import { setDynamicResourceClassResolver } from "../../agent/tool-resource-class.js";
-import { createRuntimeToolRegistry, registerRuntimeCoreTools, connectRuntimeMcpCatalog, mcpGrammarHookFor, registerRuntimeFusionAndReadScope, runtimeKnownSecrets } from "./runtime-tool-catalog.js";
+import { createRuntimeToolRegistry, registerRuntimeCoreTools, connectRuntimeMcpCatalog, mcpGrammarHookFor, registerRuntimeFusionAndReadScope, runtimeKnownSecrets, isForeignLlamaServer } from "./runtime-tool-catalog.js";
 import { ModelProfileManager } from "../../llm/model-profile-manager.js";
+import { createApiKeyCommandSource, resetCommandIssuedSecrets } from "../../llm/provider/openai/api-key-command.js";
+import { clearProcessSecretsForTests, registerProcessSecret } from "../../error-reporting/process-secrets.js";
+import { CostAccumulator } from "../../llm/provider/cost-accumulator.js";
 import { PLAIN_INSTRUCT_PROFILE } from "../../llm/model-profile.js";
 import { buildGrammar } from "../../llm/grammar/build-grammar.js";
 
@@ -98,7 +102,7 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
       const requests = new Map<string, string>(); const recent = vi.fn(() => []);
       const registration = vi.spyOn(osTools, "registerOsTools");
       const skillRegistration = vi.spyOn(skillTools, "registerSkillTools");
-      registerRuntimeCoreTools({ config, toolRegistry: registry, dangerous, logger, sessionStore: { listRecentWorkingDirs: recent, listSummaryPage: () => [], listChatLines: () => [] },
+      registerRuntimeCoreTools({ config, toolRegistry: registry, dangerous, logger, sessionStore: { listRecentWorkingDirs: recent, listSummaryPage: () => [], listChatLines: () => [], searchTranscripts: () => ({ hits: [], pending: 0 }), listSearchableChatLines: () => [], load: () => null },
         resolveOriginalRequest: id => requests.get(id), declaredInputs, shellJobs, skillRegistry: new SkillRegistry({ globalDir: join(directory, "skills"), projectDir: null }), profileStore, notesStore });
       const wired = registration.mock.calls[0]?.[1]; if (!wired) throw new Error("OS tools not registered");
       expect(wired.approvals).toBe(approvals); expect(wired.approvalRequired).toBe(true);
@@ -106,6 +110,8 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
       expect(wired.trustConfigPaths).toEqual(getTrustConfigPaths(config.paths)); expect(wired.stateDir).toBe(config.paths.stateDir);
       // Skill scripts share the shell's passthrough list (ATO-877).
       expect(skillRegistration.mock.calls[0]?.[3]).toBe(config.tools.shell.envPassthrough);
+      // Skill history (ATO-580): skill uses reach the usage ledger.
+      expect(typeof skillRegistration.mock.calls[0]?.[5]).toBe("function");
       requests.set("session", "new request"); expect(wired.resolveOriginalRequest?.("session")).toBe("new request");
       wired.listRecentSessionDirs(7); expect(recent).toHaveBeenCalledWith(7);
       config.git.remoteSync = false; expect(wired.shellPolicy?.isGitRemoteSyncEnabled()).toBe(false);
@@ -115,7 +121,7 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
       expect(registry.has("tool.view")).toBe(false);
       // Computer use is opt-in (`tools.screen.enabled`, default off): no input tool registered.
       expect(config.tools.screen.enabled).toBe(false);
-      for (const name of ["os.screen.click", "os.screen.type", "os.screen.key"]) expect(registry.has(name), name).toBe(false);
+      for (const name of ["os.screen.click", "os.screen.type", "os.screen.key", "os.screen.elements", "os.screen.press"]) expect(registry.has(name), name).toBe(false);
       // Pointing is on by default (ATO-1018), macOS only: the marks and the screenshot they read.
       expect(config.tools.screen.point).toBe(true);
       for (const name of ["os.screen.point", "os.screen.capture"]) expect(registry.has(name), name).toBe(process.platform === "darwin");
@@ -133,7 +139,7 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
       const dangerous = { approvals: new ApprovalGate({ emit: () => {}, level: 5 }), approvalRequired: true };
       const registration = vi.spyOn(osTools, "registerOsTools");
       registerRuntimeCoreTools({ config, toolRegistry: createRuntimeToolRegistry(config, backend, dangerous), dangerous, logger,
-        sessionStore: { listRecentWorkingDirs: () => [], listSummaryPage: () => [], listChatLines: () => [] },
+        sessionStore: { listRecentWorkingDirs: () => [], listSummaryPage: () => [], listChatLines: () => [], searchTranscripts: () => ({ hits: [], pending: 0 }), listSearchableChatLines: () => [], load: () => null },
         resolveOriginalRequest: () => undefined, declaredInputs: new osTools.DeclaredInputsRegistry(), shellJobs,
         skillRegistry: new SkillRegistry({ globalDir: join(directory, "skills"), projectDir: null }), profileStore, notesStore,
         webSearchKeyHelp: "integrations-hub" });
@@ -207,7 +213,7 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
     vi.spyOn(owner.mcpManager, "listAllToolMeta").mockReturnValue([meta("first")]);
     await owner.createRefreshMcp()();
     expect(manager.getGrammar()).toContain('"\\"mcp.disabled.first\\""');
-    expect(manager.getGrammar()).toMatch(/^tool-name ::= .*\| mcp-native-tool \| mcp-server-tool \|/m);
+    expect(manager.getGrammar()).toMatch(/^tool-name ::= .*\| mcp-native-tool \| mcp-server-tool$/m);
     expect(manager.getGrammar()).toBe(owner.getGrammar());
     expect(mcpGrammarHookFor(undefined)).toEqual({});
   });
@@ -219,6 +225,9 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
     expect(initial.some(tool => tool.name === "fusion.delegate" || tool.name === "vision.describe")).toBe(false);
     setFusion(true); const fusion = owner.effectiveToolDescriptors(); expect(fusion).not.toBe(initial);
     expect(fusion.some(tool => tool.name === "fusion.delegate")).toBe(true); expect(owner.effectiveToolDescriptors()).toBe(fusion);
+    // The other side of the fusion gate (ATO-1670): subagent.run is offered only outside Fusion.
+    expect(initial.some(tool => tool.name === "subagent.run")).toBe(true);
+    expect(fusion.some(tool => tool.name === "subagent.run")).toBe(false);
     setVision(true); const vision = owner.effectiveToolDescriptors(); expect(vision).not.toBe(fusion);
     expect(vision.some(tool => tool.name === "vision.describe")).toBe(true); expect(owner.effectiveToolDescriptors()).toBe(vision);
     setFusion(false); setVision(false);
@@ -268,6 +277,24 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
     expect(complete.mock.calls[0]?.[0]).toMatchObject({ slotId: -1, cachePrompt: false, maxTokens: 8 });
   });
 
+  it("lets a server added to config.json after start use tool secrets, through the wiring the manager gets (ATO-2530 review round 2)", async () => {
+    const { input } = deps(); input.config.mcp.servers = [disabledServer];
+    const owner = await connect(input);
+    // The check the manager hands every client at spawn.
+    const mayUse = (owner.mcpManager as unknown as { deps: { mayUseToolSecrets?: (s: { name: string }) => boolean } }).deps.mayUseToolSecrets;
+    if (!mayUse) throw new Error("mayUseToolSecrets is not wired");
+    expect(mayUse({ name: "disabled" })).toBe(true);
+    expect(mayUse({ name: "later" })).toBe(false);
+    // `/mcp add` writes config.json first and connects after: the names fixed at start do not list it.
+    await mkdir(dirname(input.config.paths.userConfigFile), { recursive: true });
+    await writeFile(input.config.paths.userConfigFile, JSON.stringify({
+      mcp: { servers: [{ name: "later", enabled: false, transport: { kind: "stdio", command: "must-not-start" } }] },
+    }));
+    resetConfigCache();
+    expect(mayUse({ name: "later" })).toBe(true);
+    expect(mayUse({ name: "never-listed" })).toBe(false);
+  });
+
   it("preserves an unexpected manager-start rejection and does not invent failed-boot rollback", async () => {
     const { input } = deps(); input.config.mcp.servers = [disabledServer];
     const failure = new Error("manager start rejected"); let retained: mcp.McpManager | undefined;
@@ -293,7 +320,7 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
     registerRuntimeFusionAndReadScope({ config, toolRegistry, approvals, dangerous, declaredInputs: new osTools.DeclaredInputsRegistry(),
       resolveOriginalRequest, runTurn: async () => externalOperation(), createEphemeralSession: () => createEmptySessionState({ id: "worker", workingDir: directory }),
       prepareLocalLink: async () => {}, emitAgentLoopEventFor: () => {}, resolveCurrentRunMode: () => resolveRunMode(resolveLlmConfig(config)),
-      providerRegistry: { getProvider: () => undefined }, llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const }, slotManager: { poolSize: () => 2 }, workingDir: directory, logger });
+      providerRegistry: { getProvider: () => undefined, modelVariant: async () => undefined }, llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const }, slotManager: { poolSize: () => 2 }, workingDir: directory, logger });
     const wired = builder.mock.calls[0]?.[0]; const protectedReads = confinement.mock.calls[0]?.[1];
     if (!wired || !protectedReads) throw new Error("late tool phase missing");
     expect(wired.approvals).toBe(approvals); expect(wired.approvalRequired).toBe(true);
@@ -302,11 +329,144 @@ describe("runtime tool assembly phases and live MCP catalog", () => {
     expect(wired.workerSupportsSlotAffinity("missing")).toBe(false);
     expect(protectedReads.approvals).toBe(dangerous);
     // The secret-file guard gets the state's own list (ATO-877).
-    expect(protectedReads.stateSecrets).toEqual({ stateDir: config.paths.stateDir, files: getStateSecretPaths(config.paths) });
+    // ATO-2496: plus the sign-in folders, which ask on a read tool too.
+    expect(protectedReads.stateSecrets).toEqual({ stateDir: config.paths.stateDir, files: getStateSecretPaths(config.paths), secretDirectories: getStateSecretDirectories(config.paths.stateDir) });
     config.agent.readScope = "unrestricted"; expect(protectedReads.readScope?.()).toBe("unrestricted");
     config.agent.readScope = "working-dir"; expect(protectedReads.readScope?.()).toBe("working-dir");
-    expect(toolRegistry.list().map(tool => tool.name)).toEqual(["os.fs.read", "fusion.delegate"]);
+    // subagent.run registers right after fusion.delegate (ATO-1670).
+    expect(toolRegistry.list().map(tool => tool.name)).toEqual(["os.fs.read", "fusion.delegate", "subagent.run"]);
     expect(builder.mock.invocationCallOrder[0]).toBeLessThan(confinement.mock.invocationCallOrder[0] ?? 0);
+  });
+});
+
+describe("settings subagent profiles reach subagent.run as they reach fusion.delegate (ATO-2002)", () => {
+  it("finds an llm.runMode.agentProfiles entry by name through both loaders", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "catalog-settings-profiles-"));
+    vi.stubEnv("ATOMIC_AGENT_STATE_DIR", directory);
+    resetConfigCache();
+    try {
+      const config = getConfig(); const toolRegistry = new ToolRegistry();
+      // Written after startup: the loaders reread config.json per call.
+      await mkdir(dirname(config.paths.userConfigFile), { recursive: true });
+      await writeFile(config.paths.userConfigFile, JSON.stringify({
+        llm: { runMode: { agentProfiles: { "settings-role": { description: "From the settings", prompt: "Check the settings path." } } } },
+      }));
+      const approvals = new ApprovalGate({ emit: () => {}, level: 5 });
+      const fusionBuilder = vi.spyOn(fusionTools, "buildFusionDelegateTool");
+      const subagentBuilder = vi.spyOn(subagentTools, "buildSubagentRunTool");
+      registerRuntimeFusionAndReadScope({ config, toolRegistry, approvals, dangerous: { approvals, approvalRequired: false }, declaredInputs: new osTools.DeclaredInputsRegistry(),
+        resolveOriginalRequest: () => undefined, runTurn: async () => externalOperation(), createEphemeralSession: () => createEmptySessionState({ id: "worker", workingDir: directory }),
+        prepareLocalLink: async () => {}, emitAgentLoopEventFor: () => {}, resolveCurrentRunMode: () => resolveRunMode(resolveLlmConfig(config)),
+        providerRegistry: { getProvider: () => undefined, modelVariant: async () => undefined }, llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const },
+        slotManager: { poolSize: () => 2 }, workingDir: directory, logger });
+      const fusionProfiles = fusionBuilder.mock.calls.at(-1)?.[0].resolveAgentProfiles;
+      const subagentProfiles = subagentBuilder.mock.calls.at(-1)?.[0].resolveAgentProfiles;
+      if (!fusionProfiles || !subagentProfiles) throw new Error("profile loader seam missing");
+      const viaSubagent = subagentProfiles(directory).get("settings-role");
+      expect(viaSubagent).toMatchObject({ name: "settings-role", source: "settings", prompt: "Check the settings path." });
+      expect(fusionProfiles(directory).get("settings-role")).toMatchObject({ name: "settings-role", source: "settings" });
+      // One loader, two callers: the same names on both sides.
+      expect(subagentProfiles(directory).profiles.map((p) => p.name)).toEqual(fusionProfiles(directory).profiles.map((p) => p.name));
+    } finally {
+      vi.restoreAllMocks(); vi.unstubAllEnvs(); resetConfigCache();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fusion escalation calls in the session readout (ATO-1388)", () => {
+  it("records an escalation or judge call on the session that delegated, and nothing without one", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "catalog-usage-"));
+    try {
+      const config = getConfig(); const toolRegistry = new ToolRegistry();
+      const approvals = new ApprovalGate({ emit: () => {}, level: 5 });
+      const builder = vi.spyOn(fusionTools, "buildFusionDelegateTool");
+      const record = vi.fn();
+      const usage = { promptTokens: 1_000, completionTokens: 200, totalTokens: 1_200 };
+      const provider = { complete: vi.fn(async () => ({ content: "advice", usage, modelId: "big" })) };
+      registerRuntimeFusionAndReadScope({ config, toolRegistry, approvals, dangerous: { approvals, approvalRequired: false }, declaredInputs: new osTools.DeclaredInputsRegistry(),
+        resolveOriginalRequest: () => undefined, runTurn: async () => externalOperation(), createEphemeralSession: () => createEmptySessionState({ id: "worker", workingDir: directory }),
+        prepareLocalLink: async () => {}, emitAgentLoopEventFor: () => {}, resolveCurrentRunMode: () => resolveRunMode(resolveLlmConfig(config)),
+        providerRegistry: { getProvider: () => provider as never, modelVariant: async () => provider as never }, llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const },
+        slotManager: { poolSize: () => 2 }, workingDir: directory, logger, sessionUsage: { record } });
+      const wired = builder.mock.calls.at(-1)?.[0];
+      if (!wired?.escalationComplete) throw new Error("escalation seam missing");
+      const signal = new AbortController().signal;
+      await wired.escalationComplete({ providerId: "cloud", prompt: "p", maxOutputTokens: 100, signal, sessionId: "s-1" });
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith("s-1", expect.objectContaining({ providerId: "cloud", modelId: "big", usage, local: false }));
+      await wired.escalationComplete({ providerId: "cloud", prompt: "p", maxOutputTokens: 100, signal });
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fusion escalation and judge calls on their own model (ATO-1560)", () => {
+  it("asks the provider's copy built for the target's model, and the provider itself without one", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "catalog-turn-model-"));
+    try {
+      const config = getConfig(); const toolRegistry = new ToolRegistry();
+      const approvals = new ApprovalGate({ emit: () => {}, level: 5 });
+      const builder = vi.spyOn(fusionTools, "buildFusionDelegateTool");
+      const base = { complete: vi.fn(async () => ({ content: "base", modelId: "model-a" })) };
+      const variant = { complete: vi.fn(async () => ({ content: "variant", modelId: "model-b" })) };
+      const asked: Array<[string, string]> = [];
+      registerRuntimeFusionAndReadScope({ config, toolRegistry, approvals, dangerous: { approvals, approvalRequired: false }, declaredInputs: new osTools.DeclaredInputsRegistry(),
+        resolveOriginalRequest: () => undefined, runTurn: async () => externalOperation(), createEphemeralSession: () => createEmptySessionState({ id: "worker", workingDir: directory }),
+        prepareLocalLink: async () => {}, emitAgentLoopEventFor: () => {}, resolveCurrentRunMode: () => resolveRunMode(resolveLlmConfig(config)),
+        providerRegistry: {
+          getProvider: () => base as never,
+          modelVariant: async (id: string, model: string) => { asked.push([id, model]); return variant as never; },
+        },
+        llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const },
+        slotManager: { poolSize: () => 2 }, workingDir: directory, logger });
+      const wired = builder.mock.calls.at(-1)?.[0];
+      if (!wired?.escalationComplete) throw new Error("escalation seam missing");
+      const signal = new AbortController().signal;
+      const withModel = await wired.escalationComplete({ providerId: "cloud", model: "model-b", prompt: "p", maxOutputTokens: 100, signal });
+      const without = await wired.escalationComplete({ providerId: "cloud", prompt: "p", maxOutputTokens: 100, signal });
+      expect(asked).toEqual([["cloud", "model-b"]]);
+      expect(withModel.content).toBe("variant");
+      expect(without.content).toBe("base");
+      expect(variant.complete).toHaveBeenCalledTimes(1);
+      expect(base.complete).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fusion escalation calls in llm.costTracking (ATO-1497)", () => {
+  it("adds an escalation's cost to the session and day totals, with or without a delegating session", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "catalog-cost-"));
+    try {
+      const config = getConfig(); const toolRegistry = new ToolRegistry();
+      const approvals = new ApprovalGate({ emit: () => {}, level: 5 });
+      const builder = vi.spyOn(fusionTools, "buildFusionDelegateTool");
+      const costAccumulator = new CostAccumulator();
+      // A provider-billed cost is a known price whatever the catalogue says.
+      const usage = { promptTokens: 1_000, completionTokens: 200, totalTokens: 1_200, costUsd: 0.25 };
+      const provider = { complete: vi.fn(async () => ({ content: "advice", usage, modelId: "big" })) };
+      registerRuntimeFusionAndReadScope({ config, toolRegistry, approvals, dangerous: { approvals, approvalRequired: false }, declaredInputs: new osTools.DeclaredInputsRegistry(),
+        resolveOriginalRequest: () => undefined, runTurn: async () => externalOperation(), createEphemeralSession: () => createEmptySessionState({ id: "worker", workingDir: directory }),
+        prepareLocalLink: async () => {}, emitAgentLoopEventFor: () => {}, resolveCurrentRunMode: () => resolveRunMode(resolveLlmConfig(config)),
+        providerRegistry: { getProvider: () => provider as never, modelVariant: async () => provider as never }, llama: { measuredTokensPerSecond: () => null, fetchSlots: async () => ({ slots: [] }), probeHealth: async () => "answered" as const },
+        slotManager: { poolSize: () => 2 }, workingDir: directory, logger, sessionUsage: { record: vi.fn() }, costAccumulator });
+      const wired = builder.mock.calls.at(-1)?.[0];
+      if (!wired?.escalationComplete) throw new Error("escalation seam missing");
+      const signal = new AbortController().signal;
+      await wired.escalationComplete({ providerId: "cloud", prompt: "p", maxOutputTokens: 100, signal, sessionId: "s-1" });
+      expect(costAccumulator.snapshot()).toEqual(expect.objectContaining({ sessionUsd: 0.25, dayUsd: 0.25, lastModelId: "big" }));
+      await wired.escalationComplete({ providerId: "cloud", prompt: "p", maxOutputTokens: 100, signal });
+      expect(costAccumulator.snapshot().sessionUsd).toBeCloseTo(0.5);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 
@@ -340,5 +500,64 @@ describe("runtimeKnownSecrets (ATO-1077)", () => {
       { label: "mcp-gh-GITHUB_TOKEN", value: "Gg1Hh2Ii3Jj4" },
       { label: "mcp-remote-header", value: "Rr1Ss2Tt3Uu4" },
     ]);
+  });
+
+  it("lists the values behind a provider's extra key env vars too (ATO-471)", () => {
+    const config = {
+      llm: {
+        activeTextProvider: "groq",
+        activeEmbeddingProvider: "groq",
+        providers: [
+          {
+            id: "groq",
+            kind: "openai-compatible",
+            apiKey: "Aa1Bb2Cc3Dd4",
+            extraApiKeyEnvVars: ["XK_ONE", "XK_TWO", "XK_UNSET"],
+          },
+        ],
+      },
+    } as unknown as Parameters<typeof runtimeKnownSecrets>[0];
+    const env = { XK_ONE: "Ee5Ff6Gg7Hh8", XK_TWO: "Ii9Jj0Kk1Ll2" };
+    const groq = runtimeKnownSecrets(config, env).filter((s) => s.label === "groq-key");
+    expect(groq).toEqual([
+      { label: "groq-key", value: "Aa1Bb2Cc3Dd4" },
+      { label: "groq-key", value: "Ee5Ff6Gg7Hh8" },
+      { label: "groq-key", value: "Ii9Jj0Kk1Ll2" },
+    ]);
+  });
+
+  it("masks the token a provider key command printed (Vertex AI, ATO-468)", async () => {
+    const source = createApiKeyCommandSource(["gcloud", "auth", "print-access-token"], {
+      label: "google-vertex",
+      run: async () => "ya29.Kk1Ll2Mm3Nn4\n",
+    });
+    await source.get();
+    try {
+      expect(runtimeKnownSecrets({}, {})).toEqual([
+        { label: "google-vertex-key-command", value: "ya29.Kk1Ll2Mm3Nn4" },
+      ]);
+    } finally {
+      resetCommandIssuedSecrets();
+    }
+  });
+
+  it("masks the key serve runs with, which no env variable carries (ATO-1705)", () => {
+    registerProcessSecret("serve-api-key", "9f3c2a7e5b1d8c4a6e0f2b9d7c5a3e1f");
+    try {
+      expect(runtimeKnownSecrets({}, {})).toEqual([
+        { label: "serve-api-key", value: "9f3c2a7e5b1d8c4a6e0f2b9d7c5a3e1f" },
+      ]);
+    } finally {
+      clearProcessSecretsForTests();
+    }
+  });
+});
+
+describe("isForeignLlamaServer (ATO-1562)", () => {
+  it("is a llama-server entry on a server other than the main local one", () => {
+    expect(isForeignLlamaServer({ kind: "llama-server", url: "http://127.0.0.1:8080" }, "http://127.0.0.1:19091")).toBe(true);
+    expect(isForeignLlamaServer({ kind: "llama-server", url: "http://127.0.0.1:19091/" }, "http://127.0.0.1:19091")).toBe(false);
+    expect(isForeignLlamaServer({ kind: "llama-server" }, "http://127.0.0.1:19091")).toBe(false);
+    expect(isForeignLlamaServer({ kind: "openai-compatible", url: "http://127.0.0.1:1234" }, "http://127.0.0.1:19091")).toBe(false);
   });
 });

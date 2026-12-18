@@ -19,7 +19,10 @@ function updState() { return UPD.state; }
 /** Main's state, as pushed or answered. */
 function appUpdApply(st) {
   if (!st || typeof st !== 'object') return;
+  const wasRequired = updRequired();
   UPD.state = st;
+  // ATO-1125: the empty chat draws the required-update card (updRequiredHTML).
+  if (updRequired() !== wasRequired && typeof render === 'function') render();
   updToastSync();
   // Over Settings the column must stay clear of Done (renderer.js toastsClearCard).
   toastsClearCard();
@@ -76,6 +79,11 @@ function updToastHTML(st) {
       st.fake ? btn('btn-s', 'later', 'Close') : '');
   }
   // available
+  if (st.required) {
+    return ico('alert') + body(st.required === 'broken' ? 'Update required' : 'Please update Atomic Agent',
+      st.downloadError ? esc(st.downloadError) : esc(updRequiredText(st)),
+      btn('btn-p', 'update', st.downloadError ? 'Try again' : 'Update') + btn('btn-s', 'notnow', 'Not now'));
+  }
   return ico('download') + body('Atomic Agent ' + v + ' is available',
     st.downloadError ? esc(st.downloadError) : (st.notes ? esc(st.notes) : ''),
     btn('btn-p', 'update', st.downloadError ? 'Try again' : 'Update') + btn('btn-s', 'notnow', 'Not now'),
@@ -105,7 +113,7 @@ function updToastSync(boxIn) {
   }
   /* Not turnRunning: a turn starting or ending only renames Restart, in
      place below, so the button under the pointer is never rebuilt. */
-  const key = [st.phase, st.version, st.notes, st.downloadError, st.installNote, st.fake].join('|');
+  const key = [st.phase, st.version, st.notes, st.downloadError, st.installNote, st.fake, st.required].join('|');
   if (!n) {
     n = document.createElement('div');
     n.className = 'toast toast-upd';
@@ -140,6 +148,36 @@ function updToastSync(boxIn) {
   }
 }
 
+/* ---- ATO-1125: a version the feed's policy lists ----
+   main/update-policy.ts reads it. Below the minimum the toast and the empty
+   chat warn, and a chat still starts. A broken version shows "Update
+   required" on the empty chat and starts no new chat (renderer submit asks
+   updHoldsNewChat). A chat with messages and a running turn are never held.
+   No policy, or a failed check: st.required is null and nothing changes. */
+
+function updRequired() { return UPD.state && UPD.state.required ? UPD.state.required : null; }
+
+function updRequiredText(st) {
+  const v = st.version ? 'Atomic Agent ' + st.version : 'the new version';
+  return st.required === 'broken'
+    ? 'This version has a known problem. Update to ' + v + ' to start a new chat. Chats you already have keep working.'
+    : 'This version is no longer supported. Update to ' + v + '.';
+}
+
+function updHoldsNewChat(logLength, turnRunning) {
+  return updRequired() === 'broken' && !logLength && !turnRunning;
+}
+
+function updRequiredHTML() {
+  const st = UPD.state;
+  if (!updRequired()) return '';
+  const act = st.phase === 'ready' ? ['install', updRestartLabel(st)]
+    : st.phase === 'downloading' || st.phase === 'waiting' || st.phase === 'installing' ? null : ['update', 'Update'];
+  return '<div class="tk-notice tk-notice--' + (st.required === 'broken' ? 'red' : 'amber') + ' upd-required" role="' + (st.required === 'broken' ? 'alert' : 'status') + '">' + ic('alert')
+    + '<span class="grow">' + (st.required === 'broken' ? '<b>Update required.</b> ' : '') + esc(updRequiredText(st)) + '</span>'
+    + (act ? '<button class="btn btn-p sm" data-act="appupd:' + act[0] + '">' + esc(act[1]) + '</button>' : '') + '</div>';
+}
+
 /* ---- Settings › General ---- */
 
 function updResultLine(st) {
@@ -154,7 +192,7 @@ function updResultLine(st) {
   const r = st.manualCheck && st.manualCheck.result;
   if (r && r.kind === 'error') return {text: r.message, tone: 'warn'};
   if (st.phase === 'available' && st.version) return {text: 'Version ' + st.version + ' is available', tone: 'ok'};
-  if (r && r.kind === 'up-to-date') return {text: 'You’re up to date — ' + st.currentVersion, tone: 'ok'};
+  if (r && r.kind === 'up-to-date') return {text: 'You’re up to date (version ' + st.currentVersion + ').', tone: 'ok'};
   return {text: '', tone: ''};
 }
 
@@ -181,9 +219,12 @@ function updAutoRowHTML(st) {
     + '</div>';
 }
 
-/* ATO-575: stable or beta. Only where the app updates itself; off, the version stays until a stable one is newer. */
+/* ATO-575: stable or beta. Only where the app updates itself; off, the version stays until a stable one is newer.
+   ATO-2414: hidden until betas are published (main's BETA_CHANNEL_SHIPPED).
+   ATO-2745: but shown while it is ON, so someone who turned it on earlier can turn it off (VS Code and
+   Chrome keep the channel visible to people on it). Once off, it is hidden again. */
 function updBetaRowHTML(st) {
-  if (!st || !st.enabled) return '';
+  if (!st || !st.enabled || !(st.betaOffered || st.beta)) return '';
   const on = !!st.beta;
   return '<div class="tk-setrow" id="set-upd-beta">'
       + '<div class="body"><div class="t">Get beta versions</div>'

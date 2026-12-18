@@ -18,6 +18,35 @@ export type {
 } from "./http-server.js";
 
 export { buildRouteTable } from "./route-table.js";
+export {
+  HTTP_ROLES,
+  HTTP_SCOPES,
+  ROLE_SCOPES,
+  ROUTE_SCOPES,
+  isHttpRole,
+  roleHasScope,
+  scopeForRoute,
+} from "./http-scopes.js";
+export type { HttpRole, HttpScope } from "./http-scopes.js";
+export {
+  addHttpToken,
+  createHttpTokenSource,
+  httpTokensPath,
+  readHttpTokens,
+  removeHttpToken,
+} from "./http-token-store.js";
+export type { StoredHttpToken } from "./http-token-store.js";
+export { buildTunnelRouteTable } from "./tunnel-route-table.js";
+export {
+  getWebhookTunnelStatus,
+  resetWebhookTunnelStatus,
+  setWebhookTunnelStatus,
+} from "./webhook-tunnel-status.js";
+export type { WebhookTunnelStatus } from "./webhook-tunnel-status.js";
+export type { RouteTableOptions } from "./route-table.js";
+// ATO-2336: the shared local model (`/raw/v1`) and its key.
+export { isModelShareEnabled, RAW_MODEL_PREFIX } from "./route-raw-model.js";
+export { ensureModelShareKey, modelShareKeyPath, readModelShareKey, rotateModelShareKey } from "./model-share-key.js";
 
 export { createTelegramPairingHandlers } from "./route-telegram-pairing.js";
 export type {
@@ -35,6 +64,7 @@ export {
   COMPLETION_ID_HEADER,
   EXTENSIONS_HEADER,
   SCREEN_OVERLAY_HEADER,
+  QUESTIONS_HEADER,
   createChatCompletionsHandler,
 } from "./openai-chat-completions.js";
 

@@ -5,7 +5,15 @@ import {
 
 export const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com";
 export const GEMINI_API_PATH_PREFIX = "/v1beta/openai";
-export const GEMINI_DEFAULT_CHAT_MODEL = "gemini-2.5-flash";
+/**
+ * The chat model a Gemini entry uses when it names none (ATO-2965). Since
+ * 2026-12-01 Google answers every `gemini-2.5-flash` request with
+ * `gemini-3.5-flash-lite` at that model's price, so the default names the
+ * model that actually answers: same price, and the "Cheap" Gemini tier
+ * (`model-tiers.ts`). A config that saved `gemini-2.5-flash` keeps it;
+ * Google routes it the same way.
+ */
+export const GEMINI_DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite";
 
 export type GeminiProviderOptions = Omit<
   OpenAiProviderOptions,

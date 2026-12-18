@@ -1,6 +1,5 @@
 import { describeReason } from "./describe-reason.js";
 import type { FailedAttempt } from "./failed-attempts.js";
-import type { ResolvedFallbackChain } from "./fallback-config.js";
 import { falloverCause } from "./link-failure-kind.js";
 import { classifyFailureCause } from "../reliability/classify-failure-cause.js";
 import type { FailureCauseId } from "../reliability/failure-catalog.js";
@@ -18,6 +17,8 @@ import {
   type PartitionState,
 } from "./partition-state.js";
 import { shouldAdvance } from "./should-advance.js";
+import { armTurnHeadCooldown, turnHeadResting } from "./turn-head-cooldown.js";
+import { freezePartitionPrimary, partitionChain, type ChainResolver } from "./frozen-turn-primary.js";
 
 /** Emitted once per state transition; wired to an `AgentLoopEvent` by bootstrap. */
 export interface ProviderSwitchNotice {
@@ -30,7 +31,7 @@ export interface ProviderSwitchNotice {
    * (`falloverCause`), when it is a cloud provider's answer. The reason
    * text is cut short and can read a rate limit as billing; this cannot.
    */
-  cause?: "billing" | "auth" | "other";
+  cause?: "billing" | "auth" | "spend-limit" | "other";
   /**
    * The failure-catalog cause of the error behind an "away"
    * (`classifyFailureCause`), for the plain "switched to" sentence
@@ -48,8 +49,8 @@ export interface ProviderPick {
 }
 
 export interface FallbackChainOptions {
-  /** Live resolver — re-read each turn so config hot-swaps take effect. */
-  resolve: () => ResolvedFallbackChain;
+  /** Live resolver — re-read each turn so config hot-swaps take effect (`ChainResolver`). */
+  resolve: ChainResolver;
   /** Injectable clock; defaults to `Date.now`. */
   now?: () => number;
   /** One-shot state-change notices (switch away / switch back). */
@@ -78,7 +79,7 @@ const DEFAULT_PARTITION = "";
  *   3. `recordSuccess(id, wasProbe)` when a provider answers.
  */
 export class ProviderFallbackChain {
-  private readonly resolve: () => ResolvedFallbackChain;
+  private readonly resolve: ChainResolver;
   private readonly now: () => number;
   private readonly noticeSink?: (notice: ProviderSwitchNotice) => void;
   private readonly logger?: FallbackLogger;
@@ -108,15 +109,14 @@ export class ProviderFallbackChain {
    * stand-in (`isStandIn`) is probed past at once, cooldown or not.
    */
   pickProvider(partitionKey: string = DEFAULT_PARTITION): ProviderPick {
-    const { chain } = this.resolve();
+    const p = this.partition(partitionKey);
+    const chain = partitionChain(this.resolve, p);
     const primary = chain[0];
     if (!primary) {
       // Degenerate: no configured chain. Caller will surface its own
       // "no provider" error; return a harmless sentinel.
       return { providerId: "", isProbe: false };
     }
-
-    const p = this.partition(partitionKey);
 
     // A user hot-swap (new primary) or a chain edit that dropped the
     // override provider drops the override entirely.
@@ -126,6 +126,13 @@ export class ProviderFallbackChain {
 
     if (!p.overrideId) {
       return { providerId: primary, isProbe: false };
+    }
+
+    // A turn moved off a weak head stays off it until the turn ends
+    // (ATO-2434): the head is up, so a probe would answer and bring the
+    // rest of the turn back to the model that was judged weak.
+    if (p.headEscalated) {
+      return { providerId: p.overrideId, isProbe: false };
     }
 
     // On an override: consider probing the primary.
@@ -159,14 +166,17 @@ export class ProviderFallbackChain {
     const decision = shouldAdvance(err);
     if (!decision.advance) return null;
 
-    const { chain, timing } = this.resolve();
+    const { timing } = this.resolve();
     const p = this.partition(partitionKey);
+    const chain = partitionChain(this.resolve, p);
     registerBreakerFailure(
       this.breaker(p, fromId),
       this.now(),
       decision.immediate,
       timing,
     );
+    // The turn's head failed: it rests before heading a turn again (ATO-2435).
+    if (fromId === p.turnPrimaryId) armTurnHeadCooldown(p.headCooldowns, fromId, this.now());
 
     const idx = chain.indexOf(fromId);
     // Next healthy link after `fromId`. When `fromId` is not in the chain
@@ -202,14 +212,14 @@ export class ProviderFallbackChain {
     b.cooldownUntil = 0;
     b.cooldownStep = 0;
     b.lastFailureAt = 0;
+    p.headCooldowns.delete(id);
     if (id === p.overrideId) {
       p.overrideServed = true;
       p.fallbackServed = true;
       p.servingId = id;
     }
 
-    const { chain } = this.resolve();
-    const primary = chain[0];
+    const primary = partitionChain(this.resolve, p)[0];
     if (wasProbe && id === primary && p.overrideId) {
       const from = p.overrideId;
       clearOverride(p);
@@ -237,9 +247,78 @@ export class ProviderFallbackChain {
     return this.partitions.get(partitionKey)?.overrideCause ?? null;
   }
 
-  /** Whether `id` heads the live chain: the provider the user picked. */
-  isPrimary(id: string): boolean {
-    return this.resolve().chain[0] === id;
+  /**
+   * Whether `id` heads the live chain for `partitionKey`: the provider the
+   * user picked, or the one the model router put first for this turn.
+   */
+  isPrimary(id: string, partitionKey = DEFAULT_PARTITION): boolean {
+    const p = this.partitions.get(partitionKey);
+    return (p ? partitionChain(this.resolve, p) : this.resolve().chain)[0] === id;
+  }
+
+  /**
+   * Put `providerId` first in `partitionKey`'s chain for the turn about
+   * to run, ahead of the configured links (which follow in their usual
+   * order, without a repeat of it); null puts the configured chain back.
+   * The model router's seam (ATO-483): a routed turn starts on the
+   * routed provider, and when that fails the next link answers, the way
+   * a failed primary falls over. Within the turn the usual stickiness
+   * holds: after a fallover the later steps stay on the link that
+   * answered.
+   *
+   * A change of head drops the sticky override, as a new primary does:
+   * the override was a stand-in for the previous head, and keeping it
+   * would start the routed turn on a link nobody picked for it (or, on
+   * the way back, keep the next turn on the routed turn's stand-in).
+   */
+  setTurnPrimary(partitionKey: string, providerId: string | null): void {
+    if (providerId === null && !this.partitions.has(partitionKey)) return;
+    const p = this.partition(partitionKey);
+    if (p.turnPrimaryId === providerId) return;
+    p.turnPrimaryId = providerId;
+    clearOverride(p);
+  }
+
+  /** Freeze `partitionKey`'s primary for its running turn (`frozen-turn-primary.ts`, ATO-3920). */
+  freezeTurnPrimary(partitionKey: string, providerId: string | null): void {
+    freezePartitionPrimary(this.partitions, (key) => this.partition(key), partitionKey, providerId);
+  }
+
+  /**
+   * Whether `providerId` failed as `partitionKey`'s turn head recently and
+   * still rests (`turn-head-cooldown.ts`, ATO-2435): the local-first
+   * cascade does not put it first then.
+   */
+  turnHeadCoolingDown(partitionKey: string, providerId: string): boolean {
+    const p = this.partitions.get(partitionKey);
+    return p !== undefined && turnHeadResting(p.headCooldowns, providerId, this.now());
+  }
+
+  /**
+   * Move `partitionKey` off its turn head for the rest of the turn though
+   * the head answered: its answer was weak (ATO-2434,
+   * `local-first-weak-answer.ts`). The next link becomes the sticky
+   * override, announced like a fallover with `reason`, and the head is
+   * not probed again within the turn (`headEscalated`; its breaker, its
+   * failure count and the head rest are left alone: it is not down). The
+   * next turn starts on its head again.
+   * Returns the link the turn goes on on, or null when there is no turn
+   * head, the turn already left it, or nothing follows it.
+   */
+  escalateTurnHead(partitionKey: string, reason: string): string | null {
+    const p = this.partitions.get(partitionKey);
+    if (p === undefined || p.turnPrimaryId === null || p.overrideId !== null) return null;
+    const [head, next] = partitionChain(this.resolve, p);
+    if (head === undefined || next === undefined) return null;
+    p.overrideId = next;
+    p.overrideCause = null;
+    p.overrideServed = false;
+    p.fallbackServed = false;
+    p.servingId = null;
+    p.announcedOverride = true;
+    p.headEscalated = true;
+    this.emit({ direction: "away", from: head, to: next, reason });
+    return next;
   }
 
   /** Whether a fallback has served `partitionKey` since it left the primary. */
@@ -256,11 +335,17 @@ export class ProviderFallbackChain {
     return servingId !== null && servingId === id;
   }
 
-  /** The override the next call starts on (no stand-in), for the route note. */
+  /**
+   * The link the next call starts on when it is not the configured
+   * primary, for the route note and the prompt seams: the override (no
+   * stand-in), else the turn's routed head (`setTurnPrimary`), else null.
+   */
   standingOverrideFor(partitionKey: string): string | null {
     const p = this.partitions.get(partitionKey);
-    if (!p?.overrideId) return null;
-    return isStandIn(p) ? null : p.overrideId;
+    if (!p) return null;
+    // An escalated turn never goes back to its head (`pickProvider`).
+    if (!p.overrideId || (!p.headEscalated && isStandIn(p))) return p.turnPrimaryId;
+    return p.overrideId;
   }
 
   private switchAwayTo(

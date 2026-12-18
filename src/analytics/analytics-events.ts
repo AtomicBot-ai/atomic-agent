@@ -1,6 +1,10 @@
 import type { AnalyticsClient } from "./analytics-client.js";
 import type { AnalyticsStateStore } from "./analytics-state-store.js";
 import type { AnalyticsSurface } from "./resolve-surface.js";
+import { messageErrorCategoryProps } from "./message-error-category.js";
+import { isUiActionWord, UI_ACTION_VIA, type UiActionVia } from "./ui-action-words.js";
+
+export type { UiActionVia } from "./ui-action-words.js";
 
 /** Canonical PostHog event names emitted by the runtime. */
 export const ANALYTICS_EVENTS = {
@@ -14,6 +18,8 @@ export const ANALYTICS_EVENTS = {
   localEngineFailed: "local_engine_failed",
   imageGenerated: "image_generated",
   videoGenerated: "video_generated",
+  uiAction: "ui_action",
+  updateChecked: "update_checked",
 } as const;
 
 /**
@@ -30,6 +36,12 @@ export type AnalyticsDisabledVia = "settings" | "slash" | "config";
 export interface AppInstalledContext {
   /** Install channel enum (also stamped globally). */
   installChannel?: string;
+  /**
+   * The atomicagent.io article the install came from, already validated by
+   * `parseInstallPage` (`/blog/<slug>/` or `/compare/<slug>/`). Sent as
+   * `install_page` on this event only; omitted when undefined.
+   */
+  installPage?: string;
   /**
    * Which surface is installing. The desktop has its own "sent" flag in
    * the shared state file, so terminal and desktop each report once
@@ -80,6 +92,27 @@ export interface AppInstalledContext {
  *  - `fallbackCalls` — how many of the turn's completions were served
  *                    by a fallback link rather than the provider the
  *                    turn was meant for. Omitted when unknown.
+ *  - `prefillMs` / `genMs` / `genTokensPerS` (ATO-1026)
+ *                  — for a local llama-server turn: milliseconds spent
+ *                    reading the prompt and generating, summed over the
+ *                    turn's completions, and tokens generated per second
+ *                    of generation. From llama.cpp's own `timings`.
+ *                    Omitted for cloud turns, which report no timings.
+ *  - `toolCalls`   — tool calls the turn made (ATO-4571), sent as
+ *                    `tool_calls`, the desktop's name on `chat_turn_ui`.
+ *                    A count only, never a tool name or argument.
+ *  - `cancelPhase` / `cancelBy` (ATO-4565)
+ *                  — on a cancelled turn only: what the turn was doing
+ *                    when it was stopped (`waiting_first` is "before the
+ *                    first token") and who stopped it (`user`, `app`,
+ *                    `window_closed`, `signal`). Same property names as
+ *                    the desktop's `chat_turn_ui`. Enum words only.
+ *  - `errorCategory` (ATO-4753)
+ *                  — on a failed turn only: the failure class
+ *                    (`transport` / `grammar` / `model` / `tool` /
+ *                    `cancelled`), sent as `error_category`, the
+ *                    desktop's name on `chat_turn_ui`. A value outside
+ *                    that list is dropped; never the error's text.
  *
  * `provider` and `model` name the link that actually served the turn
  * (its last completion), so after a fallover they are the fallback's.
@@ -96,6 +129,13 @@ export interface MessageEventContext {
   costUsd?: number;
   localEngine?: LocalEngine;
   fallbackCalls?: number;
+  prefillMs?: number;
+  genMs?: number;
+  genTokensPerS?: number;
+  toolCalls?: number;
+  cancelPhase?: string;
+  cancelBy?: string;
+  errorCategory?: string;
 }
 
 /**
@@ -127,6 +167,9 @@ export async function captureAppInstalled(
   const delivered = await client.captureConfirmed(ANALYTICS_EVENTS.appInstalled, {
     ...(context.installChannel !== undefined
       ? { install_channel: context.installChannel }
+      : {}),
+    ...(context.installPage !== undefined
+      ? { install_page: context.installPage }
       : {}),
     ...(otherSurfaceInstalled !== undefined
       ? { other_surface_installed: otherSurfaceInstalled }
@@ -271,6 +314,19 @@ export function captureMessageSent(
     ...(context.fallbackCalls !== undefined
       ? { fallback_calls: context.fallbackCalls }
       : {}),
+    ...(context.prefillMs !== undefined
+      ? { prefill_ms: context.prefillMs }
+      : {}),
+    ...(context.genMs !== undefined ? { gen_ms: context.genMs } : {}),
+    ...(context.genTokensPerS !== undefined
+      ? { gen_tokens_per_s: context.genTokensPerS }
+      : {}),
+    ...(context.toolCalls !== undefined ? { tool_calls: context.toolCalls } : {}),
+    ...(context.cancelPhase !== undefined
+      ? { cancel_phase: context.cancelPhase }
+      : {}),
+    ...(context.cancelBy !== undefined ? { cancel_by: context.cancelBy } : {}),
+    ...messageErrorCategoryProps(context.outcome, context.errorCategory),
   });
 }
 
@@ -373,5 +429,82 @@ export function captureVideoGenerated(
     duration_secs: Math.max(0, Math.trunc(context.durationSecs)),
     outcome,
     ...(context.errorCode !== undefined ? { error_code: fixedWord(context.errorCode.toLowerCase()) } : {}),
+  });
+}
+
+/**
+ * Emit `ui_action` (ATO-1465, ATO-4756): a built-in terminal slash
+ * command, typed, picked in the palette or reached through the menu, or
+ * a navigation act (`tab:<id>`, `menu:<id>`, `backend:<id>`). Same event
+ * name and property names as the desktop's `ui_action`; the client
+ * stamps `surface` (`tui` here, `desktop` there) on every event, so a
+ * dashboard can union both and split by surface.
+ *
+ * `action` is a command name only (`/report`), never its arguments, or a
+ * navigation act whose tail the TUI took from a registry. Anything not
+ * shaped like one is dropped here as a second guard (`isUiActionWord`).
+ * Returns whether the event was sent. No-ops when analytics is disabled.
+ */
+export function captureUiAction(
+  client: AnalyticsClient | null,
+  action: string,
+  via: UiActionVia,
+): boolean {
+  if (!client) return false;
+  if (!isUiActionWord(action)) return false;
+  client.capture(ANALYTICS_EVENTS.uiAction, {
+    action,
+    via: UI_ACTION_VIA.includes(via) ? via : "other",
+  });
+  return true;
+}
+
+/** Why the latest release's policy says the running version must update. */
+export type UpdateRequiredReason = "broken" | "below-minimum";
+
+const UPDATE_REQUIRED_REASONS: readonly UpdateRequiredReason[] = ["broken", "below-minimum"];
+
+/** A bare `1.2.3` style version, nothing else. */
+const PLAIN_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,32})?$/;
+
+/** What one startup update check found (ATO-1007). */
+export interface UpdateCheckedContext {
+  /** Latest release version, without a leading `v`. */
+  latestVersion: string;
+  /** Whether a newer release than the running one exists. */
+  updateAvailable: boolean;
+  /** Set when the release policy requires leaving this version. */
+  requiredReason?: UpdateRequiredReason | null;
+}
+
+/**
+ * Emit `update_checked` after a successful startup update check
+ * (ATO-1007): the "share of users on the current version" metric. The
+ * client already stamps `app_version` on every event; this adds what the
+ * running version cannot know on its own, the latest release at that
+ * moment, so a dashboard reads `on_latest` directly instead of being
+ * edited on every release. `update_required` counts installs still on a
+ * version the release policy lists as broken or below its minimum
+ * (update-policy.ts).
+ *
+ * Fixed words and version strings only. A failed check sends nothing
+ * (offline is not a version). No-ops when analytics is disabled.
+ */
+export function captureUpdateChecked(
+  client: AnalyticsClient | null,
+  context: UpdateCheckedContext,
+): void {
+  if (!client) return;
+  const latest = context.latestVersion.trim().replace(/^v/i, "");
+  if (!PLAIN_VERSION.test(latest)) return;
+  const reason =
+    context.requiredReason && UPDATE_REQUIRED_REASONS.includes(context.requiredReason)
+      ? context.requiredReason
+      : null;
+  client.capture(ANALYTICS_EVENTS.updateChecked, {
+    latest_version: latest,
+    on_latest: !context.updateAvailable,
+    update_required: reason !== null,
+    ...(reason ? { required_reason: reason } : {}),
   });
 }

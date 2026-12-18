@@ -6,6 +6,7 @@ import {
   formatGitCommandLine,
   requireGitMutationApproval,
 } from "./git-mutation-approval.js";
+import { askRepoPrograms, confirmRepoPrograms } from "./git-repo-programs.js";
 import { resolveGitToplevel } from "./git-repo-probe.js";
 import { requireGitSuccess, runGit } from "./git-runner.js";
 
@@ -70,6 +71,15 @@ export function buildOsGitCommitTool(
         ctx.signal,
       );
 
+      // The repo's own filters run on add and commit: named in a second approval.
+      const filters = await confirmRepoPrograms({
+        tool: "os.git.commit",
+        probe,
+        kinds: ["filters"],
+        ask: askRepoPrograms(options, ctx.sessionId, "os.git.commit", ctx.signal),
+      });
+      if (filters !== null) return filters;
+
       if (all) {
         const add = await runGit({
           repo,
@@ -98,6 +108,8 @@ export function buildOsGitCommitTool(
         args: commitArgs(message),
         signal: ctx.signal,
         timeoutMs: 30_000,
+        // No repository hooks (ATO-3447): runGit points core.hooksPath at
+        // nothing, so a cloned repo's pre-commit / commit-msg does not run.
       });
       if (
         commit.exitCode !== 0 &&
@@ -194,6 +206,8 @@ async function describeStaging(
       args,
       signal: ctx.signal,
       timeoutMs: 10_000,
+      // Runs before the approval prompt: no repo filter may run here.
+      filtersOff: true,
     });
     if (status.exitCode !== 0) return "(could not read git status)";
     const lines = status.stdout

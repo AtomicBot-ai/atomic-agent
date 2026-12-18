@@ -185,10 +185,86 @@ describe("reply text cannot close on an unescaped prose quote (#681)", () => {
       for (const call of [
         '[{"tool":"os.fs.write","args":{"path":"a.py","content":"def f():"}}]',
         '[{"tool":"os.shell.run","args":{"cmd":"ls "}}]',
-        '[{"tool":"finish","args":{"summary":"done:"}}]',
       ]) {
         expect(gbnfAccepts(grammar, "root", call), `${id} ${call}`).toBe(true);
       }
+    }
+  });
+
+  it("guards the finish summary the same way: no close right after a soft character", async () => {
+    const FINISH = (summary: string, extra = ""): string =>
+      `[{"tool":"finish","args":{"summary":"${summary}"${extra}}}]`;
+    for (const [id, grammar] of await grammars()) {
+      for (const text of TRAPS) {
+        expect(gbnfAccepts(grammar, "root", FINISH(text)), `${id} ${text}`).toBe(false);
+        // The optional `text` is prose as well and shares the rule.
+        expect(gbnfAccepts(grammar, "root", FINISH("ok", `,"text":"${text}"`)), `${id} text ${text}`).toBe(false);
+      }
+      for (const text of CLEAN) {
+        expect(gbnfAccepts(grammar, "root", FINISH(text)), `${id} ${text}`).toBe(true);
+      }
+      expect(gbnfAccepts(grammar, "root", FINISH("Done.", ',"text":"Bye."')), id).toBe(true);
+      expect(gbnfAccepts(grammar, "root", FINISH("Done.", ' , "text" : "Bye." ')), id).toBe(true);
+    }
+  });
+
+  it("makes finish args strict: summary first, optional text, nothing else", async () => {
+    for (const [id, grammar] of await grammars()) {
+      for (const bad of [
+        '[{"tool":"finish","args":{}}]',
+        '[{"tool":"finish","args":{"summary":""}}]',
+        '[{"tool":"finish","args":{"text":"x"}}]',
+        '[{"tool":"finish","args":{"text":"x","summary":"y"}}]',
+        '[{"tool":"finish","args":{"summary":"x","format":"md"}}]',
+        '[{"tool":"finish","args":{"summary":5}}]',
+      ]) {
+        expect(gbnfAccepts(grammar, "root", bad), `${id} ${bad}`).toBe(false);
+      }
+      // The generic branch cannot carry `finish` around the guarded rule.
+      expect(
+        gbnfAccepts(grammar, "other-call", '{"tool":"finish","args":{"summary":"my "}}'),
+        id,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps F37 in the finish summary under gemma and qwen", async () => {
+    for (const profile of [GEMMA4_THINK_PROFILE, QWEN_THINK_PROFILE]) {
+      const base = await buildGrammar(profile);
+      for (const grammar of [base, buildGrammarForTools(base, ["finish"])]) {
+        expect(gbnfAccepts(grammar, "finish-args", '{"summary":"x <|channel> y"}'), profile.id).toBe(false);
+        expect(gbnfAccepts(grammar, "finish-args", '{"summary":"a: "}'), profile.id).toBe(false);
+        expect(gbnfAccepts(grammar, "finish-args", '{"summary":"a<b, a|b, <b>"}'), profile.id).toBe(true);
+      }
+    }
+  });
+
+  // ATO-2007: a note's `content` is durable prose too. Under
+  // `required-string` the merged `:"` token closed it at `Preferred mode: `.
+  it("guards the memory.notes.store content the same way, under every profile and per request", async () => {
+    const NOTE = (content: string, extra = ""): string =>
+      `[{"tool":"memory.notes.store","args":{"content":"${content}"${extra}}}]`;
+    const variants: Array<[string, string]> = [];
+    for (const profile of [PLAIN_INSTRUCT_PROFILE, QWEN_THINK_PROFILE, GEMMA4_THINK_PROFILE]) {
+      const base = withoutReasoningPrelude(await buildGrammar(profile));
+      variants.push([profile.id, base]);
+      variants.push([`${profile.id} per-request`, buildGrammarForTools(base, ["memory.notes.store", "os.fs.read"])]);
+    }
+    for (const [id, grammar] of variants) {
+      expect(grammar, id).toMatch(/^notes-store-call ::= .*"\\"content\\"" ws ":" ws reply-text /m);
+      for (const text of [...TRAPS, "Preferred mode: "]) {
+        expect(gbnfAccepts(grammar, "root", NOTE(text)), `${id} ${text}`).toBe(false);
+      }
+      for (const text of [...CLEAN, "Uses tabs.", "Preferred mode: dark"]) {
+        expect(gbnfAccepts(grammar, "root", NOTE(text)), `${id} ${text}`).toBe(true);
+      }
+      expect(gbnfAccepts(grammar, "root", NOTE("Prefer pnpm", ',"tags":["prefs"]')), id).toBe(true);
+      expect(gbnfAccepts(grammar, "root", NOTE("", ',"tags":["prefs"]')), id).toBe(false);
+    }
+    for (const profile of [GEMMA4_THINK_PROFILE, QWEN_THINK_PROFILE]) {
+      const grammar = withoutReasoningPrelude(await buildGrammar(profile));
+      expect(gbnfAccepts(grammar, "root", NOTE("x <|channel> y")), profile.id).toBe(false);
+      expect(gbnfAccepts(grammar, "root", NOTE("a<b, a|b, <div>")), profile.id).toBe(true);
     }
   });
 
@@ -529,7 +605,11 @@ describe("the reasoning budget (F49)", () => {
     });
     // Four chained body rules, about 70 bytes each.
     expect(Math.abs(bounded.length - unbounded.length)).toBeLessThan(512);
-    expect(bounded.length).toBeLessThan(16 * 1024);
+    // A loose sanity ceiling, not a runtime limit: neither llama.cpp nor our
+    // request code caps grammar size. The F49 guard is the bounded vs
+    // unbounded delta above and the ceiling delta below; this number only
+    // grows with the tool rules.
+    expect(bounded.length).toBeLessThan(20 * 1024);
     // The config ceiling, 32,768 tokens: 66 body rules, still a few KB.
     const ceiling = await buildGrammar(QWEN_THINK_PROFILE, undefined, {
       reasoningBudgetTokens: 32768,
@@ -607,7 +687,7 @@ describe("the reasoning budget (F49)", () => {
       // the rewrite touches tool-name and, for the shell branch, tool-call
       const strip = (g: string): string => g.replace(/^tool-name ::= .*$/m, "").replace(/^tool-call ::= .*$/m, "");
       expect(strip(narrowed)).toBe(strip(variant));
-      expect(narrowed).toMatch(/^tool-call ::= reply-call \| other-call$/m);
+      expect(narrowed).toMatch(/^tool-call ::= reply-call \| finish-call$/m);
     }
   });
 });
@@ -733,6 +813,25 @@ describe("os-tool names the local-model grammar admits", () => {
     ).toBe(true);
   });
 
+  it("includes os.fs.write_pptx, so a local model can build a deck (ATO-537)", () => {
+    const { readFileSync } = require("node:fs") as typeof import("node:fs");
+    const { resolve } = require("node:path") as typeof import("node:path");
+    const grammar = readFileSync(
+      resolve(__dirname, "../../../grammars/tool-call.gbnf"),
+      "utf8",
+    );
+    const osToolLine =
+      grammar.split("\n").find((l) => l.startsWith("os-tool ::=")) ?? "";
+    expect(osToolLine).toContain('"fs.write_pptx"');
+    expect(
+      gbnfAccepts(
+        grammar,
+        "root",
+        '[{"tool":"os.fs.write_pptx","args":{"path":"deck.pptx","slides":[{"title":"Hello","bullets":["One","  Two"],"notes":"Say hi"}]}}]',
+      ),
+    ).toBe(true);
+  });
+
   it("includes the git WRITE tools, not just the read half", () => {
     // Same class of bug as the missing `fusion.delegate`: the local-first
     // git tools were registered and described, and the grammar still only
@@ -826,7 +925,8 @@ describe("buildGrammarForTools — the per-request grammar", () => {
     const base = await buildGrammar(PLAIN_INSTRUCT_PROFILE);
     const finish = buildGrammarForTools(base, ["finish"]);
     expect(grammarToolNames(finish)).toEqual(["finish", "reply"]);
-    expect(finish).toContain("tool-call ::= reply-call | other-call");
+    // `finish` has its own branch (#681), so no generic branch is left.
+    expect(finish).toMatch(/^tool-call ::= reply-call \| finish-call$/m);
     expect(gbnfAccepts(finish, "root", '[{"tool":"reply","args":{"text":"ok"}}]')).toBe(true);
     expect(gbnfAccepts(finish, "root", '[{"tool":"finish","args":{"summary":"ok"}}]')).toBe(true);
     expect(gbnfAccepts(finish, "root", '[{"tool":"os.fs.read","args":{"path":"a"}}]')).toBe(false);
@@ -902,6 +1002,31 @@ describe("os.shell.run cannot be called with empty args", () => {
     }
   });
 
+  // ATO-2425: the job forms carry no `cmd` (the tool refuses one that
+  // does), so before the fix a local model could not wait for, kill or
+  // list a job at all.
+  it("accepts the job forms {wait}, {kill}, {jobs} without a cmd", async () => {
+    const plain = buildGrammarForTools(await buildGrammar(PLAIN_INSTRUCT_PROFILE), ["os.shell.run", "os.fs.read"]);
+    expect(gbnfAccepts(plain, "root", '[{"tool":"os.shell.run","args":{"wait":3}}]')).toBe(true);
+    expect(gbnfAccepts(plain, "root", '[{"tool":"os.shell.run","args":{"wait":12,"timeoutMs":60000,"keep":true}}]')).toBe(true);
+    expect(gbnfAccepts(plain, "root", '[{"tool":"os.shell.run","args":{"kill":2}}]')).toBe(true);
+    expect(gbnfAccepts(plain, "root", '[{"tool":"os.shell.run","args":{"jobs":true}}]')).toBe(true);
+    for (const profile of [PLAIN_INSTRUCT_PROFILE, QWEN_THINK_PROFILE, GEMMA4_THINK_PROFILE]) {
+      const g = await buildGrammar(profile);
+      expect(gbnfAccepts(g, "shell-args", '{"wait":1}'), profile.id).toBe(true);
+      expect(gbnfAccepts(g, "shell-args", '{"kill":40}'), profile.id).toBe(true);
+      expect(gbnfAccepts(g, "shell-args", '{"jobs":true}'), profile.id).toBe(true);
+      // ATO-2277: typing into an interactive job
+      expect(gbnfAccepts(g, "shell-args", '{"write":2,"text":"y\\n"}'), profile.id).toBe(true);
+      // still refused: no id, a zero or negative id, `jobs: false`, an empty cmd
+      expect(gbnfAccepts(g, "shell-args", '{"wait":0}'), profile.id).toBe(false);
+      expect(gbnfAccepts(g, "shell-args", '{"kill":-1}'), profile.id).toBe(false);
+      expect(gbnfAccepts(g, "shell-args", '{"jobs":false}'), profile.id).toBe(false);
+      expect(gbnfAccepts(g, "shell-args", '{"timeoutMs":5}'), profile.id).toBe(false);
+      expect(gbnfAccepts(g, "shell-args", '{"cmd":""}'), profile.id).toBe(false);
+    }
+  });
+
   it("the static grammar file has no generic way to name os.shell.run", () => {
     const { readFileSync } = require("node:fs") as typeof import("node:fs");
     const { resolve } = require("node:path") as typeof import("node:path");
@@ -942,12 +1067,18 @@ describe("the base grammar's vocabulary", () => {
   // Older gaps, listed so the check below stays strict for anything new.
   // Remove a name here when the grammar learns it.
   const NOT_YET_IN_GRAMMAR = new Set([
+    "browser.annotate",
+    "browser.scenario",
     "browser.screenshot",
+    "browser.site_tools",
     "github.issue.comment",
     "github.issue.create",
     "github.issue.list",
+    "github.pr.autofix",
+    "github.pr.checks",
     "github.pr.create",
     "github.pr.list",
+    "github.pr.review.reply",
     "github.whoami",
     "video.generate",
   ]);
@@ -974,6 +1105,8 @@ describe("the base grammar's vocabulary", () => {
       "os.screen.click",
       "os.screen.type",
       "os.screen.key",
+      "os.screen.elements",
+      "os.screen.press",
     ]) {
       const call = `[{"tool":"${name}","args":{}}]`;
       expect(gbnfAccepts(grammar, "root", call), name).toBe(true);

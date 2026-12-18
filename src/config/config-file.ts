@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 
 import { carryUnknownConfigKeys } from "./carry-unknown-config-keys.js";
-import { keepSetAsideConfigValues } from "./keep-set-aside-values.js";
+import { keepSetAsideConfigValues, setAsideEnumValueAt } from "./keep-set-aside-values.js";
 import {
   ConfigValidationError,
   ENV_DEFAULTS,
@@ -13,6 +14,8 @@ import {
   type UserConfigFile,
 } from "./config-schema.js";
 import { writeOwnerOnlyFileAtomicSync } from "./owner-only-file.js";
+import { SECRET_SOURCES_FILE } from "./secret-refs.js";
+import { SECRETS_STORE_FILE } from "./secret-store.js";
 
 /** Resolve the absolute path to the user config file inside a state dir. */
 export function getUserConfigPath(stateDir: string): string {
@@ -27,13 +30,16 @@ export function getDotenvPath(stateDir: string): string {
 /**
  * The agent's own trust surface: `config.json` (holds
  * `agent.approvalLevel`), `.env` (API keys / bot tokens loaded at
- * boot), `approval-rules.json` (saved "always allow" rules,
+ * boot), `secrets-store.json` (whether they load from the OS keychain
+ * instead), `secret-sources.json` (the command that resolves secret
+ * references, run at start, and the tool secrets a shell command may
+ * use), `approval-rules.json` (saved "always allow" rules,
  * `src/approval/approval-rules-store.ts`) and what the agent runs from
  * its own state with no further question: `hooks.json` (commands run
  * on every tool call, re-read on change), the plugin records
  * (`plugins/plugins.json` holds the runs-code consent,
- * `plugins/marketplaces.json` the pinned sources) and the installed
- * plugin files. The names are spelled here because config sits below
+ * `plugins/marketplaces.json` the pinned sources), the installed
+ * plugin files and the logbook switch (`logbook/settings.json`). The names are spelled here because config sits below
  * approval, hooks and plugins, and `config-file.test.ts` pins them
  * against the owners' constants. A silent rewrite of any is a
  * self-escalation vector, so the
@@ -52,11 +58,66 @@ export function getTrustConfigPaths(paths: {
   return [
     paths.userConfigFile,
     getDotenvPath(paths.stateDir),
+    // Opt-in OS keychain switch and the names it holds (ATO-474).
+    join(paths.stateDir, SECRETS_STORE_FILE),
+    // Secret-reference helper argv run at start and the tool secrets a
+    // command may use (ATO-2339, ATO-476).
+    join(paths.stateDir, SECRET_SOURCES_FILE),
     join(paths.stateDir, "approval-rules.json"),
     join(paths.stateDir, "hooks.json"),
+    // Plain-text security rules the reviewer enforces (ATO-2111).
+    join(paths.stateDir, "guard.md"),
     join(paths.stateDir, "plugins", "plugins.json"),
     join(paths.stateDir, "plugins", "marketplaces.json"),
     join(paths.stateDir, "plugins", "installed") + sep,
+    // The logbook folder (ATO-2363): its settings.json turns screenshots on.
+    // A directory entry, so moving a whole folder onto it asks too.
+    join(paths.stateDir, "logbook") + sep,
+    join(homedir(), ".curlrc"), // a proxy in it reroutes curl (ATO-2116)
+    join(homedir(), ".wgetrc"),
+    // ATO-2331: the per-PR autofix opt-in and attempt cap. The file only, not
+    // pr-autofix/: the worktrees beside it are where the model writes fixes.
+    join(paths.stateDir, "pr-autofix", "state.json"),
+    // ATO-2496: files that decide who may call this agent. A silently
+    // written entry lets someone in: a token hash with role admin
+    // (`http-tokens.json`, re-read by serve on change), a paired phone
+    // (`http-devices.json`, ATO-2308), a key the writer already knows.
+    ...getStateCredentialFiles(paths.stateDir),
+    ...getStateSecretDirectories(paths.stateDir),
+  ];
+}
+
+/**
+ * ATO-2496: the state files that let a caller in, so a write to one asks
+ * as `trust_config`, not only a read (`getStateSecretPaths`). Pinned in
+ * `config-file.test.ts` against `httpTokensPath`, `httpDevicesPath`,
+ * `serveApiKeyPath` and `modelShareKeyPath`.
+ */
+function getStateCredentialFiles(stateDir: string): string[] {
+  return [
+    join(stateDir, "http-tokens.json"),
+    join(stateDir, "http-devices.json"),
+    join(stateDir, "serve-api.key"),
+    // ATO-2336: the key other apps use the shared model with.
+    join(stateDir, "model-share.key"),
+    // ATO-2451: the lasting `atag launch --config` token (`launchClientKeyPath`).
+    join(stateDir, "launch-client.key"),
+  ];
+}
+
+/**
+ * ATO-2496: folders whose every file is a sign-in the agent keeps: the
+ * subscription tokens (`auth/chatgpt.json`, `auth/copilot.json`), the MCP
+ * browser sign-ins (`mcp-oauth/<server>.json`) and the WhatsApp linked
+ * device keys (`whatsapp-auth/`). Unlike the plugin folder, a READ tool
+ * under one asks too (`StateSecrets.secretDirectories`), and a write
+ * under one asks as `trust_config`. Each entry ends in a separator.
+ */
+export function getStateSecretDirectories(stateDir: string): readonly string[] {
+  return [
+    join(stateDir, "auth") + sep,
+    join(stateDir, "mcp-oauth") + sep,
+    join(stateDir, "whatsapp-auth") + sep,
   ];
 }
 
@@ -67,7 +128,8 @@ export function isTrustDirectoryEntry(entry: string): boolean {
 
 /**
  * Every file in the agent's state that holds a secret or the trust
- * config: the trust surface above, plus the bearer key the managed
+ * config: the trust surface above (which holds the caller keys and the
+ * sign-in folders, ATO-2496), plus the bearer key the managed
  * llama-server is launched with (`resolveApiKeyFilePath`), the session
  * records Atomic Chat Core writes with their per-session key
  * (`coreSessionPath`) and the cached Atomic Mail session
@@ -76,7 +138,7 @@ export function isTrustDirectoryEntry(entry: string): boolean {
  * level 5, never grantable; `src/tools/read-scope/state-secrets.ts`).
  *
  * The file names are spelled here rather than imported because config
- * sits below `local-llm/` and `atomic-mail/`; `config-file.test.ts`
+ * sits below `local-llm/`, `atomic-mail/` and `cli/`; `config-file.test.ts`
  * pins them against the owners' own path helpers so the list cannot
  * drift from where those files really are.
  */
@@ -134,6 +196,8 @@ export function readUserConfigFileSync(path: string): UserConfigFile | null {
 export function writeUserConfigFileSync(
   path: string,
   data: UserConfigFile,
+  /** Dotted keys this write sets on purpose: they replace a value set aside on read (ATO-1265). */
+  opts: { readonly chosen?: readonly string[] } = {},
 ): void {
   mkdirSync(dirname(path), { recursive: true });
   const diskTree = readJsonObjectFromFileSync(path);
@@ -145,7 +209,7 @@ export function writeUserConfigFileSync(
       `[atomic-agent] kept config version ${onDisk} (this build writes v${data.version}) at ${path}\n`,
     );
   }
-  const carried = diskTree ? carryUnknownConfigKeys(keepSetAsideConfigValues(data, diskTree), diskTree) : data;
+  const carried = diskTree ? carryUnknownConfigKeys(keepSetAsideConfigValues(data, diskTree, opts.chosen), diskTree) : data;
   const payload =
     JSON.stringify(
       version === carried.version ? carried : { ...carried, version },
@@ -340,6 +404,16 @@ function readRawUserConfigFileSync(path: string): RawUserConfigFile | null {
  */
 export function readUserConfigVersionOnDiskSync(path: string): number | null {
   return readVersionFieldFromFileSync(path);
+}
+
+/**
+ * The value a newer build wrote at an enum-like `key` that this build set
+ * aside on read (`localModels.managed.engine: "atomic-core-next"`), or
+ * undefined. Total, like the version read. A setter uses it to tell that
+ * a choice equal to what it read is still a change (ATO-1265).
+ */
+export function readSetAsideEnumValueOnDiskSync(path: string, key: string): string | undefined {
+  return setAsideEnumValueAt(readJsonObjectFromFileSync(path), key);
 }
 
 function readVersionFieldFromFileSync(path: string): number | null {

@@ -1,17 +1,20 @@
 import type { ToolCallBatch } from "../../llm/grammar/tool-call-grammar.js";
+import { completionDefectLogFields } from "./completion-defect-log.js";
 import type { StepDependencies, StepContext, LlmStreamParams } from "./step-contract.js";
 import type { CompletionResult } from "../../llm/llama-server-client.js";
 import type { ToolCallTransport } from "../../llm/provider/completion-types.js";
 import type { ModelProfile } from "../../llm/model-profile.js";
 import type { ToolDescriptor } from "../../prompt/stable-prefix.js";
-import { completionAssumesOpenReasoning, resolveReasoning, normalizeContent, getReasoningTagOptions, memoizeText } from "./step-reasoning.js";
+import { completionAssumesOpenReasoning, cutReadingFor, resolveReasoning, normalizeContent, getReasoningTagOptions, memoizeText } from "./step-reasoning.js";
 import { openAiToolCallAdapter } from "../../llm/provider/openai/openai-tool-call-adapter.js";
+import type { ToolCallAdapter } from "../../llm/provider/adapters/tool-call-adapter.js";
 import { parseToolCalls, extractReasoning } from "../../llm/grammar/tool-call-grammar.js";
 import { BatchValidationError } from "./step-errors.js";
 import { getReasoningTurnFraming } from "../../llm/model-profile.js";
 import type { BuiltPrompt } from "../../prompt/build-prompt.js";
 import { DEFAULT_REASONING_BUDGET_TOKENS, effectiveReasoningBudgetTokens, estimateReasoningTokens } from "../../llm/reasoning-budget.js";
 import { detectModelFailure, ModelError } from "../../llm/index.js";
+import { completionFactsOf } from "../../llm/reliability/model-completion-facts.js";
 
 
 export type ToolCallBatchParseResult =
@@ -157,6 +160,22 @@ export function parseDepsFor(
 const REPAIR_JSON = { repairJson: true } as const;
 
 /**
+ * The request's own wire-name -> tool-name map (ATO-1365), from the same
+ * adapter and descriptor list the request was built from. `nameUnescape`
+ * alone reads `mcp__srv__foo__bar` as `mcp.srv.foo.bar` even when the
+ * function was offered for `mcp.srv.foo__bar`, and would run the sibling.
+ */
+function requestWireNames(
+  adapter: ToolCallAdapter,
+  deps: ParseDeps,
+  toolDescriptors: readonly ToolDescriptor[],
+): ReadonlyMap<string, string> | undefined {
+  return adapter.wireToCanonical?.(toolDescriptors, {
+    strict: deps.strictTools === true,
+  });
+}
+
+/**
  * Non-throwing parser wrapper. The step executor uses it to distinguish
  * a malformed first attempt (retryable) from any other error shape.
  * Returns a `ToolCallBatch` that may carry a single call (legacy
@@ -195,11 +214,13 @@ export function tryParseToolCalls(
           deps.strictTools === true && adapter.strictWidenedArgs
             ? adapter.strictWidenedArgs(toolDescriptors, { strict: true })
             : undefined;
+        const wireToCanonical = requestWireNames(adapter, deps, toolDescriptors);
         const batch = adapter.toolCallsToBatch(
           completion.toolCalls,
           reasoning,
           {
             ...(strictWidenedArgs ? { strictWidenedArgs } : {}),
+            ...(wireToCanonical ? { wireToCanonical } : {}),
             repairJson: true,
           },
         );
@@ -245,9 +266,12 @@ export function tryParseToolCalls(
             // `registry.has(...)` resolves — `nameUnescape` is a no-op for
             // names that are already dotted, so this is idempotent.
             const adapter = deps.toolCallAdapter ?? openAiToolCallAdapter;
+            const wireToCanonical = requestWireNames(adapter, deps, toolDescriptors);
             const calls = grammarBatch.calls.map((call) => ({
               ...call,
-              tool: adapter.nameUnescape(call.tool),
+              tool:
+                wireToCanonical?.get(call.tool) ??
+                adapter.nameUnescape(call.tool),
             }));
             return { ok: true, batch: { ...grammarBatch, calls } };
           }
@@ -297,9 +321,12 @@ export function tryParseToolCalls(
           );
           if (grammarBatch.calls.length > 0) {
             const adapter = deps.toolCallAdapter ?? openAiToolCallAdapter;
+            const wireToCanonical = requestWireNames(adapter, deps, toolDescriptors);
             const calls = grammarBatch.calls.map((call) => ({
               ...call,
-              tool: adapter.nameUnescape(call.tool),
+              tool:
+                wireToCanonical?.get(call.tool) ??
+                adapter.nameUnescape(call.tool),
             }));
             return { ok: true, batch: { ...grammarBatch, calls } };
           }
@@ -673,6 +700,29 @@ export function prepareStepRepair(args: StepRepairArgs) {
           },
         }
       : {}),
+    // The template split must be repair-shaped too (ATO-1676). A grammar
+    // link on the model's own chat template (`useServerTemplate`, the
+    // default for every family without a hand-built profile) renders
+    // `head + chat.user + foot` and never reads `prompt`, so spreading
+    // `llmParams` alone re-sent the failed request byte for byte: the
+    // same prompt, the same empty answer, `ModelError(empty, repair)`.
+    // The template opens the assistant turn itself, so there is no
+    // prefill to strip, the same as the continuation request.
+    ...(llmParams.chat
+      ? {
+          chat: {
+            ...llmParams.chat,
+            user: buildToolCallRepairPrompt(
+              llmParams.chat.user,
+              repairError,
+              deps.profile,
+              "grammar",
+              false,
+              thinkingOff,
+            ),
+          },
+        }
+      : {}),
     // The grammar-link variant must be repair-shaped too — spreading
     // `llmParams` alone would hand a grammar fallback link the STALE
     // base prompt without the repair notice. It is repair-shaped for
@@ -769,6 +819,7 @@ export function finishStepRepair(
     defaultReplyCap: repairCapFor(args),
     stage: "repair",
     contextWindow: deps.contextWindow ?? null,
+    cutReading: cutReadingFor(deps.profile, assumesOpenReasoning(completion)),
   });
   const retryParseDeps = parseDepsFor(completion, deps);
   if (
@@ -783,6 +834,7 @@ export function finishStepRepair(
       sessionId: ctx.session.id,
       stepIndex: ctx.stepIndex,
       reason: retryModelFailure.reason,
+      ...completionDefectLogFields(completion, prompt),
     });
     throw new ModelError(
       retryModelFailure.reason,
@@ -802,6 +854,7 @@ export function finishStepRepair(
         ...(retryModelFailure.truncation
           ? { truncation: retryModelFailure.truncation }
           : {}),
+        completion: completionFactsOf(completion),
       },
     );
   }

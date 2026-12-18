@@ -170,6 +170,18 @@ export function sharesSystemMemory(device: GpuDevice): boolean {
 }
 
 /**
+ * Apple silicon's Metal device (`MTL0: Apple M4 Pro`), and nothing else
+ * that shares system memory: an Intel Mac's Metal device (an AMD card or
+ * Intel UHD), an Intel Arc / AMD Strix Halo iGPU, GB10 or Jetson. Metal
+ * keeps expert weights in host buffers outside its working set only on
+ * Apple silicon, so the `--n-cpu-moe` split on unified memory is limited
+ * to it (ATO-2455 review round 1), as the catalogue's split is. Pure.
+ */
+export function isAppleSiliconGpu(device: GpuDevice): boolean {
+  return /^(MTL|Metal)\d+$/i.test(device.id) && /\bapple\b/i.test(device.description);
+}
+
+/**
  * Pick the best single device id for offloading, or `null` when there
  * is no usable GPU. Heuristic: drop software rasterizers, prefer a
  * discrete GPU over an integrated one, then break ties by larger VRAM.

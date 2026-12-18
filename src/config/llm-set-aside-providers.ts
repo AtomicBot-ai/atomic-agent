@@ -1,4 +1,5 @@
 import { emitConfigNoticeOnce } from "./config-primitives.js";
+import { SUBSCRIPTION_OAUTH_SERVICES } from "./provider-auth-mode.js";
 
 /**
  * ATO-1241 — reading `llm.providers` written by a newer build.
@@ -52,6 +53,16 @@ export function unknownProviderReason(
   ) {
     return `subscription CLI ${JSON.stringify(cli)}`;
   }
+  // ATO-1448: a sign-in service a newer build added is set aside the
+  // same way, rather than failing the whole file.
+  const service = (obj.subscriptionOauth as { service?: unknown } | null | undefined)?.service;
+  if (
+    obj.subscriptionOauth !== null && typeof obj.subscriptionOauth === "object" &&
+    typeof service === "string" && service.length > 0 &&
+    !(SUBSCRIPTION_OAUTH_SERVICES as readonly string[]).includes(service)
+  ) {
+    return `subscription sign-in service ${JSON.stringify(service)}`;
+  }
   return null;
 }
 
@@ -85,10 +96,18 @@ export function withoutSetAsideProviderRefs(
     if (named(next.workerProvider)) { delete next.workerProvider; delete next.workerModel; }
     if (named(next.escalationProvider)) delete next.escalationProvider;
     if (named(next.judgeProvider)) delete next.judgeProvider;
+    if (named(next.autoPlaceProvider)) delete next.autoPlaceProvider;
     if (next.roles !== null && typeof next.roles === "object" && !Array.isArray(next.roles)) {
+      const gone = Object.entries(next.roles).filter(([, id]) => named(id)).map(([role]) => role);
       const roles = Object.entries(next.roles).filter(([, id]) => !named(id));
       if (roles.length > 0) next.roles = Object.fromEntries(roles);
       else delete next.roles;
+      // A role's model label goes with its pin, as a leg's does.
+      if (gone.length > 0 && next.roleModels !== null && typeof next.roleModels === "object" && !Array.isArray(next.roleModels)) {
+        const models = Object.entries(next.roleModels).filter(([role]) => !gone.includes(role));
+        if (models.length > 0) next.roleModels = Object.fromEntries(models);
+        else delete next.roleModels;
+      }
     }
     out.runMode = { ...runMode, fusion: next };
   }

@@ -526,4 +526,19 @@ describe("HotkeyHint queue affordances", () => {
     expect(out).toContain("press again to quit");
     expect(out).not.toContain("ctrl+t");
   });
+
+  it("puts the abort confirm beside an armed ctrl+c on a running turn (ATO-4565)", () => {
+    const { lastFrame, unmount } = render(
+      <HotkeyHint
+        state={chatState({ status: "running", abortArmed: true })}
+        ctrlCArmed
+        width={120}
+      />,
+    );
+    const out = (lastFrame() ?? "").replace(ANSI, "");
+    unmount();
+    expect(out).toMatch(/\[1\]\s*confirm abort/);
+    expect(out).toContain("press again to quit");
+    expect(out).not.toContain("ctrl+t");
+  });
 });

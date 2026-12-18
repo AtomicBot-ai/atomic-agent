@@ -19,8 +19,10 @@
  * Nothing here loads a model. A stand-in plays llama-server: a small server on
  * a free port that answers /health like it (200, or 503 while "loading"), and
  * on the first SIGTERM closes its port and stays alive, as llama-server does
- * with a request open; a second SIGTERM ends it. Its command line names
- * llama-server, as the real one's does.
+ * with a request open; a second SIGTERM ends it. It runs as llama-server
+ * (its argv[0], which macOS `ps -o comm=` reports), as the real one does:
+ * the agent's stop signals a recorded pid only when its image is
+ * llama-server (ATO-2766).
  *
  * 30 runs a second window of this app (not a smoke run) on a throwaway state
  * dir, behind a guard in front of the agent binary whose `models stop` sends
@@ -117,6 +119,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number): Promis
 /** A stand-in on `port`, detached (it outlives whoever started it, as a model server does). */
 function standIn(script: string, port: number, mode: "ok" | "loading" | "late"): number {
   const child = spawn(process.execPath, [script, String(port), mode], {
+    argv0: "llama-server",
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     detached: true,
     stdio: "ignore",
@@ -253,7 +256,7 @@ async function reviveChecks(js: Js, check: Check, standInScript: string, dir: st
     "#!/bin/sh",
     `case "$1 $2" in`,
     `  "models start") echo "models start begin" >> ${q(log)}`,
-    `    ELECTRON_RUN_AS_NODE=1 ${q(process.execPath)} ${q(standInScript)} ${port} ok </dev/null >/dev/null 2>&1 &`,
+    `    ELECTRON_RUN_AS_NODE=1 exec -a llama-server ${q(process.execPath)} ${q(standInScript)} ${port} ok </dev/null >/dev/null 2>&1 &`,
     `    echo $! > ${q(pidFile)}; echo "models start spawned" >> ${q(log)}`,
     // "hang": the speed probe that never comes back.
     `    if [ "$(cat ${q(startMode)} 2>/dev/null)" = "hang" ]; then exec sleep 60; fi`,

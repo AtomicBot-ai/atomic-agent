@@ -47,6 +47,25 @@ describe("app_installed / analytics_disabled", () => {
     });
   });
 
+  it("app_installed carries install_page when present", async () => {
+    const client = fakeClient();
+    await captureAppInstalled(client, store, {
+      installChannel: "curl_sh",
+      installPage: "/blog/best-local-ai-agents/",
+    });
+    expect(client.captureConfirmed).toHaveBeenCalledWith(ANALYTICS_EVENTS.appInstalled, {
+      install_channel: "curl_sh",
+      install_page: "/blog/best-local-ai-agents/",
+    });
+  });
+
+  it("app_installed omits install_page when there is none", async () => {
+    const client = fakeClient();
+    await captureAppInstalled(client, store, { installChannel: "curl_sh" });
+    const props = client.captureConfirmed.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(props).not.toHaveProperty("install_page");
+  });
+
   it("terminal first, then desktop: two app_installed, then none on restart (ATO-1227)", async () => {
     const file = join(dir, "analytics.json");
     const client = fakeClient();

@@ -1,14 +1,18 @@
 import { FanoutScopeRegistry, isInside } from "./fanout-scope.js";
 import { ReadScopeGrants } from "./read-scope-grants.js";
+import { SessionLevels } from "./session-stance.js";
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import {
   currentApprovalLedger,
   recordAutoApproval,
+  recordGuardBlock,
+  type SecurityFinding,
   type ToolApprovalRecord,
 } from "./approval-ledger.js";
 import {
   clampApprovalLevel,
+  formatApprovalCategory,
   isAutoApprovedAt,
   isGrantableCategory,
   MIN_APPROVAL_LEVEL,
@@ -27,6 +31,13 @@ import {
 import type { ApprovalRulesSource } from "./approval-rules-store.js";
 import { currentApprovalWorkdir } from "./approval-workdir.js";
 import {
+  isSiteScopedCategory,
+  parseSiteGrantKey,
+  siteGrantHost,
+  siteGrantKey,
+  type SiteGrant,
+} from "./site-grants.js";
+import {
   formatRiskNote,
   isRiskReviewEligible,
   RISK_REVIEW_LOW_REASON,
@@ -34,6 +45,26 @@ import {
   type RiskLevel,
   type RiskReviewer,
 } from "./risk-review.js";
+import {
+  formatTaintNote,
+  isTaintSensitive,
+  TAINT_REVIEW_LOW_REASON,
+  UntrustedTaint,
+} from "./untrusted-taint.js";
+import type { UserQuestion, UserQuestionAnswer } from "./user-question.js";
+import type { ShellSecretPrompt } from "./shell-secret.js";
+import { durableHostsToKeep, EgressSessionHosts, unknownOutbound } from "./egress-hold.js";
+import { withUnreadableScript, type EgressDestination } from "./egress-scan.js";
+import {
+  GUARD_ASK_PERSON,
+  GUARD_FAILURE_ASK_NOTE,
+  GUARD_FAILURE_BLOCK_REASON,
+  guardBlockReason,
+  guardRulesFor,
+  runGuard,
+  type SecurityGuard,
+} from "./guard-check.js";
+import type { GuardRules } from "./guard-rules.js";
 
 export interface ApprovalRequest {
   approvalId: string;
@@ -58,6 +89,17 @@ export interface ApprovalRequest {
    */
   commandShape?: string;
   /**
+   * The narrower unit a session grant (`s`, scope `category`) covers for
+   * this request, when the whole category would be too broad. Set by
+   * `os.http.request` to the target's origin (`https://api.example.com`,
+   * ATO-1182): "allow for this session" on a POST to one host must not
+   * silence a later POST to any other host. With a key, a category grant
+   * is remembered for (category, key) only, and only a grant with the
+   * same key answers the request; a key-less whole-category grant does
+   * not. Absent means the grant covers the whole category, as before.
+   */
+  grantKey?: string;
+  /**
    * Parsed argv of a simple shell command (`["git", "status", "-s"]`),
    * the unit a saved rule's `commandPrefix` matches. Set only by the shell
    * tool, and only where `commandShape` is: a pipeline or a compound line
@@ -72,6 +114,22 @@ export interface ApprovalRequest {
    * stricter; an allow rule still needs `commandArgv`.
    */
   commandSegments?: string[][];
+  /**
+   * The call runs a script no rule can read: a shell or interpreter with
+   * no script of its own, fed through a pipe, a redirect or a heredoc
+   * (`printf 'rm -rf x' | sh`, `shellRunsUnreadableScript`). Only a deny
+   * or ask command rule reads it, and it then matches whatever its
+   * prefix: what runs could be the very command the rule names.
+   */
+  commandUnreadable?: boolean;
+  /**
+   * Where the call sends data (`egress-scan.ts`, ATO-2116), set by the
+   * shell tool. Surfaces show the outbound entries as `sends data to →
+   * host` (`formatEgressLine`), the risk reviewer reads them, and an
+   * outbound host nobody approved holds the call for a person
+   * (`egress-hold.ts`). Absent means none was found.
+   */
+  egress?: EgressDestination[];
   /**
    * The session's working directory, for rules scoped to a project. The
    * gate fills it from the dispatching tool call when the tool did not.
@@ -99,6 +157,21 @@ export interface ApprovalRequest {
    */
   targetPaths?: string[];
   /**
+   * Ask about this request at every approval level, bypass (level 5)
+   * included: no level, grant or allow rule answers it. Set by the shell
+   * tool for a credential read or an encoded command the guard is sure
+   * of (`GuardVerdict.askEveryLevel`, ATO-2126). A deny rule and a
+   * refuse policy still refuse it.
+   */
+  askEveryLevel?: true;
+  /**
+   * The argument check behind a request (ATO-2505): the shell guard's
+   * `dangerous.*` finding with its confidence, a write to a startup or
+   * SSH file, a secret in an HTTP body. The card shows it, and the
+   * ledger keeps it with the answer for the turn summary.
+   */
+  securityFinding?: SecurityFinding;
+  /**
    * Set by the gate, never by a caller: what the smart-approval risk
    * review (`risk-review.ts`) said about a request it did not let
    * through, e.g. `risk check: medium (installs a package)`. A surface
@@ -107,6 +180,25 @@ export interface ApprovalRequest {
   riskNote?: string;
   /** The level behind `riskNote`; absent when the review gave no verdict. */
   riskLevel?: RiskLevel;
+  /**
+   * The reviewer's reason on its own (`installs a package`), so a surface
+   * can draw `Risk check: medium. Installs a package` (`formatRiskLine`)
+   * without parsing `riskNote`. Absent when there is no verdict or no reason.
+   */
+  riskReason?: string;
+  /**
+   * Set only on a `user_question` request (`ask_user`, ATO-489): the
+   * question and its options. A surface that knows it draws option cards
+   * and answers with `ApprovalDecision.answer`; one that does not still
+   * shows `reason` (the question) and `preview` (the numbered options).
+   */
+  question?: UserQuestion;
+  /**
+   * Set only on a `shell_secret_input` request (ATO-2486, `shell-secret.ts`):
+   * which job asks for what. A surface that knows it draws a masked
+   * field and answers with `ApprovalDecision.secret`.
+   */
+  secretInput?: ShellSecretPrompt;
 }
 
 /**
@@ -158,9 +250,36 @@ export interface ApprovalDecision {
    * and by every tool that did not set `redirectablePath`.
    */
   pathOverride?: string;
+  /**
+   * The person's answer to a `user_question` request (ATO-489), checked
+   * by the surface with `validateUserQuestionAnswer`. Passed through
+   * untouched; `ask_user` checks it again. Ignored when denied.
+   */
+  answer?: UserQuestionAnswer;
+  /**
+   * What the person typed for a `shell_secret_input` request (ATO-2486). It
+   * goes into the job's input and nowhere else: the gate records only
+   * the verdict, and no caller may log or echo it. Ignored when denied.
+   */
+  secret?: string;
 }
 
 export type ApprovalEmitter = (request: ApprovalRequest) => void;
+
+/**
+ * Hooks around a prompt to a person (`src/hooks/permission-hooks.ts`):
+ * `beforePrompt` may return a reason to refuse instead of asking, never
+ * an approval; `onPrompt` hears that the prompt went out.
+ */
+export interface ApprovalPromptHooks {
+  beforePrompt(request: ApprovalRequest, signal?: AbortSignal): Promise<string | undefined>;
+  onPrompt(request: ApprovalRequest): void;
+  /**
+   * False when no PermissionRequest hook would run for `request`: the
+   * prompt then goes out at once, as with no hooks. Absent counts as true.
+   */
+  hasPermissionHooks?(request: ApprovalRequest): boolean;
+}
 
 /**
  * What the gate does for a session's request that would otherwise
@@ -179,6 +298,7 @@ export type RuleCheck = Pick<
   | "category"
   | "commandArgv"
   | "commandSegments"
+  | "commandUnreadable"
   | "targetPaths"
   | "affectedResources"
   | "workdir"
@@ -206,6 +326,11 @@ export interface SessionApprovalPolicy {
 export interface SessionGrantsSnapshot {
   categories: readonly ApprovalCategory[];
   shapes: readonly string[];
+  /**
+   * Per-site browser grants (`site-grants.ts`, ATO-1181); present only
+   * when there is at least one.
+   */
+  sites?: readonly SiteGrant[];
 }
 
 export class ApprovalGateError extends Error {
@@ -288,7 +413,13 @@ export class ApprovalGate {
    */
   private readonly grantsBySession = new Map<
     string,
-    { categories: Set<ApprovalCategory>; shapes: Set<string> }
+    {
+      categories: Set<ApprovalCategory>;
+      shapes: Set<string>;
+      sites: Set<string>;
+      /** Category grants narrowed by `grantKey`, see `scopedGrantId`. */
+      scoped: Set<string>;
+    }
   >();
   /** Per-session prompt policies, keyed like the grants. See `SessionApprovalPolicy`. */
   private readonly policiesBySession = new Map<string, SessionApprovalPolicy>();
@@ -330,14 +461,46 @@ export class ApprovalGate {
    */
   readonly readScopeGrants = new ReadScopeGrants();
 
+  /**
+   * The approval level each chat picked for itself (ATO-4205, the desktop's
+   * per-chat mode chip). A session without one runs at the standing level;
+   * a fusion worker runs at its orchestrator's (see `levelFor`). Dropped
+   * by `clearSessionGrants` with the rest of the session's state.
+   */
+  private readonly sessionLevels = new SessionLevels();
+
   /** Saved allow / ask / deny rules (`approval-rules.ts`); none until `setRules`. */
   private rules: ApprovalRulesSource | undefined;
+  /** Admin policy check (`src/policy/`, ATO-587); none until `setOrgPolicy`. */
+  private orgPolicy: ((request: RuleCheck) => RuleMatch | null) | undefined;
   /** The rule the last `grant: "always"` saved, for the host that asked. */
   private lastAlwaysRule: { approvalId: string; rule: ApprovalRule } | null = null;
   /** Smart approval (step 7 of `request`); unset = never consulted. */
   private riskReviewer: RiskReviewer | undefined;
   /** Requests on their way back into `request` after a review (see `requestAfterReview`). */
   private readonly riskReviewed = new Set<string>();
+  /** Which sessions read outside content this turn (`untrusted-taint.ts`, ATO-618). */
+  private readonly taint = new UntrustedTaint();
+  /** Approval ids re-entering `request` after the taint check: no silent approval. */
+  private readonly taintHeld = new Set<string>();
+  /** `agent.taintReview`, read live; off until bootstrap wires it. */
+  private taintReview: () => boolean = () => false;
+  /** `http.hostAllowlist`, read live (`setEgressAllowlist`); `null` makes no host known. */
+  private egressAllowlist: () => readonly string[] | null = () => null;
+  /** Hosts each session approved data going to (`egress-hold.ts`, ATO-2116). */
+  private readonly egressHosts = new EgressSessionHosts();
+  /** `agent.security.knownHosts`, read live (`setEgressKnownHosts`, ATO-2528). */
+  private egressKnownHosts: () => readonly string[] = () => [];
+  /** Keeps hosts for good when a held call is answered "allow always"; unset = not kept. */
+  private keepKnownHosts: ((hosts: string[]) => void) | undefined;
+  /** Plain-text security rules (`guard-check.ts`, ATO-2111); unset = off. */
+  private guard: SecurityGuard | undefined;
+  /** Approval ids re-entering `request` after the guard allowed them (or failed). */
+  private readonly guardChecked = new Set<string>();
+  /** Approval ids whose guard review failed under `onFailure: ask`: a person decides. */
+  private readonly guardHeld = new Set<string>();
+  /** PermissionRequest / Notification hooks (ATO-2462); unset = none. */
+  private promptHooks: ApprovalPromptHooks | undefined;
 
   constructor(options: { emit: ApprovalEmitter; level?: ApprovalLevel }) {
     this.emitter = options.emit;
@@ -356,6 +519,14 @@ export class ApprovalGate {
   /** Install (or with `undefined`, remove) the saved approval rules. */
   setRules(store: ApprovalRulesSource | undefined): void {
     this.rules = store;
+  }
+
+  /**
+   * Install (or with `undefined` remove) the admin policy. Its deny and
+   * ask stand above saved rules; a saved deny still wins over its ask.
+   */
+  setOrgPolicy(check: ((request: RuleCheck) => RuleMatch | null) | undefined): void {
+    this.orgPolicy = check;
   }
 
   /** The installed rules store, for hosts that list or delete rules. */
@@ -386,6 +557,211 @@ export class ApprovalGate {
     this.riskReviewer = reviewer;
   }
 
+  /**
+   * Live switch for the review after outside content (`agent.taintReview`,
+   * ATO-618). While it returns true, a request the level or a session
+   * grant would run silently, of a category `isTaintSensitive` names, on
+   * a session that read outside content this turn, goes to the risk
+   * reviewer and then the person instead.
+   */
+  setTaintReview(enabled: () => boolean): void {
+    this.taintReview = enabled;
+  }
+
+  /**
+   * Live source of `http.hostAllowlist` for the egress hold (ATO-2116):
+   * a host on it may receive a command's data without the hold asking.
+   */
+  setEgressAllowlist(read: () => readonly string[] | null): void {
+    this.egressAllowlist = read;
+  }
+
+  /**
+   * The durable known hosts for the egress hold (ATO-2528): `read` gives
+   * `agent.security.knownHosts` live, `keep` adds hosts to it when the
+   * person answers a call that sends data with "allow always". Like ssh
+   * `known_hosts`, separate from `http.hostAllowlist`, which also limits
+   * `os.http.request`.
+   */
+  setEgressKnownHosts(read: () => readonly string[], keep?: (hosts: string[]) => void): void {
+    this.egressKnownHosts = read;
+    this.keepKnownHosts = keep;
+  }
+
+  /**
+   * The outbound destinations of `egress` no one approved for `sessionId`
+   * (`egress-hold.ts`). Non-empty means the call is put to a person
+   * whatever the level, a grant or an allow rule says; a caller that
+   * would settle a call without the gate (a fan-out scope) sends it to
+   * the gate instead.
+   */
+  unapprovedEgress(
+    sessionId: string,
+    egress: readonly EgressDestination[] | undefined,
+  ): EgressDestination[] {
+    if (egress === undefined || egress.length === 0) return [];
+    let allowlist: readonly string[] | null = null;
+    try {
+      allowlist = this.egressAllowlist();
+    } catch {
+      allowlist = null;
+    }
+    let durableHosts: readonly string[] = [];
+    try {
+      durableHosts = this.egressKnownHosts();
+    } catch {
+      durableHosts = [];
+    }
+    return unknownOutbound(egress, {
+      allowlist,
+      sessionHosts: this.egressHosts.known(sessionId, this.grantsBySession.get(sessionId)),
+      durableHosts,
+    });
+  }
+
+  /**
+   * Install (or with `undefined` remove) the plain-text security rules
+   * (ATO-2111). Whether they apply is read per request from the guard
+   * files, so creating or deleting a file needs no restart.
+   */
+  setGuard(guard: SecurityGuard | undefined): void {
+    this.guard = guard;
+  }
+
+  /**
+   * For a call a tool settles without `request` (a fan-out scope): the
+   * refusal the security rules give it, or `null` to go on. By default a
+   * reviewer failure refuses whatever `onFailure` says. With
+   * `askOnFailure` (a GET or a trusted read in a normal chat), a failure
+   * under `onFailure: ask` on a session with no refuse policy returns
+   * `GUARD_ASK_PERSON`: the caller then puts the call through `request`,
+   * which reviews it again and holds it for the person if it fails.
+   */
+  async guardRefusal(
+    params: Omit<ApprovalRequest, "approvalId">,
+    signal?: AbortSignal,
+    options: { askOnFailure?: boolean } = {},
+  ): Promise<string | null> {
+    const guard = this.guard;
+    if (guard === undefined) return null;
+    const workdir = params.workdir ?? currentApprovalWorkdir();
+    const request: ApprovalRequest = {
+      ...params,
+      approvalId: randomUUID(),
+      ...(workdir !== undefined ? { workdir } : {}),
+    };
+    const rules = guardRulesFor(guard, request, this.guardWorkdir(request));
+    if (rules === null) return null;
+    const outcome = await runGuard(guard, request, rules, signal);
+    if (outcome.kind === "allow") return null;
+    if (
+      outcome.kind === "failed" &&
+      outcome.onFailure === "ask" &&
+      options.askOnFailure === true &&
+      this.policiesBySession.get(request.sessionId)?.onPrompt !== "refuse"
+    ) {
+      return GUARD_ASK_PERSON;
+    }
+    const refusal =
+      outcome.kind === "block"
+        ? guardBlockReason(outcome.reason)
+        : "Blocked by your security rules: the rules reviewer gave no answer, and nobody can be asked here";
+    // Logged for the turn summary and the trace (ATO-2529).
+    recordGuardBlock(
+      request.category,
+      outcome.kind === "block" ? { decision: "block", reason: outcome.reason } : { decision: "no-answer", reason: refusal },
+    );
+    return refusal;
+  }
+
+  /** The folder the project guard file is read from: a worker's parent project, else the request's. */
+  private guardWorkdir(request: ApprovalRequest): string | undefined {
+    return this.policiesBySession.get(request.sessionId)?.ruleWorkdir ?? request.workdir;
+  }
+
+  /**
+   * Review `request` against the security rules. A block, or a failure
+   * under `onFailure: block`, refuses it here; an allow goes on through
+   * the normal gate, and a failure under `onFailure: ask` goes on as a
+   * prompt that no level, grant, allow rule or reviewer can answer (a
+   * session under a refuse policy is refused).
+   */
+  private async requestAfterGuard(
+    request: ApprovalRequest,
+    rules: GuardRules,
+    signal: AbortSignal | undefined,
+  ): Promise<ApprovalDecision> {
+    const guard = this.guard;
+    const outcome =
+      guard === undefined
+        ? ({ kind: "failed", onFailure: rules.onFailure } as const)
+        : await runGuard(guard, request, rules, signal);
+    if (signal?.aborted) {
+      throw new ApprovalGateError("approval aborted before a decision was made", request.approvalId);
+    }
+    if (outcome.kind === "block" || (outcome.kind === "failed" && outcome.onFailure === "block")) {
+      // Logged for the turn summary and the trace (ATO-2529).
+      recordGuardBlock(
+        request.category,
+        outcome.kind === "block"
+          ? { decision: "block", reason: outcome.reason }
+          : { decision: "no-answer", reason: GUARD_FAILURE_BLOCK_REASON },
+      );
+      return {
+        approvalId: request.approvalId,
+        approved: false,
+        reason: outcome.kind === "block" ? guardBlockReason(outcome.reason) : GUARD_FAILURE_BLOCK_REASON,
+        automatic: true,
+      };
+    }
+    const ask = outcome.kind === "failed";
+    this.guardChecked.add(request.approvalId);
+    if (ask) this.guardHeld.add(request.approvalId);
+    try {
+      // Awaited so the marks last while a later step (a review, a
+      // prompt) re-enters `request` with the same id.
+      return await this.request(
+        { ...request, ...(ask ? { riskNote: GUARD_FAILURE_ASK_NOTE } : {}) },
+        signal ? { signal } : {},
+      );
+    } finally {
+      this.guardChecked.delete(request.approvalId);
+      this.guardHeld.delete(request.approvalId);
+    }
+  }
+
+  /** Record that `sessionId` read outside content (`source`) in its running turn. */
+  noteUntrustedContent(sessionId: string, source: string): void {
+    this.taint.mark(sessionId, source);
+  }
+
+  /**
+   * Whether a `category` call on `sessionId` would be held for outside
+   * content right now (`agent.taintReview` on, category sensitive, session
+   * tainted). For tools that skip the gate on their own for a call they
+   * deem harmless, like a GET under `http.approvalMode: "writes"`: on a
+   * tainted session such a call can carry data out in its URL, so the
+   * tool requests approval anyway and the hold decides (ATO-618).
+   */
+  holdsForOutsideContent(sessionId: string, category: ApprovalCategory): boolean {
+    if (!isTaintSensitive(category) || !this.taintReview()) return false;
+    return this.taint.sources(sessionId).length > 0;
+  }
+
+  /**
+   * The outside sources `sessionId` read in its running (or just ended)
+   * turn, whatever `agent.taintReview` says; empty when it read none.
+   * Self-learning skips a turn with any (ATO-67).
+   */
+  outsideContentSources(sessionId: string): readonly string[] {
+    return this.taint.sources(sessionId);
+  }
+
+  /** Forget the outside content of `sessionId`'s last turn; called when a turn starts. */
+  clearUntrustedContent(sessionId: string): void {
+    this.taint.clear(sessionId);
+  }
+
   /** Remove the session's policy so its requests prompt again. */
   clearSessionPolicy(sessionId: string): void {
     this.policiesBySession.delete(sessionId);
@@ -402,9 +778,43 @@ export class ApprovalGate {
     this.level = clampApprovalLevel(level);
   }
 
-  /** Current approval level (live value, not the constructor arg). */
-  getLevel(): ApprovalLevel {
-    return this.level;
+  /**
+   * Current approval level (live value, not the constructor arg). With a
+   * `sessionId`, the level that session's requests are judged at: its
+   * own (`setSessionLevel`) when it chose one, else the standing level.
+   */
+  getLevel(sessionId?: string): ApprovalLevel {
+    return sessionId === undefined ? this.level : this.levelFor(sessionId);
+  }
+
+  /**
+   * Give one session its own approval level (ATO-4205): the desktop's mode
+   * chip picks a stance for the chat it sits in, not for every chat. `null`
+   * drops it, so the session follows the standing level again. The
+   * standing level, and every other session, are untouched. The hard
+   * limits do not move with it: `askEveryLevel`, an egress hold and
+   * `trust_config` hold exactly as they do at the standing level.
+   */
+  setSessionLevel(sessionId: string, level: number | null): void {
+    this.sessionLevels.set(sessionId, level);
+  }
+
+  /** The level a session chose for itself, or `undefined` when it follows the standing level. */
+  sessionLevel(sessionId: string): ApprovalLevel | undefined {
+    return this.sessionLevels.get(sessionId);
+  }
+
+  /**
+   * The level `sessionId`'s requests are judged at: its own, else the one
+   * its orchestrator chose when it is a fusion worker (the link
+   * `followDeclined` records), else the standing level.
+   */
+  private levelFor(sessionId: string): ApprovalLevel {
+    const own = this.sessionLevels.get(sessionId);
+    if (own !== undefined) return own;
+    const parent = this.declinedParentBySession.get(sessionId);
+    const inherited = parent !== undefined ? this.sessionLevels.get(parent) : undefined;
+    return inherited ?? this.level;
   }
 
   /**
@@ -414,10 +824,13 @@ export class ApprovalGate {
    * reset — the per-session keying already isolates other sessions). The
    * standing level is untouched: it is a durable posture, grants are not.
    * What the session's user declined this turn (`declinedInTurn`), and a
-   * worker's link to its parent's (`followDeclined`), go with them.
+   * worker's link to its parent's (`followDeclined`), go with them, and
+   * so does the level the session chose for itself (`setSessionLevel`).
    */
   clearSessionGrants(sessionId?: string): void {
     this.readScopeGrants.clear(sessionId);
+    this.egressHosts.clear(sessionId);
+    this.sessionLevels.clear(sessionId);
     if (sessionId === undefined) {
       this.grantsBySession.clear();
       this.declinedBySession.clear();
@@ -438,18 +851,23 @@ export class ApprovalGate {
   sessionGrants(sessionId?: string): SessionGrantsSnapshot {
     if (sessionId !== undefined) {
       const entry = this.grantsBySession.get(sessionId);
-      return {
-        categories: entry ? [...entry.categories] : [],
-        shapes: entry ? [...entry.shapes] : [],
-      };
+      return withSites(
+        {
+          categories: entry ? [...entry.categories] : [],
+          shapes: entry ? [...entry.shapes] : [],
+        },
+        entry?.sites ?? new Set(),
+      );
     }
     const categories = new Set<ApprovalCategory>();
     const shapes = new Set<string>();
+    const sites = new Set<string>();
     for (const entry of this.grantsBySession.values()) {
       for (const category of entry.categories) categories.add(category);
       for (const shape of entry.shapes) shapes.add(shape);
+      for (const site of entry.sites) sites.add(site);
     }
-    return { categories: [...categories], shapes: [...shapes] };
+    return withSites({ categories: [...categories], shapes: [...shapes] }, sites);
   }
 
   request(
@@ -483,19 +901,56 @@ export class ApprovalGate {
       return Promise.resolve({
         approvalId,
         approved: false,
-        reason: `blocked by your rule ${rule.rule.id}: ${describeRule(rule.rule)}`,
+        reason:
+          `blocked by your rule ${rule.rule.id}: ${describeRule(rule.rule)}` +
+          (request.commandUnreadable === true
+            ? " (the command runs a script fed to a shell or interpreter, which a rule cannot read)"
+            : ""),
         automatic: true,
       });
     }
-    const auto = rule?.decision === "ask" ? null : this.autoApproval(request);
+    // The person's plain-text security rules (ATO-2111): reviewed before
+    // the level, a grant, an allow rule or bypass could run the call. A
+    // block refuses it; an allow only lets the gate below go on.
+    if (this.guard !== undefined && !this.guardChecked.has(approvalId)) {
+      const guardRules = guardRulesFor(this.guard, request, this.guardWorkdir(request));
+      if (guardRules !== null) return this.requestAfterGuard(request, guardRules, signal);
+    }
+    // Data going to a host nobody approved is put to a person: the level
+    // (bypass included), a grant, an allow rule and the reviewer stand
+    // down, as for an ask rule (ATO-2116, egress-hold.ts). A script fed
+    // to a shell cannot be read, so it counts as data to an unknown host.
+    // A guard review that gave no answer under `onFailure: ask` holds too.
+    if (request.commandUnreadable === true) {
+      request.egress = withUnreadableScript(request.egress, true);
+    }
+    const unapproved = this.unapprovedEgress(request.sessionId, request.egress);
+    const egressHeld = unapproved.length > 0;
+    // The card names the hosts that caused the hold first and never
+    // folds them into "+N more" (`formatEgressLine`).
+    if (egressHeld && request.egress !== undefined) {
+      request.egress = request.egress.map((d) =>
+        unapproved.includes(d) ? { ...d, unapproved: true as const } : d,
+      );
+    }
+    const heldForPerson = egressHeld || this.guardHeld.has(approvalId);
+    const auto =
+      rule?.decision === "ask" || this.taintHeld.has(approvalId) || heldForPerson
+        ? null
+        : this.autoApproval(request);
     if (auto) {
+      // After outside content, a risky action is not run silently
+      // (ATO-618). A saved allow rule is the person's own narrow choice
+      // and still answers, so the hold only stands in for level and grant.
+      const sources = rule?.decision === "allow" ? null : this.taintedSources(request);
+      if (sources !== null) return this.requestAfterTaint(request, sources, signal);
       // A grant is logged for the turn summary; the standing level is not.
-      if (!isAutoApprovedAt(this.level, request.category)) {
+      if (!isAutoApprovedAt(this.levelFor(request.sessionId), request.category)) {
         recordAutoApproval("grant", request.category, auto.replace(/^auto-approved \((.*)\)$/, "$1"));
       }
       return Promise.resolve({ approvalId, approved: true, reason: auto });
     }
-    if (rule?.decision === "allow") {
+    if (rule?.decision === "allow" && request.askEveryLevel !== true && !heldForPerson) {
       recordAutoApproval(
         "rule",
         request.category,
@@ -508,7 +963,7 @@ export class ApprovalGate {
       });
     }
     // An "ask" rule means the person wants the prompt: no model rates it away.
-    if (rule?.decision !== "ask" && this.shouldReviewRisk(request)) {
+    if (rule?.decision !== "ask" && !heldForPerson && this.shouldReviewRisk(request)) {
       return this.requestAfterReview(request, signal);
     }
     // Would prompt from here on. A session under a refuse policy gets its
@@ -523,6 +978,53 @@ export class ApprovalGate {
         automatic: true,
       });
     }
+    // PermissionRequest hooks may refuse before the person is asked (ATO-2462).
+    const hooks = this.promptHooks;
+    if (hooks !== undefined && hooks.hasPermissionHooks?.(request) !== false) {
+      return this.requestAfterPromptHooks(request, hooks, signal);
+    }
+    return this.promptPerson(request, signal);
+  }
+
+  /** Install (or with `undefined`, remove) the PermissionRequest / Notification hooks. */
+  setPromptHooks(hooks: ApprovalPromptHooks | undefined): void {
+    this.promptHooks = hooks;
+  }
+
+  /**
+   * The PermissionRequest hooks run on a request about to prompt. A
+   * reason refuses it (`automatic`, the person is never asked); anything
+   * else, a hook that throws included, prompts as before. They can never
+   * approve: hooks only tighten.
+   */
+  private async requestAfterPromptHooks(
+    request: ApprovalRequest,
+    hooks: ApprovalPromptHooks,
+    signal: AbortSignal | undefined,
+  ): Promise<ApprovalDecision> {
+    let refusal: string | undefined;
+    try {
+      refusal = await hooks.beforePrompt(request, signal);
+    } catch {
+      refusal = undefined;
+    }
+    if (signal?.aborted) {
+      throw new ApprovalGateError("approval aborted before a decision was made", request.approvalId);
+    }
+    if (refusal !== undefined) {
+      return {
+        approvalId: request.approvalId,
+        approved: false,
+        reason: `Blocked by a PermissionRequest hook: ${refusal}`,
+        automatic: true,
+      };
+    }
+    return this.promptPerson(request, signal);
+  }
+
+  /** Park `request` for a person's decision and send it to the surfaces. */
+  private promptPerson(request: ApprovalRequest, signal: AbortSignal | undefined): Promise<ApprovalDecision> {
+    const { approvalId } = request;
     return new Promise<ApprovalDecision>((resolve, reject) => {
       const onAbort = (): void => {
         this.pending.delete(approvalId);
@@ -550,6 +1052,12 @@ export class ApprovalGate {
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.emitter(request);
+      // Notification hooks: the person is being asked (ATO-2462).
+      try {
+        this.promptHooks?.onPrompt(request);
+      } catch {
+        // A hook seam never takes the prompt down.
+      }
     });
   }
 
@@ -600,16 +1108,101 @@ export class ApprovalGate {
       };
     }
     this.riskReviewed.add(request.approvalId);
+    // The verdict fields are the gate's alone: whatever a caller put in
+    // them is dropped, so the prompt never shows a level or reason the
+    // review did not give (ATO-1268 draws them on every surface).
+    const unreviewed: ApprovalRequest = { ...request };
+    delete unreviewed.riskNote;
+    delete unreviewed.riskLevel;
+    delete unreviewed.riskReason;
     try {
       return this.request(
         {
-          ...request,
+          ...unreviewed,
           riskNote: formatRiskNote(verdict),
           ...(verdict !== null ? { riskLevel: verdict.risk } : {}),
+          ...(verdict !== null && verdict.reason.length > 0
+            ? { riskReason: verdict.reason }
+            : {}),
         },
         signal ? { signal } : {},
       );
     } finally {
+      this.riskReviewed.delete(request.approvalId);
+    }
+  }
+
+  /** The outside sources that hold `request` back, or `null` to let the auto-approval stand. */
+  private taintedSources(request: ApprovalRequest): readonly string[] | null {
+    if (!isTaintSensitive(request.category) || !this.taintReview()) return null;
+    const sources = this.taint.sources(request.sessionId);
+    return sources.length > 0 ? sources : null;
+  }
+
+  /**
+   * A request held after outside content: the reviewer (when on, and the
+   * category is one it may settle) is asked whether the action serves the
+   * user's request; `low` runs it, anything else and every failure puts it
+   * to the person, skipping the level and grants. A session under a refuse
+   * policy gets its refusal, as for any prompt.
+   */
+  private async requestAfterTaint(
+    request: ApprovalRequest,
+    sources: readonly string[],
+    signal: AbortSignal | undefined,
+  ): Promise<ApprovalDecision> {
+    const reviewer = this.riskReviewer;
+    let consulted = false;
+    let verdict: Awaited<ReturnType<typeof runRiskReview>> = null;
+    if (
+      reviewer !== undefined &&
+      reviewer.enabled?.() !== false &&
+      isRiskReviewEligible(request.category) &&
+      !this.policiesBySession.has(request.sessionId)
+    ) {
+      consulted = true;
+      verdict = await runRiskReview(
+        reviewer,
+        { request, externalSources: sources },
+        signal ? { signal } : {},
+      );
+    }
+    if (signal?.aborted) {
+      throw new ApprovalGateError(
+        "approval aborted before a decision was made",
+        request.approvalId,
+      );
+    }
+    if (verdict?.risk === "low") {
+      recordAutoApproval(
+        "risk-review",
+        request.category,
+        verdict.reason.length > 0
+          ? `risk review after outside content: low (${verdict.reason})`
+          : "risk review after outside content: low",
+      );
+      return {
+        approvalId: request.approvalId,
+        approved: true,
+        reason: TAINT_REVIEW_LOW_REASON,
+      };
+    }
+    this.taintHeld.add(request.approvalId);
+    this.riskReviewed.add(request.approvalId);
+    try {
+      return this.request(
+        {
+          ...request,
+          riskNote: formatTaintNote(sources, consulted ? formatRiskNote(verdict) : null),
+          ...(verdict !== null ? { riskLevel: verdict.risk } : {}),
+          ...(verdict !== null && verdict.reason.length > 0
+            ? { riskReason: verdict.reason }
+            : {}),
+        },
+        signal ? { signal } : {},
+      );
+    } finally {
+      this.taintHeld.delete(request.approvalId);
       this.riskReviewed.delete(request.approvalId);
     }
   }
@@ -623,12 +1216,30 @@ export class ApprovalGate {
    * on auto-approval, or `null` to prompt.
    */
   private autoApproval(request: ApprovalRequest): string | null {
-    if (isAutoApprovedAt(this.level, request.category)) {
-      return `auto-approved (level ${this.level})`;
+    if (request.askEveryLevel === true) return null;
+    const level = this.levelFor(request.sessionId);
+    if (isAutoApprovedAt(level, request.category)) {
+      return `auto-approved (level ${level})`;
     }
     if (!isGrantableCategory(request.category)) return null;
     const grants = this.grantsBySession.get(request.sessionId);
     if (!grants) return null;
+    // A browser submit / off-site grant covers the one site it was made
+    // on, never the whole category (ATO-1181).
+    if (isSiteScopedCategory(request.category)) {
+      const host = siteGrantHost(request);
+      return host !== null && grants.sites.has(siteGrantKey(request.category, host))
+        ? `auto-approved (session grant: ${host})`
+        : null;
+    }
+    if (request.grantKey !== undefined) {
+      // A keyed request (an HTTP call to one origin) is answered only by
+      // a grant for the same key, never by a whole-category grant.
+      if (grants.scoped.has(scopedGrantId(request.category, request.grantKey))) {
+        return `auto-approved (session grant: ${request.grantKey})`;
+      }
+      return null;
+    }
     if (grants.categories.has(request.category)) {
       return "auto-approved (session grant)";
     }
@@ -648,6 +1259,16 @@ export class ApprovalGate {
    * cannot be read never blocks a request; it is as if it had no rules.
    */
   private matchRule(request: RuleCheck): RuleMatch | null {
+    const own = this.matchSavedRule(request);
+    if (own?.decision === "deny" || this.orgPolicy === undefined) return own;
+    try {
+      return this.orgPolicy(request) ?? own;
+    } catch {
+      return own;
+    }
+  }
+
+  private matchSavedRule(request: RuleCheck): RuleMatch | null {
     const store = this.rules;
     if (store === undefined) return null;
     try {
@@ -814,12 +1435,38 @@ export class ApprovalGate {
 
   /**
    * Whether a request of `category` from `sessionId` would be put to a
-   * person now: neither the level nor a grant settles it, and no refuse
-   * policy answers for the session.
+   * person now, in the order `request` decides it: a saved deny or allow
+   * rule settles it without a person; an ask rule puts it to one
+   * whatever the level or a grant says; otherwise neither the level nor
+   * a grant settles it, and no refuse policy answers for the session.
+   * `check` names the call for the rules (tool, resources, command);
+   * without it only rules that name no tool or command can match.
+   * Asks nothing and records nothing (ATO-1270).
    */
-  wouldPrompt(sessionId: string, category: ApprovalCategory): boolean {
-    const probe = { approvalId: "", sessionId, tool: "", category, reason: "" };
-    if (this.autoApproval(probe) !== null) return false;
+  wouldPrompt(
+    sessionId: string,
+    category: ApprovalCategory,
+    check: Partial<Omit<RuleCheck, "sessionId" | "category">> = {},
+  ): boolean {
+    const workdir = check.workdir ?? currentApprovalWorkdir();
+    const rule = this.matchRule({
+      tool: "",
+      ...check,
+      sessionId,
+      category,
+      ...(workdir !== undefined ? { workdir } : {}),
+    });
+    if (rule?.decision === "deny" || rule?.decision === "allow") return false;
+    if (rule?.decision !== "ask") {
+      const probe = {
+        approvalId: "",
+        sessionId,
+        tool: check.tool ?? "",
+        category,
+        reason: "",
+      };
+      if (this.autoApproval(probe) !== null) return false;
+    }
     return this.policiesBySession.get(sessionId)?.onPrompt !== "refuse";
   }
 
@@ -841,6 +1488,9 @@ export class ApprovalGate {
       verdict: decision.approved ? "approved" : "denied",
       category: entry.request.category,
       at: Date.now(),
+      ...(entry.request.securityFinding !== undefined
+        ? { finding: { ...entry.request.securityFinding } }
+        : {}),
     });
     if (decision.approved && decision.grant) {
       this.recordGrant(entry.request, decision.grant);
@@ -852,6 +1502,17 @@ export class ApprovalGate {
     }
     entry.resolve(decision);
     return true;
+  }
+
+  /** "Allow always" keeps the call's outbound hosts as known hosts (ATO-2528). */
+  private keepEgressHosts(request: ApprovalRequest): void {
+    const hosts = durableHostsToKeep(request.egress);
+    if (hosts.length === 0 || this.keepKnownHosts === undefined) return;
+    try {
+      this.keepKnownHosts(hosts);
+    } catch {
+      // A config that cannot be written keeps the session grant only.
+    }
   }
 
   /**
@@ -867,12 +1528,31 @@ export class ApprovalGate {
     scope: ApprovalGrantScope,
   ): void {
     if (!isGrantableCategory(request.category)) return;
+    // The person saw where the data goes and said yes for the chat (or
+    // for good): those hosts no longer hold this session (ATO-2116).
+    this.egressHosts.remember(request.sessionId, request.egress);
     if (scope === "always") {
       this.saveAlwaysRule(request);
+      this.keepEgressHosts(request);
+      return;
+    }
+    if (scope === "category" && isSiteScopedCategory(request.category)) {
+      // Per site (ATO-1181); a request naming no single host stays a
+      // one-off, and `canGrantCategory` does not offer it.
+      const host = siteGrantHost(request);
+      if (host !== null) {
+        this.grantsForSession(request.sessionId).sites.add(
+          siteGrantKey(request.category, host),
+        );
+      }
       return;
     }
     const grants = this.grantsForSession(request.sessionId);
     if (scope === "category") {
+      if (request.grantKey !== undefined) {
+        grants.scoped.add(scopedGrantId(request.category, request.grantKey));
+        return;
+      }
       grants.categories.add(request.category);
       return;
     }
@@ -903,10 +1583,12 @@ export class ApprovalGate {
   private grantsForSession(sessionId: string): {
     categories: Set<ApprovalCategory>;
     shapes: Set<string>;
+    sites: Set<string>;
+    scoped: Set<string>;
   } {
     let entry = this.grantsBySession.get(sessionId);
     if (!entry) {
-      entry = { categories: new Set(), shapes: new Set() };
+      entry = { categories: new Set(), shapes: new Set(), sites: new Set(), scoped: new Set() };
       this.grantsBySession.set(sessionId, entry);
     }
     return entry;
@@ -988,13 +1670,65 @@ export class ApprovalGate {
 }
 
 /**
+ * The id a key-narrowed category grant is stored under. NUL cannot occur
+ * in a category name or an origin, so two pairs never collide.
+ */
+function scopedGrantId(category: ApprovalCategory, key: string): string {
+  return `${category}\u0000${key}`;
+}
+
+/**
  * Whether the approval prompt may offer `[s]` (grant the whole category
  * for the session) for this request. Everything is grantable except
  * `trust_config`. Shared by every surface (TUI modal, TUI keys, CLI
- * prompt) so the offer set never drifts between them.
+ * prompt) so the offer set never drifts between them. A browser submit
+ * or off-site request is granted per site (`site-grants.ts`), so `[s]`
+ * is offered only when it names exactly one host.
  */
 export function canGrantCategory(request: ApprovalRequest): boolean {
-  return isGrantableCategory(request.category);
+  if (!isGrantableCategory(request.category)) return false;
+  if (isSiteScopedCategory(request.category)) return siteGrantHost(request) !== null;
+  return true;
+}
+
+/**
+ * What `[s]` grants, in the words a prompt shows after "allow":
+ * `browser commit on example.com` for a per-site grant, the category's
+ * label otherwise.
+ */
+export function describeCategoryGrant(request: ApprovalRequest): string {
+  const label = formatApprovalCategory(request.category);
+  const host = siteGrantHost(request);
+  return host !== null ? `${label} on ${host}` : label;
+}
+
+/**
+ * The prefix of an MCP tool's `grantKey` (`MCP tool <server>/<tool>`,
+ * built by `mcpGrantKey` in src/mcp). Server names cannot hold a `/`
+ * (`MCP_SERVER_NAME_RE`), so the first `/` splits the two.
+ */
+const MCP_TOOL_GRANT_PREFIX = "MCP tool ";
+
+/**
+ * What `[s]` grants for an MCP tool request, in the words a prompt
+ * shows after "allow": `create_issue from MCP server github`. `null`
+ * for any other request (ATO-1473).
+ */
+export function describeMcpToolGrant(request: ApprovalRequest): string | null {
+  const key = request.grantKey;
+  if (key === undefined || !key.startsWith(MCP_TOOL_GRANT_PREFIX)) return null;
+  const rest = key.slice(MCP_TOOL_GRANT_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  return `${rest.slice(slash + 1)} from MCP server ${rest.slice(0, slash)}`;
+}
+
+function withSites(
+  snapshot: { categories: ApprovalCategory[]; shapes: string[] },
+  sites: ReadonlySet<string>,
+): SessionGrantsSnapshot {
+  if (sites.size === 0) return snapshot;
+  return { ...snapshot, sites: [...sites].map(parseSiteGrantKey) };
 }
 
 /**
@@ -1008,11 +1742,12 @@ export function canGrantShape(request: ApprovalRequest): boolean {
 }
 
 /**
- * A shell command, ordinary or dangerous (`shell_dangerous`, ATO-1220):
- * the same-turn denial rule treats both alike.
+ * A shell command, ordinary, dangerous (`shell_dangerous`, ATO-1220) or
+ * handed a secret (`shell_secret`, ATO-2530): the same-turn denial rule
+ * treats them alike.
  */
 function isShellCommandCategory(category: ApprovalCategory): boolean {
-  return category === "shell" || category === "shell_dangerous";
+  return category === "shell" || category === "shell_dangerous" || category === "shell_secret";
 }
 
 /**

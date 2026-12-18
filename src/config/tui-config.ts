@@ -12,7 +12,11 @@ import { parseSessionRailConfig, type SessionRailConfig } from "./session-rail-c
  * which is exactly as far as it should carry.
  */
 export interface TuiNotifyConfig {
-  /** Off means the terminal is never written to out of band. */
+  /**
+   * Off means the terminal is never written to out of band. The desktop
+   * app reads the same switch for its native notifications and the phone
+   * push: a turn ending, and a chat waiting for your OK (ATO-2755).
+   */
   enabled: boolean;
   /**
    * How long a turn must have run before its *successful* ending is
@@ -36,6 +40,15 @@ export interface TuiNotifyConfig {
  */
 export type WhileBusySubmitMode = "steer" | "queue";
 export const WHILE_BUSY_SUBMIT_MODES: readonly WhileBusySubmitMode[] = ["steer", "queue"];
+
+/**
+ * Interface language of the terminal UI (ATO-571). `auto` follows
+ * `ATOMIC_AGENT_LANG`, then the system locale; the catalogs live in
+ * `src/i18n/`. Kept as its own literal list so the config layer does not
+ * import the TUI side.
+ */
+export type UiLanguageSetting = "auto" | "en" | "ru";
+export const UI_LANGUAGE_SETTINGS: readonly UiLanguageSetting[] = ["auto", "en", "ru"];
 
 /**
  * First-run flow state (config v43, extended in v44). Five nullable
@@ -62,16 +75,24 @@ export const WHILE_BUSY_SUBMIT_MODES: readonly WhileBusySubmitMode[] = ["steer",
 
 
 export interface OnboardingState {
+  /** When the first-run flow configured a backend and handed over to the agent, as an ISO timestamp. `null` (default) means not yet. */
   completedAt: string | null;
+  /** When the first-run splash was dismissed, as an ISO timestamp. `null` (default) means never. */
   introSeenAt: string | null;
+  /** When the operator escaped out of the first-run flow, as an ISO timestamp; the flow does not reopen by itself afterwards. `null` (default) means never. */
   skippedAt: string | null;
+  /** When the first run offered to set up the other backend too, as an ISO timestamp, so the offer is never made twice. `null` (default) means not offered. */
   proposedSecondBackendAt: string | null;
+  /** When the first run reached the local model list, whether or not a model was chosen, as an ISO timestamp. `null` (default) means never. */
   localSetupSeenAt: string | null;
+  /** When the first run offered to bring data over from another agent, as an ISO timestamp; a declined offer does not come back. `null` (default) means not offered. */
   importOfferedAt: string | null;
 }
 
 export interface TuiConfig {
+  /** TUI color theme: `auto` (default) detects the terminal background and picks the matching classic theme, or a registered theme name such as `khorne-red`. Set by the `/theme` picker. */
   theme: string;
+  /** What Enter does while a turn is running: `steer` (default) folds the message into the running turn at the next step, `queue` runs it as its own turn once the current one ends. */
   whileBusySubmit: WhileBusySubmitMode;
   mouse: boolean;
   /**
@@ -82,6 +103,38 @@ export interface TuiConfig {
    * never reads it.
    */
   showSteps: boolean;
+  /**
+   * Next-step suggestions (ATO-1096, epic ATO-995): after a turn, one short
+   * model call proposes what to ask next, shown as grey text in the empty
+   * composer that Tab accepts. Off by default: the call costs a model request
+   * after every turn, so it is opt-in. Additive and unversioned, a file
+   * without it reads `false`. The agent's next-step call (ATO-1093) and both
+   * composers (desktop ATO-1094, terminal ATO-1095) read it.
+   */
+  nextStepSuggestions: boolean;
+  /**
+   * Vim keys in the terminal composer (ATO-662): NORMAL / INSERT modes
+   * with the core motions and operators. Off by default; `/vim` flips
+   * it. Additive and unversioned, a file without it reads `false`. A
+   * display/input preference only; the agent never reads it.
+   */
+  vimMode: boolean;
+  /**
+   * Interface language of the terminal UI (ATO-571): `auto`, `en` or `ru`. `auto` (default) uses `ATOMIC_AGENT_LANG`, then the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), then English. Additive and unversioned, a file without it reads `auto`. Only the onboarding screens are translated so far; the agent never reads it.
+   */
+  language: UiLanguageSetting;
+  /**
+   * Verbose steps (ATO-34): one plain line under every finished tool card
+   * in the terminal chat, with the step number, the call and what came
+   * back. Off by default; `/verbose` flips it. Additive and unversioned, a
+   * file without it reads `false`. A display preference only; the agent
+   * never reads it.
+   */
+  verboseSteps: boolean;
+  /**
+   * Terminal pet (ATO-2513): a small ASCII face in the top bar that shows what the agent is doing (thinking, using a tool, waiting for you, done, failed, resting), the same states as the desktop pet. Off by default; `/pet` flips it. Additive and unversioned, a file without it reads `false`. A display preference only; the agent never reads it.
+   */
+  pet: boolean;
   onboarding: OnboardingState;
   sessionRail: SessionRailConfig;
   notify: TuiNotifyConfig;
@@ -93,6 +146,11 @@ export function createTuiDefaults(): TuiConfig {
     whileBusySubmit: "steer",
     mouse: true,
     showSteps: false,
+    nextStepSuggestions: false,
+    vimMode: false,
+    language: "auto",
+    verboseSteps: false,
+    pet: false,
     notify: { enabled: true, minDurationMs: 30_000 },
     sessionRail: { order: [], pinned: [] },
     onboarding: {
@@ -239,6 +297,21 @@ function readWhileBusySubmit(raw: unknown, readDefaults: () => TuiConfig): While
   return parseWhileBusySubmit(raw ?? fallback, "tui.whileBusySubmit");
 }
 
+/**
+ * `tui.language` (ATO-571). A language a newer build added reads as the
+ * default here, like `tui.whileBusySubmit`; a non-string is an error.
+ */
+function readUiLanguage(raw: unknown, readDefaults: () => TuiConfig): UiLanguageSetting {
+  const fallback = readDefaults().language;
+  if (isSetAsideString(raw, UI_LANGUAGE_SETTINGS, "tui.language", fallback)) return fallback;
+  const value = raw === undefined || raw === null || raw === "" ? fallback : raw;
+  if (value === "auto" || value === "en" || value === "ru") return value;
+  throw new ConfigValidationError(
+    "tui.language",
+    `expected "auto", "en" or "ru", got ${JSON.stringify(value)}`,
+  );
+}
+
 export function parseTuiConfig(
   tui: Record<string, unknown>,
   readDefaults: () => TuiConfig,
@@ -256,6 +329,23 @@ export function parseTuiConfig(
     showSteps: parseBool(
       tui.showSteps ?? readDefaults().showSteps,
       "tui.showSteps",
+    ),
+    nextStepSuggestions: parseBool(
+      tui.nextStepSuggestions ?? readDefaults().nextStepSuggestions,
+      "tui.nextStepSuggestions",
+    ),
+    vimMode: parseBool(
+      tui.vimMode ?? readDefaults().vimMode,
+      "tui.vimMode",
+    ),
+    language: readUiLanguage(tui.language, readDefaults),
+    verboseSteps: parseBool(
+      tui.verboseSteps ?? readDefaults().verboseSteps,
+      "tui.verboseSteps",
+    ),
+    pet: parseBool(
+      tui.pet ?? readDefaults().pet,
+      "tui.pet",
     ),
     onboarding: parseOnboardingStateWithDefaults(
       tui.onboarding,

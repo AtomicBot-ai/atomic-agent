@@ -19,8 +19,26 @@ import type { ToolRole } from "../tools/tool-roles.js";
 
 export interface BuildPromptInput {
   workspace?: import("../session/workspace-context.js").SessionWorkspace;
-  /** Estimated cost of the actual native tool schemas, cloud only. */
+  /**
+   * Path-scoped project rules for a local prompt (ATO-2443), which has no
+   * cloud workspace: each joins `### project-rules`, after the
+   * conversation, once a file tool touched a matching file. A cloud prompt
+   * reads `workspace.pathRules` instead.
+   */
+  pathRules?: readonly import("../session/workspace-context.js").PathRule[];
+  /**
+   * Estimated cost of the request's native `tools` array (JSON schemas),
+   * set on a `native_tools` link in either model mode. The window holds
+   * it beside the prompt text, so the budget subtracts it (ATO-1678;
+   * before, only the cloud budget did). Absent on the grammar transport.
+   */
   toolSchemaTokens?: number;
+  /**
+   * `toolSchemaTokens` split into built-in tools and one part per MCP
+   * server, summing to it (ATO-2453). Set only together with it, by
+   * `toolSchemaPromptInput`; absent when no MCP tool is on the wire.
+   */
+  toolSchemaParts?: readonly import("./prompt-part-shares.js").PromptPart[];
   /** Stage 1 metadata only: does not change rendering or budgets yet. */
   modelMode?: import("../llm/model-mode.js").ResolvedModelMode;
   session: SessionState;
@@ -36,12 +54,24 @@ export interface BuildPromptInput {
   skillCatalogDropped?: number;
   systemPersona?: string;
   /**
+   * The session's latched user persona (ATO-54), forwarded into
+   * `buildStablePrefix` as `### persona`. Omitted: no block.
+   */
+  persona?: import("./persona-block.js").PersonaPromptInput;
+  /**
    * Single-stream decode speed of the local worker daemon (tokens per
    * second), measured once at daemon start and held on the model profile
    * manager. Rendered into the `### fusion` machine facts as "~N tok/s";
    * `null` / absent says nothing. Read only when that block renders.
    */
   fusionTokensPerSecond?: number | null;
+  /**
+   * What past fusion runs on this machine showed (ATO-949), from the
+   * outcome log's summary, held per session. Rendered into the
+   * `### fusion` block as "Past runs here: …"; absent or empty says
+   * nothing.
+   */
+  fusionPastRuns?: readonly string[] | null;
   /**
    * Transport the serving link uses for tool calls. Forwarded into
    * `buildStablePrefix`, where `"native_tools"` swaps the text-JSON
@@ -147,6 +177,13 @@ export interface BuildPromptInput {
   sessionSectionsMaxTokens?: number;
   worldSnapshotMaxTokens?: number;
   completionMaxTokens?: number;
+  /**
+   * Overrides `localModels.reasoningBudgetTokens` for this build. Only
+   * counted when the profile reasons and thinking is not switched off:
+   * the reply reserve then keeps room for the tool call after the think
+   * block (ATO-1295).
+   */
+  reasoningBudgetTokens?: number;
   transientNotice?: string;
   /**
    * The serving route changed since the session's previous turn
@@ -157,6 +194,19 @@ export interface BuildPromptInput {
    * stable prefix never moves.
    */
   routeNote?: string;
+  /**
+   * Text the user's UserPromptSubmit hooks printed for this
+   * turn (ATO-2198). Rendered as `### hook-context` after `### route` and `### hook-session-start`,
+   * in the tail for the same reason.
+   */
+  hookContext?: string;
+  /**
+   * What SessionStart hooks printed for this session (ATO-2198). Rendered
+   * as `### hook-session-start` right before `### hook-context`, in the tail;
+   * the runtime passes the same text on every turn, so the cloud journal
+   * keeps one entry and never retracts it.
+   */
+  sessionHookContext?: string;
   profile?: ModelProfile;
   /**
    * Suppress the llama-server template artifacts around the generation
@@ -250,8 +300,38 @@ export interface BuiltPrompt {
     recalled: number;
     memoryIndex: number;
     taskPolicy: number;
+    /**
+     * The `### project` block (ATO-42) as sent, after its
+     * `PROJECT_SECTION_MAX_TOKENS` cut; included in `total` (ATO-2452).
+     * Absent when the chat is in no project.
+     */
+    project?: number;
+    /**
+     * Path-scoped project rules attached so far (ATO-2443): the local
+     * `### project-rules` section, or the cloud journal's `project-rule:`
+     * entries. Absent when none is attached.
+     */
+    projectRules?: number;
+    /**
+     * The `### lessons` and `### procedures` blocks as sent, after their
+     * `memory.*.maxTokens` cut; included in `total` (ATO-2775). Absent
+     * when nothing was recalled.
+     */
+    lessons?: number;
+    procedures?: number;
+    /**
+     * The native `tools` array sent beside the text (`toolSchemaTokens`);
+     * included in `total`. Absent when the request carries none.
+     */
+    toolSchema?: number;
     total: number;
   };
+  /**
+   * The reply reserve the local budget held back
+   * (`effectiveReplyReserve`), for diagnostics only: not `n_predict`.
+   * The cloud prompt reports it on `contextBudget` instead.
+   */
+  replyReserve?: number;
   limits: TokenBudgetLimits;
   truncated: boolean;
   truncation: BuiltPromptTruncationFlags;
@@ -297,4 +377,17 @@ export interface BuiltPrompt {
    * `### profile` (issue #407). Counts, never values.
    */
   profileClip?: ProfileClipStats;
+  /**
+   * ATO-42: the `### project` block of the local prompt, when the chat is
+   * in a project with instructions. `tokens` is the full text's estimate,
+   * `truncated` says the block was cut to `PROJECT_SECTION_MAX_TOKENS`.
+   * Absent on the cloud prompt, which carries the whole text.
+   */
+  project?: { name: string | null; tokens: number; truncated: boolean };
+  /**
+   * What `tokens.toolSchema` is made of, by MCP server (ATO-2453): the
+   * input's `toolSchemaParts`, passed through when the schemas were
+   * counted. Absent otherwise.
+   */
+  toolSchemaParts?: readonly import("./prompt-part-shares.js").PromptPart[];
 }

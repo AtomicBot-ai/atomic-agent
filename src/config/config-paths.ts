@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { USER_CONFIG_DEFAULTS } from "./config-schema.js";
 import { ConfigValidationError } from "./config-validation-error.js";
 import { writeOwnerOnlyFileAtomicSync } from "./owner-only-file.js";
+import { withoutStaleShareNetwork } from "./local-models/share-network-on-disk.js";
 
 /**
  * Dotted-key addressing for `atomic-agent config get|set|unset|list`.
@@ -83,9 +84,20 @@ export function listConfigLeaves(): readonly ConfigLeaf[] {
   return [...INDEX.leaves.values()];
 }
 
+/**
+ * Optional leaves: keys with no default, absent from `USER_CONFIG_DEFAULTS`
+ * (so not in `listConfigLeaves` or the settings reference), that `get`,
+ * `set` and `unset` still address. ATO-2503: `config set
+ * localModels.managed.modelsDirOverride <folder>` was refused as an
+ * unknown key although `models dir` writes it and the docs name it.
+ */
+const OPTIONAL_LEAVES: ReadonlyMap<string, ConfigLeaf> = new Map(
+  ["localModels.managed.modelsDirOverride"].map((key) => [key, { key, defaultValue: undefined, isArray: false }]),
+);
+
 /** Look up a leaf by dotted key, or `undefined` if it is not one. */
 export function findConfigLeaf(key: string): ConfigLeaf | undefined {
-  return INDEX.leaves.get(key);
+  return INDEX.leaves.get(key) ?? OPTIONAL_LEAVES.get(key);
 }
 
 /** True when `key` names an object node (e.g. `localModels.managed`). */
@@ -180,7 +192,18 @@ export function formatConfigValue(key: string, value: unknown): string {
   if (isSecretConfigKey(key) && typeof value === "string" && value.length > 0) {
     return "***";
   }
-  return JSON.stringify(value);
+  // A list under a secret name (`extraApiKeyEnvVars`, ATO-471) shows how
+  // many entries there are, never what they are: should a key be pasted
+  // where a name belongs, it still does not reach the terminal.
+  if (
+    isSecretConfigKey(key) &&
+    Array.isArray(value) &&
+    value.some((item) => typeof item === "string" && item.length > 0)
+  ) {
+    return JSON.stringify(value.map(() => "***"));
+  }
+  // An unset optional leaf (no default) reads as null, not "undefined".
+  return JSON.stringify(value) ?? "null";
 }
 
 /** Read a dotted path out of a config tree, or `undefined` if absent. */
@@ -270,7 +293,14 @@ export function writeRawUserConfigFileSync(
   tree: Record<string, unknown>,
 ): void {
   mkdirSync(dirname(path), { recursive: true });
-  const payload = JSON.stringify(tree, null, 2) + "\n";
+  let disk: Record<string, unknown> | null = null;
+  try {
+    disk = readRawConfigTree(path);
+  } catch {
+    // An unreadable file reads as off: turning sharing on then is this computer only.
+    disk = {};
+  }
+  const payload = JSON.stringify(withoutStaleShareNetwork(tree, disk), null, 2) + "\n";
   writeOwnerOnlyFileAtomicSync(path, payload);
 }
 

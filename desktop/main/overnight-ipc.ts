@@ -24,17 +24,18 @@ export interface OvernightIpcDeps {
   client: {
     status: { state: string; workingDir: string };
     isRemote: boolean;
-    /** `GET /health?llama=0`: a remote agent reports its own folder here. */
-    turnsHealth: () => Promise<unknown>;
+    /** `GET /api/capabilities`: a remote agent reports its own folder here, to a caller with the key. */
+    capabilities: () => Promise<unknown>;
     createTask: (body: Record<string, unknown>) => Promise<unknown>;
   };
 }
 
 export function wireOvernightIpc(deps: OvernightIpcDeps): void {
-  ipcMain.handle("overnight:pickFolder", async (_event, current: unknown) => {
+  ipcMain.handle("overnight:pickFolder", async (_event, current: unknown, purpose: unknown) => {
     const win = deps.window();
     const opts = {
-      title: "Folder for the overnight run",
+      // W2 QA: New project picks its folder with this dialog too, under its own title.
+      title: purpose === "project" ? "Folder for the project" : "Folder for the overnight run",
       properties: ["openDirectory", "createDirectory"] as Array<"openDirectory" | "createDirectory">,
       defaultPath: typeof current === "string" && current ? current : deps.client.status.workingDir,
     };
@@ -47,7 +48,7 @@ export function wireOvernightIpc(deps: OvernightIpcDeps): void {
     let remoteFolder: string | undefined;
     if (deps.client.isRemote) {
       if (deps.client.status.state !== "connected") return notRunning;
-      const folder = remoteAgentFolder(await deps.client.turnsHealth().catch(() => null));
+      const folder = remoteAgentFolder(await deps.client.capabilities().catch(() => null));
       if (!folder) return { ok: false, error: "The agent on the other computer did not say which folder it works in." };
       remoteFolder = folder;
     }

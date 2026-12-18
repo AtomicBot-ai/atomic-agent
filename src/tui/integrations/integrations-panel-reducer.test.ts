@@ -148,6 +148,24 @@ describe("reduceIntegrationsAction", () => {
     expect(panel.message).toBe("saved");
   });
 
+  // ATO-3135: the secret manager a save waits on is shown while busy and
+  // gone once it settles.
+  it("keeps what a busy save waits on until it settles", () => {
+    const busy = panelAfter(
+      {},
+      { type: "integrations_action_started", waitingOn: "1password" },
+    );
+    expect(busy.waitingOn).toBe("1password");
+    const done = panelAfter(busy, {
+      type: "integrations_action_settled",
+      message: "saved",
+    });
+    expect(done.waitingOn).toBeNull();
+    expect(
+      panelAfter({}, { type: "integrations_action_started" }).waitingOn,
+    ).toBeNull();
+  });
+
   it("replaces a stale error rather than stacking messages", () => {
     const panel = panelAfter(
       { lastError: "old", message: "old" },

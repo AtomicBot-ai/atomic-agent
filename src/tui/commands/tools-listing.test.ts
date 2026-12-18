@@ -1,5 +1,10 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_LOGBOOK_SETTINGS, writeLogbookSettings } from "../../logbook/logbook-settings.js";
 import { DEFAULT_TOOL_DESCRIPTORS } from "../../prompt/tool-descriptors.js";
 import {
   effectiveToolDescriptors,
@@ -10,6 +15,10 @@ import {
   type ToolGateSourceConfig,
 } from "./tools-listing.js";
 
+/** A throwaway state dir whose logbook is on (ATO-2363), so its gate is open too. */
+const LOGBOOK_ON_DIR = mkdtempSync(join(tmpdir(), "atomic-tools-listing-"));
+writeLogbookSettings(LOGBOOK_ON_DIR, { ...DEFAULT_LOGBOOK_SETTINGS, excludeApps: [], enabled: true });
+
 /**
  * Every gate open. Tests pass explicit descriptors / configs so results
  * never depend on the config file of the machine running the suite.
@@ -17,7 +26,7 @@ import {
 const ALL_ENABLED: ToolGateSourceConfig = {
   browser: { enabled: true },
   web: { search: { enabled: true } },
-  vision: { enabled: true },
+  vision: { enabled: true, audioInput: true },
   memory: {
     profile: { enabled: true },
     notes: { enabled: true },
@@ -25,10 +34,11 @@ const ALL_ENABLED: ToolGateSourceConfig = {
     procedures: { enabled: true },
   },
   atomicMail: { address: "atag-1@atomicmail.ai" },
-  tasks: { enabled: true, agentToolsEnabled: true },
+  tasks: { enabled: true, agentToolsEnabled: true, sessionToolsEnabled: true },
   mcp: { servers: [{}] },
   llm: { runMode: { mode: "fusion" } },
-  tools: { screen: { enabled: true, point: true } },
+  tools: { screen: { enabled: true, point: true }, lsp: { enabled: true } },
+  paths: { stateDir: LOGBOOK_ON_DIR },
 };
 
 /** The env the GitHub gate reads; a token means `github.*` is listed. */
@@ -61,17 +71,32 @@ describe("listToolFamilies", () => {
 describe("effectiveToolDescriptors", () => {
   it("keeps the full catalog when every gate is open", () => {
     // Every gate open means both of them: a GitHub token in the hub and
-    // an Atomic Mail key in the environment.
+    // an Atomic Mail key in the environment. Fusion and subagents are
+    // exclusive (ATO-1670): with Fusion on, subagent.run is the one left out.
     process.env.ATOMIC_MAIL_API_KEY = "k";
     try {
       // ...and an OpenRouter key, which opens the image and video gates.
       const names = effectiveToolDescriptors(ALL_ENABLED, { ...WITH_GITHUB, OPENROUTER_API_KEY: "sk-or-test" }, "darwin").map(
         (d) => d.name,
       );
-      expect(names).toEqual(DEFAULT_TOOL_DESCRIPTORS.map((d) => d.name));
+      expect(names).toEqual(
+        DEFAULT_TOOL_DESCRIPTORS.map((d) => d.name).filter((n) => n !== "subagent.run"),
+      );
     } finally {
       delete process.env.ATOMIC_MAIL_API_KEY;
     }
+  });
+
+  it("lists subagent.run instead of fusion.delegate outside Fusion (ATO-1670)", () => {
+    const local = effectiveToolDescriptors(
+      { ...ALL_ENABLED, llm: { runMode: { mode: "local" } } },
+      WITH_GITHUB,
+    ).map((d) => d.name);
+    expect(local).toContain("subagent.run");
+    expect(local).not.toContain("fusion.delegate");
+    const fusion = effectiveToolDescriptors(ALL_ENABLED, WITH_GITHUB).map((d) => d.name);
+    expect(fusion).toContain("fusion.delegate");
+    expect(fusion).not.toContain("subagent.run");
   });
 
   it("drops image.generate and video.generate without an OpenRouter key", () => {
@@ -79,6 +104,15 @@ describe("effectiveToolDescriptors", () => {
     expect(names).not.toContain("image.generate");
     expect(names).not.toContain("video.generate");
     expect(names).toContain("vision.describe");
+  });
+
+  it("lists logbook.query only while the logbook is on or keeps notes (ATO-2363)", () => {
+    expect(effectiveToolDescriptors(ALL_ENABLED, WITH_GITHUB).map((d) => d.name)).toContain("logbook.query");
+    const off = mkdtempSync(join(tmpdir(), "atomic-tools-listing-off-"));
+    const offNames = effectiveToolDescriptors({ ...ALL_ENABLED, paths: { stateDir: off } }, WITH_GITHUB).map((d) => d.name);
+    expect(offNames).not.toContain("logbook.query");
+    const noPaths: ToolGateSourceConfig = { ...ALL_ENABLED, paths: undefined };
+    expect(effectiveToolDescriptors(noPaths, WITH_GITHUB).map((d) => d.name)).not.toContain("logbook.query");
   });
 
   it("drops github.* when the hub holds no token", () => {
@@ -111,6 +145,16 @@ describe("effectiveToolDescriptors", () => {
       tasks: { enabled: true, agentToolsEnabled: false },
     }).map((d) => d.name);
     expect(names.some((n) => n.startsWith("tasks."))).toBe(false);
+  });
+
+  it("lists os.code.lsp only with tools.lsp.enabled (ATO-2373)", () => {
+    expect(effectiveToolDescriptors(ALL_ENABLED).map((d) => d.name)).toContain("os.code.lsp");
+    const off = effectiveToolDescriptors({
+      ...ALL_ENABLED,
+      tools: { screen: { enabled: true, point: true } },
+    }).map((d) => d.name);
+    expect(off).not.toContain("os.code.lsp");
+    expect(off).toContain("os.code.search");
   });
 });
 

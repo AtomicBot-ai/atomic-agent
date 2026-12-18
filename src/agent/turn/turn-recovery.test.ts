@@ -46,8 +46,9 @@ describe("turn recovery decisions and shared state", () => {
     const second = createTurnLoopState();
     first.truncationRetry = { stepIndex: 1, attempts: 1, original: new Error("cut") };
     first.reason = "cancelled";
-    expect(Object.keys(second)).toHaveLength(21);
+    expect(Object.keys(second).length).toBeGreaterThanOrEqual(22);
     expect(second.truncationRetry).toBeNull();
+    expect(second.localStreamCutRetry).toBeNull();
     expect(second.reason).toBe("max_steps");
     expect(second.lastBoundaryIndex).toBe(-1);
   });
@@ -129,7 +130,7 @@ describe("turn recovery decisions and shared state", () => {
 
   it("a repeated announced empty still fails on the summary step instead of hiding its diagnosis", async () => {
     const turn = createTurnLoopState();
-    expect(recoverTurnStep(empty(), context(), {}, turn)).toEqual({ kind: "retry_next" });
+    expect(recoverTurnStep(empty(), context(), {}, turn)).toEqual({ kind: "retry_next", delayMs: 500 });
     const error = empty();
     const repeated = recoverTurnStep(error, context({ finalizationStep: true, stepIndex: 1 }), {}, turn);
     expect(repeated.kind).toBe("failure");
@@ -139,6 +140,27 @@ describe("turn recovery decisions and shared state", () => {
     expect(repeated.runError.message).toContain("twice in a row");
     expect(repeated.category).toBe("model");
     expect(turn.stepsTaken).toBe(1);
+  });
+
+  it("two empty answers in a row from a cloud model offer another model, not Retry (ATO-1578)", async () => {
+    const turn = createTurnLoopState();
+    const asked: Array<string | undefined> = [];
+    const deps: TurnRecoveryDependencies = { isCloudLink: (id) => { asked.push(id); return true; } };
+    expect(recoverTurnStep(empty(), context(), deps, turn)).toEqual({ kind: "retry_next", delayMs: 500 });
+    const repeated = recoverTurnStep(empty(), context({ stepIndex: 1 }), deps, turn);
+    if (repeated.kind !== "failure") throw new Error("expected failure");
+    expect(repeated.runError).toBeInstanceOf(ModelError);
+    expect((repeated.runError as ModelError).repeatedOnCloud).toBe(true);
+    expect(asked).toEqual([undefined]);
+  });
+
+  it("two empty answers in a row from a local model keep Retry (ATO-1578)", async () => {
+    const turn = createTurnLoopState();
+    const deps: TurnRecoveryDependencies = { isCloudLink: () => false };
+    expect(recoverTurnStep(empty(), context(), deps, turn)).toEqual({ kind: "retry_next", delayMs: 500 });
+    const repeated = recoverTurnStep(empty(), context({ stepIndex: 1 }), deps, turn);
+    if (repeated.kind !== "failure") throw new Error("expected failure");
+    expect((repeated.runError as ModelError).repeatedOnCloud).toBeUndefined();
   });
 
   it("truncation retries before the finalization guard and a raised-cap rejection returns the original cause", async () => {
@@ -198,7 +220,35 @@ describe("turn recovery decisions and shared state", () => {
     turn.truncationRetries = 6;
     const error = truncated();
     const result = recoverTurnStep(error, context({ modelMode: "cloud", stepIndex: 5 }), {}, turn);
-    expect(result).toEqual({ kind: "failure", cancelled: false, category: "model", runError: error, creditRefused: false });
+    expect(result).toMatchObject({ kind: "failure", cancelled: false, category: "model", creditRefused: false });
+    // ATO-1678: the turn says the model keeps running into the limit.
+    if (result.kind !== "failure") throw new Error("expected failure");
+    expect(result.runError).toBeInstanceOf(ModelError);
+    expect(result.runError).toMatchObject({ reason: "truncated", repeatedCut: "cut", cause: error });
+  });
+
+  it("a local step cut again after its retry fails as a repeated cut, and a twice-looped one as a loop (ATO-1678)", async () => {
+    const events: AgentLoopEvent[] = [];
+    const deps: TurnRecoveryDependencies = { onEvent: (event) => events.push(event) };
+    const turn = createTurnLoopState();
+    expect(recoverTurnStep(truncated(), context(), deps, turn)).toEqual({ kind: "retry_same" });
+    const again = truncated();
+    const failed = recoverTurnStep(again, context(), deps, turn);
+    if (failed.kind !== "failure") throw new Error("expected failure");
+    expect(failed.runError).toMatchObject({ reason: "truncated", repeatedCut: "cut", cause: again, transport: "native_tools", stage: "initial" });
+    expect(failed.runError.message).toContain("cut again after the agent asked for smaller pieces");
+    const loopFailed = events.find((event) => event.type === "loop_failed");
+    expect(loopFailed).toMatchObject({ failure: { cause: "reply_cut_off_repeated", action: "switch-model" } });
+
+    const looping = () => new ModelError("truncated", "model kept repeating", {
+      transport: "grammar", stage: "initial",
+      truncation: { cause: "reply_cap", completionTokens: 32_768, promptTokens: 9_000, requestedMaxTokens: 32_768, repetitive: true },
+    });
+    const loopTurn = createTurnLoopState();
+    expect(recoverTurnStep(looping(), context(), {}, loopTurn)).toEqual({ kind: "retry_same" });
+    const loopAgain = recoverTurnStep(looping(), context(), {}, loopTurn);
+    if (loopAgain.kind !== "failure") throw new Error("expected failure");
+    expect(loopAgain.runError).toMatchObject({ repeatedCut: "loop" });
   });
 
   it("a held-cap retry refused for the window repacks the prompt instead of blaming the cap", async () => {

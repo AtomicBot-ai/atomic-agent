@@ -36,16 +36,34 @@ A local-first AI agent that runs the control loop and all state on your machine.
 macOS / Linux:
 
 ```bash
-curl -fsSL https://atomicagent.io/install | sh
+curl -fsSL "https://atomicagent.io/install?from=github" | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://atomicagent.io/install.ps1 | iex
+irm "https://atomicagent.io/install.ps1?from=github" | iex
 ```
 
 The installer downloads the release archive, verifies the checksum, and installs the CLI plus support assets (`grammars/`, native prebuilds, and bundled `ripgrep`). Atomic Agent updates itself in place; after an update the TUI prompts you to restart. Outside the TUI, run `atomic-agent update` (or `atag update`) to check for a newer release and re-run the installer in place; `atomic-agent update --check` probes without installing, and `--version <tag>` pins a specific release. Only the installed binary can self-update; a dev checkout updates via git, and a Linux package (below) updates with the package manager.
+
+### Verify a download
+
+CLI releases carry `SHA256SUMS.txt` (releases up to v0.7.0 have only a `.sha256` beside each file), the SHA-256 of each file in the release, signed with the packages key in [`packaging/atomic-chat.asc`](packaging/atomic-chat.asc) (fingerprint `1047 F119 58C6 442D D472  E497 E4C3 D361 FB7F F123`) as `SHA256SUMS.txt.asc`. Check the signature, then the file you downloaded:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AtomicBot-ai/atomic-agent/main/packaging/atomic-chat.asc | gpg --import
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt     # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS.txt
+```
+
+Each file also has a GitHub build-provenance attestation, which shows it was built by this repository's release workflow from the tagged commit:
+
+```bash
+gh attestation verify atomic-agent-linux-x64.tar.gz --repo AtomicBot-ai/atomic-agent
+```
+
+The macOS binary is also signed with an Apple Developer ID and notarized, and the Windows binaries are Authenticode-signed.
 
 ### Linux packages
 
@@ -81,6 +99,8 @@ The desktop app is in the same repository as `atomic-agent-desktop` (on Arch `at
 
 Debian, Ubuntu (x86-64, arm64):
 
+> **Not in the apt repository yet.** Until the next release rebuilds the repository, `apt install atomic-agent-desktop` answers "Unable to locate package". For now, download `Atomic-Agent-<version>-amd64.deb` (or `-arm64.deb`) from the [releases page](https://github.com/AtomicBot-ai/atomic-agent/releases) and install it with `sudo apt install ./Atomic-Agent-<version>-amd64.deb`. The dnf and AUR commands below already work.
+
 ```bash
 curl -fsSL https://atomic-agent-packages.fsn1.your-objectstorage.com/atomic-chat.gpg | sudo tee /usr/share/keyrings/atomic-chat.gpg >/dev/null
 echo "deb [signed-by=/usr/share/keyrings/atomic-chat.gpg] https://atomic-agent-packages.fsn1.your-objectstorage.com/deb stable main" \
@@ -101,8 +121,21 @@ Installed as a package, the app is updated with the rest of the system (`sudo ap
 
 On Ubuntu 24.04 the .deb sets the app up for its sandbox: it installs an AppArmor profile that lets the app use user namespaces, and where that profile cannot load it makes `chrome-sandbox` the setuid helper instead. The AppImage needs no setup there: it starts without Chromium's sandbox on a system that blocks user namespaces. An AppImage built before this change needs libfuse2, which Ubuntu 22.04 and later and Debian 12 and later no longer install; if it stops with `dlopen(): error loading libfuse.so.2`, install `libfuse2t64` (Ubuntu 24.04) or `libfuse2` (Ubuntu 22.04, Debian 12), or start it with `--appimage-extract-and-run`. Newer AppImages use a runtime that does not need libfuse2.
 
+### mise and aqua
+
+[mise](https://mise.jdx.dev) installs the CLI straight from the GitHub releases, on macOS, Linux and Windows. Add it to `mise.toml` (or `~/.config/mise/config.toml` for every project):
+
+```toml
+[tools."github:AtomicBot-ai/atomic-agent"]
+version = "latest"
+matching_regex = "^atomic-agent-"    # the release archive, not the deb or rpm
+version_regex = '^v\d+\.\d+\.\d+$'  # CLI releases only; desktop-v* tags are the desktop app's
+```
+
+then run `mise install`. [aqua](https://aquaproj.github.io) reads the registry entry in [`packaging/aqua/registry.yaml`](packaging/aqua/registry.yaml); its header shows the `aqua.yaml` lines. Both check each download against its `.sha256`. Update with `mise upgrade` or by raising the version in `aqua.yaml`, not with `atomic-agent update`, which would replace the binary behind the tool manager's back.
+
 > [!NOTE]
-> Developer preview. APIs, commands, config, and behavior are still moving, so pin a release if you need a stable integration point. Current builds: macOS (Apple Silicon), Linux x64 / arm64, and Windows x64. Intel Macs are not supported yet; Windows on ARM runs the x64 build under emulation.
+> Developer preview. APIs, commands, config, and behavior are still moving, so pin a release if you need a stable integration point. Current builds: macOS (Apple Silicon and Intel), Linux x64 / arm64, and Windows x64. Windows on ARM runs the x64 build under emulation.
 
 ### Run
 
@@ -131,8 +164,9 @@ atag
 > - **Pi:** skills and sessions
 > - **Hermes:** sessions, cron jobs, and (opt-in) provider keys
 > - **OpenClaw:** sessions and cron jobs
+> - **Google Jules** (its official export in `~/jules-export`): memories, setup scripts as skills, scheduled tasks (paused), session summaries, and (opt-in) environment variables. See [Migrating from Jules](docs/user/migrating-from-jules.md).
 >
-> Later, run `/import` in the TUI or `atomic-agent import <hermes|openclaw|claude-code|codex|pi|oh-my-pi>` from the shell.
+> Later, run `/import` in the TUI or `atomic-agent import <hermes|openclaw|claude-code|codex|pi|oh-my-pi|jules>` from the shell.
 
 ### Uninstall
 
@@ -155,6 +189,8 @@ If something isn't working:
 ## Talk to Us
 
 Building something with Atomic Agent, stuck on setup, or just want to share what you are working on? Grab a slot and talk to the team directly: **[cal.com/atomicagent/demo](https://cal.com/atomicagent/demo)**. No agenda required. Questions, feedback, feature requests, or a plain hello all count. We read every issue and every Discord message too, but sometimes a 15-minute call beats a week of comments.
+
+Found a security problem? Please report it privately, not in a public issue: see [SECURITY.md](SECURITY.md).
 
 ## Benchmarks
 
@@ -269,7 +305,7 @@ Atomic Agent drives a full desktop tool surface. Dangerous actions are routed th
 |---|---|
 | **Browser** | Navigate, click, type, search, manage tabs, scroll, and read compact ARIA state via `playwright-core` (Chrome / Edge / Brave / Chromium). |
 | **Web & HTTP** | Web search with configurable providers (Exa, DuckDuckGo, Brave, SearXNG); fetch and extract pages or make arbitrary HTTP requests, both SSRF-guarded, separate from the browser. |
-| **Filesystem & shell** | Read, write, edit, patch, glob, grep, diff, watch, hash, list, archive extract, run approved shell commands, and inspect or kill processes. |
+| **Filesystem & shell** | Read, write, edit, patch, glob, grep, diff, watch, hash, list, archive extract, create editable PowerPoint decks, run approved shell commands, and inspect or kill processes. |
 | **Desktop** | Clipboard read/write, desktop notifications, and window list/focus. |
 | **Documents** | Extract text locally from PDF, DOC, DOCX, XLSX, PPTX, ODT, RTF, and plain text. |
 | **Git** | Read-only status, log, diff, show, blame, and branch inspection, plus local write tools (init, add, commit, checkout, merge) behind the same approval ladder as file writes. Remote sync (clone, fetch, pull, push, remote) is off by default; turn on `git.remoteSync` in the Integrations tab and every sync is approval-gated. |
@@ -278,12 +314,14 @@ Atomic Agent drives a full desktop tool surface. Dangerous actions are routed th
 | **Verify** | `verify.syntax` checks files by type and never reports an unchecked file as passing; `verify.run` runs a command, a service or a page against a throwaway copy of the working directory (off macOS, build and dependency folders are linked rather than copied, and a tree over 2 GB runs in place), with checks like `exit 0` or `status 200`. |
 | **Memory** | Profile facts, notes with hybrid recall, links, lessons, procedures, voting, and reflection. |
 | **Tasks** | Durable deferred turns, cron schedules, intervals, webhooks, and agent-created reminders. A background task saves a checkpoint after every step and, after a crash or restart, continues from the last finished step (up to 3 times). Resuming an `overnight` run after a crash is not tested yet. |
-| **Overnight runs** | `atomic-agent overnight "<task>"` runs one long task with nobody watching, capped by `--budget` (dollars, estimated) and `--hours` (8 by default, up to 24). Actions that need approval are denied, printed as they happen and counted in the summary. With `--notify telegram` the report lists what was done, what failed and what needs you. In the desktop app, **Run overnight** in the composer's + menu takes a task, a folder and a time limit; keep the app open while it runs. `/goal` in the TUI keeps working on a checklist, round after round, until every item passes. Guide: [overnight.md](docs/user/overnight.md). |
-| **Plugins** | Install Claude Code, Codex and Cursor plugin packages from a folder or a marketplace with `atomic-agent plugin install`. Their skills show up as `plugin:skill`, their MCP servers join the agent behind approval, their commands become TUI slash commands, and their PreToolUse and PostToolUse command hooks can block or annotate a tool call. A plugin's local programs and hooks run only after you allow its code. Terminal only for now. |
+| **Overnight runs** | `atomic-agent overnight "<task>"` runs one long task with nobody watching, capped by `--budget` (dollars, estimated) and `--hours` (8 by default, up to 24). Actions that need approval are denied, printed as they happen and counted in the summary. With `--notify telegram` the report lists what was done, what failed and what needs you. In the desktop app, **Run overnight** in the composer's mode chip takes a task, a folder and a time limit; keep the app open while it runs. `/goal` in the TUI keeps working on a checklist, round after round, until every item passes. Guide: [overnight.md](docs/user/overnight.md). |
+| **Plugins** | Install Claude Code, Codex and Cursor plugin packages from a folder or a marketplace with `atomic-agent plugin install`. Their skills show up as `plugin:skill`, their MCP servers join the agent behind approval, their commands become TUI slash commands, and their PreToolUse and PostToolUse command hooks can block or annotate a tool call. A plugin's local programs and hooks run only after you allow its code. Installing stays in the terminal; the desktop app loads a plugin's skills, MCP servers and hooks, and manages installed plugins in Settings › Plugins. |
 | **Handoff** | When Claude Code or Codex stops in the middle of a task, `atag handoff --from claude-code` (or `codex`) saves its latest session in the current folder as an Atomic Agent chat and opens the TUI with a message to carry on. A long session is shortened to fit a local model's window (the local model's configured context, else 32k tokens). The desktop app has the same thing as **Continue from Claude Code / Codex**. |
+| **Share a chat** | `atag share` saves a chat as one HTML file (or Markdown with `--format md`) to send a colleague: your messages and the agent's replies only, with tool output and reasoning left out and keys, local paths, emails and IP addresses replaced. `atag share --gist` then shows what would go up and, only after you type yes, uploads it as a secret GitHub gist through `gh`. |
+| **Check a shared recipe** | A recipe is a task someone shares as an `atomicagent://recipe/open` link or a small YAML file: a title, the task text and a few fields to fill in. `atag recipe check <file or link>` shows what it will do and flags text that downloads and runs code, sends keys somewhere, tries to override the agent or hides invisible characters. It is a tripwire, not a guarantee: a clean result means no known risky pattern was found, so read the text before you send it. `atag recipe link <file>` turns a recipe file into its link. A recipe only fills a new chat's box; you send it yourself, and it never picks the model, tools or permissions. |
 | **Skills** | View and run Markdown skill playbooks (scripts are approval-gated), install more from ClawHub or GitHub skill repos. Ships with 18 starter skills (Docker, GitHub, Notion, Obsidian, PDF, and more; 15 outside macOS, where the Apple ones are skipped), auto-installed on first run. |
 | **Vision** | Optional `vision.describe` for multimodal models with `mmproj`, kept outside the text transcript. |
-| **MCP** | Connect external MCP servers; their tools, resources, and prompts join the same registry. |
+| **MCP** | Connect external MCP servers; their tools, resources, and prompts join the same registry. `atag mcp-server` works the other way round: Claude Code, Codex or Cursor can search Atomic Agent's memory and read its skills (read-only by default). |
 | **Fusion** | One model plans and hands the independent bulk of a job (wide reads, drafts, tests) to a pool of workers via `fusion.delegate`, then checks and merges their results. Usually a cloud orchestrator with local workers; either side can be any configured provider. You can stop, steer or escalate one running worker without stopping the rest, resume a run cut off by a crash with `/fusion resume`, and cap one Fusion turn's spend and time. Models by role, a task tree, a git worktree per worker, a judge, automatic replanning and escalation to a stronger model are options, all off by default. |
 | **Providers** | Local `llama-server` by default; OpenAI-compatible, [OpenRouter](https://openrouter.ai), AI/ML API, and Gemini providers when configured, plus one-click presets for Anthropic, Groq, DeepSeek, Mistral, xAI, Together, Ollama, LM Studio, Atomic Chat and more, with live model catalogs and mid-session switching. Your existing **Claude Code and OpenAI Codex subscriptions** work too, driven through their own signed-in CLIs with no API key. Reasoning-only completions from reasoning models are recovered instead of failing the turn. Model pickers for OpenRouter, AI/ML API, Gemini and the Claude CLI start with Cheap, Balanced and Best. When a cloud provider fails you see the reason instead of a silent move to a local model; on a 429 or 503 the agent tries up to 3 times in total, a `Retry-After` longer than 5 seconds is waited out or handed to the fallback, and with a fallback chain set it says which provider it switched to. `atomic-agent models recommend` names the best local models this machine can run. |
 | **Telegram & Discord** | Remote control from your phone: a session per chat, approval buttons, files both ways, and opt-in scheduled-task reports on Telegram. Run several bots at once from the Swarm tab (`/swarm`), each with its own token and owner. |
@@ -337,6 +375,10 @@ Switch modes with `/mode`, `ctrl+g M`, or the composer chip. On an approval prom
 
 Full TUI guide: [TUI.md](docs/user/tui.md).
 
+Keep the agent running while your laptop is closed: [run it on your own server](docs/user/self-host.md) (Docker or `atag serve --no-parent-exit`).
+
+Already use Ollama, LM Studio or the Llama app? `atomic-agent local-servers` (or `/servers`) lists, starts, loads, unloads, downloads and deletes their models, and `adopt` runs one on Atomic Agent's engine without a new download: [local-servers.md](docs/user/local-servers.md), including why the model needs at least 32K of context.
+
 </details>
 
 <details>
@@ -355,7 +397,7 @@ Full TUI guide: [TUI.md](docs/user/tui.md).
 "localModels": { "managed": { "parallel": 3 } }
 ```
 
-`workers` (1..8, default 2) is the default fan-out width when the orchestrator does not name one; it is not a ceiling, and the orchestrator can ask for more on a given call. What bounds the width on a local leg is `localModels.managed.parallel`, the llama-server `--parallel` slot count (default `"auto"`, sized from the daemon's context; a number pins it; applied on the next daemon start). On a cloud worker leg the width is capped by `cloudWorkers` (1..32, default 4). The orchestrator model is the provider's `defaultChatModel`; on a local leg the worker model is the one the managed daemon serves. `reviewStallSteps` (default 6, `0` disables) nudges an orchestrator that keeps reading instead of delegating or replying. `turnBudgetUsd` and `turnTimeBudgetMs` (unset or `0`: no cap) cap one fusion turn's spend (the orchestrator's plus the workers', prompt-cache discount included; local tokens count as $0) and its wall-clock time: once either is reached no new delegation or worker starts, running workers are stopped, and the orchestrator is told to tell you plainly what was done and what was not. `escalation: "advisor"` (default `"off"`) lets a stuck worker (the same result three times, six read-only steps, or a first answer cut by its time limit) ask a stronger model for a short hint once; the hint reaches the worker as a mid-turn message and the worker carries on. The escalation model is `escalationProvider`, by default the orchestrator leg, and never the worker leg; each escalation is capped by `escalationMaxUsd` (default $0.25), counts toward the turn's spend cap, and its cost is shown on the worker's row. `escalationReplace: true` additionally re-runs a task that stays stuck after the hint on the escalation model (priced models only). The person can also stop or escalate one running worker by hand (`runtime.fusionWorkers`). `judge: "on"` (default `"off"`, model `judgeProvider`, by default the orchestrator leg) gives every task an acceptance checklist in its brief, built from the contract's checks, provides and declared files plus the task's deliverable; after the work, failed checks, missing provides and missing files are red whatever any model says, and a judge with a fresh context reads the files and rules on the rest. A task closes only on a green list; a red one is re-run once with the findings and reported as failed if still red. The judge's spend counts toward the turn's cap. `autoReplan: N` (default `0`, off; at most 5) makes the planner re-plan by itself: after a fan-out in which tasks did not close (failed, judged red, handed back, out of steps or time), the result lists them with the facts and its next step may only re-delegate them, so you do not have to type "continue"; tasks that depend on a failed one are held for that replan instead of being run against missing inputs. Each task gets N replans per turn; after that the planner is told to report it plainly. `isolation: "worktree"` (default `"off"`) gives every task its own workspace: a detached git worktree of the folder's current state (uncommitted and untracked files included) inside a git repo, a copy of the folder elsewhere. When the task's wave ends its changes are merged back with a three-way merge; files changed by only one task apply cleanly, a file that changed on both sides and cannot be merged is left as it was and the planner gets a merge task for it, a task that wiped a declared input is refused, and a failed task's changes are thrown away.
+`workers` (1..8, default 2) is the default fan-out width when the orchestrator does not name one; it is not a ceiling, and the orchestrator can ask for more on a given call. What bounds the width on a local leg is `localModels.managed.parallel`, the llama-server `--parallel` slot count (default `"auto"`, sized from the daemon's context; a number pins it; applied on the next daemon start). On a cloud worker leg the width is capped by `cloudWorkers` (1..32, default 4). The orchestrator model is the provider's `defaultChatModel`; on a local leg the worker model is the one the managed daemon serves. `reviewStallSteps` (default 6, `0` disables) nudges an orchestrator that keeps reading instead of delegating or replying. `turnBudgetUsd` and `turnTimeBudgetMs` (unset or `0`: no cap) cap one fusion turn's spend (the orchestrator's plus the workers', prompt-cache discount included; local tokens count as $0) and its wall-clock time: once either is reached no new delegation or worker starts, running workers are stopped, and the orchestrator is told to tell you plainly what was done and what was not. `maxRoundsPerTurn` (default 6) and `maxTasksPerTurn` (default 48; `0` turns either off) cap how many delegations and worker tasks one fusion turn may start, counted rather than priced so they mean something on a subscription leg; the fan-out's approval line names the round and the task count. Fusion also stops a fan-out that keeps failing the same way: one worker that fails because the setup cannot work (the worker model does not fit the tool-call protocol, its CLI is not installed or signed in, it is out of credit), or three in a row with the same error, and no new worker starts; the next delegation on that leg in the same turn is refused, and the orchestrator is told to explain the error to you instead of retrying. `escalation: "advisor"` (default `"off"`) lets a stuck worker (the same result three times, six read-only steps, or a first answer cut by its time limit) ask a stronger model for a short hint once; the hint reaches the worker as a mid-turn message and the worker carries on. The escalation model is `escalationProvider`, by default the orchestrator leg, and never the worker leg; each escalation is capped by `escalationMaxUsd` (default $0.25), counts toward the turn's spend cap, and its cost is shown on the worker's row. `escalationReplace: true` additionally re-runs a task that stays stuck after the hint on the escalation model (priced models only). The person can also stop or escalate one running worker by hand (`runtime.fusionWorkers`). `judge: "on"` (default `"off"`, model `judgeProvider`, by default the orchestrator leg) gives every task an acceptance checklist in its brief, built from the contract's checks, provides and declared files plus the task's deliverable; after the work, failed checks, missing provides and missing files are red whatever any model says, and a judge with a fresh context reads the files and rules on the rest. A task closes only on a green list; a red one is re-run once with the findings and reported as failed if still red. The judge's spend counts toward the turn's cap. `autoReplan: N` (default `0`, off; at most 5) makes the planner re-plan by itself: after a fan-out in which tasks did not close (failed, judged red, handed back, out of steps or time), the result lists them with the facts and its next step may only re-delegate them, so you do not have to type "continue"; tasks that depend on a failed one are held for that replan instead of being run against missing inputs. Each task gets N replans per turn; after that the planner is told to report it plainly. `isolation: "worktree"` (default `"off"`) gives every task its own workspace: a detached git worktree of the folder's current state (uncommitted and untracked files included) inside a git repo, a copy of the folder elsewhere. When the task's wave ends its changes are merged back with a three-way merge; files changed by only one task apply cleanly, a file that changed on both sides and cannot be merged is left as it was and the planner gets a merge task for it, a task that wiped a declared input is refused, and a failed task's changes are thrown away.
 
 In the TUI, fusion is the last row of the composer's **Where it runs** switch (`ctrl+r`, or click the backend word): it needs two providers that can answer, one per leg, and says which one is missing otherwise. While it is on, the backend word is an orange chip and the composer and the chat bubbles take the same tint. `/runmode local|cloud|fusion` and `ctrl+g 1/2/3` pick a mode from the keyboard; `/runmode swap` trades the orchestrator and worker legs; `/runmode status` says what the mode resolves to.
 
@@ -363,7 +405,9 @@ While a fan-out runs, each worker's row shows its elapsed time, the tokens it ha
 
 A fan-out cut off by a crash, a quit or an update is not lost: it is checkpointed after every task and wave under `~/.atomic-agent/fusion-runs/`. Opening its session (or starting the TUI) shows a one-line offer; `/fusion` lists unfinished runs, `/fusion resume [id]` continues from the unfinished wave (finished tasks are reported from the checkpoint, the rest run again, and a task whose worker had already run commands is asked about before it runs again), `/fusion discard [id]` drops it. Unfinished runs are kept for 7 days.
 
-On the fusion route the strip gains a fourth control, **Workers** (`→` past the model, or click the worker count): it picks the worker model and the default fan-out width, and `/runmode workers N` does the same from the keyboard. The provider and model controls address the orchestrator leg. On a local worker leg the worker count also sets `localModels.managed.parallel`, so restart the local daemon to apply it.
+On the fusion route the strip gains a fourth control, **Workers** (`→` past the model, or click the worker count): it picks the worker model and the default fan-out width, and `/runmode workers N` does the same from the keyboard. The provider and model controls address the orchestrator leg. On a local worker leg the worker count also sets `localModels.managed.parallel`, so restart the local daemon to apply it. A slot count you pinned (a number other than the worker count Fusion last stored) is kept, and the notice says so.
+
+Models by role: `/runmode roles` lists what `plan`, `build`, `review`, `explore` and `utility` run, and `/runmode role <role> <provider> [model]` sets one (`/runmode role <role> off` clears it). Several roles can share one provider entry with a different model each, for example `/runmode role review openrouter deepseek/deepseek-v4.1` and `/runmode role plan openrouter anthropic/claude-opus-5.5`. The same lives in `config.json` as `llm.runMode.fusion.roles` (role → provider) and `roleModels` (role → model).
 Once fusion is on, the orchestrator gains one tool, `fusion.delegate`, and prompt guidance telling it to plan first and hand the independent bulk down: reading many files, first drafts, boilerplate, tests, wide searches. Each part it delegates runs as its own throwaway worker turn (several at a time), and their replies come back into the same call for the orchestrator to check and merge; you see each worker start and finish in the chat feed. The orchestrator itself does not run mutating tools. Workers cannot delegate further, cannot reach you, and cannot schedule tasks or write memory. Approving a fan-out lets its workers write and run commands inside the directories it names; anything outside them comes back as a named path, and the orchestrator sends the task out again with that path so you can approve the wider scope.
 
 </details>
@@ -411,10 +455,12 @@ Big models can download in the background, detached from the terminal that start
 atomic-agent models pull --background qwen-3.5-35b   # returns at once; keeps running after the terminal closes
 atomic-agent models downloads                        # list background downloads, progress, interrupted ones
 atomic-agent models pull qwen-3.5-35b                # follow a running download in the foreground (Ctrl+C detaches)
-atomic-agent models downloads cancel qwen-3.5-35b    # stop it; what was fetched stays on disk
+atomic-agent models downloads pause qwen-3.5-35b     # stop it; what was fetched stays on disk
+atomic-agent models downloads resume qwen-3.5-35b    # continue a paused download from where it stopped
+atomic-agent models downloads cancel qwen-3.5-35b    # stop it and delete what was fetched
 ```
 
-The TUI runs every model download through the same worker. Quit mid-download (Ctrl+C, closing the window) and the download continues; open the TUI again and the chip picks it up where it is, and when the file lands the model is activated and the daemon started as if you had waited. A worker that died mid-way is resumed automatically on the next launch; one you cancelled is not. On the LLM tab's Local pane, `x` stops the download in flight and keeps what it fetched, and Enter on the row resumes it.
+The TUI runs every model download through the same worker. Quit mid-download (Ctrl+C, closing the window) and the download continues; open the TUI again and the chip picks it up where it is, and when the file lands the model is activated and the daemon started as if you had waited. A worker that died mid-way is resumed automatically on the next launch; one you paused or cancelled is not. On the LLM tab's Local pane, `p` pauses the download in flight and keeps what it fetched (Enter on the row resumes it, even after a restart), and `x` cancels it and deletes the partial file.
 
 The worker is a detached copy of the CLI writing its progress to `<stateDir>/models/downloads/<job>.json` and its log next to it, the same arrangement as the managed `llama-server` daemon. A worker that dies mid-way (a reboot, a `kill -9`) shows as `interrupted` in `models downloads`, and running the same `pull` again, with or without `--background`, resumes from the partial file. `pull --mmproj` also fetches a vision model's projector; `pull-embedding --background` works the same way for embedding models. `pull --run` does the whole job in the foreground: it downloads the model (with the projector on a vision model), makes it active and starts it, replacing a chat model that is already running.
 
@@ -506,13 +552,21 @@ Run `atomic-agent` as a local HTTP service:
 atomic-agent serve \
   --host 127.0.0.1 \
   --port 8787 \
-  --cwd /path/to/work \
-  --api-key "$ATOMIC_AGENT_API_KEY"
+  --cwd /path/to/work
 ```
 
-Without a key, anyone who reaches the port can run the agent and its tools, so `serve` refuses to start on a host other than loopback (`0.0.0.0`, a LAN address) unless `--api-key` or `ATOMIC_AGENT_API_KEY` is set. On loopback it still starts without one and prints a one-line warning.
+`serve` always requires an API key, on loopback too: any program on the machine can reach a loopback port, and whoever holds the key can run the agent and its tools. Pass your own with `--api-key`, `ATOMIC_AGENT_API_KEY`, or as the first line of stdin with `--api-key-stdin` (then it is in no argument and no environment variable, as with `docker login --password-stdin`). Without one, `serve` generates a key on the first run, keeps it in `<state dir>/serve-api.key` (owner-only, `~/.atomic-agent/serve-api.key` by default), reuses it after, and says where it is when it starts; in a terminal it also prints the phone panel address with the key in it (`http://127.0.0.1:8787/panel#key=…`). Every authenticated route wants it as `Authorization: Bearer <key>` (or `x-api-key`):
 
-`POST /v1/chat/completions` maps one request to one full macro-turn: `user -> 0..N tool steps -> reply`. Atomic-specific routes expose sessions, approvals, tasks, webhooks, events, skills, config, and capabilities.
+```bash
+curl -H "Authorization: Bearer $(atomic-agent serve --print-api-key)" \
+  http://127.0.0.1:8787/api/sessions
+```
+
+`--print-api-key` prints the key `serve` runs with and exits; delete the file to get a new one on the next start. On a host other than loopback (`0.0.0.0`, a LAN address) `serve` wants a key you chose yourself, at least 16 characters, and refuses to start with only the generated one. `/health`, `/v1/models` and the `/panel` page answer without a key.
+
+To give another person or device less than the full key, make a named token with a role: `atag http tokens add phone --role member` prints a token once (`admin` can do everything, `member` can chat and read, `viewer` can only read); `atag http tokens list` and `atag http tokens remove phone` manage them. The serve key stays the admin key, and named tokens only apply while serve has one. A token used on a route its role does not cover gets `403`. A `member` token can also answer the agent's approval prompts, so it can run anything the agent's tools can do once it approves them: shell commands, file reads and writes, config edits. That is the same as running commands on the host, so give `member` tokens only to people you would trust with the machine. `viewer` is the read-only role.
+
+`POST /v1/chat/completions` maps one request to one full macro-turn: `user -> 0..N tool steps -> reply`. `POST /v1/messages` (Anthropic Messages, for Claude Code: `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` with `ANTHROPIC_API_KEY` set to the serve key) and `POST /v1/responses` (OpenAI Responses, for Codex and the Agents SDK) run the same turn and answer in their own format; the agent uses its own tools, not the client's ([details](src/http/README.md)). Atomic-specific routes expose sessions, approvals, tasks, webhooks, events, skills, config, and capabilities.
 
 `serve` boots the same runtime the TUI does, so enabled Telegram and Discord bots, and every enabled Swarm bot that has a token, come up in this process too. That makes `serve` the way to keep the bots answering with no TUI open; it stays in the foreground until you stop it and does not restart itself. Each bot runs in one process at a time; see Channels below.
 
@@ -563,7 +617,7 @@ TELEGRAM_BOT_TOKEN=123456789:AA-your-bot-token
 DISCORD_BOT_TOKEN=your-discord-bot-token
 ```
 
-Both can be set up from the Integrations tab in the TUI. Each bot answers only its owner: in a DM, or in a group or server channel when you @mention it or reply to it. Every chat, forum topic, Discord channel and thread gets its own session, and both bots understand `/status`, `/sessions`, `/switch <id>`, `/new`, `/model [provider] [model-id]` and `/cancel`. Approvals arrive as buttons in the chat the turn came from; only an owner can press them. Messages and files pass through Telegram's or Discord's servers.
+Both can be set up from the Integrations tab in the TUI. Each bot answers only its owner: in a DM, or in a group or server channel when you @mention it or reply to it. Every chat, forum topic, Discord channel and thread gets its own session, and both bots understand `/status`, `/sessions`, `/switch <id>`, `/new`, `/model [provider] [model-id]` and `/cancel`. In Telegram, `/cron` lists, adds, pauses, resumes and deletes scheduled tasks (`/cron add 0 9 * * * morning digest`); their results come back to the bot. Approvals arrive as buttons in the chat the turn came from; only an owner can press them. Messages and files pass through Telegram's or Discord's servers.
 
 Channels belong to the runtime, not to the TUI: `atomic-agent serve` boots them the same way, so the bots keep answering with no terminal UI open. Each bot is guarded by its own lockfile in the state dir; a second process that tries to start the same bot leaves it down with `already running in another atomic-agent (pid N)` and does not retry, so start bots from `serve` or from the TUI, not from both.
 
@@ -633,7 +687,64 @@ Configure MCP servers in `config.json`, and their tools join the same registry a
 
 To offer only some of a server's tools, list their raw names: `"enabledTools": ["get_issue", "list_issues"]` keeps just those, and `"disabledTools": ["delete_repository"]` drops tools on top of that (or on its own, from the full list). Turned-off tools never reach the prompt and cannot be called; a change applies when the server reconnects.
 
+To change how a server's tools ask before a call, set `"approval"` on the server: `"ask"` asks before every call (a stdio tool marked read-only by its server still runs unasked, as by default), `"ask_writes"` lets the tools a local (stdio) server marks read-only run without asking and asks for the rest (a remote HTTP / SSE server's tools always ask, whatever they say about themselves), and `"auto"` never asks for that server. Leave it out to keep the default (`trust` decides). A saved deny or ask rule still applies to a call the mode lets through.
+
 The TUI MCP panel supports live add / remove without restarting the process. When a stdio server fails to connect, the tail of its stderr is surfaced in the error instead of a bare disconnect message.
+
+</details>
+
+<details>
+<summary><b>MCP server: use the agent's memory and skills from Claude Code, Codex or Cursor</b></summary>
+
+`atag mcp-server` runs Atomic Agent as an MCP server over stdio. Add it to any MCP client:
+
+```bash
+claude mcp add atomic-agent -- atag mcp-server           # Claude Code
+codex mcp add atomic-agent -- atag mcp-server            # Codex
+```
+
+For Cursor or Claude Desktop, put `{"command": "atag", "args": ["mcp-server"]}` in the client's MCP config.
+
+By default every tool is read-only: `memory_notes_recall`, `memory_lessons_recall`, `memory_procedures_recall`, `memory_profile_list`, `skills_list` and `skill_view`. No model is started; the server reads the same data folder as the terminal and the desktop app.
+
+```bash
+atag mcp-server --allow-write                    # also memory_notes_store and memory_profile_set
+atag mcp-server --allow-exec                     # also os_shell_run, still behind approvals
+atag mcp-server --tool memory_notes_recall       # only this tool (repeatable)
+atag mcp-server --cwd ~/code/project             # working folder for project skills and shell commands
+```
+
+The other client cannot show Atomic Agent's approval prompt, so with `--allow-exec` a command that would ask is refused and the client is told to ask you. Only your approval level and saved "always allow" rules can let a command run; the hardline shell guard still blocks the worst ones.
+
+While `atag serve` runs, the same read-only tools are also at `http://127.0.0.1:8787/mcp` (MCP Streamable HTTP). With an API key on serve, the client sends it as a bearer token:
+
+```bash
+claude mcp add --transport http atomic-agent http://127.0.0.1:8787/mcp \
+  --header "Authorization: Bearer $ATOMIC_AGENT_API_KEY"   # Claude Code
+```
+
+Requests from a web page on another site (a foreign `Origin`) are refused. The write and shell tools are only on `atag mcp-server`.
+
+</details>
+
+<details>
+<summary><b>ACP: use Atomic Agent as the agent in Zed, JetBrains or Neovim</b></summary>
+
+`atag acp` runs Atomic Agent as an [Agent Client Protocol](https://agentclientprotocol.com) server over stdio. The editor starts it and shows its replies, tool calls and plan in its own agent panel; approval prompts appear there as permission buttons.
+
+Zed, in `settings.json`:
+
+```json
+{ "agent_servers": { "Atomic Agent": { "type": "custom", "command": "atag", "args": ["acp"] } } }
+```
+
+JetBrains IDEs (AI Chat, "Add Custom Agent"), in `~/.jetbrains/acp.json`, with the full path to the binary:
+
+```json
+{ "agent_servers": { "Atomic Agent": { "command": "/full/path/to/atag", "args": ["acp"] } } }
+```
+
+The agent uses your configured model, tools, memory, skills and approval level, with the editor's project folder as the working folder. `atag acp --setup` runs first-time setup in a terminal; editors that support terminal sign-in offer it as the agent's auth method. Not yet supported: reopening an earlier chat (`session/load`), MCP servers passed by the editor (configure them in Atomic Agent instead) and the editor's unsaved buffers.
 
 </details>
 
@@ -669,7 +780,7 @@ atomic-agent plugin remove <name>
 
 Skills show up as `plugin:skill`. MCP servers join the agent and always ask before a tool runs. Commands become TUI slash commands (`/plugin:command`, with `$ARGUMENTS` and `$1` to `$9`, where quotes group words into one argument). Hooks follow Claude's `hooks.json` format: a PreToolUse hook can block a tool call and a PostToolUse hook can add a note after it, with matchers such as `Bash`, `Read`, `Write`, `Edit` and `mcp__server__tool`. Your own hooks go in `<stateDir>/hooks.json`.
 
-Installing never runs plugin code. Every install and update is scanned, and a plugin's local MCP servers and hooks stay off until you pass `--accept-code` or run `plugin allow-code`; that consent is asked again when what the plugin runs changes. Not supported yet: output styles, LSP servers, hook events other than PreToolUse and PostToolUse, and running a plugin's subagents. Plugins are terminal only. The desktop app has no plugin screen yet.
+Installing never runs plugin code. Every install and update is scanned, and a plugin's local MCP servers and hooks stay off until you pass `--accept-code` or run `plugin allow-code`; that consent is asked again when what the plugin runs changes. Not supported yet: output styles, LSP servers, hook events other than PreToolUse and PostToolUse, and running a plugin's subagents. Installing a plugin stays in the terminal, and plugin slash commands run in the TUI. The desktop app loads a plugin's skills, MCP servers and hooks. Its Settings › Plugins screen lists installed plugins and can turn them or their parts on and off, allow or stop their code, and remove them.
 
 </details>
 
@@ -681,15 +792,18 @@ Everything Atomic Agent does is inspectable and interruptible:
 - **Append-only traces:** prompts, completions, tool invocations, outcomes, failure categories, votes, and lifecycle events recorded as local NDJSON.
 - **Prompt drift replay:** `atomic-agent trace replay <sessionId>` compares current stable-prefix hashes against recorded traces.
 - **Failure taxonomy:** transport, grammar, model, tool, and cancellation failures classified across events, traces, metrics, TUI, sidecar, and HTTP.
-- **Allow always:** where a rule can be saved, every place that asks (TUI, CLI, Telegram, Discord, the desktop app) offers a third answer that saves it, for example `Always allow "git status" in this project` (`ctrl+n` in the TUI, `w` in the CLI). Rules live in `<stateDir>/approval-rules.json` (allow, ask, deny) and in a project's `.atomic-agent/approval-rules.json`, where only ask and deny count, so a project cannot grant itself anything. Deny wins over ask, and ask wins over allow. A shell rule covers simple commands only (no pipes, `&&` or redirects) and is saved by program and subcommand. Dangerous commands and secret files never get an allow rule. The desktop app lists saved rules in Settings › Privacy.
+- **Allow always:** where a rule can be saved, every place that asks (TUI, CLI, Telegram, Discord, the desktop app) offers a third answer that saves it, for example `Always allow "git status" in this project` (`ctrl+n` twice in the TUI: the first press only arms it; `w` in the CLI). Rules live in `<stateDir>/approval-rules.json` (allow, ask, deny) and in a project's `.atomic-agent/approval-rules.json`, where only ask and deny count, so a project cannot grant itself anything. Deny wins over ask, and ask wins over allow. A shell allow rule covers simple commands only (no pipes, `&&` or redirects), while deny and ask rules apply to every command in a chain. Shell rules are saved by program and subcommand. Dangerous commands and secret files never get an allow rule. The desktop app lists saved rules in Settings › Privacy.
 - **Dangerous commands ask every time:** `rm -rf`, `git reset --hard`, force pushes (including `--force-with-lease` and `git push origin +main`), `git clean -fdx`, `git checkout -- .`, `git branch -D`, `find -delete`, `sudo`, `bash -c`, `eval`, `chmod 777` and similar fall in the `shell_dangerous` category. A session grant for the shell never covers them, and approving a Fusion fan-out does not let workers run them; only the top approval level skips the question.
-- **Risk check (opt-in):** with `agent.smartApproval` set to `true` in `config.json` (off by default), a small model rates each action before you are asked. Low-risk actions run; the rest come to you as usual. If the check does not answer in 8 seconds, you are asked.
+- **HTTP requests ask per host:** "allow for this session" on an `os.http.request` prompt covers that origin (scheme, host and port) only, so a POST to another host asks again. A redirect that would carry a POST body to another host is not followed; the agent has to make a new request there. Credential headers (`Authorization`, `Cookie`, API keys) are masked in the prompt and are not sent on a redirect to another host. Keys in the URL (`?api_key=`, `token=`, `sig=` and the like) and secrets in the body are masked in the prompt too. "Allow always" on an HTTP prompt is saved for that origin only, so a POST to another host still asks. A POST asks as its own category, `http_write`, until approval level 4, and an "allow" given for a GET never covers it. A GET runs without asking by default (`http.approvalMode: "writes"`), and a GET can still carry data out in its URL and headers; set `http.approvalMode` to `"always"` or use `http.hostAllowlist` if that matters to you.
+- **Risk check (opt-in):** with `agent.smartApproval` set to `true` in `config.json` (off by default), a small model rates actions you could grant for the whole session before you are asked. Low-risk actions run; the rest come to you as usual. Categories that cannot be granted, such as `trust_config`, and reads outside the working scope are not rated and always ask. If the check does not answer in 8 seconds, you are asked.
+- **Check after outside content (opt-in):** with `agent.taintReview` set to `true` (off by default), once a turn has read a web page, an MCP answer, an HTTP response or the mail inbox, actions your level or a chat grant would normally run silently, and that could send data out or act outward (HTTP, shell, scripts, writes outside the project, git push, mail, browser submits, MCP tools), are not run silently. With the risk check on, it is asked whether the action matches what you asked for and runs it only on a low rating; otherwise, or with the risk check off, you are asked.
 - **No-progress guard:** repeated identical tool calls draw a warning at 3 repeats and a hard veto at 5; after 3 consecutive vetoes the agent is forced into a graceful reply. Calls are judged on the recent window and on what changed since: re-running the tests after an edit or re-reading a log after a wait is a new question, not a repeat. A deliberate poll (`sleep 60 && tail build.log`, waiting on a background job) is refused only after 20 identical answers.
 - **Per-session FIFO:** every surface enters the same `TurnController`; one session stays ordered while different sessions run concurrently.
 - **Explicit state:** sessions, memory, tasks, skills, browser profile, MCP config, and traces are ordinary local files or SQLite databases.
 - **Replaced files come back:** before a write replaces a file the agent did not create this session, the previous content is copied to `<stateDir>/restore/` (the last 20 copies per working directory, files up to 5 MB), and `os.fs.restore` puts it back.
 - **Deletes go to the Trash:** `os.fs.trash` moves files to the system Trash or Recycle Bin instead of deleting them, behind approval.
 - **Moves without the shell:** `os.fs.move` moves or renames files and folders, creating missing folders, as one approval for a whole batch; it never replaces an existing file unless asked, and its result lists the moves to undo it.
+- **Word and Excel without extra installs:** `os.fs.docx` creates a `.docx` from paragraphs and headings, appends to one, or finds and replaces text in it keeping the formatting; `os.fs.xlsx` creates a `.xlsx`, writes values and formulas into a sheet, or reads a range with its formulas. Both are built in (no Python, pandoc or office app), ask like any file write, and save the previous version for `os.fs.restore`.
 - **Long commands detach:** a shell command still running after 10 minutes becomes a background job the agent can wait on or kill; it stops when the turn ends unless kept (1-hour cap from start, 3 jobs per session).
 - **Reads stay in the workspace:** with `agent.readScope` at its default, `working-dir`, a read outside the working directory asks first; `unrestricted` turns this off.
 
@@ -700,7 +814,7 @@ Everything Atomic Agent does is inspectable and interruptible:
 
 By default, Atomic Agent does not require a hosted agent provider. Model calls go to your configured backend, and local artifacts stay under `<stateDir>`.
 
-Anonymous usage analytics is on by default. Every event carries a random install id shared by the terminal and desktop apps on the same machine (stored in `~/.atomic-agent-install-id`; the desktop app reuses the terminal's existing id unless analytics is off in the terminal's config), your OS platform and CPU architecture, the app version, the desktop app version when it comes from the desktop app, which surface sent it (terminal UI, command line, or desktop), and the install channel (the install script, a Linux `deb`, `rpm` or AUR package, or the desktop `dmg`, `exe`, `AppImage`, or `deb` package). It sends the provider and model names exactly as configured, including a custom provider's name and, for a model added from Hugging Face, its repository id, plus turn-shape numbers (latency, step count, outcome, token counts, estimated cost). It also records that the app launched, which first-run screen was reached (a fixed list of screen names, never anything you typed), and that a backend was set up: the provider name and whether it is local or cloud, never the key, the URL, or the host. The desktop app adds these event groups: launch and health (startup timings, agent start failures and restarts, window crashes, app close), onboarding screens, model downloads and backend start, chat turn timing, approval answers, button and menu usage by action id only, and feature usage counts (settings panes, sessions, voice, tasks, skills, MCP servers, Telegram setup, import). If you turn analytics off, one last event records that it was switched off and how many days after install. Message content, file paths, tool arguments, full URLs, keys, and your IP address are never sent.
+Anonymous usage analytics is on by default. Every event carries a random install id shared by the terminal and desktop apps on the same machine (stored in `~/.atomic-agent-install-id`; the desktop app reuses the terminal's existing id unless analytics is off in the terminal's config), your OS platform and CPU architecture, the app version, the desktop app version when it comes from the desktop app, which surface sent it (terminal UI, command line, or desktop), and the install channel (the install script, a Linux `deb`, `rpm` or AUR package, or the desktop `dmg`, `exe`, `AppImage`, or `deb` package), and the install source: one word from a fixed list (`x`, `reddit`, `github`, `email`, `site`, `discord`, `hn`, `youtube`, `other`) taken from the `?from=` tag on the install link you used, or `unknown` when the link had none. It sends the provider and model names exactly as configured, including a custom provider's name and, for a model added from Hugging Face, its repository id, plus turn-shape numbers (latency, step count, outcome, token counts, estimated cost). It also records that the app launched, which first-run screen was reached (a fixed list of screen names, never anything you typed), and that a backend was set up: the provider name and whether it is local or cloud, never the key, the URL, or the host. The desktop app adds these event groups: launch and health (startup timings, agent start failures and restarts, window crashes, app close), onboarding screens, model downloads and backend start, chat turn timing, approval answers, button and menu usage by action id only, and feature usage counts (settings panes, sessions, voice, tasks, skills, MCP servers, Telegram setup, import). If you turn analytics off, one last event records that it was switched off and how many days after install. Message content, file paths, tool arguments, full URLs, keys, and your IP address are never sent.
 
 Crash reports go to Sentry on the same switch. They carry path-stripped stack frames, the error type and category, safe scalar codes, a bounded tool name, the surface, install channel and app versions as tags, and, for a failed connection, only the class of the endpoint host (`localhost`, `private`, `known_cloud`, or `other`), never the host itself. A failed model turn also reports the provider id when it is a built-in one, which local engine served it (`atomic-core`, `llama-server`, or `external`), how long and how many times the turn waited for the provider, and, for the engine the agent manages, whether its process was alive (`alive`, `dead`, `no_pid`, or `unknown`). No native memory dumps are sent. Turn both off with `/privacy analytics off` in the TUI, the Privacy switch in the desktop app, or `"analytics": { "enabled": false }` in `config.json`. The TUI toggle applies live; an edit to `config.json` applies to processes started after it. In the desktop app the switch stops the app's own reporting at once, and the bundled agent stops after its runtime restarts. Setting `ATOMIC_AGENT_ANALYTICS=off` or the standard `DO_NOT_TRACK=1` in the environment turns both off for that process whatever the config says.
 
@@ -717,7 +831,7 @@ Local-first bounds where control lives, not where packets go. Network egress hap
 - the agent's e-mail integration reads or sends mail;
 - the GitHub tools open issues or pull requests, or `git.remoteSync` is on and a repository syncs;
 - managed mode downloads a model from Hugging Face or the `llama.cpp` backend from GitHub Releases;
-- you install a skill from ClawHub or a GitHub skill repo;
+- you search for or install a skill from ClawHub, skills.sh or a GitHub skill repo (a search sends the query to ClawHub and skills.sh);
 - the TUI checks GitHub Releases for a newer version at startup (set `ATOMIC_AGENT_UPDATE_CHECK_ON_STARTUP=false` to skip), or `atomic-agent update` fetches the installer;
 - analytics or crash reporting is enabled, as described above.
 
@@ -739,6 +853,7 @@ The promise is not magic secrecy. The promise is that the agent control plane do
 - macOS workflows may need Accessibility, Screen Recording, Automation, or Reminders permissions.
 
 **Linux notes:**
+- **libatomic:** the install script and the release archive need the system's libatomic (minimal Docker and CI images often lack it). If `atomic-agent` fails with "libatomic.so.1: cannot open shared object file", install it: `sudo apt-get install libatomic1` (Debian, Ubuntu), `sudo dnf install libatomic` (Fedora, RHEL); the deb, rpm and AUR packages pull it in themselves.
 - **Desktop tools** (install via your package manager): `ripgrep` (file search; bundled binary used when present), `xclip`/`xsel` (X11) or `wl-clipboard` (Wayland) for clipboard, `libnotify-bin` for notifications, `wmctrl` for window control (X11/XWayland only), `gio` (glib2) or `trash-cli` for `fs.trash`.
 - **Browser:** Chromium-family sandboxing can fail under some Linux setups (containers, certain kernels). If Chrome refuses to launch, set `ATOMIC_AGENT_BROWSER_NO_SANDBOX=1` so the agent starts it with `--no-sandbox` (containers and CI only).
 - **GPU acceleration (managed mode):** the backend always starts and falls back to CPU when no GPU driver is available. For GPU offload install a Vulkan driver. Intel/AMD: `mesa-vulkan-drivers` (+ `vulkan-loader`/`libvulkan1`); NVIDIA: the stock proprietary driver bundles its Vulkan ICD. Device auto-selected at start; override with `atomic-agent models use-device <auto|cpu|Vulkan0>`, inspect with `atomic-agent models devices`, or press `G` on the TUI LLM tab's Local pane. Multi-GPU: set `localModels.managed.tensorSplit` in `config.json` (e.g. `[3, 1]` for a 75%/25% layer split) to launch llama-server with `--split-mode layer --tensor-split` across every visible GPU; combine with `use-device Vulkan0,Vulkan1` to restrict which devices join the split.
@@ -768,7 +883,7 @@ If a small local model keeps repeating itself, `localModels.drySampler: true` tu
 Some models call tools reliably only when the provider constrains decoding to the tool's schema: OpenAI's **strict mode**. Set `strictTools` on the provider entry to send every function as `strict`:
 
 ```json
-"llm": { "providers": [{ "id": "mercury", "kind": "openai-compatible", "strictTools": true }] }
+"llm": { "providers": [{ "id": "my-endpoint", "kind": "openai-compatible", "strictTools": true }] }
 ```
 
 Off by default, and only for OpenAI-compatible kinds (`openai-compatible`, `qwen-openai-compatible`, `openrouter`, `aimlapi`, `gemini`). `strict` is a field on each tool, so `extraBody` cannot reach it; `tools` is a reserved key that is re-applied after that merge.
@@ -808,7 +923,7 @@ Useful environment variables:
 - `ATOMIC_AGENT_BROWSER_CHANNEL`: `chrome`, `msedge`, or `chromium`.
 - `ATOMIC_AGENT_BROWSER_EXECUTABLE_PATH`: explicit Chromium-family executable path.
 - `ATOMIC_AGENT_BROWSER_CDP_URL`: attach to an already-running browser via CDP.
-- `ATOMIC_AGENT_BROWSER_HEADLESS`: `1` to run the browser headless.
+- `ATOMIC_AGENT_BROWSER_HEADLESS`: `1` to always run the browser headless, `0` to always show its window. Unset: `browser.headless` in `config.json` decides (default `"auto"`: no window for scheduled tasks and Telegram / Discord, a window for the TUI and the desktop app).
 - `ATOMIC_AGENT_BROWSER_NO_SANDBOX`: `1` to launch the browser with `--no-sandbox` (containers and CI only).
 - `ATOMIC_AGENT_UPDATE_CHECK_ON_STARTUP`: `false` to skip the TUI's update check.
 

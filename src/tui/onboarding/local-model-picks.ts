@@ -1,25 +1,31 @@
-import { totalmem } from "node:os";
 import {
+  engineRunsModel,
   getLocalModelDef,
+  hostRamGb as machineRamGb,
   isKnownLocalModelId,
   LOCAL_MODELS_CATALOG,
+  modelDisplayName,
+  modelMemoryFit,
+  modelMemoryNeedGb,
   recommendedModelFor,
   STARTER_LOCAL_MODEL_ID,
   type LocalModelDef,
   type LocalModelId,
 } from "../../local-llm/index.js";
 
-/** Host physical RAM in whole decimal GB, the same measure the panel uses. */
+/** Host RAM in whole GB as the machine is sold, the same measure the panel and the desktop use (ATO-1442). */
 export function hostRamGb(): number {
-  return Math.max(1, Math.floor(totalmem() / 1_000_000_000));
+  return machineRamGb();
 }
 
 export interface LocalModelPick {
   id: LocalModelId;
+  /** The name a person reads ("Gemma 4 E4B"), the desktop's own (ATO-1410). */
   label: string;
   sizeLabel: string;
   /** "fits" — runs comfortably here; "tight" — over recommended; "over" — under minimum. */
   fit: "fits" | "tight" | "over";
+  /** "20 GB RAM": the one need figure both clients print (`modelMemoryNeedGb`). */
   ramLabel: string;
   description: string;
   recommended: boolean;
@@ -59,12 +65,22 @@ export interface LocalModelPicksOptions {
 export const FIRST_RUN_MAX_DOWNLOAD_GB = 8;
 
 /**
+ * ATO-4069: the catalog a first run offers. The first run comes before any
+ * engine is installed, so an entry that needs a newer engine than the one
+ * a fresh install gets is left out (`engine-model-gate.ts`); the Models
+ * pane offers it once the installed engine can load it.
+ */
+export const FIRST_RUN_CATALOG: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG.filter(
+  (def) => engineRunsModel(def, null),
+);
+
+/**
  * The catalog as first-run rows: size, what it needs, and one
  * recommendation.
  */
 export function buildLocalModelPicks(
   ramGb: number,
-  catalog: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG,
+  catalog: readonly LocalModelDef[] = FIRST_RUN_CATALOG,
   options: LocalModelPicksOptions = {},
 ): LocalModelPick[] {
   const recommendedId = recommendLocalModel(ramGb, catalog);
@@ -73,10 +89,10 @@ export function buildLocalModelPicks(
     : null;
   return catalog.map((def) => ({
     id: def.id,
-    label: def.id,
+    label: modelDisplayName(def),
     sizeLabel: def.sizeLabel,
     fit: fitFor(def, ramGb),
-    ramLabel: `${def.recommendedRamGb} GB RAM`,
+    ramLabel: `${modelMemoryNeedGb(def)} GB RAM`,
     description: def.description,
     recommended: def.id === recommendedId,
     uncensored: def.uncensored === true,
@@ -89,7 +105,7 @@ export function buildLocalModelPicks(
       ? {
           quickStart: true,
           followedBy: quick.followedBy,
-          description: `no key, answers in a minute; ${quick.followedBy} follows in the background`,
+          description: `no key, answers in a minute; ${followUpName(catalog, quick.followedBy)} follows in the background`,
         }
       : {}),
   }));
@@ -123,7 +139,7 @@ export function quickStartFor(
  */
 export function recommendLocalModel(
   ramGb: number,
-  catalog: readonly LocalModelDef[] = LOCAL_MODELS_CATALOG,
+  catalog: readonly LocalModelDef[] = FIRST_RUN_CATALOG,
 ): LocalModelId | null {
   // Reduced-refusal ("uncensored") entries are never candidates — not
   // for the comfortable pick and not for any fallback. They stay in the
@@ -153,10 +169,18 @@ export function recommendLocalModel(
   ).id;
 }
 
+/** The shared verdict (`modelMemoryFit`), in this screen's own three words. */
 function fitFor(def: LocalModelDef, ramGb: number): LocalModelPick["fit"] {
-  if (def.recommendedRamGb <= ramGb) return "fits";
-  if (def.minRamGb <= ramGb) return "tight";
-  return "over";
+  const fit = modelMemoryFit(def, ramGb);
+  return fit === "comfortable" ? "fits" : fit;
+}
+
+function followUpName(
+  catalog: readonly LocalModelDef[],
+  id: LocalModelId,
+): string {
+  const def = catalog.find((d) => d.id === id);
+  return def ? modelDisplayName(def) : id;
 }
 
 /**
@@ -196,7 +220,7 @@ export function describeDownloadingModel(id: string | null): string {
   if (!id) return "the model";
   if (!isKnownLocalModelId(id)) return id;
   const def = getLocalModelDef(id);
-  if (def.family !== "custom") return def.id;
+  if (def.family !== "custom") return modelDisplayName(def);
   return def.filename.replace(/\.gguf$/i, "");
 }
 

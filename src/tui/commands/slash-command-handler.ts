@@ -7,23 +7,43 @@ import type { WhileBusySubmitMode } from "../../config/index.js";
 import type { TuiAction } from "../tui-action.js";
 import { normalizeLocalLlmBaseUrl } from "../persist-user-local-models-config.js";
 import { isThemeName, THEME_NAMES } from "../theme/theme.js";
+import { DISCORD_INVITE_URL } from "../community-links.js";
 import { parseRunModeCommand } from "./dispatch-run-mode.js";
 import { parseSlashCommand } from "./slash-command-parser.js";
 import { resolveSlashCommand, SLASH_COMMANDS, type SlashCommandDef } from "./slash-commands.js";
 import { renderToolsOverview, renderToolsSearch } from "./tools-listing.js";
+import { renderSettingsOverview, renderSettingsSearch } from "./settings-listing.js";
 import { parseModelModeCommand, MODEL_MODE_USAGE, type ModelModeCommand } from "./model-mode-command.js";
 import { parseGoalCommand, type GoalCommand } from "./goal-command.js";
+import { parseQueueMoveCommand, type QueueMove } from "./queue-move-command.js";
+import { compactionInstructionsError, normalizeCompactionInstructions } from "../../runtime/compaction-instructions.js";
+import { parsePersonaCommand, type PersonaCommand } from "./persona-command.js";
+import { describeThinkLevel, parseThinkCommand } from "./think-command.js";
+import type { ReasoningLevel } from "../../llm/reasoning-levels.js";
+import { parseLearnCommand, type LearnCommand } from "../../skills/learning/learn-command.js";
+import { parseExportCommand, type ChatExportRequest } from "./export-command.js";
+import { parseSessionsArgs, type SessionsTrashRequest } from "../session-trash/session-trash-command.js";
+import { MODEL_RING_USAGE, parseModelRingCommand, type ModelRingCommand } from "../model-ring/model-ring-command.js";
+import { parseResearchCommand } from "./research-command.js";
+import { formatKeysHelp } from "./keys-help.js";
+import { parseCouncilCommand, type CouncilCommand } from "./council-command.js";
+import { parsePsCommand, parseStopCommand, type BackgroundJobsCommand } from "./ps-command.js";
+import { isStarterUpgradeVerb, type StarterUpgradeVerb } from "../local-models/starter-upgrade-verbs.js";
 
 export interface SlashDispatchCallbacks {
   onAbort(): void;
-  onQuit(): void;
+  onQuit(how?: "quit" | "ctrl_c"): void;
 }
 
 export interface SlashDispatchResult {
   readonly skillInvocation?: { name: string; input: string };
   /** A plugin command: the caller renders its template and sends it as the message. */
   readonly pluginCommandInvocation?: { name: string; args: string };
+  /** A built-in command that becomes a message, sent as typed (`/research`, ATO-2133). */
+  readonly messageText?: string;
   readonly modelModeCommand?: ModelModeCommand;
+  /** `/model favorite …` (ATO-2169): the submit path reads and writes the ring. */
+  readonly modelRingCommand?: ModelRingCommand;
   /**
    * Reducer actions the caller should dispatch in order. Empty when the
    * command was unknown or required no state change.
@@ -32,19 +52,48 @@ export interface SlashDispatchResult {
   /** Text to inject into the chat log as a system confirmation. */
   readonly systemMessage?: string;
   readonly compactionVerb?: "run" | "show";
+  /** `/compact <text>` (ATO-661): what the summary must keep. */
+  readonly compactionInstructions?: string;
+  /** `/mcp auth <name>` / `/mcp signout <name>`: browser sign-in of a remote server. */
+  readonly mcpAuthVerb?: { action: "signin" | "signout"; name: string };
   /** `/goal …` (ATO-451): the orchestrator acts on the open chat's goal. */
   readonly goalCommand?: GoalCommand;
+  /** `/persona …` (ATO-54): the submit path writes the config and reports. */
+  readonly personaCommand?: PersonaCommand;
+  /** `/learn …` (ATO-67): the skills orchestrator lists or undoes learned skills. */
+  readonly learnCommand?: LearnCommand;
+  /**
+   * `/think <level>` (ATO-490): the caller hands the level to the
+   * orchestrator, which sends it on the next turns; the action in
+   * `actions` updates the composer readout.
+   */
+  readonly reasoningLevel?: ReasoningLevel;
+  /** Bare `/think`: the caller says the level in force (it holds the state). */
+  readonly thinkShow?: boolean;
   /**
    * `/enhance <text>`: the draft to rewrite. The buffer is left holding
    * the draft itself, and the caller hands the rewrite back to it.
    */
   readonly enhancePromptText?: string;
   /**
+   * `/btw <question>` (ATO-1152): ask the model a side question with the
+   * chat as context. The caller runs it; nothing lands in the session.
+   */
+  readonly sideQuestionText?: string;
+  /** `/council …` (ATO-2432): run, stop or explain the model council; the caller runs it. */
+  readonly councilCommand?: CouncilCommand;
+  /**
    * Bare `/enhance` (typed, from the palette or from the menu): enhance
    * whatever draft the composer holds, if it holds one. Only the caller
    * can see the composer, so it decides; the buffer is never cleared.
    */
   readonly enhanceCurrentDraft?: boolean;
+  /**
+   * `/edit` (ATO-655): open the composer draft, or `text` when given, in
+   * the operator's `$VISUAL` / `$EDITOR`. Only the caller can see the
+   * composer and hand the terminal over, so it does the rest.
+   */
+  readonly externalEdit?: { readonly text?: string };
   /** When true the editor buffer should be cleared after dispatch. */
   readonly clearBuffer: boolean;
   /** When true the caller should invoke `onAbort`. */
@@ -53,8 +102,20 @@ export interface SlashDispatchResult {
   readonly triggerQuit: boolean;
   /** When true the caller should ask the orchestrator to open the session picker. */
   readonly triggerSessionPicker: boolean;
+  /** `/sessions --deleted | --restore <n|id>` (ATO-2474): list or restore chats in Trash. */
+  readonly sessionsTrash?: SessionsTrashRequest;
+  /** `/rewind` (ATO-1057): ask the orchestrator to open the rewind picker. */
+  readonly triggerRewindPicker?: boolean;
+  /** `/export [format] [path]` (ATO-1054): the orchestrator writes the open chat. */
+  readonly chatExport?: ChatExportRequest;
+  /** `/servers [action ...]` (ATO-2490): the words after `/servers`, run like `atomic-agent local-servers`. */
+  readonly localServersArgs?: readonly string[];
   /** When true the caller should ask the orchestrator to start a fresh session. */
   readonly triggerSessionNew: boolean;
+  /** With `triggerSessionNew`: start the session in its own git worktree (`/new worktree`). */
+  readonly sessionNewWorktree?: boolean;
+  /** `/incognito` (ATO-586): start a fresh incognito chat. */
+  readonly triggerIncognitoSession?: boolean;
   /** When true the caller should open a new OS terminal window (`/window`). */
   readonly triggerNewWindow: boolean;
   /** When true the caller should ask the orchestrator to dump the user profile. */
@@ -65,6 +126,13 @@ export interface SlashDispatchResult {
   readonly triggerDebugBundleDump: boolean;
   /** When true the caller should open the issue-report popup (`/report`). */
   readonly triggerIssueReport: boolean;
+  /** An http(s) URL the caller should open in the OS browser (`/discord`). */
+  readonly openUrl?: string;
+  /**
+   * `/feedback` (ATO-1467): `open` opens the interview form, `never`
+   * hides the rare invite for good. The caller owns both.
+   */
+  readonly feedbackVerb?: "open" | "never";
   /** When true the caller should forward the raw buffer as a normal message. */
   readonly forwardAsMessage: boolean;
   /** When set, caller should probe this URL, persist on success, then refresh UI. */
@@ -85,6 +153,8 @@ export interface SlashDispatchResult {
   readonly skillHubInstallId?: string;
   readonly localModelsPullModelId?: string;
   readonly localModelsUseModelId?: string;
+  /** `/model upgrade [download|not-now|switch|later]` (ATO-4567); `""` repeats where the offer stands. */
+  readonly localModelsUpgradeVerb?: StarterUpgradeVerb;
   readonly localModelsEngine?: "atomic-core" | "llama-server";
   readonly triggerLocalModelsStatus?: boolean;
   /**
@@ -120,6 +190,8 @@ export interface SlashDispatchResult {
    * orchestrator to drop its own copy of the queue.
    */
   readonly queueVerb?: "list" | "clear";
+  /** `/queue next <n>` / `/queue move <n> <place>` (ATO-2476): reorder the parked messages. */
+  readonly queueMove?: QueueMove;
   /**
    * `/steer <msg>` or `/queue <msg>`: land this one message in the given
    * mode without touching the persisted default. Ignored when no turn is
@@ -149,6 +221,29 @@ export interface SlashDispatchResult {
    */
   readonly showStepsVerb?: "on" | "off" | "toggle";
   /**
+   * `/verbose [on|off]` (ATO-34): one plain note per finished step. Bare
+   * `/verbose` is `toggle`; the caller sets `TuiState.verboseSteps`.
+   */
+  readonly verboseStepsVerb?: "on" | "off" | "toggle";
+  /**
+   * `/pet [on|off]` (ATO-2513): the terminal pet in the top bar. Bare
+   * `/pet` is `toggle`; the caller sets `TuiState.pet` and writes `tui.pet`.
+   */
+  readonly petVerb?: "on" | "off" | "toggle";
+  /**
+   * `/vim [on|off]` — vim keys in the composer (ATO-662). Bare `/vim` is
+   * `toggle`. The caller sets `TuiState.vimMode` and writes
+   * `tui.vimMode` through `onVimModePersistRequested`.
+   */
+  readonly vimVerb?: "on" | "off" | "toggle";
+  /**
+   * `/llm fallback local-first on|off` (ATO-2434): the caller writes
+   * `llm.fallback.localFirst` through `onFallbackLocalFirstSetRequested`.
+   * The `actions` open the Fallback pane, which shows the new value or
+   * the reason the write was refused.
+   */
+  readonly fallbackLocalFirst?: boolean;
+  /**
    * `/uninstall`: measure the install and feed the result back as
    * `uninstall_plan_loaded`. Nothing is removed on this path — the
    * dialog it opens is what eventually asks for that.
@@ -169,12 +264,22 @@ export interface SlashDispatchResult {
     import("../../config/index.js").RunModeName | "status" | "swap";
   /** `/runmode workers N`: persist the fusion worker count. */
   readonly runModeWorkers?: number;
+  /** `/runmode role ...` / `/runmode roles`: set or list the fusion roles. */
+  readonly runModeRole?: import("./dispatch-run-mode.js").RunModeCommand["role"];
+  readonly runModeListRoles?: boolean;
+  /** `/runmode autoplace on [provider] | off` (ATO-2817). */
+  readonly runModeAutoPlace?: import("./dispatch-run-mode.js").RunModeCommand["autoPlace"];
   /**
    * `/status` (ATO-965): print a status snapshot of the running turn. It
    * is built from `TuiState`, which this pure dispatcher cannot see, so
    * the caller (`submit-handler.ts`) formats it.
    */
   readonly triggerStatusSnapshot?: boolean;
+  /**
+   * `/why` (ATO-34): explain the last step. Built from `TuiState`, so
+   * the caller (`submit-handler.ts`) formats it.
+   */
+  readonly triggerWhySnapshot?: boolean;
   /**
    * `/worker stop|escalate <id>` and `/worker steer <id> <text>`: act on
    * one running fusion worker of the current session (ATO-66, ATO-568).
@@ -191,6 +296,22 @@ export interface SlashDispatchResult {
     action: "list" | "resume" | "discard";
     runId?: string;
   };
+  /**
+   * `/usage [options]` (ATO-2442): the per-day history over every chat,
+   * with the same options as `atomic-agent usage`. The file is read on
+   * the submit path (`usage-history-command.ts`), not here.
+   */
+  readonly usageHistoryArgs?: string;
+  /**
+   * `/resume`: continue the current session's last turn when a restart
+   * cut it off (ATO-448). Needs the runtime, so the caller runs it.
+   */
+  readonly resumeInterruptedTurn?: true;
+  /**
+   * `/ps`, `/stop [id]` (ATO-2437): list or stop the current session's
+   * background jobs. Needs the runtime, so the caller runs it.
+   */
+  readonly backgroundJobsCommand?: BackgroundJobsCommand;
 }
 
 export type FusionWorkerAction =
@@ -273,6 +394,15 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       // The popup is the feedback; a system line here would be noise
       // behind a modal.
       return pureActions([], { triggerIssueReport: true });
+    case "discord":
+      // ATO-1465: the browser opens it, and the line in the chat is the
+      // fallback over SSH, where there is no browser to open.
+      return pureActions([], {
+        openUrl: DISCORD_INVITE_URL,
+        systemMessage: `Join us on Discord: ${DISCORD_INVITE_URL}`,
+      });
+    case "feedback":
+      return dispatchFeedbackSub(parsed.args);
     case "dump":
       return pureActions([], {
         triggerDebugBundleDump: true,
@@ -297,6 +427,15 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       return dispatchQueueSub(parsed.args);
     case "status":
       return pureActions([], { triggerStatusSnapshot: true });
+    case "why":
+      return pureActions([], { triggerWhySnapshot: true });
+    case "ps":
+    case "stop": {
+      const parsedJobs = resolved.name === "ps" ? parsePsCommand(parsed.args) : parseStopCommand(parsed.args);
+      return parsedJobs.ok
+        ? pureActions([], { backgroundJobsCommand: parsedJobs.command })
+        : pureActions([], { systemMessage: parsedJobs.usage });
+    }
     case "steer":
       return dispatchSteerSub(parsed.args);
     case "worker": {
@@ -323,6 +462,13 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
         fusionRunAction: { action, ...(runId === undefined ? {} : { runId }) },
       });
     }
+    case "resume":
+      if (parsed.args.trim().length > 0) {
+        return pureActions([], {
+          systemMessage: "usage: /resume (continues the last reply a restart cut off; takes no arguments)",
+        });
+      }
+      return pureActions([], { resumeInterruptedTurn: true });
     case "abort":
       return pureActions([{ type: "abort_requested" }], {
         triggerAbort: true,
@@ -346,16 +492,47 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       return pureActions([], { triggerOnboardingRerun: true });
     case "debug":
       return pureActions([{ type: "ui_mode_toggled" }]);
-    case "compact":
-      return parsed.args === "" || parsed.args === "show"
-        ? pureActions([], { compactionVerb: parsed.args === "show" ? "show" : "run" })
-        : pureActions([], { systemMessage: "Usage: /compact [show]" });
+    case "compact": {
+      if (parsed.args === "show") return pureActions([], { compactionVerb: "show" });
+      // Any other text says what the summary must keep, like `/compact keep the failing test names`.
+      const invalid = compactionInstructionsError(parsed.args);
+      if (invalid) return pureActions([], { systemMessage: `usage: /compact [show | what to keep]; ${invalid}.` });
+      const instructions = normalizeCompactionInstructions(parsed.args);
+      return pureActions([], { compactionVerb: "run", ...(instructions ? { compactionInstructions: instructions } : {}) });
+    }
     case "goal": {
       const goal = parseGoalCommand(parsed.args);
       return goal.kind === "error"
         ? pureActions([], { systemMessage: goal.message })
         : pureActions([], { goalCommand: goal });
     }
+    case "btw": {
+      const question = parsed.args.trim();
+      return question.length === 0
+        ? pureActions([], { systemMessage: SIDE_QUESTION_USAGE })
+        : pureActions([], { sideQuestionText: question });
+    }
+    case "council":
+      return pureActions([], { councilCommand: parseCouncilCommand(parsed.args) });
+    case "research": {
+      const research = parseResearchCommand(parsed.args);
+      return research.kind === "usage"
+        ? pureActions([], { systemMessage: research.message })
+        : pureActions([], { messageText: research.text });
+    }
+    case "persona":
+      return pureActions([], { personaCommand: parsePersonaCommand(parsed.args) });
+    case "think": {
+      const think = parseThinkCommand(parsed.args);
+      if (think.kind === "show") return pureActions([], { thinkShow: true });
+      if (think.kind === "error") return pureActions([], { systemMessage: think.message });
+      return pureActions([{ type: "reasoning_level_set", level: think.level }], {
+        reasoningLevel: think.level,
+        systemMessage: describeThinkLevel(think.level, think.fromOff === true),
+      });
+    }
+    case "learn":
+      return pureActions([], { learnCommand: parseLearnCommand(parsed.args) });
     case "enhance":
       // Opt-in and never sends: the draft goes back into the composer
       // right away, and the rewrite replaces it there for review.
@@ -365,10 +542,27 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
             enhancePromptText: parsed.args,
             clearBuffer: false,
           });
+    case "edit":
+      // The buffer is the caller's to replace with what the editor saved.
+      return pureActions([], {
+        externalEdit: parsed.args === "" ? {} : { text: parsed.args },
+        clearBuffer: false,
+      });
     case "context":
-      return pureActions([{ type: "context_panel_toggled" }]);
+      // ATO-2453: `/context detail` opens it with each MCP server's
+      // tools listed, as Claude Code's `/context` lists MCP tools.
+      return pureActions([
+        /^details?$/i.test(parsed.args.trim())
+          ? { type: "context_panel_detail_shown" }
+          : { type: "context_panel_toggled" },
+      ]);
     case "usage":
-      return pureActions([{ type: "usage_report_requested", now: Date.now() }]);
+      // ATO-2442: bare `/usage` is this chat's cost and limits, then the
+      // last days over every chat; with options (`/usage --days 30
+      // --tools`) only the history. The submit path reads the file.
+      return parsed.args.trim() === ""
+        ? pureActions([{ type: "usage_report_requested", now: Date.now() }], { usageHistoryArgs: "" })
+        : pureActions([], { usageHistoryArgs: parsed.args });
     case "chat":
       return pureActions([{ type: "ui_mode_set", mode: "chat" }]);
     case "observe":
@@ -412,14 +606,37 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       ]);
     case "steps":
       return dispatchStepsSub(parsed.args);
+    case "verbose":
+      return dispatchVerboseSub(parsed.args);
+    case "pet":
+      return dispatchPetSub(parsed.args);
+    case "vim":
+      return dispatchVimSub(parsed.args);
     case "session":
       return pureActions([], {
         systemMessage: "use /sessions to switch, /new to start fresh",
       });
-    case "sessions":
-      return pureActions([], { triggerSessionPicker: true });
+    case "sessions": {
+      // ATO-2474: `--deleted` lists the chats in Trash, `--restore` brings one back.
+      const wanted = parseSessionsArgs(parsed.args);
+      if ("picker" in wanted) return pureActions([], { triggerSessionPicker: true });
+      if ("usage" in wanted) return pureActions([], { systemMessage: wanted.usage });
+      return pureActions([], { sessionsTrash: wanted.trash });
+    }
     case "new":
+      // `/new worktree`: the session gets a git worktree of its own (ATO-576).
+      if (/^(--)?worktree$/i.test(parsed.args.trim())) {
+        return pureActions([], { triggerSessionNew: true, sessionNewWorktree: true });
+      }
       return pureActions([], { triggerSessionNew: true });
+    case "rewind":
+      return pureActions([], { triggerRewindPicker: true });
+    case "export":
+      return pureActions([], { chatExport: parseExportCommand(parsed.args) });
+    case "servers":
+      return pureActions([], { localServersArgs: parsed.args.split(/\s+/).filter(Boolean) });
+    case "incognito":
+      return pureActions([], { triggerIncognitoSession: true });
     case "window":
       return pureActions([], { triggerNewWindow: true });
     case "sidebar":
@@ -429,6 +646,13 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       return pureActions([{ type: "sidebar_collapse_toggled" }]);
     case "tools":
       return dispatchToolsSub(parsed.args);
+    case "settings": {
+      // ATO-41: every config.json key with its default and description.
+      const query = parsed.args.trim();
+      return pureActions([], {
+        systemMessage: query.length === 0 ? renderSettingsOverview() : renderSettingsSearch(query),
+      });
+    }
     case "skills":
       return dispatchSkillsSub(parsed.args);
     case "skill":
@@ -489,6 +713,9 @@ export function dispatchSlashCommand(buffer: string, skills: readonly SlashComma
       }
       if (cmd.workers !== undefined)
         return pureActions([], { runModeWorkers: cmd.workers });
+      if (cmd.role !== undefined) return pureActions([], { runModeRole: cmd.role });
+      if (cmd.listRoles) return pureActions([], { runModeListRoles: true });
+      if (cmd.autoPlace !== undefined) return pureActions([], { runModeAutoPlace: cmd.autoPlace });
       if (cmd.swap) return pureActions([], { runModeVerb: "swap" });
       return pureActions([], { runModeVerb: cmd.status ? "status" : cmd.mode });
     }
@@ -508,7 +735,7 @@ function formatSlashCommandHelp(): string {
         : "";
     return `  /${cmd.name}${aliasPart} — ${cmd.description}`;
   });
-  return ["slash commands:", ...lines].join("\n");
+  return ["slash commands:", ...lines, "", formatKeysHelp()].join("\n");
 }
 
 /**
@@ -534,6 +761,8 @@ function dispatchQueueSub(args: string): SlashDispatchResult {
       systemMessage: "Enter now queues behind the running turn",
     });
   }
+  const move = parseQueueMoveCommand(raw);
+  if (move) return pureActions([], { queueMove: move });
   if (raw.length > 0) {
     return pureActions([], {
       submitWhileBusy: { mode: "queue", text: raw },
@@ -560,7 +789,7 @@ function dispatchSteerSub(args: string): SlashDispatchResult {
   return pureActions([{ type: "while_busy_mode_changed", mode: "steer" }], {
     setWhileBusyMode: "steer",
     systemMessage:
-      "Enter now steers the running turn (Ctrl+T or /queue switches back)",
+      "enter now steers the running turn (ctrl+t or /queue switches back)",
   });
 }
 
@@ -604,7 +833,21 @@ function dispatchModeSub(args: string): SlashDispatchResult {
 }
 
 export const ENHANCE_USAGE =
-  "Usage: /enhance <your prompt>, or type a prompt and pick Enhance prompt from the menu. Rewrites it in the composer for you to review; nothing is sent.";
+  "usage: /enhance <your prompt>, or type a prompt and pick Enhance prompt from the menu. Rewrites it in the composer for you to review; nothing is sent.";
+
+export const SIDE_QUESTION_USAGE =
+  "usage: /btw <question>. Asks a quick side question about this chat; the model runs no tools and nothing is saved to the session.";
+
+export const FEEDBACK_USAGE =
+  "usage: `/feedback` opens the form for a 15 min call with the team · `/feedback never` hides the invite for good";
+
+/** `/feedback` and `/feedback never`; anything else prints the usage. */
+function dispatchFeedbackSub(args: string): SlashDispatchResult {
+  const verb = args.trim().toLowerCase();
+  if (verb === "") return pureActions([], { feedbackVerb: "open" });
+  if (verb === "never") return pureActions([], { feedbackVerb: "never" });
+  return pureActions([], { systemMessage: FEEDBACK_USAGE });
+}
 
 function pureActions(
   actions: readonly TuiAction[],
@@ -637,10 +880,14 @@ function pureActions(
     telegramVerb: undefined,
     analyticsVerb: undefined,
     queueVerb: undefined,
+    queueMove: undefined,
     submitWhileBusy: undefined,
     setWhileBusyMode: undefined,
     runModeVerb: undefined,
     runModeWorkers: undefined,
+    runModeRole: undefined,
+    runModeListRoles: undefined,
+    runModeAutoPlace: undefined,
     ...overrides,
   };
 }
@@ -690,6 +937,42 @@ function dispatchStepsSub(rawArgs: string): SlashDispatchResult {
   if (verb === "off") return pureActions([], { showStepsVerb: "off" });
   return pureActions([], {
     systemMessage: `usage: /steps [on|off] (got "${rawArgs.trim()}")`,
+  });
+}
+
+/** `/pet` toggles the terminal pet (ATO-2513); `on` / `off` set it. */
+function dispatchPetSub(rawArgs: string): SlashDispatchResult {
+  const verb = rawArgs.trim().toLowerCase();
+  if (verb.length === 0) return pureActions([], { petVerb: "toggle" });
+  if (verb === "on" || verb === "off") return pureActions([], { petVerb: verb });
+  return pureActions([], {
+    systemMessage: `usage: /pet [on|off] (got "${rawArgs.trim()}")`,
+  });
+}
+
+/** `/verbose` toggles the per-step notes; `on` / `off` set them. */
+function dispatchVerboseSub(rawArgs: string): SlashDispatchResult {
+  const verb = rawArgs.trim().toLowerCase();
+  if (verb.length === 0) return pureActions([], { verboseStepsVerb: "toggle" });
+  if (verb === "on" || verb === "off") {
+    return pureActions([], { verboseStepsVerb: verb });
+  }
+  return pureActions([], {
+    systemMessage: `usage: /verbose [on|off] (got "${rawArgs.trim()}")`,
+  });
+}
+
+/**
+ * `/vim` flips the composer's vim keys (`tui.vimMode`); `on` / `off`
+ * set them. Same shape as `/steps`: the toggle needs the live value, so
+ * the caller applies and persists it.
+ */
+function dispatchVimSub(rawArgs: string): SlashDispatchResult {
+  const verb = rawArgs.trim().toLowerCase();
+  if (verb.length === 0) return pureActions([], { vimVerb: "toggle" });
+  if (verb === "on" || verb === "off") return pureActions([], { vimVerb: verb });
+  return pureActions([], {
+    systemMessage: `usage: /vim [on|off] (got "${rawArgs.trim()}")`,
   });
 }
 
@@ -780,6 +1063,10 @@ function dispatchModelsSub(
       { type: "providers_inline_models_ensure_requested", providerId: null },
     ]);
   }
+  if (bits[0] === "favorite" || bits[0] === "favorites" || bits[0] === "fav") {
+    const ring = parseModelRingCommand(bits.slice(1).join(" "));
+    return ring ? pureActions([], { modelRingCommand: ring }) : pureActions([], { systemMessage: MODEL_RING_USAGE });
+  }
   if (bits[0] === "pull" && bits[1]) {
     return {
       ...pureActions([
@@ -800,6 +1087,12 @@ function dispatchModelsSub(
       localModelsUseModelId: bits[1],
     };
   }
+  if (bits[0] === "upgrade") {
+    const verb = bits.slice(1).join(" ");
+    return isStarterUpgradeVerb(verb)
+      ? { ...pureActions([]), localModelsUpgradeVerb: verb }
+      : pureActions([], { systemMessage: "usage: /model upgrade [download | not-now | switch | later]" });
+  }
   if (bits[0] === "engine") {
     if (bits[1] !== "atomic-core" && bits[1] !== "llama-server") {
       return pureActions([], { systemMessage: "usage: /model engine <engine> (stop models first)" });
@@ -815,7 +1108,7 @@ function dispatchModelsSub(
   } catch {
     return pureActions([], {
       systemMessage:
-        "usage: /model | /model pull <id> | /model use <id> | /model status | /model <base-url>",
+        "usage: /model | /model pull <id> | /model use <id> | /model upgrade | /model favorite | /model status | /model <base-url>",
     });
   }
 }
@@ -908,8 +1201,18 @@ function dispatchMcpSub(rawArgs: string): SlashDispatchResult {
       { type: "mcp_remove_confirm_opened", name },
     ]);
   }
+  const authMatch = argPart.match(/^(auth|signout)\s+(\S+)\s*$/i);
+  if (authMatch) {
+    return pureActions([], {
+      mcpAuthVerb: {
+        action: authMatch[1]!.toLowerCase() === "auth" ? "signin" : "signout",
+        name: authMatch[2]!,
+      },
+    });
+  }
   return pureActions([], {
-    systemMessage: "usage: /mcp | /mcp add | /mcp remove <name>",
+    systemMessage:
+      "usage: /mcp | /mcp add | /mcp remove <name> | /mcp auth <name> | /mcp signout <name>",
   });
 }
 
@@ -947,12 +1250,18 @@ function dispatchLlmSub(rawArgs: string): SlashDispatchResult {
   // mirror shows whatever the last refresh produced (stale if config
   // changed externally mid-session).
   if (/^fallback$/i.test(argPart)) {
-    return pureActions([
-      { type: "ui_mode_set", mode: "debug" },
-      { type: "tab_changed", tab: "llm" },
-      { type: "llm_mode_set", mode: "fallback" },
-      { type: "providers_refresh_requested" },
-    ]);
+    return pureActions(FALLBACK_PANE_ACTIONS);
+  }
+  // `/llm fallback local-first on|off` (ATO-2434): the same switch as `o`
+  // in the Fallback pane. It opens the pane too, so the result (or why
+  // the write was refused) is on screen rather than only in the feed.
+  const localFirstMatch = argPart.match(/^fallback\s+local-first(?:\s+(\S+))?\s*$/i);
+  if (localFirstMatch) {
+    const verb = localFirstMatch[1]?.toLowerCase();
+    if (verb === "on" || verb === "off") {
+      return pureActions(FALLBACK_PANE_ACTIONS, { fallbackLocalFirst: verb === "on" });
+    }
+    return pureActions([], { systemMessage: LOCAL_FIRST_USAGE });
   }
   // `/llm check` exercises the real turn contract against the active
   // provider — streaming, tools payload, a forced native tool call —
@@ -981,9 +1290,20 @@ function dispatchLlmSub(rawArgs: string): SlashDispatchResult {
   }
   return pureActions([], {
     systemMessage:
-      "usage: /llm | /llm provider <id> | /llm model-mode [local|cloud|inherit] [provider-id] [model-id] | /llm check | /llm fallback | /llm restart",
+      "usage: /llm | /llm provider <id> | /llm model-mode [local|cloud|inherit] [provider-id] [model-id] | /llm check | /llm fallback | /llm fallback local-first on|off | /llm restart",
   });
 }
+
+/** What `/llm fallback` dispatches: open the Fallback pane on fresh data. */
+const FALLBACK_PANE_ACTIONS: readonly TuiAction[] = [
+  { type: "ui_mode_set", mode: "debug" },
+  { type: "tab_changed", tab: "llm" },
+  { type: "llm_mode_set", mode: "fallback" },
+  { type: "providers_refresh_requested" },
+];
+
+const LOCAL_FIRST_USAGE =
+  "usage: /llm fallback local-first on|off (start each turn on the local model, cloud when it fails)";
 
 /**
  * `/tools` answers "what can this agent actually do" without touching a

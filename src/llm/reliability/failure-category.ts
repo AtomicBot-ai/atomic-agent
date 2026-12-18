@@ -82,7 +82,21 @@ export interface TruncationDetail {
    * the retry keeps the cap. Absent when the tail did not repeat.
    */
   repetitive?: true;
+  /**
+   * Where the reply was when it was cut (`truncation-part.ts`, ATO-1678):
+   * in its reasoning, in a tool call's arguments, or in an answer.
+   * Absent when nothing came back to read.
+   */
+  part?: TruncationPart;
+  /**
+   * For `part: "tool_call"`: the bounded name of the call that was cut.
+   * Only the retry's notice to the model reads it; never reported.
+   */
+  cutTool?: string;
 }
+
+/** Where a cut reply was: see `TruncationDetail.part`. */
+export type TruncationPart = "reasoning" | "tool_call" | "text";
 
 /**
  * Which attempt inside a single step raised the model-side defect. A
@@ -106,3 +120,22 @@ export interface TruncationDetail {
  * *basename*, and the shipped build is a single bundled file).
  */
 export type ModelFailureStage = "initial" | "repair";
+
+/**
+ * Which path raised a `GrammarError` (ATO-2422). The class alone covers
+ * two different stories, a server that refused the request and a reply
+ * our parser could not read, and the report needs to tell them apart:
+ *
+ *  - `server_refused_grammar`: llama-server answered a 4xx whose words
+ *    name the grammar (`isGrammarRefusal`). On an external server the
+ *    resend without the grammar failed too; on our engine none is tried.
+ *  - `server_refused_request`: any other 4xx `toLlmFailure` files here.
+ *  - `parse_failed`: a raw `ToolCallParseError` reached `toLlmFailure`.
+ *  - `repair_failed`: the one-shot repair came back and still did not
+ *    parse or validate, and no reply could be read from it.
+ */
+export type GrammarFailurePath =
+  | "server_refused_grammar"
+  | "server_refused_request"
+  | "parse_failed"
+  | "repair_failed";

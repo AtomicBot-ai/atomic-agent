@@ -194,10 +194,30 @@ export class GithubApi {
     };
   }
 
+  /** A GET whose JSON body the caller narrows (`github-checks-api.ts`): one transport, no endpoint per shape. */
+  async getJson(path: string): Promise<unknown> {
+    return (await this.request("GET", path)).body;
+  }
+
+  /** A POST whose JSON body the caller narrows (`github-review-reply.ts`, ATO-2516). */
+  async postJson(path: string, payload: unknown): Promise<unknown> {
+    return (await this.request("POST", path, payload)).body;
+  }
+
+  /**
+   * A read-only GET that hands back the unread `Response` (Actions job
+   * logs are plain text behind a redirect, read as a bounded tail by
+   * `github-log-tail.ts`). Errors are mapped exactly as for JSON calls.
+   */
+  async getResponse(path: string): Promise<Response> {
+    return (await this.request("GET", path, undefined, true)).body as Response;
+  }
+
   private async request(
     method: string,
     path: string,
     payload?: unknown,
+    raw = false,
   ): Promise<{ body: unknown; headers: Headers }> {
     let res: Response;
     try {
@@ -254,6 +274,7 @@ export class GithubApi {
         res.status,
       );
     }
+    if (raw) return { body: res, headers: res.headers };
     if (res.status === 204) return { body: undefined, headers: res.headers };
     try {
       return { body: await res.json(), headers: res.headers };

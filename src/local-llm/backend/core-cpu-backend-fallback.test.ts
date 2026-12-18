@@ -69,12 +69,15 @@ describe("shouldFallBackToCoreCpuBuild", () => {
       "gguf_init_from_file_impl: tensor 'blk.0.attn_q.weight' has invalid ggml type 42",
       "llama_model_load: error loading model: tensor 'blk.3.ffn_up.weight' data is not within the file bounds, model is corrupted or incomplete",
       "llama_model_load: error loading model: done_getting_tensors: wrong number of tensors; expected 291, got 290",
+      // ATO-4601: Qwen 4 on a build older than llama.cpp b12969.
+      "llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'",
     ]) {
       expect(shouldFallBackToCoreCpuBuild({ ...eligible, logText })).toBe(false);
     }
     expect(shouldFallBackToCoreCpuBuild({ ...eligible, error: new CoreRequestError(500, "Model load timed out after 180 seconds") })).toBe(false);
     expect(shouldFallBackToCoreCpuBuild({ ...eligible, error: new CoreRequestError(504, "load failed", "LOAD_TIMEOUT") })).toBe(false);
     expect(shouldFallBackToCoreCpuBuild({ ...eligible, error: new CoreRequestError(500, "unknown model architecture: 'newarch'") })).toBe(false);
+    expect(shouldFallBackToCoreCpuBuild({ ...eligible, error: new CoreRequestError(500, "unknown pre-tokenizer type: 'qwen4'") })).toBe(false);
   });
 
   // ATO-371: a load that was cancelled is not a crash, even when Core's

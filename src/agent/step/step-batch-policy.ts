@@ -4,7 +4,7 @@ import { compressToolResult, type CompressedToolResult } from "../../compressor/
 import type { StepContext, StepDependencies } from "./step-contract.js";
 import type { CompletionResult } from "../../llm/llama-server-client.js";
 import type { FabricatedToolTranscript } from "../../llm/index.js";
-import { detectFabricatedToolTranscript } from "../../llm/index.js";
+import { detectFabricatedToolTranscript, detectTaggedToolCallText } from "../../llm/index.js";
 import { completionFreeText } from "./step-reasoning.js";
 import type { ToolCallPayload, ToolCallBatch } from "../../llm/grammar/tool-call-grammar.js";
 import { closingReplyBatch, splitProgressNoteReply } from "../progress-note-reply.js";
@@ -12,6 +12,7 @@ import type { BatchApprovalPosture } from "../tool-resource-class.js";
 import { resourceClassFor, gatedCallRunsUnattended, isBatchable, isSoloRegardlessOfApproval } from "../tool-resource-class.js";
 import { BatchValidationError } from "./step-errors.js";
 import { resolveToolName } from "../tool-name-resolution.js";
+import { resolveBatchToolNames } from "./step-unknown-tools.js";
 import { getConfig } from "../../config/index.js";
 import type { ToolRegistry } from "../../tools/tool-registry.js";
 import { wouldRefuse as planModeWouldRefuse } from "../policies/plan-mode.js";
@@ -51,14 +52,20 @@ export function createStepBatchPolicy(
   /**
    * Did this completion write tool calls and results out as text? Read
    * before the batch is touched and again once it is final — the same
-   * scan, so the two cannot disagree.
+   * scan, so the two cannot disagree. A tagged `<tool_call>` block the
+   * adapter could not run counts too (GitHub #999): its raw XML is not
+   * an answer to show.
    */
   const fabricationOf = (
     result: CompletionResult,
-  ): FabricatedToolTranscript | null =>
-    detectFabricatedToolTranscript(
-      completionFreeText(result, deps.profile, assumesOpenReasoning(result)),
-    ) ?? fabricationFromEarlyStop(result);
+  ): FabricatedToolTranscript | null => {
+    const text = completionFreeText(result, deps.profile, assumesOpenReasoning(result));
+    return (
+      detectFabricatedToolTranscript(text) ??
+      detectTaggedToolCallText(text) ??
+      fabricationFromEarlyStop(result)
+    );
+  };
 
   // A `reply` batched with work tools is a progress note, not the end of
   // the turn (`progress-note-reply.ts`). Taken out before validation so
@@ -69,11 +76,16 @@ export function createStepBatchPolicy(
   // replaces whatever the first one carried. A completion that wrote an
   // invented transcript keeps today's refusal instead — its reply
   // reports work that never happened and is not kept as anything.
+  //
+  // The first thing the step does with a parsed batch, so tool names are
+  // resolved to their registered form here, before this split and every
+  // later check reads them (`resolveBatchToolNames`, ATO-1674).
   let progressNote: ToolCallPayload | null = null;
   const takeProgressNote = (
-    batch: ToolCallBatch,
+    parsedBatch: ToolCallBatch,
     result: CompletionResult,
   ): { batch: ToolCallBatch; note: ToolCallPayload | null } => {
+    const batch = resolveBatchToolNames(ctx, deps, parsedBatch);
     if (fabricationOf(result) !== null) return { batch, note: null };
     // A reply batched only with memory writes is the answer: reordered
     // reply-last, the writes run and the reply ends the turn.
@@ -118,7 +130,7 @@ export function createStepBatchPolicy(
     try {
       const granted = source.sessionGrants?.(ctx.session.id).categories;
       posture = {
-        level: source.getLevel(),
+        level: source.getLevel(ctx.session.id),
         ...(granted !== undefined ? { grantedCategories: granted } : {}),
       };
     } catch {

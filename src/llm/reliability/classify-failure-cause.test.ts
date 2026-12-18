@@ -9,6 +9,7 @@ import { LlamaServerError } from "../llama-server-client.js";
 import { OpenAiHttpError } from "../provider/openai/openai-http.js";
 import { parseProviderErrorBody } from "../provider/openai/parse-provider-error-body.js";
 import { SubscriptionCliNotInstalledError } from "../provider/subscription-cli/subscription-cli-errors.js";
+import { ChatgptSignInRequiredError } from "../provider/subscription-oauth/oauth-errors.js";
 import { classifyFailureCause } from "./classify-failure-cause.js";
 import type { FailureAction, FailureCauseId } from "./failure-catalog.js";
 import {
@@ -19,6 +20,7 @@ import {
   TransportError,
 } from "./llm-failures.js";
 import { LocalEngineDownError } from "./local-engine-down.js";
+import { LocalPortTakenError } from "./local-port-taken.js";
 import { RequestTooLargeError, toRequestTooLargeError } from "./request-too-large.js";
 
 const URL = "https://api.fake.test/v1/chat/completions";
@@ -56,10 +58,10 @@ const truncated = (cause: "context_window" | "reply_cap", repetitive?: true) =>
     },
   });
 
+type Sample = readonly [string, unknown, FailureCauseId, FailureAction];
+
 /** One sample raw error per cause, as the loop would hand it over. */
-const SAMPLES: ReadonlyArray<
-  readonly [string, unknown, FailureCauseId, FailureAction]
-> = [
+const SAMPLES: ReadonlyArray<Sample> = [
   [
     "a Metal out-of-memory from llama-server",
     stepFailure(
@@ -147,8 +149,36 @@ const SAMPLES: ReadonlyArray<
     "request_rejected",
     "switch-model",
   ],
+  [
+    "llama-server started without --jinja refusing tools (ATO-1209)",
+    stepFailure(
+      new LlamaServerError(
+        "llama-server returned http 400: tools param requires --jinja flag",
+        400,
+        LLAMA,
+        false,
+        undefined,
+        { body: { type: "invalid_request_error" } },
+      ),
+    ),
+    "request_rejected",
+    "switch-model",
+  ],
   ["a 429 rate limit", stepFailure(http(429, "slow down")), "rate_limited", "retry"],
   ["an empty completion", new ModelError("empty", "model returned empty content"), "empty_response", "retry"],
+  // ATO-1578: the agent already re-asked once; a cloud model offers another model.
+  [
+    "an empty completion twice in a row on a cloud model",
+    new ModelError("empty", "empty twice", { cause: new ModelError("empty", "empty"), repeatedOnCloud: true }),
+    "empty_response_repeated",
+    "switch-model",
+  ],
+  [
+    "an empty completion twice in a row on a local model",
+    new ModelError("empty", "empty twice", { cause: new ModelError("empty", "empty") }),
+    "empty_response",
+    "retry",
+  ],
   [
     "a 402 for an empty balance",
     new TransportError("openrouter rejected the request (402)", 402, URL),
@@ -168,6 +198,12 @@ const SAMPLES: ReadonlyArray<
     "switch-model",
   ],
   ["a 401 for a bad key", stepFailure(http(401, "Invalid API key")), "auth_rejected", "fix-key"],
+  [
+    "OpenRouter's 404 for a model without tools (ATO-1673)",
+    stepFailure(http(404, "No endpoints found that support tool use.", '{"error":{"message":"No endpoints found that support tool use.","code":404}}')),
+    "request_rejected",
+    "switch-model",
+  ],
   ["a 404 for a model the provider lacks", stepFailure(http(404, "no such model")), "model_not_found", "switch-model"],
   ["a 422 the provider refused", stepFailure(http(422, "bad tool schema")), "request_rejected", "switch-model"],
   ["a 503 from the provider", stepFailure(http(503, "busy")), "provider_trouble", "retry"],
@@ -180,6 +216,12 @@ const SAMPLES: ReadonlyArray<
     ),
     "provider_error_mid_reply",
     "retry",
+  ],
+  [
+    "a missing or expired ChatGPT sign-in (ATO-1453)",
+    new ChatgptSignInRequiredError("no_tokens"),
+    "provider_setup",
+    "none",
   ],
   [
     "a subscription CLI that is not installed",
@@ -204,6 +246,15 @@ const SAMPLES: ReadonlyArray<
     "retry",
   ],
   ["a cut-off reply", truncated("reply_cap"), "reply_cut_off", "retry"],
+  [
+    "a reply cut again after the agent's retry (ATO-1678)",
+    new ModelError("truncated", "cut again", {
+      truncation: { cause: "reply_cap", completionTokens: 16_384, promptTokens: 28_000 },
+      repeatedCut: "cut",
+    }),
+    "reply_cut_off_repeated",
+    "switch-model",
+  ],
   ["a reply with no stop token", new ModelError("no_stop", "no stop token"), "unfinished_reply", "retry"],
   [
     "a reply that looped on one block of text",
@@ -236,6 +287,55 @@ const SAMPLES: ReadonlyArray<
     new ToolExecutionError("os.fs.read", "EACCES"),
     "tool_crashed",
     "retry",
+  ],
+  // ATO-1686: the unknown-tool streak, bare and under the loop's wrapper.
+  [
+    "a model that kept calling tools that do not exist",
+    new ToolExecutionError("os.grep", "tool not registered in this agent: os.grep", {
+      kind: "unregistered",
+      nameClass: "near_miss",
+    }),
+    "unknown_tools_repeated",
+    "switch-model",
+  ],
+  [
+    "the same streak wrapped by the step",
+    new Error("step failed", {
+      cause: new ToolExecutionError("function_name", "tool not registered in this agent: function_name", {
+        kind: "unregistered",
+        nameClass: "other",
+      }),
+    }),
+    "unknown_tools_repeated",
+    "switch-model",
+  ],
+  // ATO-2492: a streak on a tool we showed it ourselves, or on a missing
+  // MCP server's tool, is not the model's fault: no "try another model".
+  ...(["prompt_advertised", "mcp_server_missing", "mcp_tool_missing"] as const).map(
+    (knownElsewhere): Sample => [
+      `an unknown-tool streak known on our side (${knownElsewhere})`,
+      Object.assign(
+        new ToolExecutionError("os.grep", "tool not registered in this agent: os.grep", {
+          kind: "unregistered",
+          nameClass: "near_miss",
+        }),
+        { knownElsewhere },
+      ),
+      "tool_crashed",
+      "retry",
+    ],
+  ),
+  [
+    "an unknown-tool streak the model invented (not_in_catalog)",
+    Object.assign(
+      new ToolExecutionError("function_name", "tool not registered in this agent: function_name", {
+        kind: "unregistered",
+        nameClass: "other",
+      }),
+      { knownElsewhere: "not_in_catalog" },
+    ),
+    "unknown_tools_repeated",
+    "switch-model",
   ],
   ["a user abort", new CancelledError(), "cancelled", "none"],
   ["something that is not even an Error", "not even an error", "tool_crashed", "retry"],
@@ -274,5 +374,25 @@ describe("classifyFailureCause", () => {
   it("a max_tokens refusal that does not name the context is not 'chat too long'", () => {
     const err = stepFailure(http(400, "max_tokens is too large: 100000. This model supports at most 32768 completion tokens"));
     expect(classifyFailureCause(err).cause).toBe("request_rejected");
+  });
+});
+
+describe("classifyFailureCause: Atomic Chat's key and a taken managed port (ATO-1274, ATO-1277)", () => {
+  const ATOMIC_CHAT = "http://127.0.0.1:1337/v1/chat/completions";
+
+  it("Atomic Chat's key protection asks for the key, like any refused key", () => {
+    const refusal = new OpenAiHttpError("openai provider 401: Unauthorized", 401, ATOMIC_CHAT, false, null, "atomic-chat");
+    const verdict = classifyFailureCause(new TransportError("wrapped", 401, ATOMIC_CHAT, { cause: refusal }), "transport");
+    expect(verdict.cause).toBe("auth_rejected");
+    expect(verdict.action).toBe("fix-key");
+  });
+
+  it("another program on the managed port is local_port_taken, not a refused key", () => {
+    const url = "http://127.0.0.1:9931/completion";
+    const refusal = new LlamaServerError("llama-server returned http 401", 401, url);
+    const err = new LocalPortTakenError("local-llama", url, new TransportError("wrapped", 401, url, { cause: refusal }));
+    const verdict = classifyFailureCause(err, "transport");
+    expect(verdict.cause).toBe("local_port_taken");
+    expect(verdict.action).toBe("none");
   });
 });

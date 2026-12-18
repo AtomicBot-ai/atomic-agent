@@ -81,7 +81,7 @@ describe("redactTraceNdjson", () => {
     const { text, stats } = redactTraceNdjson(NDJSON, "errors", CTX);
     const rows = parse(text);
     expect(rows.map((r) => r.type)).toEqual(["error", "step_finished"]);
-    expect(rows[0]?.message).toBe("boom at <cwd>/x <token>");
+    expect(rows[0]?.message).toBe("boom at <cwd>/x [redacted:github-token]");
     // Paths outside home / cwd go too, and the stack keeps only its shape.
     expect(rows[0]?.stack).toBe("at <path>:1");
     expect(rows[1]?.summary).toBe("<removed>");
@@ -122,13 +122,14 @@ describe("redactTraceNdjson", () => {
     expect(stats.stripped).toBe(7);
   });
 
-  it("full: keeps everything but masks secrets", () => {
+  it("full: keeps every row, scrubbed like the other levels", () => {
     const { text, stats } = redactTraceNdjson(NDJSON, "full", CTX);
     const rows = parse(text);
     expect(rows).toHaveLength(8);
     expect(rows[0]?.userMessage).toBe("my private ask");
     expect(rows[2]?.tail).toBe("secret plans");
-    expect(rows[3]?.args).toEqual({ path: "/Users/valerii/proj/a" });
+    expect(rows[3]?.args).toEqual({ path: "<cwd>/a" });
+    expect(text).not.toContain("/Users/valerii");
     expect(rows[0]?.sessionId).toBe("s");
     expect(text).not.toContain("ghp_");
     expect(stats).toEqual({ kept: 8, dropped: 0, stripped: 0 });

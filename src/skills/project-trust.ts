@@ -43,6 +43,17 @@ export function readProjectTrust(configFile: string, startup: readonly ProjectTr
   return findProjectTrust(records, workingDir);
 }
 
+/**
+ * Whether the operator has trusted the folder at all: they said yes to
+ * at least one item it ships. Used where the question is about the
+ * folder rather than one skill, such as starting a language server in
+ * it (ATO-503).
+ */
+export function isProjectFolderTrusted(configFile: string, startup: readonly ProjectTrustRecord[] | undefined, workingDir: string): boolean {
+  const record = readProjectTrust(configFile, startup, workingDir);
+  return record !== undefined && (record.trustedSkills.length > 0 || record.trustedInstructions.length > 0);
+}
+
 export function skillTrust(record: ProjectTrustRecord | undefined, name: string): ProjectItemTrust {
   if (record?.trustedSkills.includes(name)) return "trusted";
   return record?.declinedSkills.includes(name) ? "declined" : "pending";
@@ -51,6 +62,22 @@ export function skillTrust(record: ProjectTrustRecord | undefined, name: string)
 export function instructionTrust(record: ProjectTrustRecord | undefined, path: string): ProjectItemTrust {
   if (record?.trustedInstructions.includes(path)) return "trusted";
   return record?.declinedInstructions.includes(path) ? "declined" : "pending";
+}
+
+/** A project slash command, by its trust key (`<path>#<hash>`, ATO-2531): this exact text. */
+export function commandTrust(record: ProjectTrustRecord | undefined, key: string): ProjectItemTrust {
+  if (record?.trustedCommands?.includes(key)) return "trusted";
+  return record?.declinedCommands?.includes(key) ? "declined" : "pending";
+}
+
+/**
+ * Live check for project slash commands: the config is reread on each
+ * call, like the skill gate, so an answer given in another window applies
+ * at the next palette refresh or run.
+ */
+export function createProjectCommandTrust(configFile: string, startup: readonly ProjectTrustRecord[] | undefined, workingDir: string): (key: string) => boolean {
+  const record = readProjectTrust(configFile, startup, workingDir);
+  return (key) => commandTrust(record, key) === "trusted";
 }
 
 export function untrustedSkillReason(trust: ProjectItemTrust): string | null {

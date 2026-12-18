@@ -33,32 +33,28 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readdir,
   realpath,
   rm,
   symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
-import { runCommand, type CommandResult } from "../../sandbox/command-runner.js";
-import { buildCommandEnv } from "../../sandbox/command-env.js";
+import { dirname, join } from "node:path";
+import { runCommand } from "../../sandbox/command-runner.js";
+import { stampTree, type FileStamp } from "./branch-file-stamps.js";
+import {
+  defaultGitExec,
+  gitSnapshot,
+  ok,
+  type GitExec,
+  type GitSnapshot,
+} from "./branch-git-snapshot.js";
 import {
   copyTreeWithExclusions,
   measureTree,
-  VERIFY_COPY_EXCLUDED,
   VERIFY_COPY_MAX_BYTES,
 } from "../verify/verify-workspace-copy.js";
 
-/** Where conflicting sides are saved for the merge task, relative to the working directory. */
-export const BRANCH_MERGE_DIR = join(".atomic-agent", "fusion-merge");
-
 export type BranchMethod = "worktree" | "clonefile" | "copy";
-
-/** Size and mtime of one file at workspace creation: what "changed" is measured against. */
-export interface FileStamp {
-  size: number;
-  mtimeMs: number;
-}
 
 export interface BranchWorkspace {
   readonly taskId: string;
@@ -81,12 +77,6 @@ export interface BranchSet {
   cleanup(): Promise<void>;
 }
 
-/** Runs git; resolves `null` when git is not there to run. */
-export type GitExec = (
-  args: readonly string[],
-  cwd: string,
-) => Promise<CommandResult | null>;
-
 export interface CreateBranchSetOptions {
   tmpRoot?: string;
   platform?: NodeJS.Platform;
@@ -96,93 +86,10 @@ export interface CreateBranchSetOptions {
   maxCopyBytes?: number;
 }
 
-const GIT_TIMEOUT_MS = 120_000;
-const GIT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
-
-/**
- * Git with no pager, no prompt, no hooks and none of the agent's keys
- * in its environment (the same rules as `runGit`).
- */
-export const defaultGitExec: GitExec = async (args, cwd) => {
-  try {
-    return await runCommand(
-      "git",
-      ["--no-pager", "-c", "core.hooksPath=/dev/null", ...args],
-      {
-        cwd,
-        env: {
-          ...buildCommandEnv(process.env),
-          GIT_PAGER: "",
-          GIT_TERMINAL_PROMPT: "0",
-          LC_ALL: "C",
-        },
-        timeoutMs: GIT_TIMEOUT_MS,
-        maxOutputBytes: GIT_MAX_OUTPUT_BYTES,
-      },
-    );
-  } catch {
-    return null;
-  }
-};
-
-function ok(result: CommandResult | null): result is CommandResult {
-  return (
-    result !== null &&
-    result.exitCode === 0 &&
-    !result.timedOut &&
-    !result.truncated
-  );
-}
-
-/** `NUL`-separated git output as a list, empty entries dropped. */
-function zList(stdout: string): string[] {
-  return stdout.split("\0").filter((entry) => entry.length > 0);
-}
-
 /** `t0-build_parser`: index first so two ids that sanitise alike stay apart. */
 export function workspaceName(index: number, taskId: string): string {
   const safe = taskId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 40);
   return `t${index}-${safe}`;
-}
-
-function isUnderMergeDir(rel: string): boolean {
-  return rel === BRANCH_MERGE_DIR || rel.startsWith(`${BRANCH_MERGE_DIR}${sep}`);
-}
-
-/**
- * Every regular file under `root` with its size and mtime. Symlinks are
- * not followed, the copy exclusions (`.git`, `node_modules`, …) and the
- * merge folder are skipped: none of it is merged back.
- */
-export async function stampTree(root: string): Promise<Map<string, FileStamp>> {
-  const out = new Map<string, FileStamp>();
-  const stack = [root];
-  while (stack.length > 0) {
-    const dir = stack.pop()!;
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (VERIFY_COPY_EXCLUDED.has(entry.name)) continue;
-      const full = join(dir, entry.name);
-      const rel = relative(root, full);
-      if (isUnderMergeDir(rel)) continue;
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile()) {
-        try {
-          const info = await lstat(full);
-          out.set(rel, { size: info.size, mtimeMs: info.mtimeMs });
-        } catch {
-          // Vanished mid-walk.
-        }
-      }
-    }
-  }
-  return out;
 }
 
 async function copyFileKeepingMode(from: string, to: string): Promise<void> {
@@ -190,52 +97,6 @@ async function copyFileKeepingMode(from: string, to: string): Promise<void> {
   await copyFile(from, to);
   const mode = (await lstat(from)).mode & 0o777;
   if (mode & 0o111) await chmod(to, mode);
-}
-
-/** What a git snapshot needs: the commit, and what lives outside it. */
-interface GitSnapshot {
-  top: string;
-  /** The working directory relative to the repo's top. */
-  rel: string;
-  commit: string;
-  untracked: string[];
-  /** Ignored entries; a trailing `/` marks a directory. */
-  ignored: string[];
-}
-
-async function gitSnapshot(
-  realDir: string,
-  git: GitExec,
-): Promise<GitSnapshot | null> {
-  const topResult = await git(["rev-parse", "--show-toplevel"], realDir);
-  if (!ok(topResult)) return null;
-  const top = await realpath(topResult.stdout.trim()).catch(() => null);
-  if (top === null) return null;
-  const rel = relative(top, realDir);
-  if (rel.startsWith("..")) return null;
-  const head = await git(["rev-parse", "--verify", "-q", "HEAD"], realDir);
-  if (!ok(head)) return null;
-  // A commit object of the tracked files' current state; the working
-  // tree, the index and the stash list are left exactly as they were.
-  const stash = await git(["stash", "create"], realDir);
-  if (!ok(stash)) return null;
-  const commit = stash.stdout.trim() || head.stdout.trim();
-  const untracked = await git(
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    realDir,
-  );
-  const ignored = await git(
-    ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-    realDir,
-  );
-  if (!ok(untracked) || !ok(ignored)) return null;
-  return {
-    top,
-    rel,
-    commit,
-    untracked: zList(untracked.stdout),
-    ignored: zList(ignored.stdout),
-  };
 }
 
 /** One worktree of the snapshot at `root`, with what git does not carry copied or linked in. */
@@ -246,7 +107,7 @@ async function addWorktree(
   git: GitExec,
 ): Promise<string> {
   const added = await git(
-    ["worktree", "add", "--detach", "--quiet", root, snapshot.commit],
+    [...snapshot.filterOff, "worktree", "add", "--detach", "--quiet", root, snapshot.commit],
     snapshot.top,
   );
   // Read before `ok` narrows: its false branch types a failed run as null.
@@ -373,30 +234,4 @@ export async function createBranchSet(
     await cleanup();
     throw err;
   }
-}
-
-/**
- * The paths (relative to the workspace's `dir`) a task added, changed or
- * removed, judged by size and mtime against its manifest. A file merely
- * touched is weeded out later by comparing bytes with the base.
- */
-export async function touchedPaths(
-  workspace: BranchWorkspace,
-): Promise<string[]> {
-  const now = await stampTree(workspace.dir);
-  const out: string[] = [];
-  for (const [rel, stamp] of now) {
-    const before = workspace.manifest.get(rel);
-    if (
-      before === undefined ||
-      before.size !== stamp.size ||
-      before.mtimeMs !== stamp.mtimeMs
-    ) {
-      out.push(rel);
-    }
-  }
-  for (const rel of workspace.manifest.keys()) {
-    if (!now.has(rel)) out.push(rel);
-  }
-  return out.sort();
 }

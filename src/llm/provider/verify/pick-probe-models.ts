@@ -11,6 +11,7 @@
 
 import { AIMLAPI_DEFAULT_CHAT_MODEL } from "../aimlapi/aimlapi-models-catalog.js";
 import { GEMINI_DEFAULT_CHAT_MODEL } from "../gemini/gemini-provider.js";
+import { isNonChatModelId } from "../non-chat-model-id.js";
 import { listOpenRouterChatPicks } from "../openrouter/fetch-openrouter-chat-catalog.js";
 import type { ProviderVerifyKind } from "./verify-types.js";
 
@@ -40,7 +41,10 @@ export function pickProbeModels(input: {
   }
   // An arbitrary OpenAI-compatible endpoint has no catalog we can price,
   // and its `/v1/models` list is already on hand from the model step.
-  return dedupe([selected, listed[0] ?? null]);
+  // That list is raw (Groq's starts with text-to-speech and whisper ids),
+  // and a probe sent to one of those reads as "model unavailable" instead
+  // of proving the key, so the fallback is the first chat model (ATO-3678).
+  return dedupe([selected, listed.find((id) => !isNonChatModelId(id)) ?? null]);
 }
 
 /**

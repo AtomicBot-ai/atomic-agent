@@ -1,7 +1,24 @@
-import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
+import {
+  Agent,
+  EnvHttpProxyAgent,
+  getGlobalDispatcher,
+  setGlobalDispatcher,
+  type Dispatcher,
+} from "undici";
 
 import { ENV_DEFAULTS } from "../config/config-schema.js";
 import type { AtomicAgentConfig } from "../config/index.js";
+import {
+  agentProxyFrom,
+  currentAgentProxy,
+  sameAgentProxy,
+  setAgentProxy,
+} from "./agent-proxy.js";
+import { withLoopbackMark } from "./loopback-socket-mark.js";
+import {
+  offlineNetworkInterceptor,
+  setOfflineNetwork,
+} from "./offline-network.js";
 
 /**
  * How far above the longest budget this process can express the
@@ -118,6 +135,13 @@ export function transportDeadlinesFor(config?: AtomicAgentConfig): {
 let installed: { headersTimeout: number; bodyTimeout: number } | null = null;
 
 /**
+ * The loopback pool beside the installed proxy-aware one, if any. A
+ * composed dispatcher closes only its own base, so `renewTransportPool`
+ * closes this one itself.
+ */
+let directPool: Agent | null = null;
+
+/**
  * Install the deadlines for this process. Idempotent and monotone: a
  * later call with smaller numbers is ignored, so a second runtime built
  * in the same process (the HTTP test harness does this) cannot narrow
@@ -132,6 +156,18 @@ export function installTransportDeadlines(config?: AtomicAgentConfig): {
   headersTimeout: number;
   bodyTimeout: number;
 } {
+  // Offline mode (ATO-1084) is read by the pool at dispatch time, so
+  // applying the config's switch needs no new pool. Only a config can
+  // turn it on here; the bare floor install leaves it as it is.
+  if (config?.network?.offline === true) setOfflineNetwork(true);
+  // The user's own proxy (ATO-87): only a config sets or clears it, and a
+  // change rebuilds the pool even when the deadlines stay the same.
+  let proxyChanged = false;
+  if (config !== undefined) {
+    const proxy = agentProxyFrom(config.network?.proxy);
+    proxyChanged = !sameAgentProxy(proxy, currentAgentProxy());
+    setAgentProxy(proxy);
+  }
   const wanted = transportDeadlinesFor(config);
   const next = {
     headersTimeout: Math.max(
@@ -142,16 +178,13 @@ export function installTransportDeadlines(config?: AtomicAgentConfig): {
   };
   if (
     installed !== null &&
+    !proxyChanged &&
     next.headersTimeout === installed.headersTimeout &&
     next.bodyTimeout === installed.bodyTimeout
   ) {
     return installed;
   }
-  setGlobalDispatcher(
-    proxyConfigured(process.env)
-      ? new EnvHttpProxyAgent(next)
-      : new Agent(next),
-  );
+  setGlobalDispatcher(buildPool(next));
   installed = next;
   return installed;
 }
@@ -174,6 +207,95 @@ export function proxyConfigured(env: NodeJS.ProcessEnv): boolean {
       env.HTTPS_PROXY ??
       env.https_proxy ??
       env.NODE_USE_ENV_PROXY,
+  );
+}
+
+/**
+ * Swap the process's connection pool for a fresh one with the same
+ * deadlines, and let the old one wind down (ATO-1357, issue #490).
+ *
+ * The field case: a Fusion worker on a local llama-server was cut off
+ * at its time limit, and from then on no worker's request reached that
+ * server — nothing in its log, `/health` answering, every slot idle —
+ * until the agent process was restarted, which is what cleared it. Of
+ * what a restart of the agent renews, this pool is the one piece no code
+ * path in the process ever renewed: every `fetch` goes through it,
+ * keep-alive sockets included. Whether it is the culprit is not proven
+ * (no client-side leak was found on main); renewing it is the part of
+ * "restart the agent" that can be done without losing the session.
+ *
+ * So a dispatch after a cut-off local worker calls this first. It does
+ * what a restart did for the transport, and nothing else:
+ *
+ *  - every request from here on opens on fresh sockets;
+ *  - requests already running on the old pool are left alone —
+ *    `close()`, not `destroy()`: the orchestrator's own cloud stream and
+ *    a sibling worker still generating keep their connections and end
+ *    the way they would have; the old pool goes away once they have.
+ *
+ * Cheap on a healthy process (one new pool, a TCP connect to localhost
+ * on the next request), so the caller does not have to prove the pool
+ * is the culprit before asking. Never throws.
+ *
+ * Returns whether a fresh pool was installed.
+ */
+export function renewTransportPool(): boolean {
+  try {
+    const previous = getGlobalDispatcher();
+    const previousDirect = directPool;
+    const deadlines = installed ?? transportDeadlinesFor();
+    setGlobalDispatcher(buildPool(deadlines));
+    installed = deadlines;
+    // Graceful: waits for the requests still on it. A request that is
+    // itself stuck keeps the old pool alive until its own signal ends
+    // it, which is what every live request has.
+    if (typeof previous.close === "function") {
+      void previous.close().catch(() => undefined);
+    }
+    if (previousDirect !== null) {
+      void previousDirect.close().catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The pool every `fetch` goes through: undici's `Agent` (or the
+ * proxy-aware one) with the deadlines above, behind the offline-mode
+ * guard (ATO-1084). The guard passes loopback requests uncounted and
+ * only counts the rest while offline mode is off.
+ */
+function buildPool(deadlines: {
+  headersTimeout: number;
+  bodyTimeout: number;
+}): Dispatcher {
+  const own = currentAgentProxy();
+  if (own !== null) {
+    // `network.proxy` (ATO-87) wins over the environment's proxy. Loopback
+    // always goes on the marked direct pool (ATO-2767, offline-network.ts).
+    directPool = new Agent(withLoopbackMark(deadlines));
+    return new EnvHttpProxyAgent({
+      ...deadlines,
+      httpProxy: own.url,
+      httpsProxy: own.url,
+      noProxy: own.noProxy.join(","),
+    }).compose(offlineNetworkInterceptor(directPool));
+  }
+  if (!proxyConfigured(process.env)) {
+    directPool = null;
+    // ATO-2767: sockets to this machine mark their errors (loopback-socket-mark.ts).
+    return new Agent(withLoopbackMark(deadlines)).compose(offlineNetworkInterceptor());
+  }
+  // With a proxy in the environment, loopback requests go on a plain,
+  // marked Agent, online or offline: `EnvHttpProxyAgent` would hand them
+  // to the (remote) proxy unless `no_proxy` names them, and its own inner
+  // pool does not mark socket errors (ATO-2767). See
+  // `offlineNetworkInterceptor`.
+  directPool = new Agent(withLoopbackMark(deadlines));
+  return new EnvHttpProxyAgent(deadlines).compose(
+    offlineNetworkInterceptor(directPool),
   );
 }
 

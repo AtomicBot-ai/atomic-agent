@@ -17,11 +17,32 @@ import {
 
 import { applyMigrations } from "./task-schema.js";
 import {
+  ensureApprovalLevelColumn,
   ensureBudgetColumns,
   validateMaxCostUsd,
   validateMaxDurationMs,
+  validateApprovalLevel,
 } from "./task-budget.js";
-import { parseScheduleRow, serializeScheduleValue } from "./task-schedule.js";
+import {
+  parseScheduleRow,
+  resolveScheduledFor,
+  serializeScheduleValue,
+} from "./task-schedule.js";
+import { TaskRunLog, type TaskRunRecord } from "./task-run-log.js";
+import { TaskBoard } from "./task-board.js";
+import { TaskBoardDeps, checkDependencies } from "./task-board-deps.js";
+import {
+  TaskBoardComments,
+  type BoardComment,
+  type BoardCommentInput,
+} from "./task-board-comments.js";
+import {
+  buildBoardCards,
+  laneForCard,
+  type BoardCard,
+  type BoardEntry,
+  type BoardPatch,
+} from "./task-board-lanes.js";
 import {
   TASK_LAST_ERROR_MAX_LENGTH,
   TASK_NOTIFY_TARGETS,
@@ -91,6 +112,17 @@ export interface TaskCreateInput {
   maxCostUsd?: number | null;
   maxDurationMs?: number | null;
   /**
+   * Run only at this approval level (ATO-1324). Omit / `null` to let
+   * any process run it at its own.
+   */
+  approvalLevel?: number | null;
+  /**
+   * Create the row `paused` instead of `pending` (ATO-601): it waits for
+   * the person to start it (resume or "Run now", ATO-590) and is never
+   * picked by the scheduler or an eager drain until then.
+   */
+  startPaused?: boolean;
+  /**
    * Optional explicit id. Used by tests to make assertions; production
    * callers always let the store generate one.
    */
@@ -136,6 +168,7 @@ interface TaskRow {
   spent_usd?: number | null;
   elapsed_ms?: number | null;
   stop_cause?: string | null;
+  approval_level?: number | null;
 }
 
 interface RunningRow {
@@ -172,6 +205,8 @@ export class TaskStore {
   private readonly listPendingBySessionStmt: Database.Statement;
   private readonly listDueStmt: Database.Statement;
   private readonly markRunningStmt: Database.Statement;
+  /** The same claim taken from a `paused` row, for "Run now" (ATO-590). */
+  private readonly markRunningPausedStmt: Database.Statement;
   private readonly markCompletedStmt: Database.Statement;
   private readonly markFailedStmt: Database.Statement;
   private readonly markRetryStmt: Database.Statement;
@@ -186,11 +221,23 @@ export class TaskStore {
   private readonly recordElapsedStmt: Database.Statement | null;
   private readonly recordStopCauseStmt: Database.Statement | null;
   private readonly resetSpendStmt: Database.Statement | null;
+  private readonly pauseStmt: Database.Statement;
+  private readonly resumeStmt: Database.Statement;
+  /** One row per run, for the schedule's history (ATO-590). */
+  private readonly runLog: TaskRunLog;
+  /** Lane, note and assignee of each card on the task board (ATO-2257). */
+  private readonly board: TaskBoard;
+  /** Each card's comment history (ATO-2497). */
+  private readonly boardComments: TaskBoardComments;
+  /** Which cards wait on which (ATO-2498). */
+  private readonly boardDeps: TaskBoardDeps;
   /**
    * Why this database has no budget columns (see `ensureBudgetColumns`),
    * or `null`. Without them a task asking for a budget is refused.
    */
   readonly budgetsUnavailable: string | null;
+  /** Why this database has no `approval_level` column, or `null` (ATO-1324). */
+  readonly approvalLevelUnavailable: string | null;
   /**
    * Why this database has no `run_owner` column — the open that should
    * have added it could not (see `ensureRunOwnerColumn`) — or `null`.
@@ -216,8 +263,16 @@ export class TaskStore {
     const budgetValues = withBudgets
       ? ",\n         @max_cost_usd, @max_duration_ms, @spent_usd, @elapsed_ms, @stop_cause"
       : "";
+    this.approvalLevelUnavailable = ensureApprovalLevelColumn(this.db);
+    const withLevel = this.approvalLevelUnavailable === null;
+    const levelColumn = withLevel ? ", approval_level" : "";
+    const levelValue = withLevel ? ", @approval_level" : "";
     this.ownerProbe = options.ownerProbe ?? currentTurnOwnerProbe();
     this.dbIdentity = databaseIdentity(options.dbFile);
+    this.runLog = new TaskRunLog(this.db);
+    this.board = new TaskBoard(this.db);
+    this.boardComments = new TaskBoardComments(this.db);
+    this.boardDeps = new TaskBoardDeps(this.db);
 
     this.insertStmt = this.db.prepare(
       `INSERT INTO tasks (
@@ -225,13 +280,13 @@ export class TaskStore {
          attempts, max_attempts, last_error, last_error_cat,
          created_at, updated_at, started_at, completed_at,
          schedule_kind, schedule_value, scheduled_for, recurring,
-         last_scheduled_at, trigger_source, notify${budgetColumns}
+         last_scheduled_at, trigger_source, notify${budgetColumns}${levelColumn}
        ) VALUES (
          @id, @session_id, @user_message, @max_steps, @status, @origin,
          @attempts, @max_attempts, @last_error, @last_error_cat,
          @created_at, @updated_at, @started_at, @completed_at,
          @schedule_kind, @schedule_value, @scheduled_for, @recurring,
-         @last_scheduled_at, @trigger_source, @notify${budgetValues}
+         @last_scheduled_at, @trigger_source, @notify${budgetValues}${levelValue}
        )`,
     );
     // Names no `run_owner`: a copied row never carries a claim.
@@ -241,13 +296,13 @@ export class TaskStore {
          attempts, max_attempts, last_error, last_error_cat,
          created_at, updated_at, started_at, completed_at,
          schedule_kind, schedule_value, scheduled_for, recurring,
-         last_scheduled_at, trigger_source, notify${budgetColumns}
+         last_scheduled_at, trigger_source, notify${budgetColumns}${levelColumn}
        ) VALUES (
          @id, @session_id, @user_message, @max_steps, @status, @origin,
          @attempts, @max_attempts, @last_error, @last_error_cat,
          @created_at, @updated_at, @started_at, @completed_at,
          @schedule_kind, @schedule_value, @scheduled_for, @recurring,
-         @last_scheduled_at, @trigger_source, @notify${budgetValues}
+         @last_scheduled_at, @trigger_source, @notify${budgetValues}${levelValue}
        )`,
     );
     this.selectStmt = this.db.prepare(`SELECT * FROM tasks WHERE id = ?`);
@@ -258,19 +313,19 @@ export class TaskStore {
       `SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT ?`,
     );
     this.listPendingStmt = this.db.prepare(
-      `SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?`,
+      `SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at ASC LIMIT ? OFFSET ?`,
     );
     this.listPendingBySessionStmt = this.db.prepare(
       `SELECT * FROM tasks
          WHERE status = 'pending' AND session_id = ?
-         ORDER BY created_at ASC LIMIT ?`,
+         ORDER BY created_at ASC LIMIT ? OFFSET ?`,
     );
     this.listDueStmt = this.db.prepare(
       `SELECT * FROM tasks
          WHERE status = 'pending'
            AND (scheduled_for IS NULL OR scheduled_for <= ?)
          ORDER BY scheduled_for ASC, created_at ASC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
     );
     const claimOwner = withOwners ? ",\n              run_owner = @owner" : "";
     // The claim names its owner in the same write, with the claim's own
@@ -278,7 +333,7 @@ export class TaskStore {
     // while `at` equals `started_at`. An older binary sharing the file
     // claims without touching `run_owner`, so an owner left from an
     // earlier claim never matches that run's `started_at`.
-    this.markRunningStmt = this.db.prepare(
+    const claimSql = (from: "pending" | "paused"): string =>
       `UPDATE tasks
           SET status = 'running',
               attempts = attempts + 1,
@@ -286,8 +341,9 @@ export class TaskStore {
               updated_at = @now,
               last_error = NULL,
               last_error_cat = NULL${claimOwner}
-        WHERE id = @id AND status = 'pending'`,
-    );
+        WHERE id = @id AND status = '${from}'`;
+    this.markRunningStmt = this.db.prepare(claimSql("pending"));
+    this.markRunningPausedStmt = this.db.prepare(claimSql("paused"));
     this.markCompletedStmt = this.db.prepare(
       `UPDATE tasks
           SET status = 'completed',
@@ -322,14 +378,14 @@ export class TaskStore {
               updated_at = @now,
               last_error = @last_error,
               last_error_cat = @last_error_cat
-        WHERE id = @id AND status IN ('running', 'pending')`,
+        WHERE id = @id AND status IN ('running', 'pending', 'paused')`,
     );
     this.markCancelledStmt = this.db.prepare(
       `UPDATE tasks
           SET status = 'cancelled',
               completed_at = @now,
               updated_at = @now
-        WHERE id = @id AND status IN ('pending', 'running')`,
+        WHERE id = @id AND status IN ('pending', 'running', 'paused')`,
     );
     this.listRunningStmt = this.db.prepare(
       `SELECT id, started_at, ${withOwners ? "run_owner" : "NULL AS run_owner"}
@@ -374,6 +430,20 @@ export class TaskStore {
               updated_at = @now
         WHERE id = @id AND recurring = 1`,
     );
+    this.pauseStmt = this.db.prepare(
+      `UPDATE tasks
+          SET status = 'paused',
+              updated_at = @now
+        WHERE id = @id AND status = 'pending'`,
+    );
+    this.resumeStmt = this.db.prepare(
+      `UPDATE tasks
+          SET status = 'pending',
+              scheduled_for = @scheduled_for,
+              last_scheduled_at = @last_scheduled_at,
+              updated_at = @now
+        WHERE id = @id AND status = 'paused'`,
+    );
     this.assignSessionStmt = this.db.prepare(
       `UPDATE tasks
           SET session_id = @session_id,
@@ -414,6 +484,7 @@ export class TaskStore {
     const notify = validateNotify(input.notify);
     const maxCostUsd = validateMaxCostUsd(input.maxCostUsd);
     const maxDurationMs = validateMaxDurationMs(input.maxDurationMs);
+    const approvalLevel = validateApprovalLevel(input.approvalLevel);
     if (
       (maxCostUsd !== null || maxDurationMs !== null) &&
       this.budgetsUnavailable !== null
@@ -435,7 +506,7 @@ export class TaskStore {
       session_id: sessionId,
       user_message: userMessage,
       max_steps: maxSteps,
-      status: "pending",
+      status: input.startPaused === true ? "paused" : "pending",
       origin: input.origin,
       attempts: 0,
       max_attempts: maxAttempts,
@@ -460,6 +531,7 @@ export class TaskStore {
       spent_usd: null,
       elapsed_ms: null,
       stop_cause: null,
+      approval_level: approvalLevel,
     };
     this.insertStmt.run(this.bindRow(row));
     return rowToRecord(row);
@@ -496,6 +568,19 @@ export class TaskStore {
     return insert.immediate(records);
   }
 
+  /**
+   * How many tasks sit in each status right now, for the `/metrics`
+   * queue gauges (ATO-646). A status with no rows is absent.
+   */
+  countByStatus(): Partial<Record<TaskStatus, number>> {
+    const rows = this.db
+      .prepare(`SELECT status, COUNT(*) AS n FROM tasks GROUP BY status`)
+      .all() as Array<{ status: TaskStatus; n: number }>;
+    const counts: Partial<Record<TaskStatus, number>> = {};
+    for (const row of rows) counts[row.status] = row.n;
+    return counts;
+  }
+
   get(id: string): TaskRecord | null {
     const row = this.selectStmt.get(id) as TaskRow | undefined;
     if (!row) return null;
@@ -521,15 +606,17 @@ export class TaskStore {
    * to drain only its session.
    */
   listPending(
-    options: { sessionId?: string; limit?: number } = {},
+    options: { sessionId?: string; limit?: number; offset?: number } = {},
   ): TaskRecord[] {
     const limit = options.limit ?? 100;
+    const offset = options.offset ?? 0;
     const rows = options.sessionId
       ? (this.listPendingBySessionStmt.all(
           options.sessionId,
           limit,
+          offset,
         ) as TaskRow[])
-      : (this.listPendingStmt.all(limit) as TaskRow[]);
+      : (this.listPendingStmt.all(limit, offset) as TaskRow[]);
     return rows.map(rowToRecord);
   }
 
@@ -541,8 +628,8 @@ export class TaskStore {
    * deterministically. Uses the dedicated `idx_tasks_due` partial index;
    * this is the only query path the scheduler takes to find work.
    */
-  listDue(now: number, limit = 100): TaskRecord[] {
-    const rows = this.listDueStmt.all(now, limit) as TaskRow[];
+  listDue(now: number, limit = 100, offset = 0): TaskRecord[] {
+    const rows = this.listDueStmt.all(now, limit, offset) as TaskRow[];
     return rows.map(rowToRecord);
   }
 
@@ -553,19 +640,33 @@ export class TaskStore {
    * mid-flight, or vanished). The runner uses the `null` return to skip
    * the row without raising — concurrent drains coordinate via this
    * race.
+   *
+   * `fromPaused` claims a `paused` row instead (and only a paused one):
+   * the operator's "Run now" on a paused task (ATO-590). The run then
+   * ends like any other; putting the row back to `paused` afterwards is
+   * the runner's job (`TaskRunner.runOne` with `evenIfPaused`).
    */
-  markRunning(id: string, now: number = Date.now()): TaskRecord | null {
+  markRunning(
+    id: string,
+    now: number = Date.now(),
+    options: { fromPaused?: boolean } = {},
+  ): TaskRecord | null {
     const owner =
       this.runOwnersUnavailable === null
         ? serializeTurnOwner(
             turnOwnerFor(this.ownerProbe, now, this.dbIdentity),
           )
         : null;
-    const result = this.markRunningStmt.run(
+    const stmt = options.fromPaused
+      ? this.markRunningPausedStmt
+      : this.markRunningStmt;
+    const result = stmt.run(
       owner === null ? { id, now } : { id, now, owner },
     ) as { changes: number };
     if (result.changes === 0) return null;
-    return this.get(id);
+    const claimed = this.get(id);
+    if (claimed) this.runLog.open(id, claimed.attempts, claimed.sessionId, now);
+    return claimed;
   }
 
   markCompleted(id: string, now: number = Date.now()): TaskRecord {
@@ -575,6 +676,7 @@ export class TaskStore {
     if (result.changes === 0) {
       throw this.transitionError(id, "completed");
     }
+    this.runLog.close(id, "completed", null, now);
     return this.requireRecord(id);
   }
 
@@ -592,6 +694,7 @@ export class TaskStore {
     if (result.changes === 0) {
       throw this.transitionError(id, "failed");
     }
+    this.runLog.close(id, "failed", runFailure(failure), now);
     return this.requireRecord(id);
   }
 
@@ -615,6 +718,7 @@ export class TaskStore {
     if (result.changes === 0) {
       throw this.transitionError(id, "pending");
     }
+    this.runLog.close(id, "retry", runFailure(failure), now);
     return this.requireRecord(id);
   }
 
@@ -632,6 +736,7 @@ export class TaskStore {
     if (result.changes === 0) {
       throw this.transitionError(id, "blocked");
     }
+    this.runLog.close(id, "blocked", runFailure(failure), now);
     return this.requireRecord(id);
   }
 
@@ -645,7 +750,252 @@ export class TaskStore {
     if (!existing) return null;
     if (TERMINAL_STATUSES.has(existing.status)) return existing;
     this.markCancelledStmt.run({ id, now });
+    this.runLog.close(id, "cancelled", null, now);
     return this.requireRecord(id);
+  }
+
+  /**
+   * Pause a waiting task (ATO-590): `pending` -> `paused`. The scheduler
+   * and every drain only pick `pending` rows, so a paused task does not
+   * fire until `resume`. Its `scheduled_for` is kept as it was.
+   * Idempotent on a paused row. A task in any other status — `running`
+   * (its run ends first) or terminal — throws `TaskStateError`. Returns
+   * `null` when the row is unknown.
+   */
+  pause(id: string, now: number = Date.now()): TaskRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    if (existing.status === "paused") return existing;
+    if (existing.status !== "pending") {
+      throw new TaskStateError(existing.status, "paused", id);
+    }
+    const result = this.pauseStmt.run({ id, now }) as { changes: number };
+    // Claimed or cancelled between the read and the write.
+    if (result.changes === 0) throw this.transitionError(id, "paused");
+    return this.requireRecord(id);
+  }
+
+  /**
+   * Resume a paused task: `paused` -> `pending`. A recurring task is
+   * armed for its next firing after `now`, so firings missed while it
+   * was paused are skipped rather than run in a burst. A one-shot task
+   * keeps its time (already past: it runs on the next tick). Idempotent
+   * on a `pending` row; any other status throws `TaskStateError`.
+   * Returns `null` when the row is unknown.
+   */
+  resume(id: string, now: number = Date.now()): TaskRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    if (existing.status === "pending") return existing;
+    if (existing.status !== "paused") {
+      throw new TaskStateError(existing.status, "pending", id);
+    }
+    const rearm = existing.recurring && existing.schedule !== null;
+    const scheduledFor = rearm
+      ? resolveScheduledFor(existing.schedule as TaskSchedule, now)
+      : existing.scheduledFor;
+    const result = this.resumeStmt.run({
+      id,
+      now,
+      scheduled_for: scheduledFor,
+      last_scheduled_at: rearm ? now : existing.lastScheduledAt,
+    }) as { changes: number };
+    if (result.changes === 0) throw this.transitionError(id, "pending");
+    return this.requireRecord(id);
+  }
+
+  /**
+   * The task's past runs, newest first (ATO-590): one per claim, with
+   * when it started and ended and how. Empty when the run log is off for
+   * this open (see `TaskRunLog`) or the task never ran.
+   */
+  listRuns(taskId: string, limit = 50): TaskRunRecord[] {
+    return this.runLog.list(taskId, limit);
+  }
+
+  /** Why this open keeps no run history, or `null` (see `TaskRunLog`). */
+  get runLogUnavailable(): string | null {
+    return this.runLog.unavailable;
+  }
+
+  /**
+   * The tasks `list` gives, as cards on the task board (ATO-2257): each
+   * with its lane (set by someone or derived from the status), note and
+   * assignee. The board is a view; it never changes a task's status.
+   */
+  boardCards(options: TaskListOptions = {}): BoardCard[] {
+    return buildBoardCards(this.list(options), this.board.all());
+  }
+
+  /**
+   * Move a card, or change its note or assignee, with a patch checked by
+   * `validateBoardPatch`. Returns the card after the write, or `null`
+   * for an unknown task. The task's status is left as it is.
+   */
+  updateBoardCard(id: string, patch: BoardPatch, now: number = Date.now()): BoardCard | null {
+    const task = this.get(id);
+    if (!task) return null;
+    const entry = this.board.set(id, patch, now);
+    const entries = new Map<string, BoardEntry>();
+    if (entry) entries.set(id, entry);
+    return buildBoardCards([task], entries)[0] ?? null;
+  }
+
+  /** Why this open keeps no task board, or `null` (see `TaskBoard`). */
+  get boardUnavailable(): string | null {
+    return this.board.unavailable;
+  }
+
+  /** What the board stores for one task, or `null` (no row, board off). */
+  boardEntry(id: string): BoardEntry | null {
+    return this.board.get(id);
+  }
+
+  /**
+   * Add a comment to a card (ATO-2497), its text checked by
+   * `validateBoardComment`. Returns the comment, or `null` for an
+   * unknown task or when comments are off for this open.
+   */
+  addBoardComment(
+    id: string,
+    input: BoardCommentInput,
+    now: number = Date.now(),
+  ): BoardComment | null {
+    if (!this.get(id)) return null;
+    return this.boardComments.add(id, input, now);
+  }
+
+  /** A card's comments, newest first (empty when comments are off). */
+  listBoardComments(id: string, limit = 50): BoardComment[] {
+    return this.boardComments.list(id, limit);
+  }
+
+  /** How many comments each card has, keyed by task id. */
+  boardCommentCounts(): Map<string, number> {
+    return this.boardComments.counts();
+  }
+
+  /** Why this open keeps no card comments, or `null`. */
+  get boardCommentsUnavailable(): string | null {
+    return this.boardComments.unavailable;
+  }
+
+  /** The cards `id` waits on (ATO-2498), sorted; empty when none. */
+  boardDependencies(id: string): string[] {
+    return this.boardDeps.dependsOn(id);
+  }
+
+  /**
+   * Replace what card `id` waits on (`checkDependencies`: existing
+   * tasks, not itself, no cycle). `null` for an unknown task; an error
+   * sentence for a bad list or when dependencies are off.
+   */
+  setBoardDependencies(id: string, raw: unknown): { dependsOn: string[] } | { error: string } | null {
+    if (!this.get(id)) return null;
+    if (this.boardDeps.unavailable !== null) return { error: "card dependencies are not available here" };
+    const checked = checkDependencies(id, raw, (dep) => this.get(dep) !== null, this.boardDeps.all());
+    if ("error" in checked) return checked;
+    this.boardDeps.set(id, checked.dependsOn);
+    return checked;
+  }
+
+  /**
+   * The cards `id` still waits on: its dependencies whose card is not in
+   * Done (ATO-2498). A task waiting on one is not picked by the
+   * scheduler; a dependency whose task is gone no longer counts.
+   */
+  boardWaitingOn(id: string): string[] {
+    const deps = this.boardDeps.dependsOn(id);
+    if (deps.length === 0) return [];
+    return deps.filter((dep) => {
+      const task = this.get(dep);
+      if (!task) return false;
+      return laneForCard(task, this.board.get(dep) ?? undefined).lane !== "done";
+    });
+  }
+
+  /** Every dependency edge, as task id to the ids it waits on. */
+  boardDependencyMap(): Map<string, string[]> {
+    return this.boardDeps.all();
+  }
+
+  /**
+   * Drop every task bound to `sessionId` (ATO-586: an incognito chat
+   * being closed). Rows are deleted, prompt and all, so nothing from the
+   * chat stays in tasks.sqlite. A row still `running` is only cancelled:
+   * its runner still holds it and would fail on a missing row. Returns
+   * the number of rows deleted.
+   */
+  removeForSession(sessionId: string, now: number = Date.now()): number {
+    const remove = this.db.transaction((): number => {
+      const deleted = this.db
+        .prepare(`DELETE FROM tasks WHERE session_id = ? AND status <> 'running'`)
+        .run(sessionId).changes;
+      this.db
+        .prepare(
+          `UPDATE tasks
+              SET status = 'cancelled', completed_at = @now, updated_at = @now
+            WHERE session_id = @sessionId AND status = 'running'`,
+        )
+        .run({ sessionId, now });
+      // The board's notes on the deleted rows go with them (ATO-2257).
+      this.board.pruneOrphans();
+      this.boardComments.pruneOrphans();
+      this.boardDeps.pruneOrphans();
+      return deleted;
+    });
+    return remove();
+  }
+
+  /**
+   * `removeForSession` for the boot sweep of a chat whose process is gone
+   * (ATO-1547): a `running` row whose run is gone too is deleted as well,
+   * prompt and all, since no runner holds it. A run whose recorded owner
+   * is dead is gone. A run that names no owner is gone at any age
+   * (ATO-1654): the chat promised no trace and its process is gone, so
+   * the age rule of `recoverInterrupted` would only leave a fresh row
+   * behind, `cancelled` with its prompt. Age is still the rule when this
+   * file's owners cannot be read at all, since a live owner would then
+   * look ownerless too. A running row a live process still holds is only
+   * cancelled, as `removeForSession` does. Boot only, before this process
+   * claims a task. Returns the number of rows deleted.
+   */
+  removeForSessionAtBoot(
+    sessionId: string,
+    options: { staleAfterMs: number; now?: number; isOwnerGone?: (owner: string) => boolean },
+  ): number {
+    const now = options.now ?? Date.now();
+    const probe = this.ownerProbe;
+    const dbIdentity = this.dbIdentity;
+    const isOwnerGone =
+      options.isOwnerGone ??
+      ((owner: string) => isTurnOwnerGone(owner, probe, dbIdentity));
+    const ownersReadable = this.runOwnersUnavailable === null;
+    const ownerColumn = ownersReadable ? "run_owner" : "NULL AS run_owner";
+    const remove = this.db.transaction((): number => {
+      const running = this.db
+        .prepare(
+          `SELECT id, started_at, ${ownerColumn}
+             FROM tasks WHERE session_id = ? AND status = 'running'`,
+        )
+        .all(sessionId) as RunningRow[];
+      let deleted = 0;
+      for (const row of running) {
+        const owner = parseTurnOwner(row.run_owner);
+        const ownsThisRun =
+          owner !== null && row.started_at !== null && owner.at === row.started_at;
+        const gone = ownsThisRun
+          ? isOwnerGone(row.run_owner as string)
+          : ownersReadable ||
+            (row.started_at !== null && row.started_at < now - options.staleAfterMs);
+        if (!gone) continue;
+        deleted += this.db
+          .prepare(`DELETE FROM tasks WHERE id = ? AND status = 'running' AND started_at IS ?`)
+          .run(row.id, row.started_at).changes;
+      }
+      return deleted + this.removeForSession(sessionId, now);
+    });
+    return remove.immediate();
   }
 
   /**
@@ -686,6 +1036,15 @@ export class TaskStore {
       last_error: options.lastError ?? TASK_INTERRUPTED_ERROR,
     }) as { changes: number };
     if (result.changes === 0) return null;
+    this.runLog.close(
+      id,
+      "interrupted",
+      {
+        message: options.lastError ?? TASK_INTERRUPTED_ERROR,
+        category: "cancelled",
+      },
+      now,
+    );
     if (options.nextScheduledFor !== null) this.resetSpendStmt?.run({ id });
     return this.get(id);
   }
@@ -743,15 +1102,24 @@ export class TaskStore {
           : row.started_at !== null &&
             row.started_at < now - options.staleAfterMs;
         if (!gone) continue;
+        const lastError = ownsThisRun
+          ? TASK_OWNER_GONE_ERROR
+          : "recovered from stale running";
         const result = this.recoverRunningStmt.run({
           id: row.id,
           now,
           started_at: row.started_at,
-          last_error: ownsThisRun
-            ? TASK_OWNER_GONE_ERROR
-            : "recovered from stale running",
+          last_error: lastError,
         }) as { changes: number };
-        if (result.changes > 0) recovered.push(row.id);
+        if (result.changes > 0) {
+          recovered.push(row.id);
+          this.runLog.close(
+            row.id,
+            "interrupted",
+            { message: lastError, category: "transport" },
+            now,
+          );
+        }
       }
       return recovered;
     });
@@ -858,23 +1226,29 @@ export class TaskStore {
 
   /** The row as bound to an INSERT: without budget keys when the columns are missing. */
   private bindRow(row: TaskRow): TaskRow {
+    const bound: TaskRow = { ...row };
     if (this.budgetsUnavailable === null) {
-      return {
-        ...row,
-        max_cost_usd: row.max_cost_usd ?? null,
-        max_duration_ms: row.max_duration_ms ?? null,
-        spent_usd: row.spent_usd ?? null,
-        elapsed_ms: row.elapsed_ms ?? null,
-        stop_cause: row.stop_cause ?? null,
-      };
+      bound.max_cost_usd = row.max_cost_usd ?? null;
+      bound.max_duration_ms = row.max_duration_ms ?? null;
+      bound.spent_usd = row.spent_usd ?? null;
+      bound.elapsed_ms = row.elapsed_ms ?? null;
+      bound.stop_cause = row.stop_cause ?? null;
+    } else {
+      delete bound.max_cost_usd;
+      delete bound.max_duration_ms;
+      delete bound.spent_usd;
+      delete bound.elapsed_ms;
+      delete bound.stop_cause;
     }
-    const bare = { ...row };
-    delete bare.max_cost_usd;
-    delete bare.max_duration_ms;
-    delete bare.spent_usd;
-    delete bare.elapsed_ms;
-    delete bare.stop_cause;
-    return bare;
+    // Without the column (it could not be added) the level is dropped and
+    // the task runs as one without, as before ATO-1324: refusing to start
+    // the run would be worse than the old behaviour.
+    if (this.approvalLevelUnavailable === null) {
+      bound.approval_level = row.approval_level ?? null;
+    } else {
+      delete bound.approval_level;
+    }
+    return bound;
   }
 
   private requireRecord(id: string): TaskRecord {
@@ -946,6 +1320,7 @@ function rowToRecord(row: TaskRow): TaskRecord {
     spentUsd: row.spent_usd ?? null,
     elapsedMs: row.elapsed_ms ?? null,
     stopCause: row.stop_cause ?? null,
+    approvalLevel: row.approval_level ?? null,
   };
 }
 
@@ -979,6 +1354,7 @@ function recordToRow(record: TaskRecord): TaskRow {
     spent_usd: record.spentUsd ?? null,
     elapsed_ms: record.elapsedMs ?? null,
     stop_cause: record.stopCause ?? null,
+    approval_level: record.approvalLevel ?? null,
   };
 }
 
@@ -1079,6 +1455,14 @@ function validateMaxSteps(raw: number | null | undefined): number | null {
     );
   }
   return raw;
+}
+
+/** A failure as the run log records it: the same truncated text as the row. */
+function runFailure(failure: TaskFailureInput): {
+  message: string;
+  category: string;
+} {
+  return { message: truncateError(failure.message), category: failure.category };
 }
 
 function truncateError(message: string): string {

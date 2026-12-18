@@ -182,6 +182,19 @@ describe("createReflectionRunner", () => {
     expect(h.logEvents.some((e) => e.message === "reflection.ok")).toBe(true);
   });
 
+  it("reads an emit_reflection call a cloud model wrote out as prose (ATO-3945)", async () => {
+    const runner = createReflectionRunner({
+      toolTransport: "native_tools",
+      llmComplete: async () => completion('emit_reflection({"lines":"SET name=Alex\\n"})'),
+      profileStore: h.store,
+      reflectionSlotId: 7,
+      timeoutMs: 5_000,
+      maxFactsPerCall: 3,
+    });
+    await runner.reflect({ sessionId: "s1", userMessage: "my name is Alex", assistantReply: "Noted!" });
+    expect(h.store.list().map((f) => `${f.key}=${f.value}`)).toEqual(["name=Alex"]);
+  });
+
   it("emits an `ok` trace event with write counts via emitTrace", async () => {
     const traced: Array<{
       sessionId: string;

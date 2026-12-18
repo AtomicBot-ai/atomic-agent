@@ -17,6 +17,7 @@ Use Node >=25.7 (the package/Volta floor supports ESM Node SEA) and `npm ci` wit
 - `npm test` runs the configured unit/integration suite. `npm run test:ci` uses the same suite and quarantine registry as PR CI; both former exclusions are released. See [local CI and quarantine](testing/local-ci.md).
 - CI also tests a scoped document-extractor install with the optional canvas package removed. Consult the workflow rather than deleting optional dependencies in your normal working install.
 - `npm run typecheck:tests` checks all src TS/TSX against concrete existing debt and rejects new errors or reduced coverage. `npm run typecheck:tests:raw` intentionally exits nonzero until that debt is eliminated; `npm run typecheck:tests:reduce` only removes resolved entries. `npx tsc -p tsconfig.scripts.json --noEmit` checks TS build scripts. These are separate from production lint.
+- Releases: [release quality](RELEASE-QUALITY.md) defines bug levels P0 to P3, fix targets and the rule that an open P0/P1 UI bug blocks a release.
 - Runtime evals (`eval`, `eval-memory`, `eval-agents`) have their own configs, datasets and provider/server requirements. Check each harness README first; do not equate a stub run with a real model benchmark.
 
 ## Task routes
@@ -26,6 +27,7 @@ Use Node >=25.7 (the package/Volta floor supports ESM Node SEA) and `npm ci` wit
 - Migration/default: [config instructions](../src/config/AGENTS.md), [compatibility](../src/config/docs/compatibility.md); run schema/load-config and affected-domain tests.
 - MCP UI: [TUI instructions](../src/tui/AGENTS.md), [MCP instructions](../src/mcp/AGENTS.md); [feature guide](../src/tui/mcp/README.md) locates all MCP views/state/input/tests. Run tui/mcp, shared config and HTTP route seam tests for persistence changes.
 - Model download: [local model instructions](../src/local-llm/AGENTS.md), [download ownership](../src/local-llm/docs/downloads.md); run local-llm download tests and affected TUI tests.
+- Terminal rendering (alt screen, mouse modes, resize, exit restore): [real-terminal tests](../src/tui/pty/tui-real-terminal.test.ts) run `atag tui` under node-pty + @xterm/headless. Not installed by `npm ci`; run `npm install --no-save node-pty@1.1.0 @xterm/headless@6.0.0 && npm run build && npx vitest run src/tui/pty` (CI: `TUI (real terminal)` workflow).
 
 ## Documentation
 

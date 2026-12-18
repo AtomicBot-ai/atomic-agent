@@ -19,7 +19,7 @@ import {
   chatCompletionsUrl,
   localLlamaUrlFromFile,
   providerIsUsable,
-  resolveKeyValue,
+  resolveKeyValueAsync,
   type ProviderEntry,
   type UserConfigShape,
 } from "./agent-cli.js";
@@ -117,8 +117,8 @@ export function improveMaxTokens(maxOutputTokens?: number): number {
  * two in step. OpenAI's reasoning models (o1, o3, o4, gpt-5) refuse
  * `temperature` and want `max_completion_tokens`; Kimi K3.1 accepts only
  * temperature 1 (Kimi K2.x takes any value; plain kimi-k3 is unverified and
- * left free). Read after any vendor prefix, so `moonshotai/kimi-k3.1-pro`
- * counts.
+ * left free). New Claude models refuse it too (claudeRejectsTemperature).
+ * Read after any vendor prefix, so `moonshotai/kimi-k3.1-pro` counts.
  */
 export function improveModelParams(model: string): {
   temperature: "omit" | number | null;
@@ -127,7 +127,37 @@ export function improveModelParams(model: string): {
   const bare = model.slice(model.lastIndexOf("/") + 1);
   if (/^(?:o[1-9]|gpt-5)(?![a-z])/i.test(bare)) return { temperature: "omit", capField: "max_completion_tokens" };
   if (/^kimi-k3\.1(?![0-9])/i.test(bare)) return { temperature: 1, capField: "max_tokens" };
+  if (claudeRejectsTemperature(bare)) return { temperature: "omit", capField: "max_tokens" };
   return { temperature: null, capField: "max_tokens" };
+}
+
+/**
+ * A Claude id in Anthropic's naming: family, major and optional minor
+ * (`claude-sonnet-5-5`, `claude-opus-4.8`, Bedrock's
+ * `us.anthropic.claude-haiku-5-5`). Anchored at the start, so a fine-tune
+ * that only names Claude keeps its temperature; the minor is one or two
+ * digits so a date suffix is not read as one. The old naming
+ * (`claude-3-5-sonnet`) does not match. Mirror of CLAUDE_MODEL_RE in the
+ * agent's model-params.ts.
+ */
+const CLAUDE_MODEL_RE =
+  /^(?:[a-z]+\.)?(?:anthropic\.)?claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?![0-9])/i;
+
+/**
+ * Whether a Claude model refuses `temperature`: Opus 4.7 and later, the
+ * Sonnet and Haiku 5 generations on, every Fable and Mythos model. The 5.5
+ * models answer any value with a 400 (ATO-1416). Mirror of the agent's
+ * claudeRejectsTemperature (ATO-1397).
+ */
+export function claudeRejectsTemperature(bare: string): boolean {
+  const match = CLAUDE_MODEL_RE.exec(bare);
+  if (!match) return false;
+  const family = match[1]!.toLowerCase();
+  const major = Number(match[2]);
+  const minor = match[3] === undefined ? 0 : Number(match[3]);
+  if (family === "fable" || family === "mythos") return true;
+  if (family === "opus") return major > 4 || (major === 4 && minor >= 7);
+  return major >= 5;
 }
 
 /**
@@ -194,7 +224,18 @@ export interface ImproveDeps {
   localKey?: (url: string) => string | null;
   request?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * ATO-875: the agent's own `POST /api/complete` (agent-client.ts
+   * plainComplete), tried first so the agent routes the call. An agent from
+   * before the route answers `supported: false` and the direct request below runs.
+   */
+  viaAgent?: (body: { prompt: string; system: string; max_tokens: number }) => Promise<AgentCompleteAnswer>;
 }
+
+export type AgentCompleteAnswer =
+  | { supported: false }
+  | { supported: true; ok: true; text: string }
+  | { supported: true; ok: false; status: number; error: string };
 
 export type ImproveAnswer =
   | { ok: true; data: { prompt: string } }
@@ -227,8 +268,14 @@ export async function improvePrompt(deps: ImproveDeps, kind: unknown, prompt: un
   if (!route.ok) return fail("NO_CHAT_MODEL", route.why);
   const { url, model, entry, local } = route.target;
 
+  if (deps.viaAgent) {
+    // Same cap as the direct path: /api/complete refuses a prompt over 16,000 chars.
+    const viaAgent = await improveViaAgent(deps.viaAgent, k, text.slice(0, IMPROVE_PROMPT_MAX), entry.maxOutputTokens);
+    if (viaAgent) return viaAgent;
+  }
+
   const headers: Record<string, string> = { "content-type": "application/json", ...(entry.headers ?? {}) };
-  const key = entry.kind === "llama-server" ? (deps.localKey?.(url) ?? null) : resolveKeyValue(entry);
+  const key = entry.kind === "llama-server" ? (deps.localKey?.(url) ?? null) : await resolveKeyValueAsync(entry); // ATO-1639: a key in the OS keychain too
   if (key && !apiKeyCharsOk(key)) return fail("NO_CHAT_MODEL", "The chat model's API key has a character keys do not have. Check it in Settings.");
   if (key && entry.apiKeyHeader) headers[entry.apiKeyHeader] = key;
   else if (key) headers.authorization = `Bearer ${key}`;
@@ -258,4 +305,26 @@ export async function improvePrompt(deps: ImproveDeps, kind: unknown, prompt: un
   const improved = improvedPromptOf(body);
   if (!improved) return fail("IMPROVE_FAILED", improveReplyOnlyThought(body) ? IMPROVE_ALL_THINKING : "The chat model gave no prompt back. Try again.");
   return { ok: true, data: { prompt: improved } };
+}
+
+/**
+ * ATO-875: one rewrite through the agent's `POST /api/complete`; `null` when
+ * the agent has no such route (or is not reachable), so the caller asks the
+ * provider directly as before. The answer gets the same cleanup.
+ */
+export async function improveViaAgent(
+  viaAgent: NonNullable<ImproveDeps["viaAgent"]>,
+  kind: ImproveKind,
+  text: string,
+  maxOutputTokens?: number,
+): Promise<ImproveAnswer | null> {
+  const answer = await viaAgent({ prompt: text, system: instructions(kind), max_tokens: improveMaxTokens(maxOutputTokens) })
+    .catch((): AgentCompleteAnswer => ({ supported: false }));
+  if (!answer.supported) return null;
+  if (!answer.ok) {
+    if (answer.status === 504) return fail("IMPROVE_FAILED", "The chat model did not answer in time. Try again.");
+    return fail("IMPROVE_FAILED", answer.error ? `The chat model could not improve the prompt: ${answer.error}` : "The chat model gave no prompt back. Try again.");
+  }
+  const improved = improvedPromptOf({ choices: [{ message: { content: answer.text } }] });
+  return improved ? { ok: true, data: { prompt: improved } } : fail("IMPROVE_FAILED", "The chat model gave no prompt back. Try again.");
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { CompletionRequest } from "../completion-types.js";
-import { OpenAiProvider } from "./openai-provider.js";
+import { estimateUsageCostUsd } from "../usage-cost.js";
+import { OpenAiProvider, isDeepSeekHost } from "./openai-provider.js";
 
 const tools: NonNullable<CompletionRequest["tools"]> = [
   {
@@ -375,6 +376,32 @@ describe("OpenAiProvider — cached prompt tokens", () => {
     expect(result.cacheHitTokens).toBe(900);
   });
 
+  // ATO-912: Kimi's usage carries cache writes beside the hits.
+  it("reads Kimi's prompt_tokens_details.cache_write_tokens", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: "kimi-k3.1-pro",
+            choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 1000,
+              completion_tokens: 5,
+              total_tokens: 1005,
+              cached_tokens: 600,
+              prompt_tokens_details: { cached_tokens: 600, cache_write_tokens: 300 },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const result = await provider(fetchImpl as unknown as typeof fetch, undefined).complete({
+      prompt: "hi",
+    });
+    expect(result.usage?.cachedTokens).toBe(600);
+    expect(result.usage?.cacheWriteTokens).toBe(300);
+  });
+
   it("reads it on the streamed path, and leaves it absent when the service says nothing", async () => {
     const frame = (obj: Record<string, unknown>) => `data: ${JSON.stringify(obj)}\n\n`;
     const streamWith = (usage: Record<string, unknown>) =>
@@ -410,6 +437,118 @@ describe("OpenAiProvider — cached prompt tokens", () => {
     );
     expect(silent.usage).not.toHaveProperty("cachedTokens");
     expect(silent.cacheHitTokens).toBe(0);
+  });
+});
+
+// ATO-912: the shapes Moonshot's own docs give for a streamed Kimi
+// K3.1 Pro call, priced at its list rates ($2 in, $0.20 hit, $2 5-minute
+// write, $10 out per 1M tokens).
+describe("OpenAiProvider — Moonshot (Kimi) streamed usage", () => {
+  const kimiPricing = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 };
+  const frame = (obj: Record<string, unknown>) => `data: ${JSON.stringify(obj)}\n\n`;
+  const streamOf = (...frames: string[]) =>
+    vi.fn(
+      async () =>
+        new Response(frames.join("") + "data: [DONE]\n\n", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    ) as unknown as typeof fetch;
+  const drain = async (fetchImpl: typeof fetch) => {
+    const stream = provider(fetchImpl, undefined).completeStream({ prompt: "hi" });
+    for (;;) {
+      const next = await stream.next();
+      if (next.done) return next.value;
+    }
+  };
+  const content = (text: string, finish: string | null = null) =>
+    frame({
+      model: "kimi-k3.1-pro",
+      choices: [{ index: 0, delta: { content: text }, finish_reason: finish }],
+    });
+
+  it("reads the final usage chunk with empty choices, hits at the top level", async () => {
+    const result = await drain(
+      streamOf(
+        content("ok"),
+        content("", "stop"),
+        frame({
+          model: "kimi-k3.1-pro",
+          choices: [],
+          usage: {
+            prompt_tokens: 120_000,
+            completion_tokens: 4_000,
+            total_tokens: 124_000,
+            cached_tokens: 100_000,
+            completion_tokens_details: { reasoning_tokens: 3_000 },
+            prompt_tokens_details: { cache_write_tokens: 15_000 },
+          },
+        }),
+      ),
+    );
+    expect(result.usage).toMatchObject({
+      promptTokens: 120_000,
+      completionTokens: 4_000,
+      cachedTokens: 100_000,
+      cacheWriteTokens: 15_000,
+    });
+    // 5k uncached x $2 + 100k hits x $0.20 + 15k writes x $2 + 4k out
+    // x $10. Reasoning is already inside completion_tokens (Moonshot
+    // documents it so) and is not added a second time.
+    expect(estimateUsageCostUsd(result.usage!, kimiPricing)).toBeCloseTo(
+      0.01 + 0.02 + 0.03 + 0.04,
+      9,
+    );
+  });
+
+  it("reads usage Moonshot puts inside the choice of the last chunk", async () => {
+    const result = await drain(
+      streamOf(
+        content("ok"),
+        frame({
+          model: "kimi-k3.1-pro",
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: "stop",
+              usage: {
+                prompt_tokens: 2_000,
+                completion_tokens: 300,
+                total_tokens: 2_300,
+                cached_tokens: 1_500,
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    expect(result.usage).toMatchObject({
+      promptTokens: 2_000,
+      completionTokens: 300,
+      cachedTokens: 1_500,
+    });
+    expect(result.cacheHitTokens).toBe(1_500);
+  });
+
+  it("prefers prompt_tokens_details.cached_tokens when both are sent", async () => {
+    const result = await drain(
+      streamOf(
+        content("ok", "stop"),
+        frame({
+          choices: [],
+          usage: {
+            prompt_tokens: 1_000,
+            completion_tokens: 5,
+            total_tokens: 1_005,
+            cached_tokens: 600,
+            prompt_tokens_details: { cached_tokens: 640, cache_write_tokens: 300 },
+          },
+        }),
+      ),
+    );
+    expect(result.usage?.cachedTokens).toBe(640);
+    expect(result.usage?.cacheWriteTokens).toBe(300);
   });
 });
 
@@ -569,6 +708,27 @@ describe("OpenAiProvider — message shape on the wire", () => {
     await shaped(gpt.fetchImpl, { defaultChatModel: "openai/gpt-4.1" }).complete({ prompt: "flat", messages, tools });
     expect(JSON.stringify(gpt.bodies[0])).not.toContain("ephemeral");
   });
+
+  it("hands a call's reasoning back to DeepSeek's own API, and only there (ATO-1397)", async () => {
+    const thinking = {
+      ...messages,
+      turns: messages.turns.map((turn) =>
+        turn.kind === "assistant_tool_call" ? { ...turn, reasoning: "need a" } : turn,
+      ),
+    };
+    const assistant = (body: Record<string, unknown> | undefined) =>
+      (body?.messages as Array<Record<string, unknown>>).find((m) => m.role === "assistant");
+
+    const deepseek = capturing([okReply]);
+    await shaped(deepseek.fetchImpl, { baseUrl: "https://api.deepseek.com", defaultChatModel: "deepseek-v4-flash" })
+      .complete({ prompt: "flat", messages: thinking, tools, sessionId: "s" });
+    expect(assistant(deepseek.bodies[0])?.reasoning_content).toBe("need a");
+
+    const other = capturing([okReply]);
+    await shaped(other.fetchImpl, { defaultChatModel: "deepseek-v4-flash" })
+      .complete({ prompt: "flat", messages: thinking, tools, sessionId: "s" });
+    expect(assistant(other.bodies[0])).not.toHaveProperty("reasoning_content");
+  });
 });
 
 describe("OpenAiProvider without defaultChatModel", () => {
@@ -648,5 +808,54 @@ describe("OpenAiProvider template thinking switch", () => {
 
   it("does not send it for a request that did not ask", async () => {
     expect(await sentBody("openai-compatible", "http://localhost:1234", { prompt: "turn" })).not.toHaveProperty("chat_template_kwargs");
+  });
+});
+
+describe("isDeepSeekHost (ATO-1397)", () => {
+  it("is DeepSeek's own API only", () => {
+    expect(isDeepSeekHost("https://api.deepseek.com")).toBe(true);
+    expect(isDeepSeekHost("https://api.deepseek.com/v1")).toBe(true);
+    expect(isDeepSeekHost("https://openrouter.ai/api")).toBe(false);
+    expect(isDeepSeekHost("https://deepseek.example.com")).toBe(false);
+    expect(isDeepSeekHost("not a url")).toBe(false);
+    expect(isDeepSeekHost(undefined)).toBe(false);
+  });
+});
+
+describe("OpenAiProvider thinking tags on Ollama Cloud (issue #283)", () => {
+  const PROMPT = "keep <think> and </thinking> as written";
+  const sentRaw = async (baseUrl: string): Promise<string> => {
+    const fetchImpl = fakeFetch({ role: "assistant", content: "ok" });
+    await new OpenAiProvider({
+      id: "test", baseUrl, apiKey: "", defaultChatModel: "qwen-test",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).complete({ prompt: PROMPT });
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    return String(init.body);
+  };
+  const describedRaw = async (baseUrl: string): Promise<string> => {
+    const fetchImpl = fakeFetch({ role: "assistant", content: "a cat" });
+    await new OpenAiProvider({
+      id: "test", baseUrl, apiKey: "", defaultChatModel: "qwen-test", supportsVision: true,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).describeImage({ prompt: PROMPT, images: [{ id: 0, bytes: new Uint8Array([1]), mimeType: "image/png" }] });
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    return String(init.body);
+  };
+
+  it("sends visible brackets to ollama.com, for a turn and for a describe call", async () => {
+    for (const raw of [await sentRaw("https://ollama.com"), await describedRaw("https://ollama.com")]) {
+      expect(raw).toContain("keep [think] and [/thinking] as written");
+      expect(raw).not.toMatch(/<\/?think(ing)?>/);
+    }
+  });
+
+  it("sends the tags verbatim to local Ollama, OpenAI and DeepSeek", async () => {
+    for (const baseUrl of ["http://localhost:11434", "https://api.openai.com/v1", "https://api.deepseek.com"]) {
+      for (const raw of [await sentRaw(baseUrl), await describedRaw(baseUrl)]) {
+        expect(raw).toContain(PROMPT);
+        expect(raw).not.toContain("[think]");
+      }
+    }
   });
 });

@@ -140,6 +140,21 @@ describe("IntegrationsPanel", () => {
     expect(flat(lastFrame())).not.toContain("step-by-step setup");
   });
 
+  // ATO-3135: a save that reads op:// says what it waits on.
+  it("says it waits for 1Password while a reference is read", () => {
+    const { lastFrame } = render(
+      <IntegrationsPanel panel={panelOf({ busy: true, waitingOn: "1password" })} />,
+    );
+    expect(flat(lastFrame())).toContain("Waiting for 1Password (Touch ID)…");
+  });
+
+  it("keeps the short ellipsis for a plain save", () => {
+    const { lastFrame } = render(<IntegrationsPanel panel={panelOf({ busy: true })} />);
+    const out = flat(lastFrame());
+    expect(out).toContain("…");
+    expect(out).not.toContain("Waiting for");
+  });
+
   it("surfaces an error line", () => {
     const { lastFrame } = render(
       <IntegrationsPanel panel={panelOf({ lastError: "key rejected" })} />,

@@ -7,18 +7,23 @@ import {
 import type { Socket } from "node:net";
 
 import type { AgentRuntime } from "../runtime/bootstrap.js";
+import type { McpElicitationBroker } from "../mcp/mcp-elicitation-broker.js";
 import { ApprovalBus } from "./approval-bus.js";
 import { CompletionRegistry } from "./completion-registry.js";
 import { openaiError } from "./openai-errors.js";
 import { UndeliveredSteerStore } from "./undelivered-steers.js";
 import { AuthThrottle } from "./auth-throttle.js";
+import { enforceLoopbackGuard } from "./loopback-guard.js";
+import { routeKey, scopeForRoute, type HttpScope } from "./http-scopes.js";
+import type { StoredHttpToken } from "./http-token-store.js";
+import type { DeviceSessions } from "./device-sessions.js";
+import { authorizeRequest, type RequestAuth } from "./scoped-auth.js";
 
 /** ATO-1126: one per process; loopback callers are never counted. */
 const authThrottle = new AuthThrottle();
 import {
   BodyParseError,
   BodyTooLargeError,
-  enforceAuth,
   sendError,
   sendJson,
   type HandlerContext,
@@ -41,17 +46,39 @@ export interface RouteDefinition {
    * `/v1/models` which OpenAI SDKs probe pre-auth.
    */
   requiresAuth?: boolean;
+  /** ATO-583: the scope a named token needs here; defaults to the `ROUTE_SCOPES` entry. */
+  scope?: HttpScope;
 }
 
 export interface HttpServerOptions {
   runtime: AgentRuntime;
   host: string;
   port: number;
+  /**
+   * The bearer key every authenticated route requires. `atomic-agent
+   * serve` always passes one (its own, generated on the first run, when
+   * the operator gives none). `null` turns the check off and is accepted
+   * only together with `unauthenticated: true`.
+   */
   apiKey: string | null;
+  /**
+   * The explicit opt-out for a server with no key: test harnesses and an
+   * embedder that guards the port some other way. Without it a `null`
+   * key is refused at construction, so no caller ends up keyless by
+   * forgetting to pass one. A keyless server still runs the loopback
+   * guard (ATO-1495).
+   */
+  unauthenticated?: boolean;
   routes: RouteDefinition[];
   approvalBus?: ApprovalBus;
   completionRegistry?: CompletionRegistry;
   undeliveredSteers?: UndeliveredSteerStore;
+  /** ATO-1492: the broker the runtime got as `onMcpElicitation`, if any. */
+  elicitations?: McpElicitationBroker;
+  /** ATO-583: named tokens with roles, read per request (`createHttpTokenSource`). */
+  namedTokens?: () => readonly StoredHttpToken[];
+  /** ATO-2308: phones paired by QR (`atag pair`), signed in with a cookie as members. */
+  deviceSessions?: DeviceSessions;
 }
 
 export interface HttpServerHandle {
@@ -75,6 +102,8 @@ interface CompiledRoute {
   paramNames: string[];
   handler: HttpHandler;
   requiresAuth: boolean;
+  key: string;
+  scope: HttpScope;
 }
 
 /**
@@ -100,6 +129,8 @@ function compileRoute(route: RouteDefinition): CompiledRoute {
     paramNames,
     handler: route.handler,
     requiresAuth: route.requiresAuth ?? true,
+    key: routeKey(route.method, route.path),
+    scope: route.scope ?? scopeForRoute(route.method, route.path),
   };
 }
 
@@ -131,6 +162,14 @@ function matchRoute(
 export function createHttpServer(
   options: HttpServerOptions,
 ): Promise<HttpServerHandle> {
+  if (options.apiKey === null && options.unauthenticated !== true) {
+    return Promise.reject(
+      new Error("createHttpServer: an API key is required (pass unauthenticated: true only in tests)"),
+    );
+  }
+  if (options.apiKey !== null && options.apiKey.trim().length === 0) {
+    return Promise.reject(new Error("createHttpServer: the API key is empty"));
+  }
   const approvalBus = options.approvalBus ?? new ApprovalBus();
   const completionRegistry =
     options.completionRegistry ?? new CompletionRegistry();
@@ -146,7 +185,8 @@ export function createHttpServer(
         approvalBus,
         completionRegistry,
         undeliveredSteers,
-      });
+        ...(options.elicitations ? { elicitations: options.elicitations } : {}),
+      }, options.namedTokens, options.deviceSessions);
     } catch (err) {
       handleRouteError(res, err);
     }
@@ -199,12 +239,16 @@ async function dispatch(
   res: ServerResponse,
   routes: CompiledRoute[],
   baseCtx: Omit<HandlerContext, "params">,
+  namedTokens?: () => readonly StoredHttpToken[],
+  deviceSessions?: DeviceSessions,
 ): Promise<void> {
   const url = parseRequestUrl(req);
   if (!url) {
     sendError(res, 400, openaiError("Malformed request URL"));
     return;
   }
+  // ATO-1495: a keyless (test-only) server refuses foreign Host/Origin and non-JSON bodies before routing.
+  if (!enforceLoopbackGuard(req, res, baseCtx.apiKey)) return;
   const method = (req.method ?? "GET").toUpperCase();
   const matched = matchRoute(routes, method, url.pathname);
   if (!matched) {
@@ -218,10 +262,23 @@ async function dispatch(
     );
     return;
   }
-  if (matched.route.requiresAuth && !enforceAuth(req, res, baseCtx.apiKey, authThrottle)) {
-    return;
+  let auth: RequestAuth = {};
+  if (matched.route.requiresAuth) {
+    const result = authorizeRequest(req, res, {
+      apiKey: baseCtx.apiKey,
+      namedTokens: namedTokens?.() ?? [],
+      scope: matched.route.scope,
+      route: matched.route.key,
+      ...(deviceSessions ? { devices: deviceSessions } : {}),
+    }, authThrottle);
+    if (!result) return;
+    auth = result;
   }
-  const ctx: HandlerContext = { ...baseCtx, params: matched.params };
+  const ctx: HandlerContext = {
+    ...baseCtx,
+    params: matched.params,
+    ...(auth.pairedDevice ? { pairedDevice: auth.pairedDevice } : {}),
+  };
   await matched.route.handler(req, res, ctx);
 }
 

@@ -1,12 +1,16 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { getConfig, resetConfigCache } from "../../config/index.js";
 import { setModelModeInConfig } from "../../config/model-mode-commands.js";
 import { LOCAL_EMBEDDING_CHOICE_ID } from "./providers-model-options.js";
-import { saveProviderWizardToConfig } from "./save-provider-wizard.js";
+import { resolveLlmProviderApiKey } from "../../config/resolve-llm-api-key.js";
+import {
+  networkComputerKeyEnvVar,
+  saveProviderWizardToConfig,
+} from "./save-provider-wizard.js";
 import { createProvidersWizardState } from "./providers-wizard-state.js";
 
 const ENV_KEYS = [
@@ -134,6 +138,40 @@ describe("saveProviderWizardToConfig", () => {
     });
   });
 
+  function lanWizard(apiKey: string) {
+    return {
+      ...createProvidersWizardState("add"),
+      kind: "openai-compatible" as const,
+      phase: "chat_model_line" as const,
+      apiKeyBuffer: apiKey,
+      baseUrlLine: "http://192.168.1.20:8080",
+      chatModelLine: "qwen3.6-27b",
+    };
+  }
+
+  it("keeps a key for another computer out of the shared compat variable (ATO-1066)", () => {
+    process.env.OPENAI_COMPAT_API_KEY = "sk-real-cloud-key";
+    const built = saveProviderWizardToConfig(lanWizard("lan-key"));
+    const envVar = networkComputerKeyEnvVar(built.entry.id);
+    onTestFinished(() => {
+      delete process.env[envVar];
+    });
+
+    expect(envVar).toMatch(/^ATOMIC_AGENT_KEY_[A-Z0-9_]+$/);
+    expect(built.entry.apiKeyEnvVar).toBe(envVar);
+    expect(process.env[envVar]).toBe("lan-key");
+    expect(process.env.OPENAI_COMPAT_API_KEY).toBe("sk-real-cloud-key");
+    expect(resolveLlmProviderApiKey(built.entry)).toBe("lan-key");
+  });
+
+  it("saves another computer with a blank key and never hands it the shared key (ATO-1066)", () => {
+    process.env.OPENAI_COMPAT_API_KEY = "sk-real-cloud-key";
+    const built = saveProviderWizardToConfig(lanWizard(""));
+
+    expect(built.entry.apiKeyEnvVar).toBeUndefined();
+    expect(resolveLlmProviderApiKey(built.entry)).toBeUndefined();
+  });
+
   function groqWizard(apiKey: string) {
     return {
       ...createProvidersWizardState("add"),
@@ -184,6 +222,29 @@ describe("saveProviderWizardToConfig", () => {
 
     // Not only .env: the running session must resolve the new key too.
     expect(process.env.GROQ_API_KEY).toBe("gsk-new");
+  });
+
+  // ATO-3133: the key gate already read the reference; the save stores that
+  // value instead of reading the reference a second time (a second Touch ID
+  // prompt for op://). A cmd:// reference with no helper configured stands
+  // in for op here: read again, it fails and the variable stays unset.
+  it("stores the value the key gate already read instead of reading the reference again", () => {
+    const wizard = {
+      ...createProvidersWizardState("add"),
+      kind: "openrouter" as const,
+      phase: "pick_embedding" as const,
+      apiKeyBuffer: "cmd://openrouter",
+      selectedChatModelId: "openai/gpt-5.5",
+      selectedEmbeddingChoiceId: LOCAL_EMBEDDING_CHOICE_ID,
+    };
+
+    saveProviderWizardToConfig(wizard, { resolvedKey: "sk-or-read-once" });
+
+    expect(process.env.OPENROUTER_API_KEY).toBe("sk-or-read-once");
+    // .env keeps the reference, never the value.
+    expect(readFileSync(join(stateDir, ".env"), "utf8")).toContain(
+      "OPENROUTER_API_KEY=cmd://openrouter",
+    );
   });
 
   it("refuses an empty key for a service that requires one", () => {

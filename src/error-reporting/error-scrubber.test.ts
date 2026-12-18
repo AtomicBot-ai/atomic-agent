@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseProviderErrorBody } from "../llm/provider/openai/parse-provider-error-body.js";
 
 import {
   extractSafeCode,
@@ -551,5 +552,112 @@ describe("scrubError message and the shared secret detector (ATO-1077)", () => {
     } finally {
       STATIC_MESSAGE_ERRORS.delete("AuditedStaticError");
     }
+  });
+});
+
+describe("scrubError upstream detail (ATO-1673)", () => {
+  it("sends the reason, blamed field and code of a Gemini refusal, never its text", () => {
+    // The body exactly as the HTTP client builds it, from Google's array form.
+    const raw =
+      '[{"error":{"code":400,"message":"* GenerateContentRequest.contents[3].parts[0].function_call: Function call is missing a thought_signature in functionCall parts; draft my resignation letter","status":"INVALID_ARGUMENT"}}]';
+    const cause = Object.assign(new Error(`openai provider 400: ${raw.slice(0, 300)}`), {
+      name: "OpenAiHttpError",
+      status: 400,
+      body: parseProviderErrorBody(raw),
+    });
+    const wrapper = Object.assign(new Error("humanized"), {
+      name: "TransportError",
+      status: 400,
+      cause,
+    });
+    const ev = scrubError(wrapper, { source: "llm_failure", category: "transport" });
+    expect(ev.upstreamReason).toBe("missing_thought_signature");
+    expect(ev.upstreamErrorParam).toBe(
+      "GenerateContentRequest.contents[].parts[].function_call",
+    );
+    expect(ev.upstreamErrorCode).toBe("INVALID_ARGUMENT");
+    expect(JSON.stringify(ev)).not.toContain("resignation");
+    expect(JSON.stringify(ev)).not.toContain("functionCall parts");
+  });
+
+  it("sends the type, param and code of an OpenAI refusal built by the real parser", () => {
+    const raw =
+      '{"error":{"message":"Invalid \'tools[0].function.parameters.properties.home_address\': bad","type":"invalid_request_error","param":"tools[0].function.parameters.properties.home_address","code":"invalid_value"}}';
+    const cause = Object.assign(new Error(`openai provider 400: ${raw}`), {
+      name: "OpenAiHttpError",
+      status: 400,
+      body: parseProviderErrorBody(raw),
+    });
+    const wrapper = Object.assign(new Error("humanized"), { name: "TransportError", cause });
+    const ev = scrubError(wrapper, { source: "llm_failure" });
+    expect(ev.upstreamErrorType).toBe("invalid_request_error");
+    expect(ev.upstreamErrorParam).toBe("tools[].function.parameters.properties.*");
+    expect(ev.upstreamErrorCode).toBe("invalid_value");
+    expect(JSON.stringify(ev)).not.toContain("home_address");
+  });
+
+  it("adds no upstream detail to an error without a provider body", () => {
+    const ev = scrubError(new TypeError("x is not a function"), { source: "uncaughtException" });
+    expect(ev.upstreamReason).toBeUndefined();
+    expect(ev.upstreamErrorParam).toBeUndefined();
+    expect(ev.upstreamErrorCode).toBeUndefined();
+  });
+});
+
+describe("scrubError failure_owner (ATO-2419)", () => {
+  const GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+
+  /** The `TransportError` → `OpenAiHttpError` chain the runtime reports. */
+  function refusal(status: number, raw: string, url = GEMINI): Error {
+    const cause = Object.assign(new Error(`openai provider ${status}: ${raw.slice(0, 300)}`), {
+      name: "OpenAiHttpError",
+      status,
+      url,
+      body: parseProviderErrorBody(raw),
+    });
+    return Object.assign(new Error("humanized"), { name: "TransportError", status, url, cause });
+  }
+
+  it("reads Gemini's 400 for a bad key as the person's", () => {
+    const raw =
+      '[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]';
+    const ev = scrubError(refusal(400, raw), { source: "llm_failure", category: "transport" });
+    expect(ev.upstreamReason).toBe("key_refused");
+    expect(ev.failureOwner).toBe("person");
+  });
+
+  it("reads a tool result out of order as ours", () => {
+    const raw =
+      '{"error":{"message":"messages.5: `tool_use` ids were found without `tool_result` blocks immediately after","type":"invalid_request_error"}}';
+    const ev = scrubError(refusal(400, raw, "https://api.anthropic.com/v1/chat/completions"), {
+      source: "llm_failure",
+      category: "transport",
+    });
+    expect(ev.failureOwner).toBe("ours");
+  });
+
+  it("reads a 503 as the provider's and a 402 as the person's", () => {
+    const down = scrubError(refusal(503, '{"error":{"message":"Service Unavailable"}}'), {
+      source: "llm_failure",
+      category: "transport",
+    });
+    const credit = scrubError(
+      refusal(402, '{"error":{"message":"Insufficient Balance"}}', "https://api.deepseek.com/chat/completions"),
+      { source: "llm_failure", category: "transport" },
+    );
+    expect(down.failureOwner).toBe("provider");
+    expect(credit.failureOwner).toBe("person");
+  });
+
+  it("sets no owner outside an llm_failure, for a tool's failure or without a status", () => {
+    const raw = '{"error":{"message":"Service Unavailable"}}';
+    expect(scrubError(refusal(503, raw), { source: "uncaughtException" }).failureOwner).toBeUndefined();
+    expect(
+      scrubError(refusal(503, raw), { source: "llm_failure", category: "tool" }).failureOwner,
+    ).toBeUndefined();
+    expect(
+      scrubError(new TypeError("fetch failed"), { source: "llm_failure", category: "transport" })
+        .failureOwner,
+    ).toBeUndefined();
   });
 });

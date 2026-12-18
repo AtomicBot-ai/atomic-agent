@@ -26,9 +26,21 @@
    and reveals through main's preview check (app:filePreviewAction), the same
    roots the preview reads. Another chat brings its own list.
 
+   ATO-2347: a text, code or markdown file has Edit (file-preview-edit.js):
+   the panel becomes a plain editor and Save goes through main's own check
+   (app:filePreviewSave); a file changed on disk meanwhile asks Reload from
+   disk or Overwrite. A CSV/TSV table sorts by a column when its header is
+   clicked (table-sort.js), within the rows shown.
+
+   ATO-2410: a .pptx shows its text cards at once and, when main says the
+   machine can draw the slides, asks main for the pictures in a second step
+   (app:filePreviewSlides) and swaps the cards for them: a PDF in the PDF
+   frame, or Quick Look's page in the sandboxed HTML frame, zoomed to the
+   panel's width (office-preview.js draws both). A failure leaves the cards.
+
    Shared with the Node checks (test/file-preview.test.mjs): parseDelimited,
-   fpFormatSize, fpHtmlDoc, fpLangFor. Everything that touches the DOM is
-   behind `typeof document`. */
+   fpFormatSize, fpHtmlDoc, fpLangFor, fpPdfBase64. Everything that touches
+   the DOM is behind `typeof document`. */
 
 const FP_POLL_MS = 2500;
 const FP_MD_MAX = 200 * 1024;          // markdown rendered; past this the rest shows as text
@@ -99,7 +111,9 @@ function fpHtmlDoc(text) {
 }
 
 /* `path` '' while open: the list of the chat's files (ATO-1256). `listed`: the file was picked from that list. */
-const FP = {open: false, path: '', reply: false, listed: false, data: null, view: 'render', seq: 0, timer: 0, blobUrl: '', stamp: '', files: []};
+/* ATO-1628: `cite` the panel was opened from a citation chip; `frag` the PDF viewer's `#page=N`. */
+/* ATO-2347: `edit` the editor's state while it is open (file-preview-edit.js); `sort` the table's {col, dir} or null. */
+const FP = {open: false, path: '', reply: false, listed: false, data: null, view: 'render', seq: 0, timer: 0, blobUrl: '', stamp: '', files: [], cite: false, frag: '', edit: null, sort: null};
 
 function fpEsc(s) { return String(s).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
 function fpIcon(n) { return typeof ic === 'function' ? ic(n) : ''; }
@@ -112,9 +126,14 @@ function filePreviewOpen(path, opts) {
   const el = fpEl();
   const br = fpBridge();
   if (!el || !br || !br.filePreview || !path) return false;
-  const same = FP.open && FP.path === path;
+  const frag = opts && opts.page > 0 ? '#page=' + Math.floor(opts.page) : '';   // ATO-1628
+  const same = FP.open && FP.path === path && FP.frag === frag;
+  // ATO-2347: unsaved text asks first; the click was handled either way, so it never falls through to the system.
+  if (!same && typeof fpEditGuard === 'function' && fpEditGuard(() => filePreviewOpen(path, opts))) return true;
   FP.open = true; FP.path = path; FP.reply = !!(opts && opts.reply); FP.listed = !!(opts && opts.listed);
-  if (!same) { FP.data = null; FP.view = 'render'; }
+  FP.cite = !!(opts && opts.cite); FP.frag = frag;
+  if (!same) { FP.data = null; FP.view = 'render'; FP.edit = null; FP.sort = null; }
+  if (typeof fpLineSet === 'function') fpLineSet(opts);   // ATO-2445: opened on a line (file-preview-line.js)
   el.hidden = false;
   fpApplyWidth();
   fpPaintHead();
@@ -130,7 +149,8 @@ function filePreviewShowList() {
   if (!el) return false;
   FP.seq++;   // a load still out for a file is not shown now
   if (FP.timer) { clearTimeout(FP.timer); FP.timer = 0; }
-  FP.open = true; FP.path = ''; FP.reply = false; FP.listed = false; FP.data = null;
+  if (typeof fpEditStash === 'function') fpEditStash();   // ATO-2347: unsaved text is kept for when the file opens again
+  FP.open = true; FP.path = ''; FP.reply = false; FP.listed = false; FP.data = null; FP.edit = null; FP.sort = null;
   el.hidden = false;
   fpApplyWidth();
   fpPaintHead();
@@ -153,7 +173,8 @@ function filePreviewFilesChanged(files, chatChanged, away) {
 }
 function filePreviewClose() {
   const el = fpEl();
-  FP.open = false; FP.data = null; FP.path = ''; FP.listed = false;
+  if (typeof fpEditStash === 'function') fpEditStash();   // ATO-2347: unsaved text is kept for when the file opens again
+  FP.open = false; FP.data = null; FP.path = ''; FP.listed = false; FP.edit = null; FP.sort = null;
   if (FP.timer) { clearTimeout(FP.timer); FP.timer = 0; }
   fpRevoke();
   if (el) { el.hidden = true; el.innerHTML = ''; }
@@ -169,7 +190,7 @@ function fpSyncButton() {
 }
 function fpRevoke() { if (FP.blobUrl) { try { URL.revokeObjectURL(FP.blobUrl); } catch (e) { /* gone */ } FP.blobUrl = ''; } }
 
-async function fpLoad(keepScroll) {
+async function fpLoad(keepScroll, retry) {
   const br = fpBridge();
   const seq = ++FP.seq;
   const path = FP.path;
@@ -188,10 +209,67 @@ async function fpLoad(keepScroll) {
   const top = keepScroll && body ? body.scrollTop : 0;
   FP.data = res;
   FP.stamp = res && res.ok ? res.size + ':' + res.mtimeMs : '';
+  if (typeof fpEditRestore === 'function') fpEditRestore(res);   // ATO-2347: the editor back with its unsaved text
   fpPaintHead();
   fpPaintBody(fpBodyHtml(res));
   const after = fpEl() && fpEl().querySelector('.fp-body');
   if (after && top) after.scrollTop = top;
+  if (typeof fpLineGo === 'function') fpLineGo();   // ATO-2445
+  fpLoadSlides(seq, path, res, retry === true);
+}
+
+/* ATO-2410: the second step for a deck. main converts it (seconds, cached per
+   version of the file) while the cards are already on screen; the answer is
+   kept on the preview itself (`office.render`), so a repaint (Source/Preview,
+   a resize) draws the pictures again without asking. A newer open, a closed
+   panel or a reloaded file drops a late answer. */
+function fpLoadSlides(seq, path, res, retry) {
+  const br = fpBridge();
+  const o = res && res.ok && res.kind === 'office' ? res.office : null;
+  if (!o || o.type !== 'pptx' || !o.renderable || !br || !br.filePreviewSlides) return;
+  (async () => {
+    let r = null;
+    try { r = await br.filePreviewSlides(path, retry === true); } catch (e) { r = null; }
+    if (seq !== FP.seq || !FP.open || FP.path !== path || FP.data !== res) return;
+    if (r && r.ok && (r.kind === 'pdf' || r.kind === 'html')) o.render = r;
+    else o.renderFailed = r && r.reason === 'links-out' ? 'links-out' : true;   // ATO-2517: refused on purpose, Reload will not help
+    const body = fpEl() && fpEl().querySelector('.fp-body');
+    const top = body ? body.scrollTop : 0;
+    fpPaintHead();   // ATO-2517: Show text appears with the pictures
+    fpPaintBody(fpBodyHtml(res));
+    const after = fpEl() && fpEl().querySelector('.fp-body');
+    if (after && top && !o.render) after.scrollTop = top;
+  })();
+}
+/** The PDF the panel shows: a .pdf file's own bytes, or a deck's slides drawn as one (ATO-2410). */
+function fpPdfBase64(d) {
+  if (!d || !d.ok) return '';
+  if (typeof d.base64 === 'string' && d.base64) return d.base64;
+  const r = d.kind === 'office' && d.office && d.office.render;
+  return r && r.kind === 'pdf' && typeof r.base64 === 'string' ? r.base64 : '';
+}
+/** Quick Look's page for a deck, when that is what main drew (ATO-2410). */
+function fpSlidesPage(d) {
+  const r = d && d.ok && d.kind === 'office' && d.office ? d.office.render : null;
+  return r && r.kind === 'html' && typeof r.html === 'string' ? r : null;
+}
+/** The zoom that fits a page laid out `width` pixels wide into the panel's body, at most 1. */
+function fpSlidesZoom(body, width) {
+  const w = body && body.clientWidth > 0 ? body.clientWidth : 0;
+  const page = width > 0 ? width : 753;
+  return w > 0 && w < page ? w / page : 1;
+}
+/** Resized: the page is zoomed again to the new width (a change under 1% is left alone). */
+function fpSlidesFit() {
+  const el = fpEl();
+  const body = el && el.querySelector('.fp-body');
+  const frame = body && body.querySelector('iframe[data-fp-slides]');
+  const r = frame ? fpSlidesPage(FP.data) : null;
+  if (!r || typeof ofSlidesDoc !== 'function') return;
+  const z = fpSlidesZoom(body, r.width);
+  if (Math.abs(z - (FP.slidesZoom || 1)) < 0.01) return;
+  FP.slidesZoom = z;
+  frame.srcdoc = ofSlidesDoc(r.html, FP_HTML_CSP, z);
 }
 
 /** While open: main's stat of the file every few seconds; a new size or time reloads it. */
@@ -205,7 +283,11 @@ function fpPoll() {
       let r = null;
       try { r = await br.statPaths([FP.data.path]); } catch (e) { r = null; }
       const f = r && r.ok && r.files && r.files[0];
-      if (FP.open && f && f.exists && f.size + ':' + f.mtimeMs !== FP.stamp) await fpLoad(true);
+      if (FP.open && f && f.exists && f.size + ':' + f.mtimeMs !== FP.stamp) {
+        // ATO-2347: never under the editor; it says the file changed instead (file-preview-edit.js).
+        if (FP.edit && typeof fpEditDiskChanged === 'function') await fpEditDiskChanged(f);
+        else await fpLoad(true);
+      }
     }
     if (FP.open) fpPoll();
   }, FP_POLL_MS);
@@ -220,24 +302,29 @@ function fpPaintHead() {
   }
   fpPaintTabs();
   if (!FP.path) {
-    // ATO-1256: the list of the chat's files.
+    // ATO-1256: the list of the chat's files. ATO-2445: or the project tree's folder (project-tree.js).
+    const tree = typeof ptHead === 'function' ? ptHead() : null;
     el.querySelector('.fp-head').innerHTML = '<span class="fp-ic">' + fpIcon('files') + '</span>'
-      + '<span class="fp-title"><span class="fp-name">Files in this chat</span>'
-      + '<span class="fp-meta">' + (FP.files.length ? FP.files.length + (FP.files.length === 1 ? ' file' : ' files') : 'None yet') + '</span></span>'
+      + '<span class="fp-title"><span class="fp-name">' + (tree ? fpEsc(tree.name) : 'Files in this chat') + '</span>'
+      + '<span class="fp-meta">' + (tree ? fpEsc(tree.meta) : FP.files.length ? FP.files.length + (FP.files.length === 1 ? ' file' : ' files') : 'None yet') + '</span></span>'
       + '<button class="fp-btn fp-x" data-fp="close" title="Close the panel" aria-label="Close the panel">✕</button>';
     return;
   }
   const d = FP.data && FP.data.ok ? FP.data : null;
   const name = d ? d.name : String(FP.path).split(/[\\/]/).pop();
   const togglable = d && (d.kind === 'markdown' || d.kind === 'html' || d.kind === 'csv' || d.kind === 'tsv');
-  const meta = d ? [d.kind === 'other' ? (d.ext || 'file').replace(/^\./, '').toUpperCase() : d.kind.toUpperCase(), fpFormatSize(d.size)].filter(Boolean).join(' · ') : '';
+  const meta = d ? [d.kind === 'other' || d.kind === 'office' ? (d.ext || 'file').replace(/^\./, '').toUpperCase() : d.kind.toUpperCase(), fpFormatSize(d.size)].filter(Boolean).join(' · ') : '';
+  const editing = FP.edit && typeof fpEditHeadHtml === 'function';   // ATO-2347: Save and Done instead
   el.querySelector('.fp-head').innerHTML = '<span class="fp-ic">' + fpIcon('doc') + '</span>'
     + '<span class="fp-title"><span class="fp-name" title="' + fpEsc(d ? d.path : FP.path) + '">' + fpEsc(name) + '</span>'
     + (meta ? '<span class="fp-meta">' + fpEsc(meta) + '</span>' : '') + '</span>'
+    + (editing ? fpEditHeadHtml() : (typeof fpEditable === 'function' && fpEditable(d) ? '<button class="fp-btn" data-fp="edit" title="Edit this file here">Edit</button>' : '')
     + (togglable ? '<button class="fp-btn fp-tog" data-fp="view" title="' + (FP.view === 'source' ? 'Show it rendered' : 'Show the source') + '">' + (FP.view === 'source' ? 'Preview' : 'Source') + '</button>' : '')
+    + (!togglable && typeof ofViewButton === 'function' ? ofViewButton(d, FP.view) : '')   // ATO-2517: a deck's Show text
     + '<button class="fp-btn" data-fp="refresh" title="Reload the file" aria-label="Reload">↻</button>'
     + '<button class="fp-btn" data-fp="open" title="Open in its default app">Open</button>'
-    + '<button class="fp-btn" data-fp="reveal" title="' + fpEsc(fpRevealLabel()) + '" aria-label="' + fpEsc(fpRevealLabel()) + '">' + fpIcon('folder') + '</button>'
+    + '<button class="fp-btn" data-fp="reveal" title="' + fpEsc(fpRevealLabel()) + '" aria-label="' + fpEsc(fpRevealLabel()) + '">' + fpIcon('folder') + '</button>')
+    + (typeof fpEditorButtonHtml === 'function' ? fpEditorButtonHtml(d) : '')   // ATO-2445: Open in VS Code / Cursor / Zed
     + '<button class="fp-btn fp-x" data-fp="close" title="Close the preview" aria-label="Close the preview">✕</button>';
 }
 /** ATO-1256: the row of the chat's files over a previewed file (none over the list itself). */
@@ -258,7 +345,8 @@ function fpPaintTabs() {
 }
 function fpListHtml() {
   if (typeof chatFilesListHTML !== 'function') return '';
-  return chatFilesListHTML(FP.files, {esc: fpEsc, icon: fpIcon, home: typeof homeDir === 'function' ? homeDir() : ''});
+  const chat = chatFilesListHTML(FP.files, {esc: fpEsc, icon: fpIcon, home: typeof homeDir === 'function' ? homeDir() : ''});
+  return typeof ptListHtml === 'function' ? ptListHtml(chat) : chat;   // ATO-2445: This chat / Project (project-tree.js)
 }
 function fpRevealLabel() {
   const p = typeof navigator !== 'undefined' ? String(navigator.platform || '') : '';
@@ -271,20 +359,30 @@ function fpPaintBody(html) {
   if (!body) return;
   fpRevoke();
   body.innerHTML = html;
-  // PDF: the bytes become a blob the frame shows with Chromium's own viewer.
+  // PDF: the bytes become a blob the frame shows with Chromium's own viewer (a deck's slides too, ATO-2410).
   const pdf = body.querySelector('iframe[data-fp-pdf]');
-  if (pdf && FP.data && FP.data.base64) {
+  const b64 = fpPdfBase64(FP.data);
+  if (pdf && b64) {
     try {
-      const bin = atob(FP.data.base64);
+      const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       FP.blobUrl = URL.createObjectURL(new Blob([bytes], {type: 'application/pdf'}));
-      pdf.src = FP.blobUrl;
+      pdf.src = FP.blobUrl + FP.frag;   // ATO-1628: Chromium's viewer opens at `#page=N`
     } catch (e) { body.innerHTML = fpOtherHtml(FP.data, 'This PDF could not be shown here.'); }
   }
   // HTML: srcdoc set as a property, never parsed into this document.
   const page = body.querySelector('iframe[data-fp-html]');
   if (page && FP.data && typeof FP.data.text === 'string') page.srcdoc = fpHtmlDoc(FP.data.text);
+  // ATO-2347: the editor's text set as a property too (a leading newline would be lost in markup).
+  if (FP.edit && typeof fpEditFill === 'function') fpEditFill(body);
+  // ATO-2410: Quick Look's page of a deck's slides, the same way, zoomed to the panel.
+  const deck = body.querySelector('iframe[data-fp-slides]');
+  const slides = deck ? fpSlidesPage(FP.data) : null;
+  if (slides && typeof ofSlidesDoc === 'function') {
+    FP.slidesZoom = fpSlidesZoom(body, slides.width);
+    deck.srcdoc = ofSlidesDoc(slides.html, FP_HTML_CSP, FP.slidesZoom);
+  }
 }
 
 function fpTruncNote(d) {
@@ -310,11 +408,19 @@ function fpTableHtml(text, delim) {
   const cols = Math.min(FP_TABLE_COLS, shown.reduce((w, r) => Math.max(w, r.length), 0));
   const cell = (tag, v) => '<' + tag + '>' + fpEsc(v == null ? '' : v) + '</' + tag + '>';
   const head = shown[0];
-  const body = shown.slice(1, FP_TABLE_ROWS + 1);
+  // ATO-2347: sorted by the clicked column (table-sort.js), within the rows shown.
+  const sort = FP.sort && FP.sort.col < cols && typeof tsSortRows === 'function' ? FP.sort : null;
+  const body = sort ? tsSortRows(shown.slice(1, FP_TABLE_ROWS + 1), sort.col, sort.dir) : shown.slice(1, FP_TABLE_ROWS + 1);
   const cut = more || rows.length > FP_TABLE_ROWS + 1;
-  return (cut ? '<div class="fp-note">Showing the first ' + FP_TABLE_ROWS + ' rows.</div>' : '')
+  const th = (i) => {
+    const on = sort && sort.col === i;
+    const aria = on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+    return '<th class="fp-sortable' + (on ? ' on' : '') + '" data-fp="sort" data-fp-col="' + i + '" aria-sort="' + aria + '" tabindex="0" title="Sort by this column">'
+      + fpEsc(head[i] == null ? '' : head[i]) + (on ? '<span class="fp-sort-ic" aria-hidden="true">' + (sort.dir === 'asc' ? '▲' : '▼') + '</span>' : '') + '</th>';
+  };
+  return (cut ? '<div class="fp-note">Showing the first ' + FP_TABLE_ROWS + ' rows' + (sort ? ', sorted among themselves' : '') + '.</div>' : '')
     + '<div class="prose fp-prose"><div class="mdtbl fp-tbl"><table><thead><tr>'
-    + Array.from({length: cols}, (_, i) => cell('th', head[i])).join('') + '</tr></thead><tbody>'
+    + Array.from({length: cols}, (_, i) => th(i)).join('') + '</tr></thead><tbody>'
     + body.map((r) => '<tr>' + Array.from({length: cols}, (_, i) => cell('td', r[i])).join('') + '</tr>').join('')
     + '</tbody></table></div></div>';
 }
@@ -328,16 +434,22 @@ function fpMarkdownHtml(text) {
 
 function fpBodyHtml(res) {
   if (!res || res.ok === false) {
+    // ATO-1628: a cited file that is gone says so plainly, not an empty pane.
+    if (FP.cite && res && res.reason === 'missing') return '<div class="fp-msg fp-notfound"><b>File not found</b><br>' + fpEsc(FP.path) + '<br>It may have been moved, renamed or deleted since the agent indexed it.</div>';
     const why = !res ? 'It could not be read.'
       : res.reason === 'outside' ? 'This file is outside the folders the preview can read (your home folder, the agent’s folder, temporary files).'
       : 'It is no longer there.';
     return '<div class="fp-msg">' + fpEsc(why) + '</div>';
   }
   const d = res;
+  if (FP.edit && typeof fpEditHtml === 'function') return fpEditHtml(d);   // ATO-2347: file-preview-edit.js
   const text = typeof d.text === 'string' ? d.text : '';
   if (d.kind === 'image') return '<div class="fp-img"><img alt="' + fpEsc(d.name) + '" src="' + fpEsc(d.dataUrl || '') + '"></div>';
   if (d.kind === 'pdf') return '<iframe class="fp-frame fp-pdf" data-fp-pdf="1" title="' + fpEsc(d.name) + '"></iframe>';
-  if (d.kind === 'other') return fpOtherHtml(d, d.note === 'too-large' ? 'too large to preview' : d.note === 'binary' ? 'no preview for this kind of file' : '');
+  if (d.kind === 'office' && typeof fpOfficeHtml === 'function') return fpOfficeHtml(d, FP.view);   // ATO-981: office-preview.js
+  if (d.kind === 'parquet' && typeof fpParquetHtml === 'function') return fpParquetHtml(d);   // ATO-2445: parquet-table.js
+  if (d.kind === 'other') return fpOtherHtml(d, d.note === 'too-large' ? 'too large to preview' : d.note === 'binary' ? 'no preview for this kind of file'
+    : d.note === 'unsupported' ? 'its compression cannot be read here' : '');
   if (!text) return fpTruncNote(d) + '<div class="fp-msg">The file is empty.</div>';
   const source = FP.view === 'source';
   if (d.kind === 'html' && !source) {
@@ -352,7 +464,7 @@ function fpBodyHtml(res) {
 /** Open or Reveal from the panel: the same checks the chip's own opener used. */
 function fpOpenOutside(path) {
   const p = path || FP.path;
-  const done = (r) => { if (r && r.ok === false && typeof toast === 'function') toast('Could not open', r.error || (r.reason === 'outside' ? 'It is outside the folders the preview can read.' : '')); };
+  const done = (r) => { if (r && r.ok === false && typeof toast === 'function') toast('Could not open', r.error || (r.reason === 'outside' ? 'It is outside the folders the preview can read.' : ''), 'bad'); };
   // ATO-1256: a file from the chat's list opens through main's preview check, the roots the preview read it from.
   if (FP.listed) { const br = fpBridge(); return br && br.filePreviewAction ? br.filePreviewAction(p, 'open').then(done) : Promise.resolve(); }
   if (FP.reply && typeof openReplyPath === 'function') return openReplyPath(p).then(done);
@@ -364,7 +476,7 @@ function fpReveal() {
   const br = fpBridge();
   const p = FP.data && FP.data.ok ? FP.data.path : FP.path;
   if (br && br.filePreviewAction) br.filePreviewAction(p, 'reveal').then((r) => {
-    if (r && r.ok === false && typeof toast === 'function') toast('Could not show it', r.reason === 'outside' ? 'It is outside the folders the preview can read.' : 'It is no longer there.');
+    if (r && r.ok === false && typeof toast === 'function') toast('Could not show it', r.reason === 'outside' ? 'It is outside the folders the preview can read.' : 'It is no longer there.', 'bad');
   });
 }
 
@@ -390,19 +502,41 @@ if (typeof document !== 'undefined') {
     const what = b.dataset.fp;
     if (what === 'resize') return;
     e.preventDefault(); e.stopPropagation();
-    if (what === 'close') filePreviewClose();
-    else if (what === 'list') filePreviewShowList();
-    else if (what === 'pick') { if (b.dataset.fpPath) filePreviewOpen(b.dataset.fpPath, {listed: true}); }
-    else if (what === 'refresh') { if (FP.open) fpLoad(true); }
-    else if (what === 'open') fpOpenOutside();
-    else if (what === 'reveal') fpReveal();
-    else if (what === 'view') { FP.view = FP.view === 'source' ? 'render' : 'source'; fpPaintHead(); fpPaintBody(fpBodyHtml(FP.data)); }
+    const pickPath = b.dataset.fpPath;
+    const act = () => {
+      if (what === 'close') filePreviewClose();
+      else if (what === 'list') filePreviewShowList();
+      else if (what === 'pick') { if (pickPath) filePreviewOpen(pickPath, {listed: true}); }
+      else if (what === 'refresh') { if (FP.open) fpLoad(true, true); }   // ATO-2517: and a deck's failed drawing again
+      else if (what === 'open') fpOpenOutside();
+      else if (what === 'reveal') fpReveal();
+      else if (what === 'view') { FP.view = FP.view === 'source' ? 'render' : 'source'; fpPaintHead(); fpPaintBody(fpBodyHtml(FP.data)); }
+      else if (what === 'sort' && typeof tsNextSort === 'function') {   // ATO-2347
+        const col = parseInt(b.dataset.fpCol || '', 10);
+        FP.sort = tsNextSort(FP.sort, col);
+        fpPaintBody(fpBodyHtml(FP.data));
+        // ATO-2753: the header sorted by keeps the focus after the table is drawn again (Enter again reverses).
+        const th = fpEl() && fpEl().querySelector('th[data-fp="sort"][data-fp-col="' + col + '"]');
+        if (th) th.focus();
+      }
+      else if (typeof fpEditClick === 'function') fpEditClick(what);   // ATO-2347: Edit, Save, Done and the editor's bars
+    };
+    // ATO-2347: leaving the editor with unsaved text asks first (file-preview-edit.js).
+    if ((what === 'close' || what === 'list' || what === 'pick' || what === 'refresh' || what === 'view')
+      && typeof fpEditGuard === 'function' && fpEditGuard(act)) return;
+    act();
   }, true);
   document.addEventListener('keydown', (e) => {
+    // ATO-2753: a column header sorts with Enter or Space too, as a button does.
+    const th = (e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest ? e.target.closest('#fpreview th[data-fp="sort"]') : null;
+    if (th && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); th.click(); return; }
     /* Capture phase and stopImmediatePropagation: renderer.js's own Esc chain
        would otherwise also run — aborting a streaming turn, or opening Settings. */
     if (e.key === 'Escape' && FP.open && e.target && e.target.closest && e.target.closest('#fpreview')) {
-      e.preventDefault(); e.stopImmediatePropagation(); filePreviewClose();
+      e.preventDefault(); e.stopImmediatePropagation();
+      // ATO-2347: Escape in the editor leaves the editor (asking first about unsaved text), not the panel.
+      if (FP.edit && typeof fpEditLeave === 'function') { fpEditLeave(); return; }
+      filePreviewClose();
     }
   }, true);
   document.addEventListener('pointerdown', (e) => {
@@ -418,11 +552,12 @@ if (typeof document !== 'undefined') {
       document.removeEventListener('pointerup', up);
       el.classList.remove('fp-dragging');
       try { localStorage.setItem(FP_WIDTH_KEY, String(Math.round(el.getBoundingClientRect().width))); } catch (err) { /* not kept */ }
+      fpSlidesFit();   // ATO-2410
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
   });
-  window.addEventListener('resize', () => { if (FP.open) fpApplyWidth(); });
+  window.addEventListener('resize', () => { if (FP.open) { fpApplyWidth(); fpSlidesFit(); } });
 }
 
-if (typeof module !== 'undefined') module.exports = {parseDelimited, fpCsvDelim, fpFormatSize, fpHtmlDoc, fpLangFor, fpBodyHtml, FP_HTML_CSP, FP};
+if (typeof module !== 'undefined') module.exports = {parseDelimited, fpCsvDelim, fpFormatSize, fpHtmlDoc, fpLangFor, fpBodyHtml, fpPdfBase64, fpSlidesZoom, FP_HTML_CSP, FP};

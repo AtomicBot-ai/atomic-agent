@@ -40,6 +40,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { app } from "electron";
 
 import * as A from "./analytics/index.js";
+import { desktopOffline } from "./offline-state.js";
+import { parseUpdatePolicy, requiredUpdate, type RequiredUpdate } from "./update-policy.js";
 
 type UpdaterModule = typeof import("electron-updater");
 type AppUpdater = import("electron-updater").AppUpdater;
@@ -91,6 +93,8 @@ export interface UpdateState {
   channel: string;
   /** ATO-575: the person reads beta builds too. */
   beta: boolean;
+  /** ATO-2414: Settings shows the beta switch only once betas are published (BETA_CHANNEL_SHIPPED). */
+  betaOffered: boolean;
   phase: UpdatePhase;
   /** The newer version, once one is known. */
   version: string | null;
@@ -112,6 +116,12 @@ export interface UpdateState {
   manualChecking: boolean;
   /** `--fake-update` / the smoke's fake. */
   fake: boolean;
+  /**
+   * ATO-1125: the feed's policy lists this version (update-policy.ts).
+   * `below-minimum` warns; `broken` also refuses to start a new chat.
+   * Null when nothing is listed, or the feed was not read.
+   */
+  required: RequiredUpdate | null;
 }
 
 /** userData/updates.json. */
@@ -136,6 +146,15 @@ export function readChannel(u: { channel: string | null; allowDowngrade: boolean
   u.channel = channel;
   u.allowDowngrade = false;
 }
+
+/**
+ * ATO-2414: no beta builds are published (the feed has no `beta*.yml`), so
+ * Settings hides "Get beta versions". Someone who turned it on earlier keeps
+ * the saved choice and the 404 fallback in lookUp(), so stable updates still
+ * come; ATO-2745: Settings still shows them the switch, so they can turn it
+ * off (renderer/app-update.js updBetaRowHTML). Set to true when the first beta ships.
+ */
+export const BETA_CHANNEL_SHIPPED = false;
 
 /** ATO-575: the channel the feed is read on: `beta` when the person asked for betas, else the build's own. */
 export function effectiveChannel(buildChannel: string, prefs: Pick<UpdatePrefs, "beta">): string {
@@ -257,15 +276,22 @@ export function firstNotesLine(notes: unknown): string | null {
 }
 
 /** A failed check or download, in plain words. */
+/** ATO-1085: Check now while offline mode is on; nothing was asked. */
+export const OFFLINE_CHECK_RESULT: CheckResult = {
+  kind: "error",
+  reason: "offline",
+  message: "Offline mode is on, so updates were not checked. Turn it off in Settings › Privacy to check.",
+};
+
 export function plainUpdateError(err: unknown): { reason: "offline" | "no-feed" | "other"; message: string } {
   const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
   if (/ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_CONNECTION|ERR_TIMED_OUT|ERR_PROXY|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|socket hang up/i.test(text)) {
-    return { reason: "offline", message: "Couldn’t reach the update server. Check your internet connection and try again." };
+    return { reason: "offline", message: "Could not reach the update server. Check your internet connection and try again." };
   }
   if (/\b404\b|Cannot find channel|Cannot find latest|app-update\.yml|ENOENT/i.test(text)) {
     return { reason: "no-feed", message: "No update information was found for this build." };
   }
-  return { reason: "other", message: "Couldn’t check for updates. Try again later." };
+  return { reason: "other", message: "Could not check for updates. Try again later." };
 }
 
 /** Reads `channel:` from the app-update.yml electron-builder wrote (no YAML parser needed for one key). */
@@ -429,6 +455,7 @@ export class AppUpdateController {
   private phase: UpdatePhase = "idle";
   private version: string | null = null;
   private notes: string | null = null;
+  private required: RequiredUpdate | null = null;
   private percent: number | null = null;
   private toast = false;
   /** The version Not now / Cancel / Later put away for this session. */
@@ -458,6 +485,10 @@ export class AppUpdateController {
   /** macOS: Electron's autoUpdater.quitAndInstall goes through lateQuit (once per process). */
   private quitGated = false;
   private lateQuitting = false;
+  /** ATO-4757: installFailed ran; the phase stays "installing" for the toast, but no install is under way. */
+  private installBroken = false;
+  /** ATO-4757: a late finish (macOS) is quitting to install now. */
+  private lateQuitCalled = false;
   /** macOS: where the app runs from and its signature, read once before the first check. */
   private eligibility: Promise<void> | null = null;
 
@@ -500,6 +531,11 @@ export class AppUpdateController {
     return this.fakeVersion !== null;
   }
 
+  /** ATO-4757: a live quitAndInstall that has not failed, nor gone late without finishing; analytics reads it at the quit. */
+  installUnderway(): boolean {
+    return installUnderway({ phase: this.phase, broken: this.installBroken, late: this.installLate, lateQuitCalled: this.lateQuitCalled });
+  }
+
   state(): UpdateState {
     return {
       enabled: this.disabled === null,
@@ -508,6 +544,7 @@ export class AppUpdateController {
       currentVersion: this.currentVersion,
       channel: effectiveChannel(this.channel, this.prefs),
       beta: this.prefs.beta,
+      betaOffered: BETA_CHANNEL_SHIPPED,
       phase: this.phase,
       version: this.version,
       notes: this.notes,
@@ -519,6 +556,7 @@ export class AppUpdateController {
       manualCheck: this.manualCheck,
       manualChecking: this.manualChecking,
       fake: this.fake,
+      required: this.required,
     };
   }
 
@@ -612,6 +650,8 @@ export class AppUpdateController {
   /** The timer's check: nothing when the switch is off; quiet on failure. */
   async autoCheck(): Promise<void> {
     if (this.disabled || !this.prefs.autoCheck) return;
+    // ATO-1085: offline mode asks no update server; the next tick looks again.
+    if (desktopOffline()) return;
     await this.ensureEligible();
     if (this.disabled) return;
     await this.check("auto");
@@ -620,6 +660,11 @@ export class AppUpdateController {
   /** Settings' Check now. */
   async checkNow(): Promise<UpdateState> {
     if (this.disabled) return this.state();
+    if (desktopOffline()) {
+      this.manualCheck = { at: Date.now(), result: OFFLINE_CHECK_RESULT };
+      this.emit();
+      return this.state();
+    }
     await this.ensureEligible();
     if (this.disabled) return this.state();
     this.manualChecking = true;
@@ -655,17 +700,20 @@ export class AppUpdateController {
         if (!found || compareVersions(found.version, this.currentVersion) <= 0) {
           this.phase = "idle";
           this.toast = false;
+          this.required = null;
           return { kind: "up-to-date", version: this.currentVersion };
         }
         const isNew = found.version !== this.version;
         this.version = found.version;
         this.notes = firstNotesLine(found.releaseNotes);
+        this.required = requiredUpdate(this.currentVersion, found.version, parseUpdatePolicy(found.releaseNotes), compareVersions);
         this.phase = "available";
         this.downloadError = null;
         if (isNew) A.track("update_available", { version: found.version, trigger });
         const skipped = this.prefs.skippedVersion === found.version;
         const putAway = this.dismissedThisSession === found.version;
-        if (!skipped && !putAway) this.toast = true;
+        // A required update is offered even after Skip this version; Not now still puts it away for the session.
+        if ((!skipped || this.required) && !putAway) this.toast = true;
         return { kind: "available", version: found.version };
       } catch (err) {
         if (this.phase === "checking") this.phase = before === "checking" ? "idle" : before;
@@ -1048,7 +1096,7 @@ export class AppUpdateController {
     this.lateQuitting = true;
     try {
       while (this.phase === "installing") {
-        if (!(await this.turnRunningAnywhere())) return quit();
+        if (!(await this.turnRunningAnywhere())) { this.lateQuitCalled = true; return quit(); }
         const note = "The update is ready. Atomic Agent restarts when the running answer finishes.";
         if (this.installNote !== note) {
           this.installNote = note;
@@ -1089,6 +1137,7 @@ export class AppUpdateController {
      second quitAndInstall in this session is never made. */
   private installFailed(err: unknown, agentStopped: boolean): void {
     console.error(`[updater] install failed: ${err instanceof Error ? err.message : String(err)}`);
+    this.installBroken = true;
     if (this.installTimer) clearTimeout(this.installTimer);
     this.installTimer = null;
     this.prefs.pendingInstall = null;
@@ -1124,6 +1173,8 @@ export class AppUpdateController {
     this.installNote = null;
     this.installerFile = null;
     this.installLate = false;
+    this.installBroken = false;
+    this.lateQuitCalled = false;
     this.eligibility = null;
     this.fakeTurnBusy = null;
     this.fakeBusyProbe = null;
@@ -1170,6 +1221,17 @@ let controller: AppUpdateController | null = null;
 export function initAppUpdater(deps: UpdaterDeps): AppUpdateController {
   controller ??= new AppUpdateController(deps);
   return controller;
+}
+
+/**
+ * ATO-4757: whether a quit now is the update's own. After a failed install the
+ * phase stays "installing" (the toast says what to do) and after a late one it
+ * does too while Squirrel may still finish; neither is under way until the
+ * late finish actually quits.
+ */
+export function installUnderway(f: { phase: string; broken: boolean; late: boolean; lateQuitCalled: boolean }): boolean {
+  if (f.phase !== "installing" || f.broken) return false;
+  return !f.late || f.lateQuitCalled;
 }
 
 /** The one controller, once main has made it (null before app.whenReady). */

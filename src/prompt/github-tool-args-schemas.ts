@@ -115,4 +115,46 @@ export const GITHUB_TOOL_ARGS_SCHEMAS: readonly [string, Schema][] = [
       ["number", "body"],
     ),
   ],
+  [
+    "github.pr.review.reply",
+    obj(
+      {
+        number: numberSchema,
+        commentId: numberSchema,
+        body: stringSchema,
+        repo: stringSchema,
+      },
+      ["number", "commentId", "body"],
+    ),
+  ],
+  [
+    "github.pr.checks",
+    obj(
+      {
+        number: numberSchema,
+        repo: stringSchema,
+        logs: booleanSchema,
+        reviews: booleanSchema,
+        since: stringSchema,
+      },
+      ["number"],
+    ),
+  ],
+  [
+    "github.pr.autofix",
+    obj(
+      {
+        action: {
+          type: "string",
+          enum: ["status", "enable", "disable", "prepare", "merge-base", "push", "watch", "unwatch"],
+        },
+        number: numberSchema,
+        repo: stringSchema,
+        maxAttempts: numberSchema,
+        everyMinutes: numberSchema,
+        notify: { type: "string", enum: ["telegram", "push"] },
+      },
+      ["action", "number"],
+    ),
+  ],
 ];
