@@ -390,6 +390,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     // Chat is `/chat/completions` here, not `/v1/...`: see openai-chat-path.ts.
     baseUrl: "https://api.perplexity.ai",
     envVar: "PERPLEXITY_API_KEY",
+    headers: { "X-Pplx-Integration": "atomic-agent" },
     note: "Sonar models with live web grounding",
   },
   {
