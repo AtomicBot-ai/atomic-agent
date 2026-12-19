@@ -26,14 +26,15 @@
  */
 
 import type { Stats } from "node:fs";
-import { lstat, mkdir, open, realpath, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath, unlink, type FileHandle } from "node:fs/promises";
 import { readBounded } from "./project-import.js";
 import { extname, join, sep } from "node:path";
 
 /** Biggest image the agent is sent, after the renderer's downscale. */
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 /** ZIP files stay in the local inbox. Only their paths enter the chat. */
-export const ZIP_MAX_BYTES = 64 * 1024 * 1024;
+export const ZIP_MAX_BYTES = 500 * 1024 * 1024;
 /** Biggest ordinary document. */
 export const DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -283,15 +284,22 @@ export function inboxDir(stateDir: string): string {
   return join(stateDir, "inbox", "desktop");
 }
 
-async function writeUnique(dayDir: string, base: string, bytes: Uint8Array): Promise<{ path: string; name: string }> {
+async function writeUnique(dayDir: string, base: string, write: (out: FileHandle) => Promise<void>): Promise<{ path: string; name: string }> {
   await mkdir(dayDir, { recursive: true });
   for (let attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt += 1) {
     const name = attempt === 1 ? base : withSuffix(base, attempt);
     const path = join(dayDir, name);
+    let out: FileHandle;
     try {
-      await writeFile(path, bytes, { flag: "wx" });
+      out = await open(path,"wx",0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
+    try {
+      try { await write(out); } finally { await out.close(); }
+    } catch (err) {
+      await unlink(path).catch(()=>{});
       throw err;
     }
     return { path, name };
@@ -300,7 +308,7 @@ async function writeUnique(dayDir: string, base: string, bytes: Uint8Array): Pro
 }
 
 function tooLarge(kind: AttachmentKind, bytes: number, zip = false): SaveResult {
-  if (zip) return {ok:false, reason:"too-large", error:"ZIP files can be up to 64 MiB. This archive is "+formatBytes(bytes)};
+  if (zip) return {ok:false, reason:"too-large", error:"ZIP files can be up to 500 MiB. This archive is "+formatBytes(bytes)};
   return kind === "image"
     ? { ok: false, reason: "too-large", error: `Images can be up to 10 MB; this one is ${formatBytes(bytes)} even after resizing` }
     : { ok: false, reason: "too-large", error: `Files can be up to 20 MB; this one is ${formatBytes(bytes)}` };
@@ -315,14 +323,42 @@ async function readSource(path: string): Promise<{ ok: true; bytes: Uint8Array }
     return { ok: false, result: { ok: false, reason: "unreadable", error: "The file could not be read" } };
   }
   if (!info.isFile()) return { ok: false, result: { ok: false, reason: "not-a-file", error: "Only files can be attached, not folders or links" } };
-  const zip = extname(path).toLowerCase() === ".zip";
-  const limit = zip ? ZIP_MAX_BYTES : DOCUMENT_MAX_BYTES;
-  if (info.size > limit) return { ok: false, result: tooLarge("document", info.size, zip) };
+  const limit = DOCUMENT_MAX_BYTES;
+  if (info.size > limit) return { ok:false, result:tooLarge("document",info.size) };
   try {
     return { ok: true, bytes: await readBounded(path, limit) };
   } catch {
     return { ok: false, result: { ok: false, reason: "unreadable", error: "The file could not be read" } };
   }
+}
+
+// Keep large picker and native drop copies off the renderer heap. The open
+// descriptor fixes the source, and a failed copy never leaves a partial chip.
+async function streamZip(stateDir:string,path:string,now:()=>Date):Promise<SaveResult>{
+  const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const before=await file.stat();
+    if(!before.isFile()) return {ok:false,reason:"not-a-file",error:"Choose a regular ZIP file."};
+    if(before.size>ZIP_MAX_BYTES) return tooLarge("document",before.size,true);
+    const chunk=Buffer.allocUnsafe(1024*1024);
+    const head=await file.read(chunk,0,4,0);
+    if(head.bytesRead!==4 || sniffMime(chunk.subarray(0,4))!=="application/zip")
+      return {ok:false,reason:"unreadable",error:"Missing ZIP signature. Check the archive."};
+    const stamp=now();
+    const base=formatTime(stamp)+"-"+inboxBasename(path,"application/zip");
+    const saved=await writeUnique(join(inboxDir(stateDir),formatDay(stamp)),base,async out=>{
+      let offset=0;
+      while(offset<before.size){
+        const {bytesRead}=await file.read(chunk,0,Math.min(chunk.length,before.size-offset),offset);
+        if(!bytesRead) throw Error("Archive truncated");
+        await out.writeFile(chunk.subarray(0,bytesRead));
+        offset+=bytesRead;
+      }
+      const after=await file.stat();
+      if(after.size!==before.size||after.mtimeMs!==before.mtimeMs) throw Error("Archive changed");
+    });
+    return {ok:true,...saved,kind:"document",mimeType:"application/zip",bytes:before.size};
+  } finally { await file.close(); }
 }
 
 /**
@@ -337,6 +373,14 @@ export async function saveAttachment(
   let bytes: Uint8Array;
   let rawName: string | undefined;
   if ("path" in source) {
+    if(extname(source.path).toLowerCase()===".zip"){
+      try {
+        const stat=await lstat(source.path);
+        if(stat.isFile() && stat.size>DOCUMENT_MAX_BYTES) return await streamZip(stateDir,source.path,now);
+      } catch {
+        return {ok:false,reason:"unreadable",error:"Could not copy ZIP. Check disk space and that the archive has not changed."};
+      }
+    }
     const read = await readSource(source.path);
     if (!read.ok) return read.result;
     bytes = read.bytes;
@@ -359,7 +403,7 @@ export async function saveAttachment(
   if (bytes.byteLength > cap) return tooLarge(kind, bytes.byteLength, zip);
   const stamp = now();
   const base = `${formatTime(stamp)}-${inboxBasename(rawName, mimeType)}`;
-  const { path, name } = await writeUnique(join(inboxDir(stateDir), formatDay(stamp)), base, bytes);
+  const { path, name } = await writeUnique(join(inboxDir(stateDir), formatDay(stamp)), base, out=>out.writeFile(bytes));
   return { ok: true, path, name, bytes: bytes.byteLength, mimeType, kind };
 }
 

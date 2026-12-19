@@ -60,7 +60,7 @@ const ATT_DOCUMENT_EXTENSIONS = new Set([
 const ATT_MAX_DIMENSION_PX = 2048;
 const ATT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;     // main/attachments.ts IMAGE_MAX_BYTES
 const ATT_DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;  // main/attachments.ts DOCUMENT_MAX_BYTES
-const ATT_ZIP_MAX_BYTES = 64 * 1024 * 1024;
+const ATT_ZIP_MAX_BYTES = 500 * 1024 * 1024;
 function attDocumentLimit(name) {
   return attExtension(name) === 'zip' ? ATT_ZIP_MAX_BYTES : ATT_DOCUMENT_MAX_BYTES;
 }
@@ -314,7 +314,7 @@ function attFail(item, error) {
 function attLive(item) { return ATT.items.indexOf(item) >= 0; }
 
 async function attPrepare(item, src) {
-  let saveArg;
+  let saveArg, droppedZip;
   if (item.kind === 'image') {
     let bytes;
     if (src.file) {
@@ -344,11 +344,16 @@ async function attPrepare(item, src) {
     saveArg = {path: src.path, name: item.name};
   } else {
     const limit = attDocumentLimit(item.name);
-    if (src.file.size > limit) return attFail(item, (limit === ATT_ZIP_MAX_BYTES ? 'ZIP files can be up to 64 MiB. This archive is ' : 'Files can be up to 20 MB; this one is ') + attFormatBytes(src.file.size));
-    saveArg = {bytes: new Uint8Array(await src.file.arrayBuffer()), name: item.name};
+    if (src.file.size > limit) return attFail(item, (limit === ATT_ZIP_MAX_BYTES ? 'ZIP files can be up to 500 MiB. This archive is ' : 'Files can be up to 20 MB; this one is ') + attFormatBytes(src.file.size));
+    if (limit === ATT_ZIP_MAX_BYTES && src.file.size > ATT_DOCUMENT_MAX_BYTES && BR?.attachDropZip && BR.pathForFile(src.file)) {
+      droppedZip = src.file;
+    } else {
+      if (src.file.size > 64*1024*1024) return attFail(item,'Choose this large ZIP from disk using the file picker.');
+      saveArg = {bytes: new Uint8Array(await src.file.arrayBuffer()), name: item.name};
+    }
   }
   if (!attLive(item)) return;
-  const res = BR && BR.attachSave ? await BR.attachSave(saveArg) : {ok: false, error: 'Attachments need a newer app build'};
+  const res = droppedZip ? await BR.attachDropZip(droppedZip) : BR && BR.attachSave ? await BR.attachSave(saveArg) : {ok: false, error: 'Attachments need a newer app build'};
   if (!attLive(item)) {
     // Removed while it was being saved: its file goes too.
     if (res && res.ok && BR.attachDiscard) BR.attachDiscard(res.path);

@@ -400,6 +400,11 @@ contextBridge.exposeInMainWorld("atomic", {
   /** ATO-404/405: composer attachments (main/attachments-ipc.ts). */
   attachPick: (kind: "images" | "files") => ipcRenderer.invoke("attachments:pick", kind),
   attachReadPicked: (path: string) => ipcRenderer.invoke("attachments:readPicked", path),
+  attachDropZip: (file:File) => {
+    const path=webUtils.getPathForFile(file);
+    if(!path) throw Error("Use the file picker for this ZIP.");
+    return ipcRenderer.invoke("attachments:dropZip",path);
+  },
   attachSave: (source: { path?: string; bytes?: Uint8Array; name?: string }) => ipcRenderer.invoke("attachments:save", source),
   attachDiscard: (path: string) => ipcRenderer.invoke("attachments:discard", path),
   attachCheck: (path: string) => ipcRenderer.invoke("attachments:check", path),

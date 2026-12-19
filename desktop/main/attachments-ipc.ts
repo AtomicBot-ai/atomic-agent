@@ -99,6 +99,13 @@ export function wireAttachmentIpc(opts: { window: () => BrowserWindow | null; st
     return readPickedImage(p);
   });
 
+  // Only the isolated preload can derive this path from a native File.
+  ipcMain.handle("attachments:dropZip", async (event,path:unknown)=>{
+    if(event.sender!==opts.window()?.webContents || event.senderFrame!==event.sender.mainFrame ||
+       typeof path!=="string" || !/\.zip$/i.test(path)) throw Error("Invalid ZIP drop.");
+    return saveAttachment(opts.stateDir,{path});
+  });
+
   ipcMain.handle("attachments:save", async (_event, payload: unknown) => {
     const src = (payload ?? {}) as { path?: unknown; bytes?: unknown; name?: unknown; mimeType?: unknown };
     const name = typeof src.name === "string" ? src.name : undefined;

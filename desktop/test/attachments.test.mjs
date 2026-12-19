@@ -218,6 +218,7 @@ test("29.9 MiB development ZIP works via picker and drop, retry replaces failed 
 });
 
 test("larger ZIP allowance requires signature and extension, picker rejects over-limit files",async()=>{
+  assert.equal(M.ZIP_MAX_BYTES,500*1024*1024);
   assert.equal(R.attDocumentLimit("mod.ZIP"),M.ZIP_MAX_BYTES);
   assert.equal(R.attDocumentLimit("notes.md"),M.DOCUMENT_MAX_BYTES);
   const fake=Buffer.alloc(M.DOCUMENT_MAX_BYTES+1);
@@ -229,5 +230,24 @@ test("larger ZIP allowance requires signature and extension, picker rejects over
   require("node:fs").truncateSync(path,M.ZIP_MAX_BYTES+1);
   const result=await M.saveAttachment(state,{path});
   assert.equal(result.reason,"too-large");
-  assert.match(result.error,/64 MiB/);
+  assert.match(result.error,/500 MiB/);
+});
+
+test("native 500 MiB ZIP drop uses disk transfer without arrayBuffer",async()=>{
+  const {runInNewContext}=require("node:vm");
+  const file={name:"project.zip",size:500*1024*1024,arrayBuffer(){throw Error("unexpected buffering")}};
+  let calls=0;
+  const api=runInNewContext(readFileSync(new URL("../renderer/attachments.js",import.meta.url),"utf8")+
+    "\n;({attAdd,ATT,wait:()=>attZipQueue})",{BR:{
+      pathForFile:()=>"/disk/project.zip",
+      attachDropZip:async f=>{
+        calls++;
+        assert.equal(f,file);
+        return {ok:true,kind:"document",path:"/inbox/project.zip",bytes:f.size,mimeType:"application/zip"};
+      }
+    }});
+  api.attAdd([{file}],"drop");
+  await api.wait();
+  assert.equal(calls,1);
+  assert.equal(api.ATT.items[0].status,"ready");
 });
