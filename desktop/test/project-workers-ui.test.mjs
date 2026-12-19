@@ -147,7 +147,7 @@ test("main.ts: startTurn takes a worker's folder, and the worker IPC is wired wi
   // Later optional parameters (ATO-4205's newChatMode) may follow the worker's folder.
   assert.match(src, /turnModel: ProjectModelPick \| null = null,\n\s*\/\*\*[^\n]*ATO-1173[^\n]*\*\/\n\s*workDir\?: string,\n(?:\s*\/\*\*[^\n]*\*\/\n\s*\w+\?: [^\n]*,\n)*\s*\): Promise</);
   // `sent` (ATO-1593 @file mentions) and a chat's own branch (ATO-576) may join the same call; the worker's folder still wins.
-  assert.match(src, /void client\.chat\(turnId, (?:clean|sent), chatId, workDir \?\? (?:inWorktree\?\.dir \?\? )?proj\.workingDir, instructions, reasoning, turnModel \?\? undefined\);/);
+  assert.match(src, /void client\.chat\(turnId, messages, chatId, workDir \?\? (?:inWorktree\?\.dir \?\? )?proj\.workingDir, instructions, reasoning, turnModel \?\? undefined\);/);
   assert.match(src, /wireProjectWorkersIpc\(\{[\s\S]{0,200}startTurn, isRemote: \(\) => client\.isRemote,/);
   const pre = read("../preload/preload.ts");
   for (const ch of ["projects:startWorkers", "projects:workers", "projects:workersStarted", "projects:workersChanged"]) assert.ok(pre.includes(`"${ch}"`), ch);

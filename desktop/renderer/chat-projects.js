@@ -382,7 +382,7 @@ async function projectEditSave() {
   if (i >= 0) PROJECTS.state.projects[i] = p;
   if (typeof projectEditExtrasSaved === 'function') projectEditExtrasSaved(e, p);   // ATO-1012: the project's model
   if (e.sources) {
-    try { ForgeworksSources.commit(e, p); }
+    try { await ForgeworksSources.commit(e, p); if (PROJECTS.edit !== e) return; }
     catch (err) { projectEditRedraw({saving:false, error:'Project saved. ' + err.message}); return; }
   }
   PROJECTS.edit = null;

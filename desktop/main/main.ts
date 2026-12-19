@@ -23,6 +23,7 @@ import { resetCoreForRedownload, seedBundledCore } from "./core-seed.js";
 import { engineBusy, retryWhileEngineBusy } from "./engine-busy-retry.js";
 import { coreUpdateNoticeVersion, readDismissedCoreUpdate, writeDismissedCoreUpdate } from "./core-update-notice.js";
 import { folderForTurn, readChatFolders, writeChatFolders } from "./chat-folders.js";
+import { readKnowledge, saveKnowledge, forgetKnowledge, projectReference } from "./project-knowledge.js";
 import { assignChat, deleteProject, readProjects, saveProject, turnProject, updateProjects } from "./projects-store.js";
 import { newChatSessionId } from "./chat-session.js";
 import { ChatWorktrees, gitExecWith, registerChatWorktreeIpc } from "./chat-worktree-ipc.js";
@@ -1981,6 +1982,10 @@ function wireIpc(client: AgentClient): void {
     const sid = typeof sessionId === "string" && sessionId ? sessionId : null;
     const sent = await fileMentions.expand(clean, sid, () => turnProject(readProjects(DESKTOP_STATE_DIR), {
       sessionId: sid, projectId, windowDir: client.status.workingDir, remote: client.isRemote }).workingDir);
+    const sourceScope = turnProject(readProjects(DESKTOP_STATE_DIR), {
+      sessionId:sid, projectId, windowDir:client.status.workingDir, remote:client.isRemote
+    }).project;
+    const reference = await projectReference(DESKTOP_STATE_DIR, sourceScope, client.isRemote, clean.at(-1)?.content ?? "");
     // One restart can follow another; the turn starts with no await after the last look.
     let waited = false;
     for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) {
@@ -2028,7 +2033,11 @@ function wireIpc(client: AgentClient): void {
        takes that one's instructions. */
     const filed = folderForTurn(readChatFolders(DESKTOP_STATE_DIR), known, projectId);
     const instructions = filed ? (filed.instructions ? { name: filed.name, text: filed.instructions } : null) : proj.instructions;
-    void client.chat(turnId, sent, chatId, workDir ?? inWorktree?.dir ?? proj.workingDir, instructions, reasoning, turnModel ?? undefined);
+    const include = reference && !filed && !client.isRemote && sourceScope &&
+      sourceScope.id === proj.project?.id && sourceScope.folder === proj.project.folder;
+    const messages = include ? sent.map((m,i) => i === sent.length-1 && m.role === "user"
+      ? {...m, content: reference + "\n\nUser request:\n" + m.content} : m) : sent;
+    void client.chat(turnId, messages, chatId, workDir ?? inWorktree?.dir ?? proj.workingDir, instructions, reasoning, turnModel ?? undefined);
     return { ok: true, turnId };
   }
 
@@ -2944,6 +2953,15 @@ function wireIpc(client: AgentClient): void {
   // ATO-42: projects (~/.atomic-agent/projects.json, main/projects-store.ts); every write says projects:changed.
   const projectsChanged = () => send("projects:changed");
   ipcMain.handle("projects:list", () => ({ ok: true, data: readProjects(DESKTOP_STATE_DIR) }));
+  ipcMain.handle("forgeworks:sources", async (event, id: unknown, folder: unknown, data?: unknown) => {
+    if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw Error("Project sources require the main window.");
+    const project = readProjects(DESKTOP_STATE_DIR).projects.find(p => p.id === id && p.folder === folder);
+    if (!project) throw Error("Project changed. Reopen the editor.");
+    if (data === undefined) return readKnowledge(DESKTOP_STATE_DIR, project);
+    await saveKnowledge(DESKTOP_STATE_DIR, project, data);
+    return true;
+  });
   ipcMain.handle("projects:save", (_event, input: unknown) => {
     // ATO-1012: a project given another folder takes its own model along (project-models.json is keyed by folder).
     const id = (input as { id?: unknown } | null)?.id;
@@ -2953,7 +2971,9 @@ function wireIpc(client: AgentClient): void {
     return res.ok ? { ok: true, data: res.project } : res;
   });
   ipcMain.handle("projects:delete", (_event, id: unknown) => {
+    const previous = readProjects(DESKTOP_STATE_DIR).projects.find(p => p.id === id);
     const res = updateProjects(DESKTOP_STATE_DIR, (d) => deleteProject(d, id), projectsChanged);
+    if (res.ok && previous) void forgetKnowledge(DESKTOP_STATE_DIR, previous).catch(() => console.warn("Could not remove saved project sources."));
     return res.ok ? { ok: true } : res;
   });
   ipcMain.handle("projects:assign", (_event, payload: unknown) => {

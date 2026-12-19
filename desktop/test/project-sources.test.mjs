@@ -16,11 +16,11 @@ test('project data survives reload, isolates folders and clears on removal', asy
 test('imports are atomic and reject invalid, duplicate and oversized files', async () => {
   const good = new File(['ok'], 'a');
   for (const bad of [good, new File(['\0'], 'b'), new File([Uint8Array.of(255)], 'b'),
-      new File(['é'.repeat(1048576)], 'b')]) {
+      new File(['é'.repeat(8388609)], 'b')]) {
     await assert.rejects(sources.add(empty, [good, bad]));
   }
   assert.deepEqual(empty.files, []);
-  await assert.rejects(sources.add(empty, Array(25).fill(good)));
+  await assert.rejects(sources.add(empty, Array(257).fill(good)));
 });
 test('only selected files enter the draft', async () => {
   const data = await sources.add(empty, [new File(['visible'], 'a'), new File(['private'], 'b')]);
@@ -45,15 +45,22 @@ test('large Markdown stays staged until project save and is scoped to the edited
     assert.doesNotMatch(sources.html(e,p), /fw-insert/);
     sources.prepare(e);
     assert.equal(storage.size,0);
-    assert.throws(()=>sources.commit(e,{folder:'/elsewhere'}));
+    await assert.rejects(()=>sources.commit(e,{folder:'/elsewhere'}));
     e.x = {folder:'/elsewhere'};
     assert.throws(()=>sources.prepare(e));
     e.x = null;
-    sources.commit(e,p);
+    await sources.commit(e,p);
     assert.deepEqual(sources.load(localStorage,p.folder),data);
     assert.deepEqual(sources.load(localStorage,'/home/other'),empty);
     assert.match(sources.html({},p),/rules.md/);
   } finally {
     for (const name of ['localStorage','esc','S','projectPendingFolder']) delete globalThis[name];
   }
+});
+
+test('folder import retains relative paths, opt-in and large file contents',async()=>{
+  const files = ['a','b'].map(dir=>Object.assign(new File(['x'.repeat(1200000)],'rules.md'), {webkitRelativePath:dir+'/rules.md'}));
+  const data = await sources.add({...empty,automatic:true}, files);
+  assert.deepEqual(data.files.map(f=>f.name),['a/rules.md','b/rules.md']);
+  assert.equal(data.automatic,true);
 });
