@@ -5,7 +5,7 @@ import {basename,isAbsolute,join,relative,sep} from "node:path";
 import {crc32} from "node:zlib";
 import type {Readable} from "node:stream";
 import {open as openZip,type Entry,type ZipFile} from "yauzl";
-import {MAX_PROJECT_INSTRUCTIONS} from "./projects-store.js";
+
 
 // Only the final caption line is a command. Exclude the renderer-generated
 // archive locations and attachment paths from both matching and retrieval.
@@ -30,11 +30,12 @@ const directive=[
   "Use exactly four short headings: Package, Changes, Fresh tests, Blockers. Include commands and actual outcomes for this run only. Say Not run if no test ran. Use None for an empty section. Finish with a brief delivery report. Lead with the new ZIP or an explicit reason none was produced. List actual changes, fresh checks with counts, and remaining blockers. Omit historical recaps. If no changes are possible, identify the attempted operation and specific missing dependency or decision. Do not ask whether to continue."
 ].join("\n");
 
+// The agent clips project instructions at a token budget independent of the
+// desktop character limit. Keep per-turn tasks out of those persistent rules.
 export function developmentInstructions(original:{name:string;text:string}|null,projectName:string){
-  const text=original?.text??"";
-  const extra=directive.length+text.length+2<=MAX_PROJECT_INSTRUCTIONS?directive:"";
-  return {instructions:extra?{name:original?.name||projectName,text:[text,extra].filter(Boolean).join("\n\n")}:original,
-    fallback:extra?"":directive+"\n\n"};
+  const build=/factorio/i.test(projectName) ?
+    "For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. Report unavailable checks and finish independent work.\n" : "";
+  return {instructions:original,fallback:directive+"\n"+build+"\nUser request and context:\n"};
 }
 
 type Archive=ZipFile & {eachEntry():AsyncIterable<Entry>;openReadStreamPromise(entry:Entry):Promise<Readable>};

@@ -1,0 +1,142 @@
+"""Forgeworks Local Bridge extension. Build only from workspace file descriptors."""
+import json, os, re, secrets, shutil, stat, subprocess, tempfile, time, zipfile
+from pathlib import Path
+import factorio_test as ft
+import workspace as w
+
+SPECS = {
+    'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
+    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Check and create a fresh private versioned ZIP. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
+}
+TOOLS = [dict(name=k, description=v, inputSchema=w.schema({'path':w.PATH},['path']),
+              annotations=dict(readOnlyHint=k.endswith('_check'),destructiveHint=False,openWorldHint=False))
+         for k,v in SPECS.items()]
+MIB = 1024**2
+ASSETS = set('lua json cfg png jpg jpeg ogg wav flac ttf otf txt md csv dat glsl vert frag webp'.split())
+
+def files(ws, root, mid, base):
+    total = entries = 0
+    def walk(rel):
+        nonlocal total, entries
+        w.parts('/'.join(base+rel))
+        with ws.directory(root,mid,base+rel) as d:
+            names = []
+            with os.scandir(d) as it:
+                for entry in it:
+                    entries += 1
+                    if entries > 10000:
+                        raise ValueError('Too many entries')
+                    names.append(entry.name)
+            for n in sorted(names):
+                if n.startswith('.') or n in ('node_modules','__pycache__','Thumbs.db'):
+                    continue
+                if not w.name_ok(n) or ':' in n:
+                    raise ValueError('Restricted path in source')
+                path = rel+[n]
+                mode = os.stat(n,dir_fd=d,follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    yield from walk(path)
+                elif not stat.S_ISREG(mode):
+                    raise ValueError('Links and special files are not accepted')
+                elif Path(n).suffix.lower()[1:] in ASSETS or n.upper() in ('LICENSE','COPYING','README'):
+                    with os.fdopen(ws.file_fd(d,mid,n),'rb') as f:
+                        before = os.fstat(f.fileno())
+                        total += before.st_size
+                        if total > w.GIB or (n.endswith('.lua') and before.st_size > 8*MIB):
+                            raise ValueError('Mod or script exceeds build limit')
+                        yield '/'.join(path), f
+                        if w.signature(os.fstat(f.fileno())) != w.signature(before):
+                            raise ValueError('Source changed during build')
+    yield from walk([])
+
+def handle(name,a):
+    if name not in SPECS or set(a)!={'path'}:
+        raise ValueError('Expected mod folder path only')
+    base = w.parts(a['path'])
+    if len(base)<2 or base[0]!='Factorio-Mods' or base[1]=='Builds':
+        raise ValueError('Use a source folder below Factorio-Mods')
+    ws = w.ws()
+    publish = name=='factorio_mod_build'
+    if publish:
+        ws.writable()
+    compiler = next((p for p in ('/usr/bin/luac5.2','/usr/bin/luac') if os.access(p,os.X_OK)),None)
+    deadline = time.monotonic()+120
+    with tempfile.TemporaryDirectory() as tmp, ws.anchor() as (root,mid):
+        with ws.directory(root,mid,base) as d, os.fdopen(ws.file_fd(d,mid,'info.json'),'rb') as f:
+            raw = f.read(131073)
+        if len(raw)>131072:
+            raise ValueError('Oversized info.json')
+        info = json.loads(raw,object_pairs_hook=ft.unique_metadata)
+        if not isinstance(info,dict) or not all(isinstance(info.get(k),str) and info[k].strip()
+                for k in ('name','version','author','title','factorio_version')):
+            raise ValueError('Check name, version, author, title and factorio_version')
+        stem = info['name']+'_'+info['version']
+        if ft.zip_name(stem+'.zip') != (info['name'],info['version']) or not re.fullmatch(r'[0-9]+\.[0-9]+',info['factorio_version']):
+            raise ValueError('Invalid version or name')
+        deps = info.get('dependencies',[])
+        if not isinstance(deps,list) or not all(isinstance(x,str) and x.strip() for x in deps):
+            raise ValueError('Invalid dependencies')
+        target = Path(tmp)/(stem+'.zip')
+        paths, refs, errors = set(), set(), []
+        lua = checked = 0
+        with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED) as z:
+            for rel,f in files(ws,root,mid,base):
+                if time.monotonic()>deadline:
+                    raise ValueError('Build time limit')
+                paths.add(rel)
+                entry = zipfile.ZipInfo(stem+'/'+rel)
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                if rel=='info.json' and f.read(131073)!=raw:
+                    raise ValueError('Metadata changed')
+                f.seek(0)
+                if rel.endswith('.lua'):
+                    lua += 1
+                    src = f.read(8*MIB+1)
+                    if len(src)>8*MIB or src.startswith(b'\x1b'):
+                        raise ValueError('Expected Lua source')
+                    prefix = '__'+info['name']+'__/'
+                    for ref in re.findall(r"""\b(?:icon|filename)\s*=\s*["']([^"'\r\n]{1,2048}\.png)["']""",src.decode('utf8')):
+                        if ref.startswith(prefix):
+                            refs.add(ref[len(prefix):])
+                            if len(refs)>20000:
+                                raise ValueError('Too many references')
+                    if compiler:
+                        run = subprocess.run([compiler,'-p','-'],input=src,cwd=tmp,env={'LC_ALL':'C'},
+                                             capture_output=True,timeout=5)
+                        if run.returncode:
+                            errors.append(rel+' '+run.stderr[:300].decode(errors='replace'))
+                        else:
+                            checked += 1
+                    z.writestr(entry,src)
+                else:
+                    with z.open(entry,'w') as out:
+                        shutil.copyfileobj(f,out,MIB)
+        if target.stat().st_size>500*MIB:
+            raise ValueError('ZIP exceeds desktop limit')
+        ft.validate_zip(target)
+        with zipfile.ZipFile(target) as z:
+            if z.testzip() is not None:
+                raise ValueError('CRC failure')
+        errors.extend('Missing local PNG: '+p for p in sorted(refs-paths)[:15])
+        result = dict(ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
+                      syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
+                      local_png_references=len(refs),crc='PASS',mod=stem)
+        if errors or not publish:
+            return result
+        folder = 'Factorio-Mods/Builds'
+        try:
+            ws.mkdir(folder)
+        except FileExistsError:
+            pass
+        job = folder+'/'+secrets.token_hex(10)
+        ws.mkdir(job)
+        path = job+'/'+target.name
+        with target.open('rb') as f:
+            digest = w.file_hash(f)
+            f.seek(0)
+            ws.commit(path,f,target.stat().st_size,digest)
+        result.update(ws.stat_file(path))
+        if result['sha256']!=digest:
+            raise ValueError('Saved archive differs')
+        result['absolute_path'] = str(Path(ws.root)/path)
+        return result

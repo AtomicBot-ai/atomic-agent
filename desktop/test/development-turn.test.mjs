@@ -78,3 +78,12 @@ test('reopening the audit-only trial offers a scoped retry without replacing the
   ui.restore([{k:'user',text:'hello'},other]);
   assert.equal(ui.html(other,String),'');
 });
+
+test('Factorio build request survives project instruction clipping',()=>{
+  const original={name:'Factorio Mods',text:'project rule '.repeat(700)};
+  const run=developmentInstructions(original,original.name);
+  assert.equal(run.instructions,original);
+  assert.match(run.fallback,/factorio_mod_build/);
+  assert.match(run.fallback,/Fresh tests/);
+  assert.doesNotMatch(developmentInstructions(null,'Other').fallback,/factorio_mod_build/);
+});

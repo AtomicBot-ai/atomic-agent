@@ -1,0 +1,38 @@
+"""Prepare a private service overlay from the installed bridge. Never modify it."""
+from pathlib import Path
+import json, os, shutil, subprocess, sys, tempfile
+
+def stage(base, dest):
+    if not base.is_dir() or base.resolve()!=base or base.stat().st_uid!=os.getuid() or base.stat().st_mode&0o022:
+        raise ValueError('Expected an owned private bridge directory')
+    src=Path(__file__).resolve().parent
+    original=(base/'bridge.py').read_text()
+    hook="if name in workspace.SPECS:"
+    marker="TOOLS.extend(workspace.TOOLS)"
+    if original.count(hook)!=1 or original.count(marker)!=1 or 'mod_builder' in original:
+        raise ValueError('Unrecognised bridge hooks. Service unchanged.')
+    for n in ('mod_builder.py','test_mod_builder.py'):
+        shutil.copyfile(src/n,dest/n)
+    patch=original.replace(marker,marker+'\nsys.path.append('+repr(str(dest))+')\nimport mod_builder\nTOOLS.extend(mod_builder.TOOLS)')
+    patch=patch.replace(hook,'if name in mod_builder.SPECS: return {"content":txt(mod_builder.handle(name,a))}\n        '+hook)
+    (dest/'bridge.py').write_text(patch)
+    # Run against the actual installed modules, without touching the live workspace.
+    with tempfile.TemporaryDirectory() as d:
+        tmp=Path(d)
+        for p in base.glob('*.py'):
+            if p.name!='bridge.py':
+                (tmp/p.name).symlink_to(p)
+        shutil.copyfile(dest/'bridge.py',tmp/'bridge.py')
+        subprocess.run([sys.executable,'-I','-B','-c',
+            'import sys,runpy;sys.path.insert(0,sys.argv.pop());runpy.run_path(sys.argv.pop(),run_name="__main__")',str(dest/'test_mod_builder.py'),d],
+            cwd=d,check=True)
+        def names(path):
+            out=subprocess.check_output([sys.executable,'-I','-B',str(path),'--preflight'],timeout=20)
+            return set(json.loads(out)['server_tools'])
+        before=names(base/'bridge.py')
+        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build'}:
+            raise ValueError('Unexpected tool inventory')
+        (dest/'tools.json').write_text(json.dumps(sorted(before)))
+
+if __name__=='__main__':
+    stage(Path(sys.argv[1]),Path(sys.argv[2]))

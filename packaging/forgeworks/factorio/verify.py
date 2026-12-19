@@ -1,0 +1,38 @@
+"""Check the existing desktop endpoint without invoking any MCP tools."""
+import json, sys, time, urllib.request
+from pathlib import Path
+url='http://127.0.0.1:8001/mcp'
+class LocalOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args):
+        return None
+def verify():
+    client=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly())
+    headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
+    def send(method,params,i=None):
+        body=dict(jsonrpc='2.0',method=method,params=params)
+        if i: body['id']=i
+        with client.open(urllib.request.Request(url,json.dumps(body).encode(),headers),timeout=4) as r:
+            if r.headers.get('Mcp-Session-Id'):
+                headers['Mcp-Session-Id']=r.headers['Mcp-Session-Id']
+            if not i: return
+            if r.headers.get_content_type()=='text/event-stream':
+                for line in r:
+                    if line.startswith(b'data:'):
+                        data=json.loads(line[5:])
+                        if data.get('id')==i: return data['result']
+                raise ValueError('Missing response')
+            return json.load(r)['result']
+    init=send('initialize',dict(protocolVersion='2025-03-26',clientInfo=dict(name='forgeworks-check',version='1'),capabilities={}),1)
+    headers['MCP-Protocol-Version']=init['protocolVersion']
+    send('notifications/initialized',{})
+    names={x['name'] for x in send('tools/list',{},2)['tools']}
+    required=set(json.loads(Path(sys.argv[1]).read_text()))|{'factorio_mod_build','factorio_mod_check'}
+    if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
+    print('Verified local MCP tools:',len(names))
+for attempt in range(6):
+    try:
+        verify()
+        break
+    except (OSError,ValueError,KeyError):
+        if attempt==5: raise
+        time.sleep(1)
