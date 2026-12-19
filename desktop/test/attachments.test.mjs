@@ -179,3 +179,55 @@ test("a file dropped over the palette, a sheet or the delete alert does not atta
   assert.equal(R.attDropAllowed({ ...base, modalOpen: false }), true);
   assert.equal(R.attDropAllowed(base), true);
 });
+
+test("29.9 MiB development ZIP works via picker and drop, retry replaces failed chip",async()=>{
+  const JSZip=require("jszip");
+  const {runInNewContext}=require("node:vm");
+  const name="FOI-Core.ZIP";
+  const z=new JSZip();
+  z.file("mod/control.lua","return 42");
+  z.file("mod/assets.bin",Buffer.alloc(Math.round(29.9*1024*1024)));
+  const data=await z.generateAsync({type:"nodebuffer",compression:"STORE"});
+  const path=join(outside,name);
+  writeFileSync(path,data);
+  const picked=await M.saveAttachment(state,{path},at);
+  assert.equal(picked.ok,true);
+  assert.equal(picked.mimeType,"application/zip");
+  assert.ok(readFileSync(picked.path).equals(data));
+  const api=runInNewContext(readFileSync(new URL("../renderer/attachments.js",import.meta.url),"utf8")+
+    "\n;({attAdd,attFailedZip,attComposeMessage,ATT,wait:()=>attZipQueue})",
+    {Uint8Array,BR:{attachSave:source=>M.saveAttachment(state,source,at)}});
+  const file=new File([data],name);
+  const src={file,path};
+  api.attAdd([{path,file:{name,size:M.ZIP_MAX_BYTES+1}}],"drop");
+  await api.wait();
+  assert.ok(api.attFailedZip());
+  api.attAdd([src],"drop");
+  await api.wait();
+  assert.equal(api.attFailedZip(),false);
+  assert.equal(api.ATT.items.length,1);
+  const item=api.ATT.items[0];
+  assert.equal(item.status,"ready",item.error);
+  const sent=api.attComposeMessage("continue development");
+  assert.ok(sent.includes(item.saved.path));
+  assert.ok(sent.length<2048);
+  const saved=await JSZip.loadAsync(readFileSync(item.saved.path),{checkCRC32:true});
+  assert.equal(await saved.file("mod/control.lua").async("string"),"return 42");
+  await M.discardAttachment(state,item.saved.path);
+  await M.discardAttachment(state,picked.path);
+});
+
+test("larger ZIP allowance requires signature and extension, picker rejects over-limit files",async()=>{
+  assert.equal(R.attDocumentLimit("mod.ZIP"),M.ZIP_MAX_BYTES);
+  assert.equal(R.attDocumentLimit("notes.md"),M.DOCUMENT_MAX_BYTES);
+  const fake=Buffer.alloc(M.DOCUMENT_MAX_BYTES+1);
+  assert.equal((await M.saveAttachment(state,{name:"fake.zip",bytes:fake})).ok,false);
+  fake.set([80,75,3,4]);
+  assert.equal((await M.saveAttachment(state,{name:"fake.docx",bytes:fake})).reason,"too-large");
+  const path=join(outside,"oversize.zip");
+  writeFileSync(path,"");
+  require("node:fs").truncateSync(path,M.ZIP_MAX_BYTES+1);
+  const result=await M.saveAttachment(state,{path});
+  assert.equal(result.reason,"too-large");
+  assert.match(result.error,/64 MiB/);
+});

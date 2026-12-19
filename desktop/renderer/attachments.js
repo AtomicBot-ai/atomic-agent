@@ -60,6 +60,11 @@ const ATT_DOCUMENT_EXTENSIONS = new Set([
 const ATT_MAX_DIMENSION_PX = 2048;
 const ATT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;     // main/attachments.ts IMAGE_MAX_BYTES
 const ATT_DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;  // main/attachments.ts DOCUMENT_MAX_BYTES
+const ATT_ZIP_MAX_BYTES = 64 * 1024 * 1024;
+function attDocumentLimit(name) {
+  return attExtension(name) === 'zip' ? ATT_ZIP_MAX_BYTES : ATT_DOCUMENT_MAX_BYTES;
+}
+let attZipQueue = Promise.resolve();
 const ATT_MAX_ITEMS = 10;
 const ATT_IMAGE_READ_MAX = 64 * 1024 * 1024;      // main/attachments.ts PICKED_IMAGE_READ_MAX: never decoded past this
 const ATT_THUMB_PX = 112;                         // a 56 px tile at 2x
@@ -281,6 +286,7 @@ function attAdd(sources, method) {
       toast('Too many attachments', 'Up to ' + ATT_MAX_ITEMS + ' files go with one message', 'bad');
       break;
     }
+    if (attExtension(name) === 'zip') ATT.items = ATT.items.filter(i => i.key !== key || i.status !== 'error');
     const kind = attClassifyName(name);
     const transcribe = kind === 'audio' && typeof trxOffer === 'function' && trxOffer();
     const item = {id: 'att' + (++ATT.seq), key, name: name || 'file', size: size || 0, method,
@@ -292,7 +298,10 @@ function attAdd(sources, method) {
       attFail(item, kind === 'audio' ? 'Audio files are not supported yet' : 'This file type is not supported');
       continue;
     }
-    attPrepare(item, src).catch(() => attFail(item, 'The file could not be read'));
+    const prepare = () => attLive(item) && attPrepare(item, src).catch(() => attFail(item, 'The file could not be read'));
+    // Avoid buffering several large archives across IPC simultaneously.
+    if (attExtension(name) === 'zip') attZipQueue = attZipQueue.then(prepare,prepare);
+    else prepare();
   }
   if (skipped && !added) toast('Already attached', skipped === 1 ? 'That file is already in this message' : 'Those files are already in this message');
   attRepaint();
@@ -334,7 +343,8 @@ async function attPrepare(item, src) {
   } else if (src.path && !src.file) {
     saveArg = {path: src.path, name: item.name};
   } else {
-    if (src.file.size > ATT_DOCUMENT_MAX_BYTES) return attFail(item, 'Files can be up to 20 MB; this one is ' + attFormatBytes(src.file.size));
+    const limit = attDocumentLimit(item.name);
+    if (src.file.size > limit) return attFail(item, (limit === ATT_ZIP_MAX_BYTES ? 'ZIP files can be up to 64 MiB. This archive is ' : 'Files can be up to 20 MB; this one is ') + attFormatBytes(src.file.size));
     saveArg = {bytes: new Uint8Array(await src.file.arrayBuffer()), name: item.name};
   }
   if (!attLive(item)) return;
@@ -406,6 +416,9 @@ function attModelSeesImages() {
 
 /* ---------- what submit() asks ---------- */
 
+function attFailedZip() {
+  return ATT.items.some(i=>i.status==='error' && attExtension(i.name)==='zip');
+}
 function attPreparing() { return ATT.items.some((i) => i.status === 'preparing'); }
 function attHasReady() { return ATT.items.some((i) => i.status === 'ready'); }
 /** The message to send: the caption plus the block, or the caption alone with no file ready. */
@@ -824,6 +837,6 @@ if (typeof document !== 'undefined') {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {attClassifyName, attClassifyDroppedPaths, attBuildMessage, attSplitMessage, attFormatBytes,
+  module.exports = {attDocumentLimit, attClassifyName, attClassifyDroppedPaths, attBuildMessage, attSplitMessage, attFormatBytes,
     attSizeBucket, attDisplayName, attQueueLabel, attPlainText, attParseSize, attDropAllowed, ATT_HINT_LINE};
 }

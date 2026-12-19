@@ -8413,6 +8413,10 @@ function submit(preparedSkillText, opts) {
   const rawSlash = !widgetPlain && typeof preparedSkillText !== 'string' && typed.startsWith('/');
   // Continue and the plan hand-off send their own fixed words (`plain`): the chips wait for a message of the person's.
   const withFiles = !rawSlash && !(opts && opts.plain);
+  if (withFiles && typeof attFailedZip === 'function' && attFailedZip()) {
+    toast('ZIP attachment failed', 'Remove the failed ZIP or attach it again before sending. Your draft is still here.', 'bad');
+    return;
+  }
   if (withFiles && attPreparing()) { toast('Attachments are still being prepared', 'Send once every chip is ready. Your message stays in the box', 'bad'); return; }
   // ATO-4206: quotes taken from a reply go ahead of the typed words (quote-reply.js).
   const text = withFiles ? attComposeMessage(typeof qrComposeMessage === 'function' ? qrComposeMessage(typed) : typed) : typed;

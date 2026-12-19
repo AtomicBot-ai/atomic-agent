@@ -26,12 +26,15 @@
  */
 
 import type { Stats } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, unlink, writeFile } from "node:fs/promises";
+import { readBounded } from "./project-import.js";
 import { extname, join, sep } from "node:path";
 
 /** Biggest image the agent is sent, after the renderer's downscale. */
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-/** Biggest document. */
+/** ZIP files stay in the local inbox. Only their paths enter the chat. */
+export const ZIP_MAX_BYTES = 64 * 1024 * 1024;
+/** Biggest ordinary document. */
 export const DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;
 
 export type AttachmentKind = "image" | "document";
@@ -296,7 +299,8 @@ async function writeUnique(dayDir: string, base: string, bytes: Uint8Array): Pro
   throw new Error(`inbox: no free name for ${base} in ${dayDir}`);
 }
 
-function tooLarge(kind: AttachmentKind, bytes: number): SaveResult {
+function tooLarge(kind: AttachmentKind, bytes: number, zip = false): SaveResult {
+  if (zip) return {ok:false, reason:"too-large", error:"ZIP files can be up to 64 MiB. This archive is "+formatBytes(bytes)};
   return kind === "image"
     ? { ok: false, reason: "too-large", error: `Images can be up to 10 MB; this one is ${formatBytes(bytes)} even after resizing` }
     : { ok: false, reason: "too-large", error: `Files can be up to 20 MB; this one is ${formatBytes(bytes)}` };
@@ -311,9 +315,11 @@ async function readSource(path: string): Promise<{ ok: true; bytes: Uint8Array }
     return { ok: false, result: { ok: false, reason: "unreadable", error: "The file could not be read" } };
   }
   if (!info.isFile()) return { ok: false, result: { ok: false, reason: "not-a-file", error: "Only files can be attached, not folders or links" } };
-  if (info.size > DOCUMENT_MAX_BYTES) return { ok: false, result: tooLarge("document", info.size) };
+  const zip = extname(path).toLowerCase() === ".zip";
+  const limit = zip ? ZIP_MAX_BYTES : DOCUMENT_MAX_BYTES;
+  if (info.size > limit) return { ok: false, result: tooLarge("document", info.size, zip) };
   try {
-    return { ok: true, bytes: new Uint8Array(await readFile(path)) };
+    return { ok: true, bytes: await readBounded(path, limit) };
   } catch {
     return { ok: false, result: { ok: false, reason: "unreadable", error: "The file could not be read" } };
   }
@@ -345,8 +351,12 @@ export async function saveAttachment(
   if (kind === "document" && IMAGE_NAME.test(rawName ?? "")) {
     return { ok: false, reason: "not-an-image", error: "This file is named like an image, but it is not one" };
   }
-  const cap = kind === "image" ? IMAGE_MAX_BYTES : DOCUMENT_MAX_BYTES;
-  if (bytes.byteLength > cap) return tooLarge(kind, bytes.byteLength);
+  const namedZip = extname(rawName ?? "").toLowerCase() === ".zip";
+  const zip = namedZip && sniffMime(bytes) === "application/zip";
+  if (namedZip && !zip && bytes.byteLength > DOCUMENT_MAX_BYTES)
+    return {ok:false, reason:"unreadable", error:"Missing ZIP signature. Check the archive before attaching it."};
+  const cap = kind === "image" ? IMAGE_MAX_BYTES : zip ? ZIP_MAX_BYTES : DOCUMENT_MAX_BYTES;
+  if (bytes.byteLength > cap) return tooLarge(kind, bytes.byteLength, zip);
   const stamp = now();
   const base = `${formatTime(stamp)}-${inboxBasename(rawName, mimeType)}`;
   const { path, name } = await writeUnique(join(inboxDir(stateDir), formatDay(stamp)), base, bytes);

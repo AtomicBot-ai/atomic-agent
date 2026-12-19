@@ -36,3 +36,7 @@ The model actions follow Radiance core/fleet/fleet.cpp at acd90986892f8c6da16342
 Filter Project Sources by path and use Select matches or Clear matches to change only the filtered set. Selections outside the filter are retained. Checking files controls manual draft insertion. Automatic retrieval is governed separately by the project setting.
 
 Click a preview to enlarge it. Save PNG opens a native picker in the project folder or Downloads. Choose a new filename. Export verifies the stored bytes and keeps the original background. A restoration confirmation appears only after the desktop observes Qwen resident again. It records the completed handoff, not current residency after idle unloading.
+
+## Development ZIP attachments
+
+Attach a ZIP up to 64 MiB directly to a chat using the picker, paste or drag and drop. Large ZIPs are saved one at a time. The agent receives the local inbox path and can inspect the archive using its file tools. Attaching a ZIP does not automatically extract or run its contents. For a working copy use Edit project → Project Sources → Extract ZIP for development. A failed ZIP blocks ordinary submission until removed or successfully reattached. Regular document and image limits are unchanged.
