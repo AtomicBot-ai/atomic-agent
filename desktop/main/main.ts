@@ -1610,9 +1610,23 @@ function wireIpc(client: AgentClient): void {
     id=>readProjects(DESKTOP_STATE_DIR).projects.find(p=>p.id===id)?.folder,
     bytes=>!nativeImage.createFromBuffer(bytes).isEmpty());
   gpuShare.reserved=()=>flux.queue.blocked;
-  ipcMain.handle("forgeworks:flux",(event,action,p)=>{
+  ipcMain.handle("forgeworks:flux",async(event,action,p)=>{
     if(event.sender!==win?.webContents || event.senderFrame!==event.sender.mainFrame || client.isRemote)
       throw Error("Previews require the local desktop.");
+    if(action==="export" && win){
+      const png=await flux.image(p.project,p.id);
+      const project=readProjects(DESKTOP_STATE_DIR).projects.find(row=>row.id===p.project);
+      const picked=await dialog.showSaveDialog(win,{
+        title:"Save private FLUX preview",
+        defaultPath:join(project?.folder || app.getPath("downloads"),"preview-"+p.id.slice(0,8)+".png"),
+        filters:[{name:"PNG image",extensions:["png"]}]
+      });
+      if(picked.canceled||!picked.filePath) return false;
+      if(!/\.png$/i.test(picked.filePath)) throw Error("Choose a PNG filename.");
+      const {writeFile}=await import("node:fs/promises");
+      await writeFile(picked.filePath,png,{flag:"wx",mode:0o600});
+      return true;
+    }
     return flux.request(action,p);
   });
   /** Chat turns held for a local generation, and how each is dropped (agent:cancel). */

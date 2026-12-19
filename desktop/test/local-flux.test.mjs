@@ -109,4 +109,7 @@ test('MCP handshake, qualified generation, verified retrieval, project separatio
   assert.equal((await next.request('history',p))[0].hash,hash);
   assert.equal((await next.request('history',{project:'b'})).length,0);
   assert.equal(await next.request('image',{...p,id}),'data:image/png;base64,'+png.toString('base64'));
+  assert.deepEqual(await next.image(p.project,id),png);
+  await assert.rejects(next.image("b",id));
+  await assert.rejects(next.image(p.project,"../outside"));
 });

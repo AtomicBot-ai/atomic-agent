@@ -580,3 +580,14 @@ body.electron.platform-linux #toolbar.sb-open{padding-left:272px}
 .fw-sources pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .fw-sources .fw-file{border-top:1px solid #8884;padding:8px 0;overflow-wrap:anywhere}
 .fw-sources .fw-file button{float:right}
+
+.fw-sources .fw-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}
+.fw-sources .fw-actions input[type=search]{flex:1;min-width:140px}
+.fw-sources fieldset>label.sd-cap{display:block}
+.fw-sources .fw-group{padding:8px 0;border-top:1px solid #8884}
+.fw-sources .fw-group>summary{padding:5px 0}
+.fw-sources #fw-list{max-height:35vh;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.fw-sources .fw-file{display:flow-root}
+.fw-sources .fw-file label{display:block;overflow-wrap:anywhere}
+.fw-sources input[hidden]{display:none}
+.sheet.sheet-project:has(.fw-sources[open]){width:min(740px,93vw);max-width:93vw}

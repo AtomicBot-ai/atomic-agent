@@ -168,6 +168,12 @@ export function localFlux(root:string,busy:()=>boolean,folder:(id:string)=>strin
     // No privileged operation at boot. The next chat can cold-start Radiance.
     await rm(marker,{force:true});
   }).catch(e=>console.warn("Private preview recovery failed",String(e)));
+  async function image(project:string,id:string){
+    if(typeof id!=="string"||!(/^[0-9a-f-]{36}$/.test(id))) throw Error("Invalid preview ID.");
+    const path=join(dir(project),id);
+    const info=JSON.parse(await readFile(join(path,"info.json"),"utf8"));
+    return verifyPng(await readFile(join(path,"preview.png")),info.hash,info);
+  }
   async function request(action:string,p:Preview & {id:string}){
     const base=dir(p.project);
     if(action==="start") return queue.enqueue(p);
@@ -181,12 +187,8 @@ export function localFlux(root:string,busy:()=>boolean,folder:(id:string)=>strin
       }
       return rows.sort((a,b)=>b.time-a.time);
     }
-    if(action==="image"&&/^[0-9a-f-]{36}$/.test(p.id)){
-      const path=join(base,p.id);
-      const info=JSON.parse(await readFile(join(path,"info.json"),"utf8"));
-      return "data:image/png;base64,"+verifyPng(await readFile(join(path,"preview.png")),info.hash,info).toString("base64");
-    }
+    if(action==="image") return "data:image/png;base64,"+(await image(p.project,p.id)).toString("base64");
     throw Error("Invalid preview request.");
   }
-  return {queue,request};
+  return {queue,request,image};
 }

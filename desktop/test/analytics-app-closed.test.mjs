@@ -98,7 +98,8 @@ function session(body, { analyticsOff = false } = {}) {
     const lc = require(${JSON.stringify(join(OUT, "lifecycle.js"))});
     const STATE = ${JSON.stringify(state)};
     core.initAnalytics({ stateDir: STATE, tuiStateDir: ${JSON.stringify(tui)}, freshState: true, testRun: true });
-    (async () => { ${body} })().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+    // Flush piped analytics before exiting, including the 200-event burst.
+    (async () => { ${body} })().then(() => process.stderr.write("", () => process.exit(0)), (e) => { console.error(e); process.exit(1); });
   `;
   const r = spawnSync(process.execPath, ["-e", code], { env, encoding: "utf8", timeout: 20_000 });
   assert.equal(r.status, 0, r.stderr);

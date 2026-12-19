@@ -118,6 +118,33 @@ const ForgeworksSources = (() => {
     projectEditRedraw({});
   }
 
+  function fileList(x) {
+    const query=(x.query||'').trim().toLowerCase();
+    const groups=new Map();
+    x.data.files.forEach((f,i)=>{
+      if(!f.name.toLowerCase().includes(query)) return;
+      const slash=f.name.indexOf('/');
+      const group=slash<0?'':f.name.slice(0,slash);
+      if(!groups.has(group)) groups.set(group,[]);
+      groups.get(group).push({f,i});
+    });
+    const count=[...groups.values()].reduce((n,g)=>n+g.length,0);
+    const actions='<div class="fw-actions"><span>'+count+' matches</span>'+
+      '<button type="button" class="btn btn-s sm" data-fw-bulk="all">Select matches</button>'+
+      '<button type="button" class="btn btn-s sm" data-fw-bulk="clear">Clear matches</button></div>';
+    return actions+[...groups].map(([group,items])=>{
+      const rows=items.map(({f,i})=>
+        '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>'+
+        '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+(f.unavailable?' disabled':'')+'> '+
+        esc(group?f.name.slice(group.length+1):f.name)+(f.unavailable?' · unavailable':f.linked?' · linked':'')+'</label>'+
+        '<details><summary>Preview</summary><pre>'+esc(f.text.slice(0,8192))+(f.text.length>8192?'…':'')+'</pre></details></div>'
+      ).join('');
+      if(!group) return rows;
+      return '<details class="fw-group"'+(query?' open':'')+'><summary>'+esc(group)+' · '+items.length+(items.length===1?' file':' files')+'</summary>'+
+        '<button type="button" class="btn btn-s sm" data-fw-bulk="group">Select folder matches</button>'+rows+'</details>';
+    }).join('');
+  }
+
   function html(e, p) {
     if (!p || !p.folder) return '';
     if (e.x && e.x.folder) return '<p class="sd-cap">Save the folder change and reopen Project Sources to edit the new folder.</p>';
@@ -136,21 +163,18 @@ const ForgeworksSources = (() => {
     const x = e.sources;
     if (x.loading) return '<p class="sd-cap">Loading Project Sources…</p>';
     if (x.failed) return '<p class="sd-cap tuierr">Sources unavailable: '+esc(x.failed)+'</p>';
-    const rows = x.data.files.map((f,i) =>
-      '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>' +
-      '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+'> '+esc(f.name)+(f.unavailable?' · unavailable':f.linked?' · linked':'')+'</label>' +
-      '<details><summary>Preview</summary><pre>'+esc(f.text.slice(0,8192))+(f.text.length>8192?'…':'')+'</pre></details></div>'
-    ).join('');
+    const rows=x.data.files.length?'<div class="fw-actions"><input type="search" id="fw-search" class="tk-inp" placeholder="Filter by filename or path" aria-label="Filter sources" value="'+esc(x.query||'')+'"><span id="fw-count">'+x.selected.size+' selected</span></div>'+
+      '<div id="fw-list">'+fileList(x)+'</div>':'';
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
       lessonsHTML(e,x)+
-      '<label class="sd-cap">Add UTF-8 text files or ZIP snapshots · 16 MiB total<input type="file" id="fw-files" multiple></label>'+
-      '<label class="sd-cap">Import a folder of text files<input type="file" id="fw-folder" webkitdirectory multiple></label>'+
-      '<button type="button" class="btn btn-s sm" data-fw-pick="zip">Import ZIP…</button> '+
-      '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development…</button> '+
-      '<small>Extraction creates an editable project subfolder immediately, even if you cancel. Hidden, sensitive and generated paths are skipped. Review before running code.</small> '+
-      '<button type="button" class="btn btn-s sm" data-fw-pick="link">Link project files…</button>'+
-      '<p class="sd-cap">Linked files refresh on open and before automatic retrieval. ZIP imports are snapshots. Review files before sharing.</p>'+
+      '<div class="fw-actions"><button type="button" class="btn btn-s sm" data-fw-input="fw-files">Add files or ZIP…</button>'+
+      '<input type="file" id="fw-files" hidden multiple><button type="button" class="btn btn-s sm" data-fw-input="fw-folder">Add text folder…</button>'+
+      '<input type="file" id="fw-folder" hidden webkitdirectory multiple>'+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="link">Link files…</button></div>'+
+      '<p class="sd-cap">Text and ZIP snapshots · 16 MiB total. Linked files refresh automatically.</p>'+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development…</button>'+
+      '<p class="sd-cap">Creates an editable folder immediately, even if you cancel. Some paths are skipped. Review before running code.</p>'+
       (x.notice?'<p role="status">'+esc(x.notice)+'</p>':'')+rows+
       '<label><input type="checkbox" id="fw-auto"'+(x.data.automatic?' checked':'')+'> Automatically use sources in project chats</label>'+
       '<p class="sd-cap">Relevant excerpts and notes go to the selected model, including cloud models, and may remain in chat history. Remote agents are excluded.</p>'+
@@ -214,6 +238,12 @@ const ForgeworksSources = (() => {
         x.dirty = true;
         return;
       }
+      if(t.id==='fw-search'){
+        const x=PROJECTS.edit.sources;
+        x.query=t.value;
+        document.getElementById('fw-list').innerHTML=fileList(x);
+        return;
+      }
       if (t.id !== 'fw-notes') return;
       const x = PROJECTS.edit.sources;
       x.data.notes = t.value;
@@ -237,6 +267,7 @@ const ForgeworksSources = (() => {
       if (t.dataset.fwSelect !== undefined) {
         const name = x.data.files[Number(t.dataset.fwSelect)].name;
         if (t.checked) x.selected.add(name); else x.selected.delete(name);
+        document.getElementById('fw-count').textContent=x.selected.size+' selected';
       }
       if (!['fw-files','fw-folder'].includes(t.id) || x.reading || !t.files.length) return;
       const files = Array.from(t.files);
@@ -244,7 +275,7 @@ const ForgeworksSources = (() => {
       x.open = x.reading = true;
       x.error = '';
       projectEditRedraw({});
-      try { x.data = await add(x.data, files); x.dirty = true; }
+      try { x.data = await add(x.data, files); x.query=''; x.dirty = true; }
       catch (err) { x.error = err.message; }
       finally {
         x.reading = false;
@@ -252,6 +283,19 @@ const ForgeworksSources = (() => {
       }
     });
     document.addEventListener('click', async ev => {
+      const target=ev.target;
+      if(target.closest?.('.fw-sources')){
+        if(target.dataset.fwInput) return document.getElementById(target.dataset.fwInput).click();
+        const bulk=target.dataset.fwBulk;
+        if(bulk){
+          const root=target.closest(bulk==='group'?'.fw-group':'#fw-list');
+          for(const input of root.querySelectorAll('[data-fw-select]:enabled')){
+            input.checked=bulk!=='clear';
+            input.dispatchEvent(new Event('change',{bubbles:true}));
+          }
+          return;
+        }
+      }
       if (ev.target.id === 'fw-add-lesson') return addLesson(PROJECTS.edit.sources,'');
       if (ev.target.dataset?.lessonRemove !== undefined) {
         const x = PROJECTS.edit.sources;
@@ -276,7 +320,7 @@ const ForgeworksSources = (() => {
             throw Error('Duplicate file path. Remove the existing source before importing.');
           x.data = validate({...x.data,files});
           x.dirty = true;
-          x.notice += result.files.length + ' added · ' + result.skipped + ' skipped';
+          x.query=''; x.notice += result.files.length + ' added · ' + result.skipped + ' skipped';
         } catch (err) { x.error = err.message; }
         finally {
           x.reading = false;
@@ -293,6 +337,6 @@ const ForgeworksSources = (() => {
       projectEditRedraw({});
     });
   }
-  return {html, prepare, commit, load, save, add, context, suggestions};
+  return {html, prepare, commit, load, save, add, context, suggestions, fileList};
 })();
 if (typeof module !== 'undefined') module.exports = ForgeworksSources;

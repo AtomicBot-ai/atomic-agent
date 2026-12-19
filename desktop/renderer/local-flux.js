@@ -37,20 +37,46 @@ const LocalFlux = (() => {
       const history=await BR.localFlux('history',ctx);
       if(token!==serial || !host.isConnected) return;
       host.dataset.state=key;
-      host.innerHTML=rows.map(j=>'<p>'+esc(j.prompt)+' · '+esc(j.phase)+(j.error?' · '+esc(j.error):'')+
-        (!j.done&&!j.cancelled?' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button>':'')+'</p>').join('')+
+      host.innerHTML=rows.map(j=>'<p>'+(j.hash?'':esc(j.prompt)+' · ')+esc(j.phase)+(j.error?' · '+esc(j.error):'')+
+        (!j.hash&&!j.done&&!j.cancelled?' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button>':'')+'</p>').join('')+
         (active.some(j=>!mine(j))?'<p>GPU queue active · <button class="btn btn-s sm" data-flux-open>Manage</button></p>':'');
-      for(const item of history.filter(mine).slice(0,5).reverse()) await card(host,item,ctx);
+      for(const item of history.filter(mine).slice(0,5).reverse()) await card(host,item,ctx,jobs.find(j=>j.id===item.id)?.phase==='Saved');
       if(host.isConnected && host.children.length && (!S.log.length || S.stick)) host.scrollIntoView({block:'end'});
     } catch(e) { if(host.isConnected && host.children.length) host.textContent=e.message; }
   }
-  async function card(host,item,ctx) {
+  async function card(host,item,ctx,restored=false) {
     const box=document.createElement('figure');
     box.style.cssText='margin:16px 0;overflow-wrap:anywhere';
-    box.innerHTML='<figcaption>'+esc(item.prompt)+'</figcaption><img style="max-width:100%;width:384px;border-radius:12px" alt="Private preview"><p>Private preview · '+esc(item.width)+' × '+esc(item.height)+' · seed '+esc(item.seed)+' <button class="btn btn-s sm">Regenerate…</button></p>';
+    box.innerHTML='<figcaption>'+esc(item.prompt)+'</figcaption><img style="max-width:100%;width:384px;border-radius:12px" alt="Private preview"><p>Private preview · '+esc(item.width)+' × '+esc(item.height)+' · seed '+esc(item.seed)+' <button class="btn btn-s sm">Regenerate…</button> <button class="btn btn-s sm" data-view>Enlarge</button> <button class="btn btn-s sm" data-export>Save PNG…</button></p>'+(restored?'<small>Qwen restoration confirmed</small>':'');
     box.querySelector('button').onclick=()=>open(item);
+    const img=box.querySelector('img');
+    const view=box.querySelector('[data-view]');
+    view.disabled=true;
+    view.onclick=()=>{
+      const viewer=document.createElement('dialog');
+      viewer.style.cssText='max-width:96vw;max-height:95vh;background:#222427;border:0;border-radius:12px;padding:12px';
+      const full=img.cloneNode();
+      full.style.cssText='display:block;max-width:90vw;max-height:80vh;object-fit:contain';
+      const close=document.createElement('button');
+      close.className='btn btn-s sm'; close.textContent='Close';
+      close.onclick=()=>viewer.close();
+      viewer.onclose=()=>viewer.remove();
+      viewer.append(close,full);
+      document.body.append(viewer);
+      viewer.showModal();
+    };
+    img.style.cursor='zoom-in';
+    img.onclick=()=>view.click();
+    const save=box.querySelector('[data-export]');
+    save.onclick=async()=>{
+      save.disabled=true;
+      try {
+        if(await BR.localFlux('export',{...ctx,id:item.id})) save.textContent='Saved · Save again…';
+      } catch(e){fail(e);}
+      finally {save.disabled=false;}
+    };
     host.append(box);
-    try { box.querySelector('img').src=await BR.localFlux('image',{...ctx,id:item.id}); }
+    try { img.src=await BR.localFlux('image',{...ctx,id:item.id}); view.disabled=false; }
     catch { box.querySelector('img').alt='Missing or damaged PNG'; }
   }
   async function start(p,ctx) {
@@ -62,7 +88,7 @@ const LocalFlux = (() => {
     const ctx=scope();
     let prompt=text.replace(/^\/flux\s+/i,'');
     if(/factorio/i.test(prompt)&&/icon|sprite/i.test(prompt))
-      prompt+=' Original industrial game asset, isometric view, readable mechanical silhouette, weathered metal, isolated on uniform magenta, no lettering.';
+      prompt+=(/ore crusher/i.test(prompt)?' Wide open feed hopper with visible ore, two exposed toothed crushing rollers, side drive gears and a lower discharge chute.':'')+' Original industrial game asset, isometric view, readable mechanical silhouette, weathered metal, isolated on uniform magenta, no lettering.';
     try {
       await start({prompt,seed:seed(),width:1024,height:1024},ctx);
       if(entry?.isConnected && entry.value.trim()===text && scope().chat===ctx.chat) {
@@ -100,7 +126,7 @@ const LocalFlux = (() => {
     d.showModal();
     try {
       const jobs=await BR.localFlux('jobs',ctx);
-      d.querySelector('section').innerHTML=jobs.filter(j=>!j.done).map(j=>'<p>'+esc(j.phase)+' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button></p>').join('');
+      d.querySelector('section').innerHTML=jobs.filter(j=>!j.done).map(j=>'<p>'+esc(j.phase)+(j.hash?'':' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button>')+'</p>').join('');
       const rows=await BR.localFlux('history',ctx),list=d.querySelector('div');
       const more=document.createElement('button');
       more.className='btn btn-s sm'; more.textContent='Show older previews';

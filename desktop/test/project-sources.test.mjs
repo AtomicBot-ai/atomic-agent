@@ -64,3 +64,23 @@ test('folder import retains relative paths, opt-in and large file contents',asyn
   assert.deepEqual(data.files.map(f=>f.name),['a/rules.md','b/rules.md']);
   assert.equal(data.automatic,true);
 });
+
+test('grouping and filtering keep original indices and selection across archives',()=>{
+  globalThis.esc=s=>s.replaceAll('<','&lt;');
+  try {
+    const files=Array.from({length:79},(_,i)=>({name:(i===78?'other':'core')+'/src/'+i+'.lua',text:'<script>'}));
+    const x={data:{files},selected:new Set([files[77].name])};
+    const all=sources.fileList(x);
+    assert.match(all,/core · 78 files/);
+    assert.match(all,/other · 1 file</);
+    assert.doesNotMatch(all,/<script>/);
+    x.query='SRC/77.LUA';
+    const result=sources.fileList(x);
+    assert.match(result,/data-fw-select="77" checked/);
+    assert.match(result,/class="fw-group" open/);
+    assert.doesNotMatch(result,/other ·/);
+    x.query='missing';
+    assert.match(sources.fileList(x),/0 matches/);
+    assert.equal(x.selected.size,1);
+  } finally {delete globalThis.esc;}
+});
