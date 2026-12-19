@@ -139,3 +139,16 @@ For an authorized isolated native smoke test, pass the returned smoke_mods
 array to factorio_smoke as mods, including any additional required verified
 dependencies. The bridge never starts the game during packaging. The pair
 alone does not establish that all integrations are installed or accepted.
+
+### Direct recovery checks
+
+For factorio_lua_tests on an editable Orbital Industry recovery, send only
+
+    {"path":"Factorio-Mods/Tests/FOI-recovery52-owner-work/modsrc/forgeworks-orbital-industry_0.15.0"}
+
+Use the actual active kit and version. The tool discovers tests and the
+recorded Core archive. To select individual cases add a tests array such
+as ["test_recovery44_cs2_pending_veto.lua"]. Production scripts go to
+factorio_mod_check for syntax checking. A subset never replaces the full
+build suite. Core hints naming the kit's modsrc, matching Core folder or
+mods directory resolve to the recorded ZIP. Foreign locations are refused.

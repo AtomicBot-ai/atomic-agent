@@ -30,7 +30,8 @@ def edit_args(a):
     raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
 
 TOOLS=[
-    spec('factorio_lua_tests','Run isolated Lua 5.4 host tests after edits before build. path = mod folder, tests = directory of Lua tests, core = optional Core folder. All workspace relative. No native acceptance or Python harness.',{'path':w.PATH,'tests':w.PATH,'core':w.PATH},['path','tests']),
+    spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
+         {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
@@ -140,7 +141,7 @@ def run(name,a):
     ws=w.ws()
     if name=='factorio_lua_tests':
         import mod_lua
-        return mod_lua.run(ws,a)
+        return mod_lua.direct(ws,p,a)
     if name=='factorio_dependencies': return dependencies(ws,p)
     if name=='factorio_find': return find(ws,a)
     if name=='factorio_edit': return edit(ws,p,a)

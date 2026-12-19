@@ -35,6 +35,8 @@ def verify():
             raise ValueError('Stale Factorio tool contract on port 8001')
     if 'pinned Core' not in catalog['factorio_mod_build']['description']:
         raise ValueError('Recovery Lua checks missing from active bridge')
+    if catalog['factorio_lua_tests']['inputSchema']['required']!=['path']:
+        raise ValueError('Stale Lua recovery contract')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'oldString' not in edit['description']:

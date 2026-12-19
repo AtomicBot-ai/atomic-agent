@@ -89,7 +89,18 @@ def archive_files(path):
                     yield name, stream
 
 
-def recovery(ws, base, target):
+def direct(ws, base, args):
+    import re
+    if (len(base)>=5 and base[:2]==['Factorio-Mods','Tests'] and base[-2]=='modsrc'
+            and re.fullmatch(r'forgeworks-orbital-industry_[0-9]+\.[0-9]+\.[0-9]+',base[-1])):
+        with tempfile.TemporaryDirectory() as tmp:
+            return recovery(ws,base,None,Path(tmp),args)
+    if not isinstance(args.get('tests'),str):
+        raise ValueError('Expected tests directory. For Orbital Industry use only path to the mod under modsrc.')
+    return run(ws,args)
+
+
+def recovery(ws, base, target, scratch=None, request=None):
     """Use only the paired Core specified in this recovery kit."""
     import json, re
     import workspace as w
@@ -102,7 +113,8 @@ def recovery(ws, base, target):
             raise ValueError('Invalid recovery source record')
         packages = record['packages']
         matches = [k for k in packages if re.fullmatch(r'forgeworks-core_[0-9]+\.[0-9]+\.[0-9]+',k)]
-        if len(matches)!=1 or target.stem not in packages:
+        candidate = target.stem if target else base[-1]
+        if len(matches)!=1 or candidate not in packages:
             raise ValueError('Expected one paired Core and matching candidate identity')
         stem = matches[0]
         row = packages[stem]
@@ -110,19 +122,45 @@ def recovery(ws, base, target):
         if (not isinstance(row,dict) or row.get('path')!='mods/'+filename
                 or not w.sha_ok(row.get('sha256')) or record.get('core_sha256')!=row['sha256']):
             raise ValueError('Invalid paired Core path or digest')
-        core = target.parent/filename
+        core = (target.parent if target else scratch)/filename
         with ws.directory(root,mid,kit+['mods']) as d, os.fdopen(ws.file_fd(d,mid,filename),'rb') as f:
             data = f.read(33554433)
         if len(data)>33554432 or hashlib.sha256(data).hexdigest()!=row['sha256']:
             raise ValueError('Core ZIP oversized or changed since source record')
         core.write_bytes(data)
     args = dict(path='/'.join(base),tests='/'.join(kit+['tests']),core='/'.join(kit+['mods',filename]))
-    report = run(ws,args,{'path':target,'core':core})
+    selection = None
+    archives = {'core':core}
+    if target:
+        archives['path'] = target
+    else:
+        supplied = request.get('core',args['core'])
+        aliases = ['/'.join(kit+['modsrc']), '/'.join(kit+['modsrc',stem]), '/'.join(kit+['mods'])]
+        if supplied not in [args['core'],*aliases]:
+            raise ValueError('Core differs from the recovery record. Omit core and send only path.')
+        tests = request.get('tests',args['tests'])
+        if isinstance(tests,list):
+            if not 1<=len(tests)<=128:
+                raise ValueError('Select 1 to 128 tests or omit tests for the full suite')
+            selection = []
+            for item in tests:
+                if not isinstance(item,str):
+                    raise ValueError('Expected test filenames')
+                name = item.removeprefix(args['tests']+'/').removeprefix('tests/')
+                if not re.fullmatch(r'test_[a-zA-Z0-9_-]+\.lua',name) or name in selection:
+                    raise ValueError('Select unique test_*.lua names only. For scripts use factorio_mod_check. Send only path for all tests.')
+                selection.append(name)
+        elif tests!=args['tests']:
+            raise ValueError('Use the kit tests directory or omit tests for the full suite')
+    report = run(ws,args,archives,selection)
+    report['input_kind'] = 'candidate ZIP' if target else 'editable source'
+    report['selection'] = selection if selection else 'all'
+
     report['core_zip'] = dict(path=args['core'],sha256=row['sha256'])
     return report
 
 
-def run(ws, a, archives=None):
+def run(ws, a, archives=None, selection=None):
     import workspace as w
     from mod_builder import files
     digest = hashlib.sha256()
@@ -144,6 +182,11 @@ def run(ws, a, archives=None):
                 total += len(data)
                 if len(data)>8388608 or total>67108864:
                     raise ValueError('Lua snapshot limit exceeded')
+                if key=='path' and name=='info.json' and archives and 'path' not in archives:
+                    import json, factorio_test as ft
+                    meta = json.loads(data,object_pairs_hook=ft.unique_metadata)
+                    if not isinstance(meta,dict) or base[-1]!=f"{meta.get('name')}_{meta.get('version')}":
+                        raise ValueError('Editable mod identity differs from recovery folder')
                 dest = folder/key/name
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_bytes(data)
@@ -153,6 +196,10 @@ def run(ws, a, archives=None):
         cases = sorted(x.name for x in (folder/'tests').glob('*.lua') if x.is_file())
         if not 1<=len(cases)<=128:
             raise ValueError('Expected 1 to 128 top-level Lua tests')
+        if selection:
+            if not set(selection)<=set(cases):
+                raise ValueError('Unknown test in recovery tests directory. Send only path for all tests.')
+            cases = selection
         if {CORE,PAIRED}.intersection(cases) and 'core' not in a:
             raise ValueError('Provide core pointing to the extracted Core source')
         lib = runtime()

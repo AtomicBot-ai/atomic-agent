@@ -280,4 +280,41 @@ class Build(unittest.TestCase):
         self.assertIn('Core ZIP',result['host_lua']['diagnostic'])
         self.assertFalse((self.root/'Factorio-Mods/Builds').exists())
 
+    def test_direct_recovery(self):
+        import mod_lua
+        core=self.recovery_fixture()
+        name='test_recovery44_cs2_pending_veto.lua'
+        (core.parent.parent/'tests'/name).write_text('assert(true)')
+        def inspect(folder,*args):
+            self.assertEqual((folder/'core/data.lua').read_text(),'return 7')
+            self.assertEqual((folder/'path/data.lua').read_text(),'local ore = 1')
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',side_effect=inspect):
+            full=self.workflow('factorio_lua_tests',dict(path=self.path))['structuredContent']
+            self.assertEqual(full['passed'],2)
+            self.assertEqual(full['selection'],'all')
+            for hint in ('modsrc','modsrc/forgeworks-core_0.7.0','mods/forgeworks-core_0.7.0.zip'):
+                args=dict(path=self.path,tests=[name],core=self.path.rsplit('/',2)[0]+'/'+hint)
+                report=self.workflow('factorio_lua_tests',args)['structuredContent']
+                self.assertEqual(report['passed'],1)
+                self.assertEqual(report['selection'],[name])
+                self.assertEqual(report['input_kind'],'editable source')
+                self.assertEqual(report['core_zip']['path'],str(core.relative_to(self.root)))
+            self.assertEqual(self.call()['host_lua']['passed'],2)
+
+    def test_direct_refuses_scripts_and_foreign_core(self):
+        import mod_lua
+        core=self.recovery_fixture()
+        with patch.object(mod_lua,'execute') as execute:
+            for extra in [dict(tests=['scripts/cybersyn-route-callbacks.lua']),dict(tests=['../test_fake.lua']),
+                          dict(tests=[]),dict(tests=['test_missing.lua']),dict(tests=[mod_lua.PAIRED]*2),
+                          dict(core='Factorio-Mods/other/modsrc'),dict(tests='Factorio-Mods/other/tests')]:
+                self.assertTrue(self.workflow('factorio_lua_tests',dict(path=self.path,**extra))['isError'])
+            core.write_bytes(b'changed')
+            self.assertTrue(self.workflow('factorio_lua_tests',dict(path=self.path))['isError'])
+            execute.assert_not_called()
+
+    def test_lua_schema(self):
+        tool=next(t for t in bridge.dispatch('tools/list',{})['tools'] if t['name']=='factorio_lua_tests')
+        self.assertEqual(tool['inputSchema']['required'],['path'])
+        self.assertIn('oneOf',tool['inputSchema']['properties']['tests'])
 if __name__=='__main__': unittest.main()
