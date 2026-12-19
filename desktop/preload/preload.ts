@@ -71,6 +71,8 @@ function voiceSupportedNow(): boolean {
 }
 
 contextBridge.exposeInMainWorld("atomic", {
+  localFlux:(action:string,p:unknown)=>ipcRenderer.invoke("forgeworks:flux",action,p),
+  zipBytes:(bytes:ArrayBuffer)=>ipcRenderer.invoke("forgeworks:zipBytes",bytes),
   /** Process supervision. */
   status: () => ipcRenderer.invoke("agent:status"),
   start: () => ipcRenderer.invoke("agent:start"),
@@ -486,6 +488,7 @@ contextBridge.exposeInMainWorld("atomic", {
   // ATO-1173: worker chats, each in its own copy of the project folder (main/project-workers-ipc.ts).
   projectsStartWorkers: (payload: { coordinatorSid: string; projectId: string; tasks: string[] }) =>
     ipcRenderer.invoke("projects:startWorkers", payload),
+  reviewWorker: (group: string, sid: string) => ipcRenderer.invoke("projects:reviewWorker", group, sid),
   resumeWorker: (group: string, sid: string) => ipcRenderer.invoke("projects:resumeWorker", group, sid),
   projectsWorkers: () => ipcRenderer.invoke("projects:workers"),
   onWorkersStarted: (cb: (payload: unknown) => void) => on("projects:workersStarted", cb),

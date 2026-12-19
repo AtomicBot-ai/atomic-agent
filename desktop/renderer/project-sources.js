@@ -33,6 +33,13 @@ const ForgeworksSources = (() => {
     for (const file of files) {
       const name = file.webkitRelativePath || file.name;
       if (name.length > 1024) throw Error('Path too long.');
+      if (/\.zip$/i.test(name) && !file.webkitRelativePath) {
+        if(file.size>64*1024*1024) throw Error('ZIP exceeds 64 MiB.');
+        const result=await BR.zipBytes(await file.arrayBuffer());
+        next.push(...result.files);
+        validate({...record,files:next});
+        continue;
+      }
       if (file.size > maxBytes) throw Error('File exceeds 16 MiB: ' + file.name);
       if (next.some(f => f.name === name)) throw Error('Remove the previous copy first: ' + file.name);
       const text = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer());
@@ -137,9 +144,11 @@ const ForgeworksSources = (() => {
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
       lessonsHTML(e,x)+
-      '<label class="sd-cap">Add UTF-8 text files · 16 MiB total<input type="file" id="fw-files" multiple></label>'+
+      '<label class="sd-cap">Add UTF-8 text files or ZIP snapshots · 16 MiB total<input type="file" id="fw-files" multiple></label>'+
       '<label class="sd-cap">Import a folder of text files<input type="file" id="fw-folder" webkitdirectory multiple></label>'+
       '<button type="button" class="btn btn-s sm" data-fw-pick="zip">Import ZIP…</button> '+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development…</button> '+
+      '<small>Extraction creates an editable project subfolder immediately, even if you cancel. Hidden, sensitive and generated paths are skipped. Review before running code.</small> '+
       '<button type="button" class="btn btn-s sm" data-fw-pick="link">Link project files…</button>'+
       '<p class="sd-cap">Linked files refresh on open and before automatic retrieval. ZIP imports are snapshots. Review files before sharing.</p>'+
       (x.notice?'<p role="status">'+esc(x.notice)+'</p>':'')+rows+
@@ -231,6 +240,7 @@ const ForgeworksSources = (() => {
       }
       if (!['fw-files','fw-folder'].includes(t.id) || x.reading || !t.files.length) return;
       const files = Array.from(t.files);
+      t.value = '';
       x.open = x.reading = true;
       x.error = '';
       projectEditRedraw({});
@@ -260,12 +270,13 @@ const ForgeworksSources = (() => {
         try {
           const result = await BR.pickProjectSources(e.id, x.folder, kind);
           if (!result) return;
+          if(result.directory) x.notice='Extracted to '+result.directory+'. ';
           const files = x.data.files.concat(result.files);
           if (new Set(files.map(f=>f.name)).size !== files.length)
             throw Error('Duplicate file path. Remove the existing source before importing.');
           x.data = validate({...x.data,files});
           x.dirty = true;
-          x.notice = result.files.length + ' added · ' + result.skipped + ' skipped';
+          x.notice += result.files.length + ' added · ' + result.skipped + ' skipped';
         } catch (err) { x.error = err.message; }
         finally {
           x.reading = false;

@@ -25,7 +25,8 @@ import { promisify } from "node:util";
 
 import { ipcMain } from "electron";
 
-import { recoveryPlan } from "./worker-recovery.js";
+import { reviewWorktree } from "./worker-review.js";
+import { recoveryPlan, workerWorkspace } from "./worker-recovery.js";
 import { newChatSessionId } from "./chat-session.js";
 import { folderKey, readProjectModels, turnModelFor, type ProjectModelPick } from "./project-model.js";
 import { makeWorkerDir, planWorkers, replySummary, workerKey, workerPrompt, type Exec } from "./project-workers.js";
@@ -98,6 +99,20 @@ export function wireProjectWorkersIpc(deps: WorkersDeps): void {
     const data = listedWorkers(readWorkers(deps.stateDir), liveSid);
     // An ended group carries its report, so a window opened later can still put it in the coordinator's box.
     return { ok: true, data: { ...data, groups: data.groups.map((g) => (groupEnded(g) ? { ...g, report: groupReport(g) } : g)) } };
+  });
+
+  ipcMain.handle("projects:reviewWorker", async (_event, groupId: string, sid: string) => {
+    try {
+      const resolveWorker = () => workerWorkspace(deps.stateDir,readWorkers(deps.stateDir),readProjects(deps.stateDir),
+        groupId,sid,id => liveSid(id) || deps.busy(id)).worker;
+      const worker = resolveWorker();
+      if (deps.isRemote() || worker.kind !== "worktree") throw Error("Git checks require a local Git worktree.");
+      const review = await reviewWorktree(worker.root);
+      if (resolveWorker().endedAt !== worker.endedAt) throw Error("Worker restarted. Check again.");
+      return {ok:true,review};
+    } catch (err) {
+      return {ok:false,error:err instanceof Error ? err.message : "Review unavailable."};
+    }
   });
 
   ipcMain.handle("projects:resumeWorker", async (_event, groupId: string, sid: string) => {

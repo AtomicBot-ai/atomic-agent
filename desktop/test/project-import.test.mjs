@@ -45,3 +45,23 @@ test('linked files refresh across saves and turns without retaining deleted text
     assert.equal(await projectReference(root,project,false,'outside'),'');
   }
 });
+
+test('development ZIP creates independent editable trees, links text, keeps assets and cleans failed extractions',async t=>{
+  const {developZip}=await import('../out/main/project-import.js');
+  const {readFile,readdir}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'fw-zip-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const z=new JSZip();
+  z.file('mod/control.lua','old').file('mod/icon.png',Buffer.from([0,1])).file('.env','private');
+  const bytes=await encode(z);
+  const a=await developZip(bytes,root),b=await developZip(bytes,root);
+  assert.notEqual(a.directory,b.directory);
+  assert.equal(a.skipped,1);
+  assert.equal(a.files.length,1);
+  assert.deepEqual(await readFile(join(root,a.directory,'mod/icon.png')),Buffer.from([0,1]));
+  await writeFile(join(root,a.files[0].name),'new');
+  assert.equal((await refreshLinked(root,a.files))[0].text,'new');
+  assert.equal((await refreshLinked(root,b.files))[0].text,'old');
+  await assert.rejects(developZip(await encode(new JSZip().file('../bad.js','bad')),root));
+  assert.equal((await readdir(root)).length,2);
+});

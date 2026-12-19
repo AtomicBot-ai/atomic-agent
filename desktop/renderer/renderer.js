@@ -3106,7 +3106,7 @@ function renderContent() {
 function chatView() {
   const body = S.log.length ? '<div class="col720">' + renderItems() + '</div>' : emptyChat();
   const apb = typeof apbChatHTML === 'function' ? apbChatHTML() : '';   // another chat waits for an approval (approval-banner.js)
-  return apb + '<div class="scroller" id="scroller">' + body + '</div>' + composer();
+  return apb + '<div class="scroller" id="scroller">' + body + (typeof LocalFlux !== 'undefined' ? LocalFlux.inline() : '') + '</div>' + composer();
 }
 
 function emptyChat() {
@@ -4614,6 +4614,7 @@ function composer() {
       + '<div class="cfoot' + (selHasKind('workers') ? ' is-fusion' : '') + '">'
         + routeSlotHtml(backend)
         + '<span class="cgrow"></span>'
+        + (typeof LocalFlux !== 'undefined' ? LocalFlux.button() : '')
         + contextChip()
         // W2: Chat · Goal · Run overnight · Voice conversation, one chip (composer-mode.js).
         + (typeof cmodePickChipHTML === 'function' ? cmodePickChipHTML({esc, ic}) : '')
@@ -5879,7 +5880,7 @@ function renderOverlays() {
   if (o.__lastHTML === html) { o.style.pointerEvents = html ? 'auto' : 'none'; return; }
   o.__lastHTML = html;
   const af = document.activeElement;
-  const keep = af && af.id && o.contains(af) && (af.tagName === 'INPUT' || af.tagName === 'TEXTAREA')
+  const keep = af && af.id && af.type !== 'file' && o.contains(af) && (af.tagName === 'INPUT' || af.tagName === 'TEXTAREA')
     ? {id: af.id, start: af.selectionStart, end: af.selectionEnd, value: af.value} : null;
   const wasPop = overlayMotionBefore(o);
   const scrolled = overlayScrollsBefore(o);
@@ -5890,7 +5891,7 @@ function renderOverlays() {
     const again = o.querySelector('#' + CSS.escape(keep.id));
     if (again) {
       // Not #palq: its value is always drawn from S.q, and entering a scope clears S.q on purpose.
-      if (keep.value && !again.value && keep.id !== 'palq') again.value = keep.value;
+      if (again.type !== 'file' && keep.value && !again.value && keep.id !== 'palq') again.value = keep.value;
       again.focus();
       // A password input still supports a selection range; a caret past the
       // end of a value the repaint shortened is clamped by the DOM.
@@ -8441,6 +8442,11 @@ function submit(preparedSkillText, opts) {
   if (openHoldsComposer()) {
     if (OPENING.failed) toast('This chat did not open', 'Your message is still in the box. Open the chat again, or start a new one', 'bad');
     else toast('This chat is still loading', 'Your message is still in the box. Send it once the chat has loaded', 'bad');
+    return;
+  }
+  if (!widgetPlain && !opts?.plain && typeof preparedSkillText !== 'string' && typeof LocalFlux !== 'undefined' && LocalFlux.match(typed)) {
+    if (text !== typed || ATT.items.length || attPreparing()) { toast('Text-only preview', 'Reference images require separate qualification.', 'bad'); return; }
+    LocalFlux.submit(typed,e);
     return;
   }
   if (swxWaitsForRoute() || (!S.busy && !S.pending && (DRAIN_OWED || SWX.sendError))) {

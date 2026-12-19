@@ -213,8 +213,10 @@ export class GpuShare {
    * offload policy is worked out against. Every call is paired with one
    * `diffusionEnd`, whatever happens after.
    */
+  reserved=()=>false;
   diffusionStart(job: { kind: "image" | "video"; model: string; bytes: number | null }): Promise<{ budgetBytes: number | null }> {
     return this.serial(async () => {
+      if(this.reserved()) throw Error("GPU reserved for private previews.");
       this.clearResumeTimer();
       this.job = { kind: job.kind, model: job.model, jobId: null };
       this.jobBytes = job.bytes;

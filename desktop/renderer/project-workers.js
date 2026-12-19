@@ -141,6 +141,7 @@ async function pworkersLoad() {
 /** Main started worker turns: take them over as background turns, and say what they are. */
 function pworkersTakeTurns(payload) {
   if (!payload || !Array.isArray(payload.turns)) return;
+  for (const turn of payload.turns) workerReviews.delete(turn.sessionId);
   PWORKERS.reports.delete(payload.group.id);
   if (PWORKERS.owed.get(payload.group.coordinatorSid) === payload.group.id) PWORKERS.owed.delete(payload.group.coordinatorSid);
   pworkersPutGroup(payload.group);
@@ -193,9 +194,45 @@ function pworkersStashBack(sid) {
   if (text && pworkersFill(text)) PWORKERS.owed.delete(sid);
 }
 
+// The report is a point-in-time check of uncommitted changes. Discard on restart.
+const workerReviews = new Map();
+async function checkWorker(group,worker) {
+  const api = pworkersApi();
+  if (!api?.reviewWorker || worker.kind !== 'worktree' || worker.status === 'working') return;
+  const pending = {pending:true};
+  workerReviews.set(worker.sid,pending);
+  let result;
+  try { result = await api.reviewWorker(group.id,worker.sid); }
+  catch { result = {error:'Git review unavailable.'}; }
+  if (workerReviews.get(worker.sid) !== pending) return;
+  workerReviews.set(worker.sid,result);
+  if (PWORKERS.sheet && S.overlay === 'pworkers') render();
+}
+
+function workerReviewHTML(group,w,index) {
+  if (w.status === 'working' || w.kind !== 'worktree') return '';
+  const result = workerReviews.get(w.sid);
+  if (result?.pending) return '<p class="sd-cap">Checking Git changes…</p>';
+  const key = esc(group.id)+'-'+index;
+  const button = (action,title) => ' <button class="btn btn-s sm" data-act="pwstart:'+action+'-'+key+'">'+title+'</button>';
+  const check = button('check',result?'Check again':'Check Git changes');
+  if (!result) return check;
+  if (!result.ok) return check+'<p class="sd-cap">'+esc(result.error)+'</p>';
+  const r = result.review;
+  const lines = r.files.concat(r.issues);
+  return check+'<div class="sd-cap">'+esc(new Date(r.checkedAt).toLocaleTimeString())+' · HEAD '+esc(r.sha.slice(0,10))+
+    ' · '+r.changed+' changed, '+r.untracked+' untracked, '+r.conflicts+' conflicts'+
+    '<br>Tracked diff check '+(r.cleanDiff?'passed':'failed')+'. Project tests were not run.'+
+    (lines.length?'<details><summary>Files and diagnostics'+(r.changed>50?' (first 50 files)':'')+'</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(lines.join('\n'))+'</pre></details>':'')+
+    (r.repository?button('repo','GitHub repository')+button('actions','GitHub Actions'):'')+'</div>';
+}
+
 function pworkersChanged(payload) {
   if (!payload || !payload.group) return;
   pworkersPutGroup(payload.group);
+  for (const worker of payload.group.workers) {
+    if (!workerReviews.has(worker.sid)) void checkWorker(payload.group,worker);
+  }
   if (typeof payload.report === 'string' && payload.report) {
     PWORKERS.reports.set(payload.group.id, payload.report);
     pworkersDeliver(payload.group.coordinatorSid, payload.group.id);
@@ -260,7 +297,7 @@ function pworkersSheetHTML() {
   for (const last of groups) {
     body += '<div class="pw-last"><span class="sd-cap">' + esc(new Date(last.createdAt).toLocaleString()) + ' · ' + esc(coordinatorBadgeText(last)) + '</span><ul>'
       + last.workers.map((w,i) => '<li title="' + esc(w.dir) + '">' + esc(w.status + ' · ' + String(w.task).split('\n')[0].slice(0, 80)) + (['stopped','failed'].includes(w.status)
-        ? ' <button class="btn btn-s sm" data-act="pwstart:resume-' + esc(last.id) + '-' + i + '"' + (sh.starting?' disabled':'') + '>Resume in existing copy</button>' : '') + '</li>').join('')
+        ? ' <button class="btn btn-s sm" data-act="pwstart:resume-' + esc(last.id) + '-' + i + '"' + (sh.starting?' disabled':'') + '>Resume in existing copy</button>' : '') + workerReviewHTML(last,w,i) + '</li>').join('')
       + '</ul>' + (PWORKERS.reports.has(last.id) ? '<button class="btn btn-g sm" data-act="pwfill:' + esc(last.id) + '">Put its results in the box</button>' : '') + '</div>';
   }
   if (sh.error) body += herrNoticeHTML(sh.error, {icon: ic('alert')});
@@ -303,6 +340,19 @@ async function resumeWorkerAt(groupId,index) {
 function pworkersAct(k, v) {
   if (k === 'pworkers') { pworkersOpen(v); return true; }
   if (k === 'pwstart' && v) {
+    const review = /^(check|repo|actions)-(g[a-z0-9]+)-([0-2])$/.exec(v);
+    if (review) {
+      const sh = PWORKERS.sheet;
+      const group = PWORKERS.groups.find(g=>g.id===review[2] && g.coordinatorSid===sh?.coordinatorSid && g.projectId===sh?.projectId);
+      const worker = group?.workers[Number(review[3])];
+      if (!worker) return true;
+      if (review[1]==='check') { void checkWorker(group,worker); render(); }
+      else {
+        const repo = workerReviews.get(worker.sid)?.review?.repository;
+        if (repo) void BR.openExternal(repo+(review[1]==='actions'?'/actions':''));
+      }
+      return true;
+    }
     const match = /^resume-(g[a-z0-9]+)-([0-2])$/.exec(v);
     if (match) resumeWorkerAt(match[1],Number(match[2]));
     return true;

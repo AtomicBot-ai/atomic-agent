@@ -39,6 +39,15 @@ jobs:
         working-directory: desktop
       - run: npx electron-builder --linux AppImage --x64 --publish never
         working-directory: desktop
+      - name: Check first launch of the packaged desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          export ATOMIC_AGENT_STATE_DIR="$HOME/state"
+          mkdir -p "$ATOMIC_AGENT_STATE_DIR"
+          timeout 120s xvfb-run -a desktop/release/*.AppImage --appimage-extract-and-run --first-run-probe | tee "$HOME/probe.log"
+          sed -n 's/^FIRSTRUNPROBE //p' "$HOME/probe.log" | jq -se 'length == 1 and .[0].fresh and .[0].open and (.[0].title | length > 0)'
       - name: Assemble candidate
         run: |
           mkdir candidate
