@@ -220,4 +220,11 @@ class Build(unittest.TestCase):
             proc.side_effect=mod_lua.subprocess.TimeoutExpired('worker',2)
             self.assertIn('time limit',mod_lua.execute(self.root,'lib',mod_lua.CORE,2))
 
+    def test_lua_runtime_discovery(self):
+        import mod_lua
+        with patch.object(Path,"is_file",lambda p: str(p) in ("/usr/bin/bwrap","/usr/lib/liblua5.4.so.5.4")):
+            self.assertEqual(mod_lua.runtime(),"/usr/lib/liblua5.4.so.5.4")
+        with patch.object(Path,"is_file",lambda p: str(p) in ("/usr/bin/bwrap","/usr/lib/liblua.so")):
+            with self.assertRaisesRegex(ValueError,"pacman -S --needed lua54"):
+                mod_lua.runtime()
 if __name__=='__main__': unittest.main()

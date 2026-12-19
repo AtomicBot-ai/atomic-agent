@@ -55,7 +55,7 @@ def runtime():
             lib = Path(folder, soname)
             if lib.is_file():
                 return str(lib)
-    raise ValueError('System Lua 5.4 shared library required. No temporary or project libraries loaded.')
+    raise ValueError('Missing system Lua 5.4. On CachyOS or Arch run sudo pacman -S --needed lua54 then retry. Temporary libraries are excluded.')
 
 
 def execute(folder, lib, case, seconds):
@@ -141,6 +141,9 @@ assert(not io.open('/src/write','w'))""")
 if __name__=='__main__':
     import sys
     if sys.argv[1:]==['--preflight']:
-        preflight()
+        try:
+            preflight()
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     else:
         worker()

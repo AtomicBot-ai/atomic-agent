@@ -100,6 +100,9 @@ native checks separately.
 
 ## Isolated host Lua tests
 
+On CachyOS and Arch, run `sudo pacman -S --needed lua54 bubblewrap`
+before `bash enable.sh`. The unversioned lua package may use another ABI.
+
 Requires bubblewrap and a system Lua 5.4 shared library. Installation checks
 both success and failure in isolation before restarting the existing service.
 Use factorio_lua_tests after editing and before packaging. Example arguments

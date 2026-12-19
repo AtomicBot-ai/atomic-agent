@@ -90,7 +90,7 @@ def handle(name,a):
     publish = name=='factorio_mod_build'
     if publish:
         ws.writable()
-    compiler = next((p for p in ('/usr/bin/luac5.2','/usr/bin/luac') if os.access(p,os.X_OK)),None)
+    compiler = next((p for p in ('/usr/bin/luac5.2','/usr/bin/luac5.4','/usr/bin/luac') if os.access(p,os.X_OK)),None)
     deadline = time.monotonic()+120
     with tempfile.TemporaryDirectory() as tmp, ws.anchor() as (root,mid):
         try:
