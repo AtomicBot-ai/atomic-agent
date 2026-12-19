@@ -43,7 +43,7 @@ jobs:
         run: |
           mkdir candidate
           cp desktop/release/*.AppImage candidate/
-          cp packaging/forgeworks/{install,update,uninstall}.sh candidate/
+          cp packaging/forgeworks/{install,update,uninstall,trial,rollback}.sh candidate/
           cp packaging/forgeworks/README.md candidate/
           cp desktop/LICENSE desktop/THIRD-PARTY-NOTICES.txt candidate/
           cd candidate

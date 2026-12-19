@@ -486,6 +486,7 @@ contextBridge.exposeInMainWorld("atomic", {
   // ATO-1173: worker chats, each in its own copy of the project folder (main/project-workers-ipc.ts).
   projectsStartWorkers: (payload: { coordinatorSid: string; projectId: string; tasks: string[] }) =>
     ipcRenderer.invoke("projects:startWorkers", payload),
+  resumeWorker: (group: string, sid: string) => ipcRenderer.invoke("projects:resumeWorker", group, sid),
   projectsWorkers: () => ipcRenderer.invoke("projects:workers"),
   onWorkersStarted: (cb: (payload: unknown) => void) => on("projects:workersStarted", cb),
   onWorkersChanged: (cb: (payload: unknown) => void) => on("projects:workersChanged", cb),

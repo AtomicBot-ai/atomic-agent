@@ -25,6 +25,7 @@ import { promisify } from "node:util";
 
 import { ipcMain } from "electron";
 
+import { recoveryPlan } from "./worker-recovery.js";
 import { newChatSessionId } from "./chat-session.js";
 import { folderKey, readProjectModels, turnModelFor, type ProjectModelPick } from "./project-model.js";
 import { makeWorkerDir, planWorkers, replySummary, workerKey, workerPrompt, type Exec } from "./project-workers.js";
@@ -58,6 +59,7 @@ export interface WorkersDeps {
   /** A frame for a turn, as the agent client sends them (client.emit("chat")). */
   emitChat: (ev: Record<string, unknown>) => void;
   send: (channel: string, payload?: unknown) => void;
+  busy: (sid: string) => boolean;
   exec?: Exec;
 }
 
@@ -96,6 +98,31 @@ export function wireProjectWorkersIpc(deps: WorkersDeps): void {
     const data = listedWorkers(readWorkers(deps.stateDir), liveSid);
     // An ended group carries its report, so a window opened later can still put it in the coordinator's box.
     return { ok: true, data: { ...data, groups: data.groups.map((g) => (groupEnded(g) ? { ...g, report: groupReport(g) } : g)) } };
+  });
+
+  ipcMain.handle("projects:resumeWorker", async (_event, groupId: string, sid: string) => {
+    if (starting || deps.isRemote()) return {ok:false,error:"Wait for the local agent to be ready."};
+    starting = true;
+    try {
+      const providers = await deps.providers().catch(() => undefined);
+      if (deps.isRemote()) throw Error("Resume requires a local agent.");
+      const plan = recoveryPlan(deps.stateDir, readWorkers(deps.stateDir), readProjects(deps.stateDir),
+        groupId, sid, id => liveSid(id) || deps.busy(id));
+      const {group,worker,project,text} = plan;
+      const pick = readProjectModels(deps.userData)[folderKey(project.folder)];
+      const model = pick ? turnModelFor(pick,providers) : null;
+      if (!writeWorkers(deps.stateDir,plan.data)) throw Error("Could not save the resumed worker.");
+      const turnId = randomUUID();
+      turns.set(turnId,{sid,reply:emptyReply()});
+      const resumed = {turnId,sessionId:sid,text,startedAt:Date.now(),firstTurn:false,task:worker.task,dir:worker.dir};
+      deps.send("projects:workersStarted",{group,turns:[resumed]});
+      const result = await deps.startTurn(turnId,[{role:"user",content:text}],sid,Date.now(),false,
+        project.id,undefined,model,worker.dir).catch(err=>({ok:false as const,error:String(err)}));
+      if (!result.ok) deps.emitChat({turnId,kind:"error",error:result.error});
+      return result;
+    } catch (err) {
+      return {ok:false,error:err instanceof Error ? err.message : String(err)};
+    } finally { starting = false; }
   });
 
   ipcMain.handle("projects:startWorkers", async (_event, payload: unknown) => {

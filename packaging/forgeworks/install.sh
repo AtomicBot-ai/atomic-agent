@@ -13,11 +13,17 @@ dest="$HOME/.local/opt/forgeworks-ai"
 bin="$HOME/.local/bin"
 apps="$HOME/.local/share/applications"
 mkdir -p -- "$dest" "$bin" "$apps"
+exec 9>"$dest/.install.lock"
+flock -n 9 || { echo 'Another Forgeworks installation is in progress.' >&2; exit 1; }
 tmp=$(mktemp "$dest/.install.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 install -m 755 -- "$image" "$tmp"
-if [[ -f "$dest/Forgeworks-AI.AppImage" ]]; then
-  cp -p -- "$dest/Forgeworks-AI.AppImage" "$dest/Forgeworks-AI.previous.AppImage"
+if [[ -f "$dest/Forgeworks-AI.AppImage" ]] && ! cmp -s "$tmp" "$dest/Forgeworks-AI.AppImage"; then
+  backup=$(mktemp "$dest/.previous.XXXXXX")
+  trap 'rm -f -- "$tmp" "$backup"' EXIT
+  install -m 755 "$dest/Forgeworks-AI.AppImage" "$backup"
+  mv -fT -- "$backup" "$dest/Forgeworks-AI.previous.AppImage"
+  sha256sum "$dest/Forgeworks-AI.previous.AppImage" | cut -d' ' -f1 > "$dest/previous.sha256"
 fi
 mv -f -- "$tmp" "$dest/Forgeworks-AI.AppImage"
 ln -sfn -- "$dest/Forgeworks-AI.AppImage" "$bin/forgeworks-ai"

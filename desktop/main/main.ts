@@ -3019,6 +3019,7 @@ function wireIpc(client: AgentClient): void {
   wireProjectWorkersIpc({
     stateDir: DESKTOP_STATE_DIR, userData: app.getPath("userData"), startTurn, isRemote: () => client.isRemote,
     providers: async () => (await readWholeConfig().catch(() => null))?.config?.llm?.providers,
+    busy: sid => [...liveTurns.values()].some(t => t.sessionId === sid),
     onChat: (cb) => client.on("chat", cb), emitChat: (ev) => client.emit("chat", ev), send,
   });
 

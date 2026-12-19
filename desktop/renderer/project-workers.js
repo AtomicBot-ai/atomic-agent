@@ -141,6 +141,8 @@ async function pworkersLoad() {
 /** Main started worker turns: take them over as background turns, and say what they are. */
 function pworkersTakeTurns(payload) {
   if (!payload || !Array.isArray(payload.turns)) return;
+  PWORKERS.reports.delete(payload.group.id);
+  if (PWORKERS.owed.get(payload.group.coordinatorSid) === payload.group.id) PWORKERS.owed.delete(payload.group.coordinatorSid);
   pworkersPutGroup(payload.group);
   if (typeof adoptLiveTurns === 'function') adoptLiveTurns(payload.turns);
   for (const t of payload.turns) {
@@ -253,9 +255,12 @@ function pworkersSheetHTML() {
       + (sh.starting ? ' disabled' : '') + '>' + esc(sh.tasks[i] || '') + '</textarea>';
   }
   const last = pworkersGroupOf(PWORKERS.groups, sh.coordinatorSid);
-  if (last) {
-    body += '<div class="pw-last"><span class="sd-cap">Last split: ' + esc(coordinatorBadgeText(last)) + '</span><ul>'
-      + last.workers.map((w) => '<li title="' + esc(w.dir) + '">' + esc(w.status + ' · ' + String(w.task).split('\n')[0].slice(0, 80)) + '</li>').join('')
+  const groups = PWORKERS.groups.filter(g => g.coordinatorSid === sh.coordinatorSid && g.projectId === sh.projectId &&
+    (g === last || g.workers.some(w => ['failed','stopped'].includes(w.status))));
+  for (const last of groups) {
+    body += '<div class="pw-last"><span class="sd-cap">' + esc(new Date(last.createdAt).toLocaleString()) + ' · ' + esc(coordinatorBadgeText(last)) + '</span><ul>'
+      + last.workers.map((w,i) => '<li title="' + esc(w.dir) + '">' + esc(w.status + ' · ' + String(w.task).split('\n')[0].slice(0, 80)) + (['stopped','failed'].includes(w.status)
+        ? ' <button class="btn btn-s sm" data-act="pwstart:resume-' + esc(last.id) + '-' + i + '"' + (sh.starting?' disabled':'') + '>Resume in existing copy</button>' : '') + '</li>').join('')
       + '</ul>' + (PWORKERS.reports.has(last.id) ? '<button class="btn btn-g sm" data-act="pwfill:' + esc(last.id) + '">Put its results in the box</button>' : '') + '</div>';
   }
   if (sh.error) body += herrNoticeHTML(sh.error, {icon: ic('alert')});
@@ -275,8 +280,33 @@ if (typeof document !== 'undefined') {
 }
 
 /** The act verbs this file owns: pworkers:<chat id> opens the sheet, pwstart: starts, pwfill:<group id> fills the box. */
+async function resumeWorkerAt(groupId,index) {
+  const sh = PWORKERS.sheet;
+  if (!sh || sh.starting) return;
+  const group = PWORKERS.groups.find(g => g.id === groupId && g.coordinatorSid === sh.coordinatorSid && g.projectId === sh.projectId);
+  const worker = group?.workers[index];
+  if (!worker || !['stopped','failed'].includes(worker.status)) return;
+  sh.starting = true;
+  sh.error = null;
+  render();
+  try {
+    const result = await pworkersApi().resumeWorker(group.id,worker.sid);
+    if (!result.ok) throw Error(result.error);
+    if (PWORKERS.sheet !== sh) return;
+    PWORKERS.sheet = null;
+    if (S.overlay === 'pworkers') S.overlay = null;
+    toast('Worker resumed','Continuing in its existing chat and working copy.');
+  } catch (err) { sh.error = err.message; }
+  finally { sh.starting = false; render(); }
+}
+
 function pworkersAct(k, v) {
   if (k === 'pworkers') { pworkersOpen(v); return true; }
+  if (k === 'pwstart' && v) {
+    const match = /^resume-(g[a-z0-9]+)-([0-2])$/.exec(v);
+    if (match) resumeWorkerAt(match[1],Number(match[2]));
+    return true;
+  }
   if (k === 'pwstart') { pworkersStart(); return true; }
   if (k === 'pwfill') {
     const sh = PWORKERS.sheet, text = PWORKERS.reports.get(v);
