@@ -544,6 +544,21 @@ Tool calling works over this path, so the agent loop runs normally, but it is on
 </details>
 
 <details>
+<summary><b>Magnitude (local)</b></summary>
+
+Open the Magnitude app or run `magnitude serve`. In another terminal, list the models available on this computer.
+
+```bash
+curl http://127.0.0.1:10100/inference/v1/models
+```
+
+If you already use the `openai-compatible` provider ID, follow the [manual setup](https://atomicagent.io/docs/guides/magnitude/#configure-by-hand) to keep both servers.
+
+In the Atomic Agent terminal, run `/llm`, press `n` and choose **OpenAI-compatible API (custom base URL)**. Enter `http://127.0.0.1:10100/inference/v1`, leave the API key blank and choose a model ID from the list. For desktop setup and private networks, see [Use with Magnitude](https://atomicagent.io/docs/guides/magnitude/).
+
+</details>
+
+<details>
 <summary><b>OpenAI-compatible HTTP</b></summary>
 
 Run `atomic-agent` as a local HTTP service:
