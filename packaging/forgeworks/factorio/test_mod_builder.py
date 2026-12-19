@@ -90,4 +90,39 @@ class Build(unittest.TestCase):
         spec=next(t for t in tools if t['name']=='factorio_mod_build')
         self.assertEqual(spec['inputSchema']['required'],['path'])
         self.assertIn('{"path":"Factorio-Mods/',spec['description'])
+    def workflow(self,name,args):
+        return bridge.dispatch('tools/call',dict(name=name,arguments=args))
+    def test_edit_package_extract(self):
+        path=self.path+'/data.lua'
+        args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],oldString='ore = 1',newString='ore = 2')
+        change=self.workflow('factorio_edit',args)['structuredContent']
+        self.assertEqual(change['source'],self.path)
+        self.assertTrue(self.workflow('factorio_edit',args)['isError'])
+        receipt=self.call()
+        source=self.workflow('factorio_extract_mod',dict(path=receipt['path'],sha256=receipt['sha256']))['structuredContent']['source']
+        self.assertEqual((self.root/source/'data.lua').read_text(),'local ore = 2')
+        self.assertTrue(self.workflow('factorio_extract_mod',dict(path=receipt['path'],sha256='0'*64))['isError'])
+    def test_recovery_order(self):
+        for n in (9,99,101): (self.src/('FOI-recovery'+str(n))).mkdir()
+        result=self.workflow('factorio_find',dict(path=self.path,pattern='FOI*'))['structuredContent']
+        self.assertEqual([e['name'] for e in result['entries']],['FOI-recovery101','FOI-recovery99','FOI-recovery9'])
+    def test_dependency_check(self):
+        info=json.loads(self.meta.read_text())
+        info['dependencies']=['base >= 2.1.0','? useful-mod','! blocked-mod','(~ invalid)']
+        self.meta.write_text(json.dumps(info))
+        self.assertFalse(self.call()['ok'])
+        self.assertFalse((self.src.parent/'Builds').exists())
+    def test_linked_source(self):
+        (self.src/'fake.lua').symlink_to(self.lua)
+        with self.assertRaises(ValueError):
+            w.ws().stat_file(self.path+'/fake.lua')
+    def test_versions(self):
+        info=json.loads(self.meta.read_text())
+        info['dependencies']=['base >= 2.1.0','addon >= 1.0.0','core-mod >= 0.7.0','? optional','! addon']
+        self.meta.write_text(json.dumps(info))
+        files=[dict(filename=s) for s in ('addon_9.0.0.zip','addon_10.0.0.zip','core-mod_0.6.0.zip')]
+        with patch.object(bridge.factorio_test,'inventory',return_value=dict(entries=files,next_offset=None)):
+            data=self.workflow('factorio_dependencies',dict(path=self.path))['structuredContent']['inventory']
+        self.assertEqual(data[1]['filename'],'addon_10.0.0.zip')
+        self.assertEqual([e['status'] for e in data[2:]],['REQUIRED ZIP MISSING','OPTIONAL ABSENT','EXCLUDE'])
 if __name__=='__main__': unittest.main()

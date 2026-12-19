@@ -1,0 +1,51 @@
+import {it, expect} from 'vitest';
+import {factorioBridge} from './forgeworks-bridge.js';
+import type {StepContext,StepDependencies} from './step/step-contract.js';
+const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
+function router(mode='auto',trusted=true) {
+  const list=['factorio_extract_mod','factorio_edit','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+  const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
+  return factorioBridge(ctx as StepContext,{turnId:mode,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
+}
+function batch(tool:string,args:Record<string,unknown>={}) {
+  return {kind:'single' as const,calls:[{tool,args}]};
+}
+const reply=batch('reply',{text:'report'});
+const edited={tool:prefix+'factorio_edit',status:'ok' as const,summary:'',truncated:false,details:{structuredContent:{source,path,sha256}}};
+const zip='Factorio-Mods/Builds/'+'b'.repeat(20)+'/mod_1.0.0.zip';
+const built={...edited,tool:prefix+'factorio_mod_build',details:{structuredContent:{ok:true,source,path:zip,absolute_path:cwd+'/'+zip,sha256}}};
+it('requires the local endpoint and project preference',()=>{
+  expect(router('auto',false)).toBeUndefined();
+  expect(router('off')).toBeUndefined();
+});
+it('routes discovery and source reads and checks revisions before edits',()=>{
+  const r=router()!;
+  expect(r.route(batch('os.fs.list',{path:cwd+'/Factorio-Mods/Tests',pattern:'FOI*'})).calls[0]?.tool).toBe(prefix+'factorio_find');
+  expect(r.route(batch('os.shell.run',{cmd:'cat '+path})).calls[0]?.tool).toBe(prefix+'workspace_read');
+  expect(r.shellAlternative({cmd:'unzip Factorio-Mods/foo.zip'})).toBe(prefix+'factorio_extract_mod');
+  const edit=batch('os.fs.edit',{path,oldString:'a',newString:'b'});
+  expect(r.route(edit).calls[0]?.tool).toBe(prefix+'workspace_read');
+  r.observe({...edited,tool:prefix+'workspace_read',details:{workspaceRevision:{path,sha256}}},{path});
+  expect(r.route(edit).calls[0]?.args.expected_sha256).toBe(sha256);
+  expect(r.route(batch('os.fs.read',{path:'/tmp/a'})).calls[0]?.tool).toBe('os.fs.read');
+});
+it('queues one build then delivers the checked workspace artifact without native launch',()=>{
+  const r=router()!;
+  r.observe(edited,{});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+  expect(r.route(reply)).toBe(reply);
+  r.observe(built,{path:source});
+  expect(r.route(reply).calls[0]?.args.attachments).toEqual([cwd+'/'+zip]);
+  r.observe(edited,{});
+  r.observe({...built,status:'error'},{path:source});
+  expect(r.route(reply)).toBe(reply);
+});
+it('manual mode and smoke mode differ; a native request binds path and hash',()=>{
+  const manual=router('manual')!;
+  manual.observe(edited,{});
+  expect(manual.route(reply)).toBe(reply);
+  const r=router('smoke-space-age')!;
+  r.observe(built,{path:source});
+  expect(r.route(reply).calls[0]).toMatchObject({tool:prefix+'factorio_smoke',args:{mode:'space-age',mods:[{path:zip,sha256}]}});
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
+});

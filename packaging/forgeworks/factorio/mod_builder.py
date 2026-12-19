@@ -3,6 +3,7 @@ import json, os, re, secrets, shutil, stat, subprocess, tempfile, time, zipfile
 from pathlib import Path
 import factorio_test as ft
 import workspace as w
+import mod_workflow as workflow
 
 SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
@@ -42,6 +43,7 @@ def folder_arg(a,root):
         raise ValueError(HELP)
     return base
 
+TOOLS.extend(workflow.TOOLS)
 MIB = 1024**2
 ASSETS = set('lua json cfg png jpg jpeg ogg wav flac ttf otf txt md csv dat glsl vert frag webp'.split())
 
@@ -110,6 +112,10 @@ def handle(name,a):
             raise ValueError('Invalid dependencies')
         target = Path(tmp)/(stem+'.zip')
         paths, refs, errors = set(), set(), []
+        for dep in deps:
+            match=workflow.DEPENDENCY.fullmatch(dep.strip())
+            if not match: errors.append('Malformed dependency: '+dep[:120])
+            elif match[2]==info['name']: errors.append('Self dependency')
         lua = checked = 0
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED) as z:
             for rel,f in files(ws,root,mid,base):
@@ -152,7 +158,7 @@ def handle(name,a):
         errors.extend('Missing local PNG: '+p for p in sorted(refs-paths)[:15])
         result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
-                      local_png_references=len(refs),crc='PASS',mod=stem)
+                      declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
         if errors or not publish:
             return result
         folder = 'Factorio-Mods/Builds'
@@ -176,7 +182,7 @@ def handle(name,a):
 def call(name,args):
     """Return repairable MCP errors to the model without replaying writes."""
     try:
-        result=handle(name,args)
+        result=workflow.run(name,args) if name in workflow.BY_NAME else handle(name,args)
     except (ValueError, FileNotFoundError, NotADirectoryError) as exc:
         return {'isError':True,'content':[{'type':'text','text':str(exc)[:700]}]}
-    return {'content':[{'type':'text','text':json.dumps(result,indent=2)}]}
+    return {'structuredContent':result,'content':[{'type':'text','text':json.dumps(result,indent=2)}]}

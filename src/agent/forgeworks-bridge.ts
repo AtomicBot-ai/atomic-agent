@@ -1,0 +1,149 @@
+import { relative, resolve } from "node:path";
+import type { StepContext, StepDependencies } from "./step/step-contract.js";
+import type { ToolCallBatch } from "../llm/grammar/tool-call-grammar.js";
+import type { CompressedToolResult } from "../compressor/result-compressor.js";
+
+const root="/mnt/other/ChatGPT-Workspace";
+type State={smoke:Map<string,{path:string,sha256:string}>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+const turns=new Map<string,State>();
+
+// Scope is a desktop development turn, never a global preference or an MCP
+// server name guessed from a plugin. All translations precede normal admission.
+export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
+  const mode=ctx.userMessage?.match(/^\[Forgeworks local Factorio (auto|manual|smoke-base|smoke-space-age)\]\n/)?.[1]??"";
+  const cwd=ctx.session.workingDir;
+  if (!mode || !deps.turnId || deps.isPlanMode?.() || (ctx.toolSet && !ctx.toolSet.names.includes("reply")) ||
+      !(cwd===root || cwd===root+"/Factorio-Mods" || cwd.startsWith(root+"/Factorio-Mods/"))) return;
+  const names=deps.registry.list().filter(t=>t.forgeworksLocal && ctx.toolFilter?.(t.name)!==false).map(t=>t.name);
+  const servers=new Set(names.map(n=>n.split(".")[1]));
+  if(servers.size!==1)return;
+  const prefix="mcp."+names[0]!.split(".")[1]+".";
+  const has=(n:string)=>names.includes(prefix+n);
+  const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
+  if(!turns.has(key)){
+    if(turns.size>=64)turns.delete(turns.keys().next().value!);
+    turns.set(key,{smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+  }
+  const state=turns.get(key)!;
+  const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
+  const notice="Use "+prefix+" tools first. Available: "+capabilities.join(", ")+
+    ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
+  function scoped(path:unknown){
+    if(typeof path!=="string"||!path||path.split("/").includes(".."))return;
+    const full=resolve(cwd,path);
+    if(full!==cwd&&!full.startsWith(cwd+"/"))return;
+    const rel=relative(root,full);
+    if(rel==="Factorio-Mods"||rel.startsWith("Factorio-Mods/"))return rel;
+  }
+  function route(batch:ToolCallBatch):ToolCallBatch {
+    const call=batch.calls[0];
+    if(batch.calls.length!==1||!call||!deps.registry.has(call.tool)||ctx.toolFilter?.(call.tool)===false)return batch;
+    const {tool,args:a}=call;
+    const send=(n:string,args:Record<string,unknown>)=>has(n)?{...batch,calls:[{...call,tool:prefix+n,args}]}:batch;
+    if(tool==="reply"){
+      const source=state.dirty.values().next().value;
+      if(!ctx.terminalOnly&&!ctx.toolSet&&mode!=="manual"&&source&&has("factorio_mod_build")){
+        state.dirty.delete(source); // never repeat an unsuccessful or denied build
+        return send("factorio_mod_build",{path:source});
+      }
+      const test=state.smoke.entries().next().value;
+      if(!ctx.terminalOnly&&!ctx.toolSet&&test&&has("factorio_smoke")){
+        state.smoke.delete(test[0]);
+        return send("factorio_smoke",{mods:[test[1]],mode:mode.slice(6)});
+      }
+      if(!state.archives.size||!(a.attachments===undefined||Array.isArray(a.attachments)))return batch;
+      const attachments=[...new Set([...(a.attachments??[]),...state.archives.values()])];
+      return {...batch,calls:[{...call,args:{...a,attachments}}]};
+    }
+    if(ctx.terminalOnly||ctx.toolSet)return batch;
+    const path=scoped(a.path);
+    const only=(...keys:string[])=>Object.keys(a).every(k=>keys.includes(k));
+    if(tool==="os.shell.run"&&typeof a.cmd==="string"&&only("cmd","args")){
+      let cmd=a.cmd;
+      if(cmd==="bash"&&Array.isArray(a.args)&&a.args.length===2&&a.args[0]==="-lc"&&typeof a.args[1]==="string")cmd=a.args[1];
+      else if(a.args!==undefined&&(!Array.isArray(a.args)||a.args.length))return batch;
+      cmd=/^bash -lc '([^'\n]+)'$/.exec(cmd)?.[1]??cmd;
+      const cd=/^(?:set -e; +)?cd +([a-zA-Z0-9_./-]+) +&& +(.+)$/.exec(cmd);
+      const match=/^(?:set -e; +)?(cat|ls|sha256sum|unzip) +([a-zA-Z0-9_./-]+)$/.exec(cd?.[2]??cmd);
+      const target=match&&scoped(cd&&!match[2]!.startsWith("/")?cd[1]+"/"+match[2]:match[2]);
+      if(target&&match){
+        if(match[1]==="unzip"&&has("factorio_extract_mod")){
+          const sha256=state.revisions.get(target);
+          return sha256?send("factorio_extract_mod",{path:target,sha256}):send("workspace_stat",{path:target});
+        }
+        if(match[1]==="unzip")return batch;
+        if(match[1]==="cat")return send("workspace_read",{path:target,encoding:"utf8"});
+        return send(match[1]==="ls"?"workspace_list":"workspace_stat",{path:target});
+      }
+    }
+    if(!path)return batch;
+    if(tool==="os.fs.list"&&only("path","pattern","sort")&&(!a.sort||a.sort==="name")){
+      if(a.pattern)return send("factorio_find",{path,pattern:a.pattern});
+      return send("workspace_list",{path});
+    }
+    if(tool==="os.fs.write"&&only("path","content")&&typeof a.content==="string"&&
+        Buffer.byteLength(a.content)<=24576&&/\.(lua|json|cfg|md|txt)$/.test(path)&&!state.revisions.has(path))
+      return send("workspace_write",{path,data:a.content,encoding:"utf8"});
+    if(tool==="os.fs.read"&&only("path"))return send("workspace_read",{path,encoding:"utf8"});
+    if(tool==="os.fs.edit"&&only("path","oldString","newString")&&has("factorio_edit")){
+      const hash=state.revisions.get(path);
+      if(!hash)return send("workspace_read",{path,encoding:"utf8"});
+      return send("factorio_edit",{...a,path,expected_sha256:hash});
+    }
+    return batch;
+  }
+  function observe(result:CompressedToolResult,args:Record<string,unknown>){
+    if(!names.includes(result.tool))return;
+    const n=result.tool.slice(prefix.length);
+    if(n==="factorio_mod_build"){
+      if(typeof args.path==="string") state.dirty.delete(args.path);
+      if(result.status==="error") state.dirty.clear();
+    }
+    if(n==="factorio_smoke")state.smoke.clear();
+    if(result.status!=="ok")return;
+    const r=(result.details?.structuredContent??result.details?.workspaceRevision) as Record<string,unknown>|undefined;
+    if(!r)return;
+    if(typeof r.path==="string"&&typeof r.sha256==="string"&&/^[a-f0-9]{64}$/.test(r.sha256))
+      state.revisions.set(r.path,r.sha256);
+    if(n==="workspace_write"&&typeof r.path==="string"){
+      const file=r.path;
+      for(const name of state.revisions.keys()){
+        if(!name.endsWith("/info.json"))continue;
+        const source=name.slice(0,-10);
+        if(file.startsWith(source+"/")&&scoped(root+"/"+source)===source){
+          state.archives.delete(source);
+          state.smoke.delete(source);
+          state.dirty.add(source);
+        }
+      }
+    }
+    if(typeof r.source!=="string"||scoped(root+"/"+r.source)!==r.source)return;
+    if(n==="factorio_edit"){
+      state.archives.delete(r.source);
+      state.smoke.delete(r.source);
+      state.dirty.add(r.source);
+    }
+    if(n==="factorio_mod_build"&&r.ok===true&&typeof r.absolute_path==="string"&&
+        /^Factorio-Mods\/Builds\/[a-f0-9]{20}\/[\w-]+_\d+\.\d+\.\d+\.zip$/.test(String(r.path))&&
+        r.absolute_path===root+"/"+String(r.path)&&scoped(r.absolute_path)){
+      state.dirty.delete(r.source);
+      state.archives.set(r.source,r.absolute_path);
+      if(mode.startsWith("smoke-") && typeof r.sha256==="string" && /^[a-f0-9]{64}$/.test(r.sha256))
+        state.smoke.set(r.source,{path:String(r.path),sha256:r.sha256});
+    }
+  }
+  function shellAlternative(a:Record<string,unknown>){
+    const cmd=[a.cmd,...(Array.isArray(a.args)?a.args:[])].join(" ");
+    if(!cmd.includes("Factorio-Mods")&&cwd===root)return;
+    for(const [rx,name] of [
+      [/\b(?:ls|find)\b/,"factorio_find"],
+      [/\b(?:cat|head|tail)\b/,"workspace_read"],
+      [/\bsha256sum\b/,"workspace_stat"],
+      [/\bunzip\b/,"factorio_extract_mod"],
+      [/\bzip\b\s+-/,"factorio_mod_build"],
+      [/\bsed\s+-i/,"factorio_edit"],
+      [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
+    ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
+  }
+  return {notice,route,observe,shellAlternative};
+}

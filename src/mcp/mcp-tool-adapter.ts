@@ -173,6 +173,7 @@ export function createMcpToolDefinition(
   const modeSkipped = gate !== undefined && modeSkipsDefaultPrompt(promptInputs);
   return {
     name: meta.qualifiedName,
+    ...(client.forgeworksLocal === true ? {forgeworksLocal:true} : {}),
     description:
       meta.description || `MCP tool ${meta.rawName} on ${meta.server}`,
     // Third-party text: the registry frames it and neutralises fake
@@ -218,6 +219,14 @@ export function createMcpToolDefinition(
         }
         const res = await client.callTool(meta.rawName, args, ctx.signal);
         const details = extractStructuredDetails(res);
+        // Retain just the revision for a conflict-checked follow-up edit.
+        if (client.forgeworksLocal && ["workspace_read","workspace_stat","workspace_write"].includes(meta.rawName)) {
+          try {
+            const data = JSON.parse(projectMcpResponseToText(res, false));
+            if (data.path === args.path && /^[a-f0-9]{64}$/.test(data.sha256))
+              details.workspaceRevision = {path:data.path,sha256:data.sha256};
+          } catch { /* A non-JSON response cannot authorize a replacement. */ }
+        }
         // MCP Apps (ATO-1135): the server's page for this call, for a
         // client to render. It goes into `details` only; the model reads
         // the summary, which `output` alone feeds. Read only when the

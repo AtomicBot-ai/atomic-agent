@@ -87,3 +87,12 @@ test('Factorio build request survives project instruction clipping',()=>{
   assert.match(run.fallback,/Fresh tests/);
   assert.doesNotMatch(developmentInstructions(null,'Other').fallback,/factorio_mod_build/);
 });
+
+test('saved bridge preferences choose automatic, manual, smoke or disabled routing',()=>{
+  for(const mode of ['auto','manual','smoke-base','smoke-space-age','off']){
+    const project={name:'Factorio Mods',text:'Respect local restrictions.\nForgeworks bridge: '+mode};
+    const result=developmentInstructions(project,project.name);
+    assert.equal(result.instructions,project);
+    assert.equal(result.fallback.startsWith('[Forgeworks local Factorio '+mode+']'),mode!=='off');
+  }
+});

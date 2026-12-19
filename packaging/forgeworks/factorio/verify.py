@@ -27,7 +27,7 @@ def verify():
     send('notifications/initialized',{})
     catalog={x['name']:x for x in send('tools/list',{},2)['tools']}
     names=set(catalog)
-    required=set(json.loads(Path(sys.argv[1]).read_text()))|{'factorio_mod_build','factorio_mod_check'}
+    required=set(json.loads(Path(sys.argv[1]).read_text()))|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod'}
     if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
     for name in ('factorio_mod_check','factorio_mod_build'):
         tool=catalog[name]

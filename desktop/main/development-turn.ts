@@ -34,9 +34,12 @@ const directive=[
 // The agent clips project instructions at a token budget independent of the
 // desktop character limit. Keep per-turn tasks out of those persistent rules.
 export function developmentInstructions(original:{name:string;text:string}|null,projectName:string){
-  const build=/factorio/i.test(projectName) ?
+  const pref = original?.text.match(/^Forgeworks bridge: (off|manual|auto|smoke-base|smoke-space-age)$/im)?.[1]?.toLowerCase();
+  const enabled = pref ? pref !== "off" : /factorio/i.test(projectName);
+  const route = enabled ? "[Forgeworks local Factorio "+(pref??"auto")+"]\n" : "";
+  const build=enabled ?
     "For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. Report unavailable checks and finish independent work.\n" : "";
-  return {instructions:original,fallback:directive+"\n"+build+"\nUser request and context:\n"};
+  return {instructions:original,fallback:route+directive+"\n"+build+"\nUser request and context:\n"};
 }
 
 type Archive=ZipFile & {eachEntry():AsyncIterable<Entry>;openReadStreamPromise(entry:Entry):Promise<Readable>};

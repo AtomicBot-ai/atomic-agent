@@ -39,3 +39,40 @@ the bridge accepts a single folder alias such as mod_dir, modPath or source_dir,
 including an absolute path below the configured workspace. A rejected request
 reports key names and the canonical example. Never retry a timed-out build
 without checking the output directory first.
+
+## MCP-first development turns
+
+The desktop recognises a saved project with Factorio in its name, rooted at
+/mnt/other/ChatGPT-Workspace or its Factorio-Mods tree. The local bridge tool
+catalog must be available at http://127.0.0.1:8001/mcp. Keep the Builds folder
+under the desktop project for automatic attachments. The following optional
+lines in Edit project → Instructions persist per project. Choose one.
+
+- Forgeworks bridge: auto
+- Forgeworks bridge: manual
+- Forgeworks bridge: smoke-base
+- Forgeworks bridge: smoke-space-age
+- Forgeworks bridge: off
+
+Auto is the Factorio default. For eligible single calls during a saved local
+development continuation, basic listings, reads, new text files, exact edits
+and simple archive requests use matching registered tools. Existing permission
+gates still apply. Native file operations and shell commands without supported
+translations remain subject to normal agent permissions. Manual leaves build
+timing to the agent. Off disables automatic routing.
+
+An eligible reply after factorio_edit requests a build of the changed mod.
+A successful receipt supplies the ZIP for the next reply. A stopped turn,
+denied build, missing mod root or unresolved task may still yield no package.
+The two smoke options request the existing isolated Factorio smoke tool for
+a single built ZIP, with its exact digest. Choose these only for authorised
+standalone mods. For a dependency set, use factorio_dependencies to compare
+installed ZIP versions, stage exact dependency copies and call factorio_smoke
+explicitly with all required hashes. Prototype registration and runtime
+behaviour require native testing. Static checks alone cannot establish either.
+
+factorio_find sorts numbered recovery folders first. Check the active handoff
+before modifying a candidate. factorio_extract_mod accepts a canonical ZIP and
+its workspace SHA-256 and creates a fresh Imported folder. For multi-mod kits
+use workspace_stage_kit where compatible. Never execute archive scripts.
+Existing Blender and private FLUX qualification and approval rules still apply.
