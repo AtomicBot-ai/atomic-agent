@@ -152,3 +152,10 @@ as ["test_recovery44_cs2_pending_veto.lua"]. Production scripts go to
 factorio_mod_check for syntax checking. A subset never replaces the full
 build suite. Core hints naming the kit's modsrc, matching Core folder or
 mods directory resolve to the recorded ZIP. Foreign locations are refused.
+
+The RECOVERY30 LTN test reads native/recovery29/ltn.lua relative to its
+test script. Both direct and ZIP checks stage only this named external
+fixture when selected. The fixtures field records its SHA-256 and the
+snapshot digest covers its bytes. No native directory is mounted and
+the fixture is excluded from the deliverable. Installation tests the
+same relative lookup with a synthetic read-only fixture.

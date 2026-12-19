@@ -317,4 +317,45 @@ class Build(unittest.TestCase):
         tool=next(t for t in bridge.dispatch('tools/list',{})['tools'] if t['name']=='factorio_lua_tests')
         self.assertEqual(tool['inputSchema']['required'],['path'])
         self.assertIn('oneOf',tool['inputSchema']['properties']['tests'])
+    def test_ltn_direct_and_packaged(self):
+        import mod_lua as lua, hashlib
+        kit=self.recovery_fixture().parent.parent
+        (kit/'tests'/lua.LTN_CASE).write_text('assert(true)')
+        fixture=kit/lua.LTN_PATH
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text('return 29')
+        (fixture.parent/'other.lua').write_text('error()')
+        def inspect(folder,lib,case,timeout):
+            self.assertEqual((folder/lua.LTN_PATH).read_bytes(),fixture.read_bytes())
+            self.assertFalse((folder/lua.LTN_PATH).with_name('other.lua').exists())
+        with patch.object(lua,'runtime',return_value='fixture'),patch.object(lua,'execute',side_effect=inspect):
+            def direct():
+                return self.workflow('factorio_lua_tests',dict(path=self.path,tests=[lua.LTN_CASE]))['structuredContent']
+            one=direct()
+            build=self.call()
+            self.assertEqual(one['fixtures'],{lua.LTN_PATH:hashlib.sha256(fixture.read_bytes()).hexdigest()})
+            self.assertEqual(build['host_lua']['fixtures'],one['fixtures'])
+            with zipfile.ZipFile(build['absolute_path']) as z:
+                self.assertFalse(any(x.endswith('/ltn.lua') for x in z.namelist()))
+            fixture.write_text('return 30')
+            self.assertNotEqual(one['snapshot_sha256'],direct()['snapshot_sha256'])
+
+    def test_ltn_unsafe_and_missing(self):
+        import mod_lua as lua
+        kit=self.recovery_fixture().parent.parent
+        (kit/'tests'/lua.LTN_CASE).write_text('assert(true)')
+        fixture=kit/lua.LTN_PATH
+        fixture.parent.mkdir(parents=True)
+        with patch.object(lua,'runtime',return_value='fixture'),patch.object(lua,'execute',return_value=None) as run:
+            for data in (None,b'\x1bLua',b'x'*1048577):
+                if data: fixture.write_bytes(data)
+                result=self.call()
+                self.assertFalse(result['ok'])
+                self.assertIn(lua.LTN_PATH,result['host_lua']['diagnostic'])
+            fixture.unlink()
+            fixture.symlink_to(kit/'tests'/lua.PAIRED)
+            self.assertFalse(self.call()['ok'])
+            run.assert_not_called()
+            focused=self.workflow('factorio_lua_tests',dict(path=self.path,tests=[lua.PAIRED]))
+            self.assertEqual(focused['structuredContent']['fixtures'],{})
 if __name__=='__main__': unittest.main()

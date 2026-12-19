@@ -30,7 +30,7 @@ def edit_args(a):
     raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
 
 TOOLS=[
-    spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
+    spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Stages the RECOVERY29 LTN fixture for its host test. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
          {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',

@@ -160,6 +160,31 @@ def recovery(ws, base, target, scratch=None, request=None):
     return report
 
 
+LTN_CASE = 'test_recovery30_ltn_fixture.lua'
+LTN_PATH = 'native/recovery29/ltn.lua'
+
+
+def stage_ltn(ws, root, mid, kit, folder, digest, remaining):
+    import workspace as w
+    parts = LTN_PATH.split('/')
+    try:
+        with ws.directory(root,mid,kit+parts[:-1]) as d, os.fdopen(ws.file_fd(d,mid,parts[-1]),'rb') as f:
+            before = w.signature(os.fstat(f.fileno()))
+            data = f.read(1048577)
+            if before != w.signature(os.fstat(f.fileno())):
+                raise ValueError('Fixture changed while reading')
+    except (OSError,ValueError) as exc:
+        raise ValueError('Missing or unsafe recovery fixture '+LTN_PATH) from exc
+    if not data or len(data)>min(remaining,1048576) or data.startswith(b'\x1b'):
+        raise ValueError('Expected bounded Lua source at '+LTN_PATH)
+    dest = folder/LTN_PATH
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    dest.write_bytes(data)
+    sha = hashlib.sha256(data)
+    digest.update(LTN_PATH.encode()+b'\0'+sha.digest())
+    return sha.hexdigest()
+
+
 def run(ws, a, archives=None, selection=None):
     import workspace as w
     from mod_builder import files
@@ -202,9 +227,13 @@ def run(ws, a, archives=None, selection=None):
             cases = selection
         if {CORE,PAIRED}.intersection(cases) and 'core' not in a:
             raise ValueError('Provide core pointing to the extracted Core source')
+        fixtures = {}
+        if archives and LTN_CASE in cases:
+            kit = w.parts(a['path'])[:-2]
+            fixtures[LTN_PATH] = stage_ltn(ws,root,mid,kit,folder,digest,67108864-total)
         lib = runtime()
         report = dict(ok=False,scope='Lua host only',native='NOT RUN',passed=0,
-                      total=len(cases),snapshot_sha256=digest.hexdigest(),source=a['path'])
+                      total=len(cases),fixtures=fixtures,snapshot_sha256=digest.hexdigest(),source=a['path'])
         for case in cases:
             remaining = deadline-time.monotonic()
             error = execute(folder,lib,case,min(5,remaining)) if remaining>0 else 'Suite timeout'
@@ -229,6 +258,15 @@ assert(dofile(arg[2]..'/probe.lua')=='path')
 assert(not os.execute and not io.popen and not io.open('/etc/passwd'))
 assert(not io.open('/src/write','w'))""")
         error = execute(folder,lib,PAIRED,5)
+        if error:
+            raise SystemExit(error)
+        probe = folder/LTN_PATH
+        probe.parent.mkdir(parents=True)
+        probe.write_text('return 29')
+        (folder/'tests'/LTN_CASE).write_text("""local path=debug.getinfo(1,'S').source:sub(2):gsub('tests/test_recovery30_ltn_fixture.lua$','native/recovery29/ltn.lua')
+assert(dofile(path)==29)
+assert(not io.open(path,'a'))""")
+        error = execute(folder,lib,LTN_CASE,5)
         if error:
             raise SystemExit(error)
         fixture.write_text("error('expected failure')")
