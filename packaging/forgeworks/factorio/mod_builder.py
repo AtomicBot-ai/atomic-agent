@@ -7,7 +7,7 @@ import mod_workflow as workflow
 
 SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
-    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Check and create a fresh private versioned ZIP. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
+    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
 HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
@@ -161,6 +161,17 @@ def handle(name,a):
                       declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
         if errors or not publish:
             return result
+        if (info['name']=='forgeworks-orbital-industry' and base[:2]==['Factorio-Mods','Tests']
+                and len(base)>=5 and base[-2]=='modsrc'):
+            import mod_lua
+            try:
+                report = mod_lua.recovery(ws,base,target)
+            except (ValueError,OSError,KeyError,zipfile.BadZipFile) as exc:
+                report = dict(ok=False,diagnostic=str(exc)[:600],native='NOT RUN')
+            result['host_lua'] = report
+            if not report['ok']:
+                result.update(ok=False,errors=['Host Lua checks blocked delivery. Inspect host_lua before retrying.'])
+                return result
         folder = 'Factorio-Mods/Builds'
         try:
             ws.mkdir(folder)
@@ -176,6 +187,9 @@ def handle(name,a):
         result.update(ws.stat_file(path))
         if result['sha256']!=digest:
             raise ValueError('Saved archive differs')
+        if 'host_lua' in result:
+            result['host_lua']['candidate_sha256'] = digest
+            result['smoke_mods'] = [dict(path=path,sha256=digest),result['host_lua']['core_zip']]
         result['absolute_path'] = str(Path(ws.root)/path)
         return result
 

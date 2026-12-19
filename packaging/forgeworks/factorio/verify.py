@@ -33,6 +33,8 @@ def verify():
         tool=catalog[name]
         if tool['inputSchema'].get('required')!=['path'] or '{"path":"Factorio-Mods/' not in tool['description']:
             raise ValueError('Stale Factorio tool contract on port 8001')
+    if 'pinned Core' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Recovery Lua checks missing from active bridge')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'oldString' not in edit['description']:

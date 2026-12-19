@@ -126,11 +126,10 @@ class Build(unittest.TestCase):
         self.assertEqual(data[1]['filename'],'addon_10.0.0.zip')
         self.assertEqual([e['status'] for e in data[2:]],['REQUIRED ZIP MISSING','OPTIONAL ABSENT','EXCLUDE'])
     def test_callback_spellings_and_packaged_bytes(self):
-        folder=self.root/'Factorio-Mods/Tests/FOI-recovery52-owner-work/modsrc/forgeworks-orbital-industry_0.15.0'
-        (folder/'scripts').mkdir(parents=True)
-        info=json.loads(self.meta.read_text())
-        info.update(name='forgeworks-orbital-industry',version='0.15.0')
-        (folder/'info.json').write_text(json.dumps(info))
+        import mod_lua
+        self.recovery_fixture()
+        folder=self.root/self.path
+        (folder/'scripts').mkdir()
         file=folder/'scripts/cybersyn-route-callbacks.lua'
         file.write_text('local M = {}\n-- fixture 0\nfunction M.route_callback(...) return nil end\nreturn M\n')
         path=file.relative_to(self.root).as_posix()
@@ -142,7 +141,8 @@ class Build(unittest.TestCase):
             self.assertEqual(reply['structuredContent']['backup_sha256'],read['sha256'])
             self.assertIn(f'fixture {i+1}',file.read_text())
             self.assertTrue(self.workflow('factorio_edit',args)['isError'])
-        receipt=self.dispatch({'path':folder.relative_to(self.root).as_posix()})
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value=None):
+            receipt=self.call()
         with zipfile.ZipFile(receipt['absolute_path']) as z:
             self.assertIsNone(z.testzip())
             self.assertEqual(z.read(folder.name+'/scripts/'+file.name),file.read_bytes())
@@ -227,4 +227,57 @@ class Build(unittest.TestCase):
         with patch.object(Path,"is_file",lambda p: str(p) in ("/usr/bin/bwrap","/usr/lib/liblua.so")):
             with self.assertRaisesRegex(ValueError,"pacman -S --needed lua54"):
                 mod_lua.runtime()
+    def recovery_fixture(self):
+        import hashlib, mod_lua
+        kit=self.root/'Factorio-Mods/Tests/FOI-recovery52-owner-work'
+        (kit/'mods').mkdir(parents=True)
+        (kit/'tests').mkdir()
+        (kit/'tests'/mod_lua.PAIRED).write_text('assert(true)')
+        core=kit/'mods/forgeworks-core_0.7.0.zip'
+        with zipfile.ZipFile(core,'w') as z:
+            z.writestr(core.stem+'/info.json',json.dumps(dict(name='forgeworks-core',version='0.7.0')))
+            z.writestr(core.stem+'/data.lua','return 7')
+        sha=hashlib.sha256(core.read_bytes()).hexdigest()
+        stem='forgeworks-orbital-industry_1.2.3'
+        record=dict(core_sha256=sha,packages={core.stem:dict(path='mods/'+core.name,sha256=sha),stem:{}})
+        (kit/'SOURCE-RECORD.json').write_text(json.dumps(record))
+        self.meta.write_text(self.meta.read_text().replace('"ore"','"forgeworks-orbital-industry"'))
+        (kit/'modsrc').mkdir()
+        dest=kit/'modsrc'/stem
+        self.src.rename(dest)
+        self.path=str(dest.relative_to(self.root))
+        return core
+
+    def test_recovery_build(self):
+        import mod_lua
+        core=self.recovery_fixture()
+        def inspect(folder,*args):
+            self.assertEqual((folder/'path/data.lua').read_text(),'local ore = 1')
+            self.assertEqual((folder/'core/data.lua').read_text(),'return 7')
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',side_effect=inspect):
+            result=self.call()
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(result['host_lua']['candidate_sha256'],result['sha256'])
+        self.assertEqual(result['host_lua']['passed'],1)
+        self.assertEqual(result['smoke_mods'][1]['path'],str(core.relative_to(self.root)))
+        self.assertEqual(result['native'],'NOT RUN')
+
+    def test_recovery_failure(self):
+        import mod_lua
+        self.recovery_fixture()
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value='assertion failed') as run:
+            self.assertTrue(self.call('check')['ok'])
+            run.assert_not_called()
+            result=self.call()
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['host_lua']['failed'],mod_lua.PAIRED)
+        self.assertNotIn('absolute_path',result)
+
+    def test_recovery_stale_core(self):
+        self.recovery_fixture().write_bytes(b'changed')
+        result=self.call()
+        self.assertFalse(result['ok'])
+        self.assertIn('Core ZIP',result['host_lua']['diagnostic'])
+        self.assertFalse((self.root/'Factorio-Mods/Builds').exists())
+
 if __name__=='__main__': unittest.main()

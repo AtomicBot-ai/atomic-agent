@@ -122,3 +122,20 @@ and test_recovery33_core_deferred.lua receives Core then mod. Omit core
 if neither is present. Python receipt checks, overlay compilation, native
 acceptance and release qualification are separate. This does not run
 run_recovery.py. A new test snapshot does not certify an existing ZIP.
+
+## Orbital Industry recovery builds
+
+For Forgeworks Orbital Industry under Factorio-Mods/Tests/<kit>/modsrc/<mod>,
+factorio_mod_build automatically runs the kit's top-level tests/*.lua
+before saving the development ZIP. It uses the exact candidate archive
+and verifies mods/forgeworks-core_<version>.zip against both Core digests
+in SOURCE-RECORD.json. Keep the original recovery record and Core intact.
+The recorded candidate is the pre-edit baseline. The new candidate digest
+is in host_lua.candidate_sha256. Missing or inconsistent fixtures, sandbox
+errors and failing tests prevent delivery. Inspect host_lua.failed and
+host_lua.diagnostic and fix the cause. factorio_mod_check stays static.
+
+For an authorized isolated native smoke test, pass the returned smoke_mods
+array to factorio_smoke as mods, including any additional required verified
+dependencies. The bridge never starts the game during packaging. The pair
+alone does not establish that all integrations are installed or accepted.

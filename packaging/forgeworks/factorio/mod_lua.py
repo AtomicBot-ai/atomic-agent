@@ -76,7 +76,53 @@ def execute(folder, lib, case, seconds):
             return log.read().decode(errors='replace') or f'Worker exited {result.returncode}'
 
 
-def run(ws, a):
+def archive_files(path):
+    import factorio_test as ft
+    ft.validate_zip(path)
+    with ft.native_archive(path) as (archive, entries):
+        for item in sorted(entries, key=lambda i:i.filename):
+            if item.is_dir():
+                continue
+            name = item.filename.split('/',1)[1]
+            if name.endswith('.lua') or name=='info.json':
+                with archive.open(item) as stream:
+                    yield name, stream
+
+
+def recovery(ws, base, target):
+    """Use only the paired Core specified in this recovery kit."""
+    import json, re
+    import workspace as w
+    import factorio_test as ft
+    kit = base[:-2]
+    with ws.anchor() as (root,mid), ws.directory(root,mid,kit) as parent:
+        with os.fdopen(ws.file_fd(parent,mid,'SOURCE-RECORD.json'),'rb') as f:
+            record = json.loads(f.read(1048577),object_pairs_hook=ft.unique_metadata)
+        if not isinstance(record,dict) or not isinstance(record.get('packages'),dict):
+            raise ValueError('Invalid recovery source record')
+        packages = record['packages']
+        matches = [k for k in packages if re.fullmatch(r'forgeworks-core_[0-9]+\.[0-9]+\.[0-9]+',k)]
+        if len(matches)!=1 or target.stem not in packages:
+            raise ValueError('Expected one paired Core and matching candidate identity')
+        stem = matches[0]
+        row = packages[stem]
+        filename = stem+'.zip'
+        if (not isinstance(row,dict) or row.get('path')!='mods/'+filename
+                or not w.sha_ok(row.get('sha256')) or record.get('core_sha256')!=row['sha256']):
+            raise ValueError('Invalid paired Core path or digest')
+        core = target.parent/filename
+        with ws.directory(root,mid,kit+['mods']) as d, os.fdopen(ws.file_fd(d,mid,filename),'rb') as f:
+            data = f.read(33554433)
+        if len(data)>33554432 or hashlib.sha256(data).hexdigest()!=row['sha256']:
+            raise ValueError('Core ZIP oversized or changed since source record')
+        core.write_bytes(data)
+    args = dict(path='/'.join(base),tests='/'.join(kit+['tests']),core='/'.join(kit+['mods',filename]))
+    report = run(ws,args,{'path':target,'core':core})
+    report['core_zip'] = dict(path=args['core'],sha256=row['sha256'])
+    return report
+
+
+def run(ws, a, archives=None):
     import workspace as w
     from mod_builder import files
     digest = hashlib.sha256()
@@ -88,7 +134,8 @@ def run(ws, a):
             base = w.parts(value)
             if len(base)<2 or base[0]!='Factorio-Mods':
                 raise ValueError('Expected Factorio-Mods subfolder')
-            for name, stream in files(ws,root,mid,base):
+            inputs = archive_files(archives[key]) if archives and key in archives else files(ws,root,mid,base)
+            for name, stream in inputs:
                 if time.monotonic()>deadline:
                     raise ValueError('Snapshot timeout')
                 if not name.endswith('.lua') and name!='info.json':
@@ -125,8 +172,13 @@ def preflight():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder/'tests').mkdir()
+        for name in ('core','path'):
+            (folder/name).mkdir()
+            (folder/name/'probe.lua').write_text("return '"+name+"'")
         fixture = folder/'tests'/PAIRED
         fixture.write_text("""assert(arg[1]=='/src/core' and arg[2]=='/src/path')
+assert(dofile(arg[1]..'/probe.lua')=='core')
+assert(dofile(arg[2]..'/probe.lua')=='path')
 assert(not os.execute and not io.popen and not io.open('/etc/passwd'))
 assert(not io.open('/src/write','w'))""")
         error = execute(folder,lib,PAIRED,5)
