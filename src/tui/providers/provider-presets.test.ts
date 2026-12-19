@@ -185,6 +185,20 @@ describe("PROVIDER_PRESETS", () => {
     );
   });
 
+  it("offers BF16 on its documented root with its own key", () => {
+    // Bearer `sk-bf16-v1-…` key, keyless model list, chat under `/v1`.
+    const preset = findProviderPreset("bf16");
+    expect(preset?.label).toBe("BF16");
+    expect(preset?.baseUrl).toBe("https://api.bf16.ai");
+    expect(preset?.envVar).toBe("BF16_API_KEY");
+    expect(preset?.listsModelsWithoutKey).toBe(true);
+    expect(preset?.local).toBeUndefined();
+    expect(preset?.apiKeyHeader).toBeUndefined();
+    expect(preset?.headers).toBeUndefined();
+    expect(presetForEntryId("bf16-2")?.id).toBe("bf16");
+    expect(cloudPresetForUrl("https://api.bf16.ai/v1")?.id).toBe("bf16");
+  });
+
   it("marks LM Studio as local", () => {
     expect(findProviderPreset("lmstudio")?.local).toBe(true);
   });

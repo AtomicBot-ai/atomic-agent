@@ -215,6 +215,20 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     },
   },
   {
+    id: "bf16",
+    label: "BF16",
+    // bf16.ai: OpenAI-compatible gateway for open-weight models plus
+    // `bf16/auto*` routers. Probed 2026-12-11: `/v1/models` answers 200
+    // with a `data` array (11 models, `context_length` per model) with or
+    // without a key, `/v1/chat/completions` with a bogus `sk-bf16-v1-…`
+    // key answers 401 `invalid_api_key`, and a bogus sibling path 404s.
+    // Chat lives under `/v1`; `<root>/chat/completions` is 404.
+    baseUrl: "https://api.bf16.ai",
+    envVar: "BF16_API_KEY",
+    listsModelsWithoutKey: true,
+    note: "open-weight models and auto routers; models listed without a key",
+  },
+  {
     id: "cerebras",
     label: "Cerebras",
     baseUrl: "https://api.cerebras.ai",
