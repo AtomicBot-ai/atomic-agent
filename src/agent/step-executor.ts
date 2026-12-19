@@ -1,3 +1,4 @@
+import { nativeListing } from "./forgeworks-listing.js";
 export type { ApprovalBarrierReport } from "./step/step-batch-policy.js";
 export { approvalBarrierSegments, emptyApprovalBarrierReport, formatApprovalBarrierNotice } from "./step/step-batch-policy.js";
 import { chatLinesOf, groundingTextsOf } from "../memory/name-grounding.js";
@@ -231,7 +232,7 @@ async function executeStepInner(
     const retryParseDeps = finishStepRepair(repairArgs, repair, completion);
     parsed = finishStepBatchRepair(parsingArgs, completion, retryParseDeps);
   }
-  const batch = parsed.batch;
+  const batch = await nativeListing(parsed.batch, ctx.session.workingDir, deps.registry);
   const admission = prepareStepDispatch(ctx, deps, batch, completion, policy);
   const { calls, batchSize } = admission;
   const progressNote = policy.progressNote;
