@@ -8,9 +8,40 @@ SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
     'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Check and create a fresh private versioned ZIP. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
-TOOLS = [dict(name=k, description=v, inputSchema=w.schema({'path':w.PATH},['path']),
+EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
+HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
+        'Example: '+EXAMPLE+'. Do not pass output paths, filenames or options.')
+TOOLS = [dict(name=k, description=v+' '+HELP,
+              inputSchema=w.schema({'path':dict(w.PATH,description=HELP)},['path']),
               annotations=dict(readOnlyHint=k.endswith('_check'),destructiveHint=False,openWorldHint=False))
          for k,v in SPECS.items()]
+
+FOLDERS = {'path','folder','dir','directory','mod','mod_path','mod_dir','mod_folder',
+           'source','source_path','source_dir','folder_path','modPath','modDir','modFolder',
+           'sourcePath','sourceDir','project_path','project_dir','mod_root','modRoot'}
+
+def folder_arg(a,root):
+    # Accept one unambiguous folder only. Never infer a destination or run flags.
+    if len(a)==1 and next(iter(a)) in ('arguments','args','input','params'):
+        inner=next(iter(a.values()))
+        if isinstance(inner,dict):
+            a=inner
+    keys=set(a)
+    if len(keys)!=1 or not keys<=FOLDERS:
+        names=', '.join(k[:40] if re.fullmatch('[A-Za-z0-9_-]+',k) else '?' for k in list(a)[:8])
+        raise ValueError('Received argument keys ['+names+']. '+HELP)
+    path=next(iter(a.values()))
+    if not isinstance(path,str) or len(path)>2048:
+        raise ValueError(HELP)
+    # Strip only the configured root, then apply normal workspace checks.
+    path=path.removeprefix(str(root).rstrip('/')+'/').removeprefix('./').removesuffix('/')
+    if path.endswith('/info.json'):
+        path=path.removesuffix('/info.json')
+    base=w.parts(path)
+    if len(base)<2 or base[0]!='Factorio-Mods' or base[1]=='Builds':
+        raise ValueError(HELP)
+    return base
+
 MIB = 1024**2
 ASSETS = set('lua json cfg png jpg jpeg ogg wav flac ttf otf txt md csv dat glsl vert frag webp'.split())
 
@@ -50,20 +81,21 @@ def files(ws, root, mid, base):
     yield from walk([])
 
 def handle(name,a):
-    if name not in SPECS or set(a)!={'path'}:
-        raise ValueError('Expected mod folder path only')
-    base = w.parts(a['path'])
-    if len(base)<2 or base[0]!='Factorio-Mods' or base[1]=='Builds':
-        raise ValueError('Use a source folder below Factorio-Mods')
+    if name not in SPECS:
+        raise ValueError('Unknown mod operation')
     ws = w.ws()
+    base = folder_arg(a,ws.root)
     publish = name=='factorio_mod_build'
     if publish:
         ws.writable()
     compiler = next((p for p in ('/usr/bin/luac5.2','/usr/bin/luac') if os.access(p,os.X_OK)),None)
     deadline = time.monotonic()+120
     with tempfile.TemporaryDirectory() as tmp, ws.anchor() as (root,mid):
-        with ws.directory(root,mid,base) as d, os.fdopen(ws.file_fd(d,mid,'info.json'),'rb') as f:
-            raw = f.read(131073)
+        try:
+            with ws.directory(root,mid,base) as d, os.fdopen(ws.file_fd(d,mid,'info.json'),'rb') as f:
+                raw = f.read(131073)
+        except (FileNotFoundError,NotADirectoryError) as e:
+            raise ValueError('No mod metadata at '+'/'.join(base)+'/info.json. Use workspace_list to find the exact child folder. '+HELP) from e
         if len(raw)>131072:
             raise ValueError('Oversized info.json')
         info = json.loads(raw,object_pairs_hook=ft.unique_metadata)
@@ -118,7 +150,7 @@ def handle(name,a):
             if z.testzip() is not None:
                 raise ValueError('CRC failure')
         errors.extend('Missing local PNG: '+p for p in sorted(refs-paths)[:15])
-        result = dict(ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
+        result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
                       local_png_references=len(refs),crc='PASS',mod=stem)
         if errors or not publish:
@@ -140,3 +172,11 @@ def handle(name,a):
             raise ValueError('Saved archive differs')
         result['absolute_path'] = str(Path(ws.root)/path)
         return result
+
+def call(name,args):
+    """Return repairable MCP errors to the model without replaying writes."""
+    try:
+        result=handle(name,args)
+    except (ValueError, FileNotFoundError, NotADirectoryError) as exc:
+        return {'isError':True,'content':[{'type':'text','text':str(exc)[:700]}]}
+    return {'content':[{'type':'text','text':json.dumps(result,indent=2)}]}

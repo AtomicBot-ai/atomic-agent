@@ -14,7 +14,7 @@ def stage(base, dest):
     for n in ('mod_builder.py','test_mod_builder.py'):
         shutil.copyfile(src/n,dest/n)
     patch=original.replace(marker,marker+'\nsys.path.append('+repr(str(dest))+')\nimport mod_builder\nTOOLS.extend(mod_builder.TOOLS)')
-    patch=patch.replace(hook,'if name in mod_builder.SPECS: return {"content":txt(mod_builder.handle(name,a))}\n        '+hook)
+    patch=patch.replace(hook,'if name in mod_builder.SPECS: return mod_builder.call(name,a)\n        '+hook)
     (dest/'bridge.py').write_text(patch)
     # Run against the actual installed modules, without touching the live workspace.
     with tempfile.TemporaryDirectory() as d:

@@ -25,9 +25,14 @@ def verify():
     init=send('initialize',dict(protocolVersion='2025-03-26',clientInfo=dict(name='forgeworks-check',version='1'),capabilities={}),1)
     headers['MCP-Protocol-Version']=init['protocolVersion']
     send('notifications/initialized',{})
-    names={x['name'] for x in send('tools/list',{},2)['tools']}
+    catalog={x['name']:x for x in send('tools/list',{},2)['tools']}
+    names=set(catalog)
     required=set(json.loads(Path(sys.argv[1]).read_text()))|{'factorio_mod_build','factorio_mod_check'}
     if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
+    for name in ('factorio_mod_check','factorio_mod_build'):
+        tool=catalog[name]
+        if tool['inputSchema'].get('required')!=['path'] or '{"path":"Factorio-Mods/' not in tool['description']:
+            raise ValueError('Stale Factorio tool contract on port 8001')
     print('Verified local MCP tools:',len(names))
 for attempt in range(6):
     try:

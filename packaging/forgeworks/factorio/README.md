@@ -24,3 +24,18 @@ Only extensions listed in ASSETS and extensionless LICENSE, COPYING and
 README are included. Hidden files, nested archives, Python and editor sources
 are excluded. Review the ZIP before distribution. Limits are 10,000 entries,
 1 GiB source data, 8 MiB per Lua script and 500 MiB per ZIP.
+
+## Upgrading an existing builder
+
+Run bash enable.sh once with the desktop closed and local jobs finished.
+It recognises the previous managed override and attempts to restore it if
+restart or discovery fails. The rollback command removes the builder override
+and returns to the original local bridge. The separate tunnel is unaffected.
+
+Use factorio_mod_check first. Both operations take the same argument object,
+for example {"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}.
+The selected folder must directly contain info.json. For model compatibility
+the bridge accepts a single folder alias such as mod_dir, modPath or source_dir,
+including an absolute path below the configured workspace. A rejected request
+reports key names and the canonical example. Never retry a timed-out build
+without checking the output directory first.
