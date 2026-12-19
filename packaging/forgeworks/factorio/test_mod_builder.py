@@ -125,4 +125,54 @@ class Build(unittest.TestCase):
             data=self.workflow('factorio_dependencies',dict(path=self.path))['structuredContent']['inventory']
         self.assertEqual(data[1]['filename'],'addon_10.0.0.zip')
         self.assertEqual([e['status'] for e in data[2:]],['REQUIRED ZIP MISSING','OPTIONAL ABSENT','EXCLUDE'])
+    def test_callback_spellings_and_packaged_bytes(self):
+        folder=self.root/'Factorio-Mods/Tests/FOI-recovery52-owner-work/modsrc/forgeworks-orbital-industry_0.15.0'
+        (folder/'scripts').mkdir(parents=True)
+        info=json.loads(self.meta.read_text())
+        info.update(name='forgeworks-orbital-industry',version='0.15.0')
+        (folder/'info.json').write_text(json.dumps(info))
+        file=folder/'scripts/cybersyn-route-callbacks.lua'
+        file.write_text('local M = {}\n-- fixture 0\nfunction M.route_callback(...) return nil end\nreturn M\n')
+        path=file.relative_to(self.root).as_posix()
+        for i,(before,after) in enumerate([('oldString','newString'),('old_string','new_string'),
+                                         ('old','new'),('find','replace'),('old_text','new_text')]):
+            read=json.loads(self.workflow('workspace_read',dict(path=path,encoding='utf8'))['content'][0]['text'])
+            args={'path':path,'expected_sha256':read['sha256'],before:f'fixture {i}',after:f'fixture {i+1}'}
+            reply=self.workflow('factorio_edit',args)
+            self.assertEqual(reply['structuredContent']['backup_sha256'],read['sha256'])
+            self.assertIn(f'fixture {i+1}',file.read_text())
+            self.assertTrue(self.workflow('factorio_edit',args)['isError'])
+        receipt=self.dispatch({'path':folder.relative_to(self.root).as_posix()})
+        with zipfile.ZipFile(receipt['absolute_path']) as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(z.read(folder.name+'/scripts/'+file.name),file.read_bytes())
+    def test_invalid_edit_hints_and_no_writes(self):
+        file=self.path+'/data.lua'
+        digest=self.ws.stat_file(file)['sha256']
+        base=dict(path=file,expected_sha256=digest)
+        for args in [dict(path=file),base,dict(base,old='ore',new_string='x'),
+                     dict(base,old='ore',new='x',oldString='ore',newString='x'),
+                     dict(base,find='ore',replace='x',command='do-not-echo'),
+                     dict(base,expected_sha256='bad',old='ore',new='x')]:
+            result=self.workflow('factorio_edit',args)
+            self.assertTrue(result['isError'])
+            msg=result['content'][0]['text']
+            for key in ['path','expected_sha256','oldString','newString']: self.assertIn(key,msg)
+            self.assertNotIn('do-not-echo',msg)
+        bad=self.workflow('workspace_write',dict(path=file,content='ignore'))
+        self.assertTrue(bad['isError'])
+        self.assertIn('path and data',bad['content'][0]['text'])
+        self.assertEqual(self.ws.stat_file(file)['sha256'],digest)
+    def test_overlapping_edit(self):
+        self.lua.write_text('-- aaa')
+        args=dict(path=self.path+'/data.lua',expected_sha256=w.digest(self.lua.read_bytes()),find='aa',replace='bb')
+        self.assertTrue(self.workflow('factorio_edit',args)['isError'])
+        self.assertEqual(self.lua.read_text(),'-- aaa')
+    def test_advertised_contract(self):
+        tool=next(t for t in bridge.dispatch('tools/list',{})['tools'] if t['name']=='factorio_edit')
+        self.assertIn('oldString',tool['description'])
+        schema=tool['inputSchema']
+        self.assertEqual(set(schema['required']),{'path','expected_sha256'})
+        self.assertEqual(len(schema['anyOf']),5)
+        self.assertEqual(schema['maxProperties'],4)
 if __name__=='__main__': unittest.main()

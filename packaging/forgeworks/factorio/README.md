@@ -76,3 +76,24 @@ before modifying a candidate. factorio_extract_mod accepts a canonical ZIP and
 its workspace SHA-256 and creates a fresh Imported folder. For multi-mod kits
 use workspace_stage_kit where compatible. Never execute archive scripts.
 Existing Blender and private FLUX qualification and approval rules still apply.
+
+## Editing an existing file
+
+Call workspace_read with the workspace-relative path and encoding utf8. Pass
+the fresh digest from that read and a unique literal to factorio_edit.
+
+```json
+{
+  "path": "Factorio-Mods/MyMod/data.lua",
+  "expected_sha256": "<64 lowercase hex digits from the current read>",
+  "oldString": "local count = 1",
+  "newString": "local count = 2"
+}
+```
+
+The four alternative pairs old_string/new_string, old/new, find/replace and
+old_text/new_text are accepted. Use only one pair. A successful edit changes
+the file digest. Read again before another edit. If a request times out,
+inspect the file before retrying. A permission denial is final for that action.
+Do not switch to another writer. Confirm the edit in the built ZIP and report
+native checks separately.

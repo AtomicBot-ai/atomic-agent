@@ -15,6 +15,10 @@ def stage(base, dest):
         shutil.copyfile(src/n,dest/n)
     patch=original.replace(marker,marker+'\nsys.path.append('+repr(str(dest))+')\nimport mod_builder\nTOOLS.extend(mod_builder.TOOLS)')
     patch=patch.replace(hook,'if name in mod_builder.SPECS or name in mod_builder.workflow.BY_NAME: return mod_builder.call(name,a)\n        '+hook)
+    guard="""if name=='workspace_write' and (not {'path','data'}<=set(a) or set(a)-{'path','data','encoding','expected_sha256'}):
+            return {'isError':True,'content':txt('workspace_write requires path and data. Optional encoding and expected_sha256. For a literal mod edit use factorio_edit with path, expected_sha256, oldString and newString. Never retry a denied operation through another tool.')}
+        """
+    patch=patch.replace(hook,guard+hook)
     (dest/'bridge.py').write_text(patch)
     # Run against the actual installed modules, without touching the live workspace.
     with tempfile.TemporaryDirectory() as d:

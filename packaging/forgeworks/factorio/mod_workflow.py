@@ -8,18 +8,40 @@ def spec(name,description,props,required,read=False):
     return dict(name=name,description=description,inputSchema=w.schema(props,required),
                 annotations=dict(readOnlyHint=read,destructiveHint=False,openWorldHint=False))
 
+EDIT_PAIRS=(('oldString','newString'),('old_string','new_string'),('old','new'),
+            ('find','replace'),('old_text','new_text'))
+EDIT_HELP=('factorio_edit requires exactly path, expected_sha256, oldString, newString. '
+           'Use workspace_read with encoding utf8 first. Supply its current 64-character SHA-256 '
+           'and one unique literal match. Example: {"path":"Factorio-Mods/MyMod/data.lua",'
+           '"expected_sha256":"<current digest>","oldString":"count = 1","newString":"count = 2"}.')
+EDIT_PROPS={'path':dict(w.PATH,description='Relative workspace file path under Factorio-Mods/'),
+            'expected_sha256':dict(w.SHA,description='Current file SHA-256 from workspace_read')}
+for before,after in EDIT_PAIRS:
+    EDIT_PROPS[before]=dict(type='string',minLength=1,maxLength=16000,description='Exact existing text. Prefer oldString.')
+    EDIT_PROPS[after]=dict(type='string',maxLength=16000,description='Literal replacement. Prefer newString.')
+
+def edit_args(a):
+    for before,after in EDIT_PAIRS:
+        if set(a)=={'path','expected_sha256',before,after}:
+            if not w.sha_ok(a['expected_sha256']):
+                raise ValueError('Invalid expected_sha256. '+EDIT_HELP)
+            return dict(path=a['path'],expected_sha256=a['expected_sha256'],
+                        oldString=a[before],newString=a[after])
+    raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
+
 TOOLS=[
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
-    spec('factorio_edit','Replace one unique literal in an existing UTF-8 mod source. Use workspace_read first. Saves a backup and refuses a stale SHA-256.',
-         {'path':w.PATH,'oldString':{'type':'string','minLength':1,'maxLength':16000},
-          'newString':{'type':'string','maxLength':16000},'expected_sha256':w.SHA},
-         ['path','oldString','newString','expected_sha256']),
+    spec('factorio_edit',EDIT_HELP+' Saves a backup. Never use workspace_write to retry a refused edit.',
+         EDIT_PROPS,['path','expected_sha256']),
     spec('factorio_extract_mod','Extract one canonical name_version.zip into a new private editable folder. Requires exact workspace_stat digest. Never launches scripts.',
          {'path':w.PATH,'sha256':w.SHA},['path','sha256'])
 ]
 BY_NAME={t['name']:t for t in TOOLS}
+
+BY_NAME['factorio_edit']['inputSchema'].update(
+    anyOf=[{'required':list(pair)} for pair in EDIT_PAIRS],maxProperties=4)
 
 def find(ws,a):
     pattern=a.get('pattern','*')
@@ -52,7 +74,9 @@ def edit(ws,p,a):
         if len(data)>4*1024**2 or w.digest(data)!=a['expected_sha256']:
             raise ValueError('Stale or oversized source. Read again.')
         text=data.decode('utf8')
-        if text.count(old)!=1: raise ValueError('Match must occur exactly once')
+        first=text.find(old)
+        if first<0: raise ValueError('No literal match. Read the current file and copy whitespace exactly.')
+        if text.find(old,first+1)>=0: raise ValueError('Multiple matches. Include surrounding lines to identify one edit.')
         updated=text.replace(old,new,1).encode()
         if p[-1].endswith('.json'): json.loads(updated,object_pairs_hook=ft.unique_metadata)
         for n in range(len(p)-1,1,-1):
@@ -106,8 +130,10 @@ def extract(ws,p,a):
             return dict(source=folder+'/'+target.stem,sha256=a['sha256'],bytes=size)
 
 def run(name,a):
+    if name=='factorio_edit': a=edit_args(a)
     schema=BY_NAME[name]['inputSchema']
-    if not set(schema['required'])<=set(a)<=set(schema['properties']): raise ValueError('Check tool arguments')
+    if not set(schema['required'])<=set(a)<=set(schema['properties']):
+        raise ValueError(f"{name} requires {schema['required']}. Allowed keys {list(schema['properties'])}")
     p=w.parts(a['path'])
     if p[0]!='Factorio-Mods': raise ValueError('Expected Factorio-Mods workspace path')
     ws=w.ws()
