@@ -71,6 +71,8 @@ function voiceSupportedNow(): boolean {
 }
 
 contextBridge.exposeInMainWorld("atomic", {
+  allowInspection:(id:string,folder:string)=>ipcRenderer.invoke("forgeworks:inspection",id,folder),
+  editLinked:(id:string,folder:string,name:string,request:unknown)=>ipcRenderer.invoke("forgeworks:editLinked",id,folder,name,request),
   localFlux:(action:string,p:unknown)=>ipcRenderer.invoke("forgeworks:flux",action,p),
   zipBytes:(bytes:ArrayBuffer)=>ipcRenderer.invoke("forgeworks:zipBytes",bytes),
   /** Process supervision. */
@@ -400,6 +402,7 @@ contextBridge.exposeInMainWorld("atomic", {
   /** ATO-404/405: composer attachments (main/attachments-ipc.ts). */
   attachPick: (kind: "images" | "files") => ipcRenderer.invoke("attachments:pick", kind),
   attachReadPicked: (path: string) => ipcRenderer.invoke("attachments:readPicked", path),
+  developAttachment:(id:string,folder:string,path:string)=>ipcRenderer.invoke("attachments:develop",id,folder,path),
   attachDropZip: (file:File) => {
     const path=webUtils.getPathForFile(file);
     if(!path) throw Error("Use the file picker for this ZIP.");

@@ -25,6 +25,11 @@ export class GpuQueue {
     try {await task();} finally {this.recovering=false;}
   }
   constructor(private busy:()=>boolean,private execute:(job:Job,check:()=>void)=>Promise<void>) {}
+  status(){
+    const jobs=this.jobs.filter(j=>!j.done);
+    return {phase:this.recovering?"Recovering interrupted preview":jobs[0]?.phase||
+      (this.starting||this.busy()?"Desktop workload active":"Idle"),queued:Math.max(0,jobs.length-1)};
+  }
   get blocked(){return this.running||this.recovering;}
   enter(){
     if(this.blocked) return null;

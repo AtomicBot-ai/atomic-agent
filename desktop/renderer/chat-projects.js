@@ -435,6 +435,11 @@ function projectNewChat(id) {
   if (!projectAny(id)) return;
   act('session:new');
   PROJECTS.newFor = {id, log: S.log};
+  if(typeof ForgeworksSources!=='undefined' && ForgeworksSources.autoEdit(id,projectAny(id)?.folder) &&
+     typeof MODE!=='undefined' && MODE.supported!==false){
+    chatModePost(BR,'auto','',MODE);
+    MODE.current='auto';
+  }
   if (id[0] === 'f') {
     const f = folderById(FOLDERS.state, id);
     if (f && f.collapsed) { f.collapsed = false; saveFolders(); }

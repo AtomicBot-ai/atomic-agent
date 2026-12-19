@@ -591,3 +591,9 @@ body.electron.platform-linux #toolbar.sb-open{padding-left:272px}
 .fw-sources .fw-file label{display:block;overflow-wrap:anywhere}
 .fw-sources input[hidden]{display:none}
 .sheet.sheet-project:has(.fw-sources[open]){width:min(740px,93vw);max-width:93vw}
+.fw-editor{background:#202225;color:#eee;width:min(900px,94vw);max-height:90vh;overflow:auto;overflow-wrap:anywhere;border:1px solid #777;border-radius:14px;padding:18px}
+.fw-editor::backdrop{background:#0009}
+.fw-editor textarea,.fw-editor pre{box-sizing:border-box;display:block;width:100%;font:14px/1.45 monospace;background:#121315;color:#eee;padding:12px;white-space:pre;overflow:auto;user-select:text}
+.fw-editor textarea{height:42vh;margin:10px 0}
+.fw-editor pre{max-height:22vh}
+.fw-editor pre[hidden]{display:none}

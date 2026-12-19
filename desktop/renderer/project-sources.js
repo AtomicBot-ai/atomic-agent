@@ -118,6 +118,68 @@ const ForgeworksSources = (() => {
     projectEditRedraw({});
   }
 
+  async function editFile(e,file) {
+    const x=e.sources;
+    const call=request=>BR.editLinked(e.id,x.folder,file.name,request);
+    const d=document.createElement('dialog');
+    d.className='fw-editor';
+    d.innerHTML='<strong>'+esc(file.name)+'</strong><p>Changes write to disk immediately after review. Project Cancel does not undo them.</p>'+
+      '<select aria-label="Checkpoints"><option value="">Current file</option></select>'+
+      '<textarea spellcheck="false" aria-label="File contents"></textarea><pre hidden></pre><p role="status"></p>'+
+      '<button class="btn btn-s sm" type="button">Close</button> <button class="btn btn-p sm" type="button">Review changes</button>';
+    document.body.append(d);
+    d.onclose=()=>d.remove();
+    const [close,apply]=d.querySelectorAll('button'),area=d.querySelector('textarea'),select=d.querySelector('select');
+    const info=d.querySelector('[role=status]'),preview=d.querySelector('pre');
+    close.onclick=()=>d.close();
+    d.showModal();
+    apply.disabled=area.disabled=select.disabled=true;
+    try {
+      const state=await call({});
+      const crlf=state.text.includes('\r\n');
+      const original=state.text.replace(/\r\n/g,'\n');
+      area.value=original;
+      for(const row of state.history) select.add(new Option('Before '+new Date(row.time).toLocaleString(),row.id));
+      const reset=()=>{preview.hidden=true;apply.textContent='Review changes';info.textContent='';};
+      area.oninput=reset;
+      select.onchange=async()=>{
+        reset();
+        apply.disabled=area.disabled=select.disabled=true;
+        try {area.value=select.value?(await call({checkpoint:select.value})).prior:original;}
+        catch(err){info.textContent=err.message;}
+        finally{apply.disabled=area.disabled=select.disabled=false;}
+      };
+      apply.onclick=async()=>{
+        if(area.value===original){info.textContent='No changes.';return;}
+        if(preview.hidden){
+          preview.textContent=changePreview(original,area.value);
+          preview.hidden=false;
+          apply.textContent='Save and checkpoint';
+          return;
+        }
+        apply.disabled=area.disabled=select.disabled=true;
+        try {
+          const text=crlf?area.value.replace(/\n/g,'\r\n'):area.value;
+          await call({text,revision:state.revision});
+          file.text=text;
+          x.notice='Saved '+file.name+' · previous version available in Edit.';
+          d.close();
+          if(PROJECTS.edit===e) projectEditRedraw({});
+        } catch(err){info.textContent=err.message;}
+        finally{apply.disabled=area.disabled=select.disabled=false;}
+      };
+      apply.disabled=area.disabled=select.disabled=false;
+    }catch(err){info.textContent=err.message;}
+  }
+
+  function changePreview(before,after){
+    const a=before.split('\n'),b=after.split('\n');
+    let i=0,end=0;
+    while(i<a.length&&i<b.length&&a[i]===b[i]) i++;
+    while(end<a.length-i&&end<b.length-i&&a[a.length-1-end]===b[b.length-1-end]) end++;
+    return ['From line '+(i+1),...a.slice(i,a.length-end).map(line=>'- '+line),...b.slice(i,b.length-end).map(line=>'+ '+line)].join('\n');
+  }
+
   function fileList(x) {
     const query=(x.query||'').trim().toLowerCase();
     const groups=new Map();
@@ -135,6 +197,7 @@ const ForgeworksSources = (() => {
     return actions+[...groups].map(([group,items])=>{
       const rows=items.map(({f,i})=>
         '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>'+
+        (f.linked&&!f.unavailable?'<button type="button" class="btn btn-s sm" data-fw-edit="'+i+'">Edit</button>':'')+
         '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+(f.unavailable?' disabled':'')+'> '+
         esc(group?f.name.slice(group.length+1):f.name)+(f.unavailable?' · unavailable':f.linked?' · linked':'')+'</label>'+
         '<details><summary>Preview</summary><pre>'+esc(f.text.slice(0,8192))+(f.text.length>8192?'…':'')+'</pre></details></div>'
@@ -145,6 +208,8 @@ const ForgeworksSources = (() => {
     }).join('');
   }
 
+  function modeKey(id,folder){return "fw-auto-edit:"+JSON.stringify([id,folder]);}
+  function autoEdit(id,folder){return !!folder && localStorage.getItem(modeKey(id,folder))==="yes";}
   function html(e, p) {
     if (!p || !p.folder) return '';
     if (e.x && e.x.folder) return '<p class="sd-cap">Save the folder change and reopen Project Sources to edit the new folder.</p>';
@@ -168,15 +233,22 @@ const ForgeworksSources = (() => {
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
       lessonsHTML(e,x)+
+      '<details><summary>Command approvals</summary>'+
+      '<label><input type="checkbox" id="fw-edits"'+((x.autoEdit??autoEdit(e.id,x.folder))?' checked':'')+'> Start new project chats in Auto mode for workspace edits</label>'+
+      '<p class="sd-cap">Shell commands use separate rules. Changes to Auto apply after Save.</p>'+
+      '<button type="button" class="btn btn-s sm" id="fw-inspect">Remember inspection commands…</button>'+
+      '<p class="sd-cap">git status, git ls-files and pwd. Applies immediately after confirmation.</p></details>'+
       '<div class="fw-actions"><button type="button" class="btn btn-s sm" data-fw-input="fw-files">Add files or ZIP…</button>'+
       '<input type="file" id="fw-files" hidden multiple><button type="button" class="btn btn-s sm" data-fw-input="fw-folder">Add text folder…</button>'+
       '<input type="file" id="fw-folder" hidden webkitdirectory multiple>'+
       '<button type="button" class="btn btn-s sm" data-fw-pick="link">Link files…</button></div>'+
       '<p class="sd-cap">Text and ZIP snapshots · 16 MiB total. Linked files refresh automatically.</p>'+
-      '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development…</button>'+
-      '<p class="sd-cap">Creates an editable folder immediately, even if you cancel. Some paths are skipped. Review before running code.</p>'+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development… · 500 MiB</button>'+
+      '<p class="sd-cap">Creates an editable folder immediately, even if you cancel. Some paths are skipped. Save links before editing. Review before running code.</p>'+
       (x.notice?'<p role="status">'+esc(x.notice)+'</p>':'')+rows+
+      '<label><input type="checkbox" id="fw-extract"'+(x.data.extract?' checked':'')+'> Extract ZIPs attached in project chats and link eligible text immediately, even if the draft is discarded</label>'+
       '<label><input type="checkbox" id="fw-auto"'+(x.data.automatic?' checked':'')+'> Automatically use sources in project chats</label>'+
+      '<label><input type="checkbox" id="fw-checkpoint"'+(x.data.checkpoint?' checked':'')+'> With automatic sources, checkpoint changed linked text after each local project turn (1 MiB per file)</label>'+
       '<p class="sd-cap">Relevant excerpts and notes go to the selected model, including cloud models, and may remain in chat history. Remote agents are excluded.</p>'+
       (x.reading?'<p>Reading files…</p>':'')+(x.error?'<p role="alert" class="tuierr">'+esc(x.error)+'</p>':'')+
       '<p class="sd-cap">Save keeps snapshots locally. Remove and re-add a snapshot to update it.</p>'+
@@ -206,6 +278,10 @@ const ForgeworksSources = (() => {
 
   async function commit(e, p) {
     const x = e.sources;
+    if(x.autoEdit!==undefined && p.folder===x.folder){
+      const key=modeKey(p.id,p.folder);
+      if(x.autoEdit) localStorage.setItem(key,"yes"); else localStorage.removeItem(key);
+    }
     if (!x.dirty && !x.insert && !x.legacy) return;
     if (x.legacy && !x.dirty && e.x?.folder) return;
     if (p.folder !== x.folder) throw Error('Folder changed. Sources were not saved.');
@@ -262,6 +338,9 @@ const ForgeworksSources = (() => {
         x.data.lessons[Number(t.dataset.lessonUse)].enabled = t.checked;
         x.dirty = true;
       }
+      if(t.id==='fw-edits') x.autoEdit=t.checked;
+      if(t.id==='fw-extract'){x.data.extract=t.checked;x.dirty=true;}
+      if(t.id==='fw-checkpoint'){x.data.checkpoint=t.checked;x.dirty=true;}
       if (t.id === 'fw-auto') { x.data.automatic = t.checked; x.dirty = true; }
       if (t.id === 'fw-insert') x.insert = t.checked;
       if (t.dataset.fwSelect !== undefined) {
@@ -285,6 +364,17 @@ const ForgeworksSources = (() => {
     document.addEventListener('click', async ev => {
       const target=ev.target;
       if(target.closest?.('.fw-sources')){
+        if(target.id==='fw-inspect'){
+          const e=PROJECTS.edit;
+          target.disabled=true;
+          try{
+            const n=await BR.allowInspection(e.id,e.sources.folder);
+            if(n!==null) target.textContent='Inspection rules active · '+n+' added';
+          }catch(err){target.textContent=err.message;}
+          finally{target.disabled=false;}
+          return;
+        }
+        if(target.dataset.fwEdit!==undefined) return editFile(PROJECTS.edit,PROJECTS.edit.sources.data.files[Number(target.dataset.fwEdit)]);
         if(target.dataset.fwInput) return document.getElementById(target.dataset.fwInput).click();
         const bulk=target.dataset.fwBulk;
         if(bulk){
@@ -314,13 +404,23 @@ const ForgeworksSources = (() => {
         try {
           const result = await BR.pickProjectSources(e.id, x.folder, kind);
           if (!result) return;
-          if(result.directory) x.notice='Extracted to '+result.directory+'. ';
-          const files = x.data.files.concat(result.files);
+          let incoming=result.files;
+          if(result.directory){
+            incoming=[];
+            let left=maxBytes-bytes(JSON.stringify(x.data))-4;
+            for(const f of result.files){
+              const cost=bytes(JSON.stringify(f))+1;
+              if(cost>left || x.data.files.length+incoming.length>=256) continue;
+              incoming.push(f); left-=cost;
+            }
+            x.notice=result.extracted+' files extracted to '+result.directory+'. ';
+          }
+          const files = x.data.files.concat(incoming);
           if (new Set(files.map(f=>f.name)).size !== files.length)
             throw Error('Duplicate file path. Remove the existing source before importing.');
           x.data = validate({...x.data,files});
           x.dirty = true;
-          x.query=''; x.notice += result.files.length + ' added · ' + result.skipped + ' skipped';
+          x.query=''; x.notice += incoming.length + ' sources added · ' + result.skipped + ' skipped';
         } catch (err) { x.error = err.message; }
         finally {
           x.reading = false;
@@ -337,6 +437,6 @@ const ForgeworksSources = (() => {
       projectEditRedraw({});
     });
   }
-  return {html, prepare, commit, load, save, add, context, suggestions, fileList};
+  return {autoEdit, changePreview, html, prepare, commit, load, save, add, context, suggestions, fileList};
 })();
 if (typeof module !== 'undefined') module.exports = ForgeworksSources;

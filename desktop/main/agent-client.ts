@@ -2244,6 +2244,22 @@ export class AgentClient extends EventEmitter {
    * the ask/deny rules of the chat's own folder, read-only. An agent from
    * before the route answers "No route for", reported as unsupported. Never throws.
    */
+  async addProjectInspection(project:string){
+    if(this.isRemote) throw Error("Local projects only.");
+    let saved=0;
+    for(const commandPrefix of [["git","status"],["git","ls-files"],["pwd"]]){
+      if(this.isRemote) throw Error("Agent changed.");
+      const res=await fetch(this.base()+"/api/approval-rules",{
+        method:"POST",headers:{...this.headers(),"Content-Type":"application/json"},
+        body:JSON.stringify({decision:"allow",project,commandPrefix,note:"Forgeworks project inspection"}),
+        signal:AbortSignal.timeout(10000)
+      });
+      if(!res.ok) throw Error(saved+" rules saved. "+errorMessage(await res.text(),res.status));
+      if((await res.json() as {created:boolean}).created) saved++;
+    }
+    return saved;
+  }
+
   async approvalRules(sessionId?: string | null): Promise<{ supported: false } | { supported: true; ok: true; data: ApprovalRulesList } | { supported: true; ok: false; error: string }> {
     try {
       const res = await fetch(`${this.base()}/api/approval-rules${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`, {

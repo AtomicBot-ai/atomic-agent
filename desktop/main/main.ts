@@ -23,9 +23,12 @@ import { resetCoreForRedownload, seedBundledCore } from "./core-seed.js";
 import { engineBusy, retryWhileEngineBusy } from "./engine-busy-retry.js";
 import { coreUpdateNoticeVersion, readDismissedCoreUpdate, writeDismissedCoreUpdate } from "./core-update-notice.js";
 import { folderForTurn, readChatFolders, writeChatFolders } from "./chat-folders.js";
+import { clearMagenta } from "./preview-key.js";
 import { localFlux } from "./local-flux.js";
+import { isIncognitoChat } from "./incognito-chats.js";
+import { checkpointChanges, editLinked } from "./project-edits.js";
 import { developZip, importZip, linkFiles, readBounded } from "./project-import.js";
-import { readKnowledge, saveKnowledge, forgetKnowledge, projectReference } from "./project-knowledge.js";
+import { importAttachedZip, readKnowledge, saveKnowledge, forgetKnowledge, projectReference } from "./project-knowledge.js";
 import { assignChat, deleteProject, readProjects, saveProject, turnProject, updateProjects } from "./projects-store.js";
 import { newChatSessionId } from "./chat-session.js";
 import { ChatWorktrees, gitExecWith, registerChatWorktreeIpc } from "./chat-worktree-ipc.js";
@@ -1573,6 +1576,7 @@ function wireIpc(client: AgentClient): void {
      approval was drawn over whatever the new page showed. The page takes
      these over (agent:liveTurns) before it asks for the approvals still
      pending (agent:replayApprovals). */
+  const finishCheckpoint=new Map<string,()=>Promise<void>>();
   const liveTurns = new Map<string, {
     turnId: string; sessionId: string | null; text: string; startedAt: number; firstTurn: boolean;
   }>();
@@ -1586,6 +1590,9 @@ function wireIpc(client: AgentClient): void {
     }
     // A named error frame (with a payload) is not the end: `done` follows it (agent-client.ts chat()).
     if (ev.kind === "done" || ev.kind === "aborted" || (ev.kind === "error" && !p)) {
+      const finish=finishCheckpoint.get(rec.turnId);
+      finishCheckpoint.delete(rec.turnId);
+      if(finish) void finish().catch(()=>console.warn("Could not checkpoint linked files."));
       liveTurns.delete(rec.turnId);
       appUpdater()?.turnsChanged();   // ATO-229: a Restart that waits for this turn
       closeWhileWorking.turnsChanged();   // ATO-1699: the last one's end quits a closed app
@@ -1613,12 +1620,18 @@ function wireIpc(client: AgentClient): void {
   ipcMain.handle("forgeworks:flux",async(event,action,p)=>{
     if(event.sender!==win?.webContents || event.senderFrame!==event.sender.mainFrame || client.isRemote)
       throw Error("Previews require the local desktop.");
-    if(action==="export" && win){
-      const png=await flux.image(p.project,p.id);
+    if((action==="export" || action==="transparent") && win){
+      let png=await flux.image(p.project,p.id);
+      if(action==="transparent"){
+        const original=nativeImage.createFromBuffer(png);
+        const size=original.getSize();
+        const keyed=clearMagenta(original.toBitmap(),size.width,size.height);
+        png=nativeImage.createFromBitmap(keyed,size).toPNG();
+      }
       const project=readProjects(DESKTOP_STATE_DIR).projects.find(row=>row.id===p.project);
       const picked=await dialog.showSaveDialog(win,{
         title:"Save private FLUX preview",
-        defaultPath:join(project?.folder || app.getPath("downloads"),"preview-"+p.id.slice(0,8)+".png"),
+        defaultPath:join(project?.folder || app.getPath("downloads"),"preview-"+p.id.slice(0,8)+(action==="transparent"?"-keyed":"")+".png"),
         filters:[{name:"PNG image",extensions:["png"]}]
       });
       if(picked.canceled||!picked.filePath) return false;
@@ -2015,7 +2028,9 @@ function wireIpc(client: AgentClient): void {
     const sourceScope = turnProject(readProjects(DESKTOP_STATE_DIR), {
       sessionId:sid, projectId, windowDir:client.status.workingDir, remote:client.isRemote
     }).project;
-    const reference = await projectReference(DESKTOP_STATE_DIR, sourceScope, client.isRemote, clean.at(-1)?.content ?? "");
+    let before:Array<{name:string;text:string}>=[];
+    const reference = await projectReference(DESKTOP_STATE_DIR, sourceScope, client.isRemote || isIncognitoChat(sid),
+      clean.at(-1)?.content ?? "",files=>{before=files;});
     // One restart can follow another; the turn starts with no await after the last look.
     let waited = false;
     for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) {
@@ -2067,6 +2082,14 @@ function wireIpc(client: AgentClient): void {
       sourceScope.id === proj.project?.id && sourceScope.folder === proj.project.folder;
     const messages = include ? sent.map((m,i) => i === sent.length-1 && m.role === "user"
       ? {...m, content: reference + "\n\nUser request:\n" + m.content} : m) : sent;
+    if(before.length && sourceScope && !filed && !client.isRemote && !workDir && !inWorktree &&
+        sourceScope.id===proj.project?.id && sourceScope.folder===proj.project.folder){
+      finishCheckpoint.set(turnId,async()=>{
+        const stored=await readKnowledge(DESKTOP_STATE_DIR,sourceScope,"stored");
+        if(!stored?.checkpoint || !stored.automatic) return;
+        await checkpointChanges(DESKTOP_STATE_DIR,sourceScope,before,new Set(stored.files.filter(f=>f.linked).map(f=>f.name)));
+      });
+    }
     void client.chat(turnId, messages, chatId, workDir ?? inWorktree?.dir ?? proj.workingDir, instructions, reasoning, turnModel ?? undefined);
     return { ok: true, turnId };
     } finally { leave(); }
@@ -3001,7 +3024,7 @@ function wireIpc(client: AgentClient): void {
     if (picked.canceled || !picked.filePaths.length) return null;
     if (kind === "zip") return importZip(await readBounded(picked.filePaths[0]!,64*1024*1024));
     const result=kind==="develop"
-      ? await developZip(await readBounded(picked.filePaths[0]!,64*1024*1024),project.folder)
+      ? await developZip(picked.filePaths[0]!,project.folder)
       : {files:await linkFiles(project.folder,picked.filePaths),skipped:0};
     const {files}=result;
     const key = JSON.stringify([id,folder]);
@@ -3009,6 +3032,28 @@ function wireIpc(client: AgentClient): void {
     for (const file of files) names.add(file.name);
     pickedSources.set(key,names);
     return result;
+  });
+  ipcMain.handle("forgeworks:inspection",async(event,id,folder)=>{
+    if(!win || event.sender!==win.webContents || event.senderFrame!==event.sender.mainFrame || client.isRemote)
+      throw Error("Local project required.");
+    const project=readProjects(DESKTOP_STATE_DIR).projects.find(p=>p.id===id&&p.folder===folder);
+    if(!project?.folder) throw Error("Save this project first.");
+    const {realpath}=await import("node:fs/promises");
+    const path=await realpath(project.folder);
+    const answer=await dialog.showMessageBox(win,{type:"question",buttons:["Cancel","Allow in this folder"],
+      defaultId:0,cancelId:0,message:"Remember inspection commands for "+path+"?",
+      detail:"Allow git status, git ls-files and pwd with arguments in this folder. Remove individual rules in Settings → Privacy. Other commands keep their existing approval policy."});
+    if(answer.response!==1) return null;
+    return client.addProjectInspection(path);
+  });
+  ipcMain.handle("forgeworks:editLinked",async(event,id,folder,name,request)=>{
+    if(event.sender!==win?.webContents || event.senderFrame!==event.sender.mainFrame || client.isRemote)
+      throw Error("Local project editor required.");
+    const project=readProjects(DESKTOP_STATE_DIR).projects.find(p=>p.id===id&&p.folder===folder);
+    if(!project || typeof name!=="string") throw Error("Project changed.");
+    const saved=await readKnowledge(DESKTOP_STATE_DIR,project,"stored");
+    if(!saved?.files.some(f=>f.linked&&f.name===name)) throw Error("Save project links before editing.");
+    return editLinked(DESKTOP_STATE_DIR,project,name,request);
   });
   ipcMain.handle("forgeworks:sources", async (event, id: unknown, folder: unknown, data?: unknown) => {
     if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame)
@@ -3677,7 +3722,13 @@ function wireIpc(client: AgentClient): void {
   wirePushIpc();
   wirePhoneIpc(client);   // ATO-2493: Settings › Connections › Connect phone (phone-ipc.ts)
   // ATO-404/405: the composer's attachments, saved into <stateDir>/inbox/desktop.
-  wireAttachmentIpc({ window: () => win, stateDir: DESKTOP_STATE_DIR });
+  wireAttachmentIpc({ window: () => win, stateDir: DESKTOP_STATE_DIR,
+    develop:async(id,folder,path)=>{
+      const project=readProjects(DESKTOP_STATE_DIR).projects.find(p=>p.id===id&&p.folder===folder);
+      if(!project || client.isRemote) return null;
+      return importAttachedZip(DESKTOP_STATE_DIR,project,path);
+    }
+  });
   // ATO-1593/1595: the composer's @file palette and the mentions inlined on send (file-mentions-ipc.ts).
   const fileMentions = wireFileMentionsIpc({ isRemote: () => client.isRemote, defaultDir: () => client.status.workingDir,
     sessionDir: async (s) => ((await client.skills(s)) as { workingDir?: string }).workingDir,

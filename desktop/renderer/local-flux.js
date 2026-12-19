@@ -47,7 +47,7 @@ const LocalFlux = (() => {
   async function card(host,item,ctx,restored=false) {
     const box=document.createElement('figure');
     box.style.cssText='margin:16px 0;overflow-wrap:anywhere';
-    box.innerHTML='<figcaption>'+esc(item.prompt)+'</figcaption><img style="max-width:100%;width:384px;border-radius:12px" alt="Private preview"><p>Private preview · '+esc(item.width)+' × '+esc(item.height)+' · seed '+esc(item.seed)+' <button class="btn btn-s sm">Regenerate…</button> <button class="btn btn-s sm" data-view>Enlarge</button> <button class="btn btn-s sm" data-export>Save PNG…</button></p>'+(restored?'<small>Qwen restoration confirmed</small>':'');
+    box.innerHTML='<figcaption>'+esc(item.prompt)+'</figcaption><img style="max-width:100%;width:384px;border-radius:12px" alt="Private preview"><p>Private preview · '+esc(item.width)+' × '+esc(item.height)+' · seed '+esc(item.seed)+' <button class="btn btn-s sm">Regenerate…</button> <button class="btn btn-s sm" data-view>Enlarge</button> <button class="btn btn-s sm" data-export>Save PNG…</button> <button class="btn btn-s sm" data-key>Remove magenta…</button></p>'+(restored?'<small>Qwen restoration confirmed</small>':'');
     box.querySelector('button').onclick=()=>open(item);
     const img=box.querySelector('img');
     const view=box.querySelector('[data-view]');
@@ -60,13 +60,40 @@ const LocalFlux = (() => {
       const close=document.createElement('button');
       close.className='btn btn-s sm'; close.textContent='Close';
       close.onclick=()=>viewer.close();
+      const compare=document.createElement('input');
+      compare.type='file'; compare.accept='image/png,image/jpeg,image/webp';
+      const label=document.createElement('label');
+      label.textContent=' Compare locally only · ';
+      label.append(compare);
+      const images=document.createElement('section');
+      images.style.cssText='display:flex;align-items:center;gap:8px';
+      images.append(full);
+      const ref=new Image();
+      ref.style.cssText='max-width:43vw;max-height:76vh';
+      compare.onchange=async()=>{
+        const file=compare.files[0];
+        if(!file) return;
+        if(file.size>10*1024*1024 || !['image/png','image/jpeg','image/webp'].includes(file.type)){
+          fail(Error('Choose PNG, JPEG or WebP up to 10 MiB.'));return;
+        }
+        const reader=new FileReader();
+        reader.onload=()=>{if(viewer.open){ref.src=reader.result;full.style.maxWidth='43vw';images.append(ref);}};
+        reader.readAsDataURL(file);
+      };
       viewer.onclose=()=>viewer.remove();
-      viewer.append(close,full);
+      viewer.append(close,label,images);
       document.body.append(viewer);
       viewer.showModal();
     };
     img.style.cursor='zoom-in';
     img.onclick=()=>view.click();
+    const key=box.querySelector('[data-key]');
+    key.onclick=async()=>{
+      key.disabled=true;
+      try{if(await BR.localFlux('transparent',{...ctx,id:item.id})) key.textContent='Keyed copy saved';}
+      catch(e){fail(e);}
+      finally{key.disabled=false;}
+    };
     const save=box.querySelector('[data-export]');
     save.onclick=async()=>{
       save.disabled=true;
@@ -104,6 +131,7 @@ const LocalFlux = (() => {
     const sizes=['512','768','1024'].map(n=>'<option>'+n+'</option>').join('');
     d.innerHTML='<button class="btn btn-s sm" style="float:right">Close</button><h2>Local FLUX</h2>'+
       '<p>Private previews · '+esc(PROJECTS.state.projects.find(p=>p.id===ctx.project)?.name||'Desktop profile')+'</p>'+
+      '<p data-monitor role="status">Reading desktop workload…</p>'+
       '<form><label>Prompt<textarea rows="4" maxlength="1600" required style="display:block;width:100%"></textarea></label>'+
       '<p><label>Seed <input type="number" min="0" max="4294967295" required></label></p>'+
       '<label>Width <select>'+sizes+'</select></label> × <label>Height <select>'+sizes+'</select></label>'+
@@ -125,8 +153,20 @@ const LocalFlux = (() => {
     };
     d.showModal();
     try {
-      const jobs=await BR.localFlux('jobs',ctx);
-      d.querySelector('section').innerHTML=jobs.filter(j=>!j.done).map(j=>'<p>'+esc(j.phase)+(j.hash?'':' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button>')+'</p>').join('');
+      async function monitor(){
+        if(!d.open) return;
+        try {
+          const [status,jobs]=await Promise.all([BR.localFlux('monitor',ctx),BR.localFlux('jobs',ctx)]);
+          if(!d.open) return;
+          d.querySelector('[data-monitor]').textContent=status.phase+' · '+status.queued+' queued · '+
+            (status.free===null?'VRAM unavailable':(status.free/2**30).toFixed(1)+' GiB free');
+          const panel=d.querySelector('section');
+          const html=jobs.filter(j=>!j.done).map(j=>'<p>'+esc(j.phase)+(j.hash||j.cancelled?'':' <button class="btn btn-s sm" data-flux-cancel="'+esc(j.id)+'">Cancel</button>')+'</p>').join('');
+          if(panel.innerHTML!==html) panel.innerHTML=html;
+        }catch(e){err.textContent=e.message;}
+        if(d.open) setTimeout(monitor,1500);
+      }
+      void monitor();
       const rows=await BR.localFlux('history',ctx),list=d.querySelector('div');
       const more=document.createElement('button');
       more.className='btn btn-s sm'; more.textContent='Show older previews';

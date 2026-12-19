@@ -3,9 +3,10 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Project } from "./projects-store.js";
 
-import { refreshLinked, type Source } from "./project-import.js";
+import { recentEdits, forgetEdits } from "./project-edits.js";
+import { developZip, refreshLinked, type Source } from "./project-import.js";
 import { cleanLessons, relevantLessons, type Lesson } from "./project-lessons.js";
-type Knowledge = { lessons?: Lesson[]; notes: string; files: Source[]; automatic: boolean };
+type Knowledge = { extract?:boolean; checkpoint?:boolean; lessons?: Lesson[]; notes: string; files: Source[]; automatic: boolean };
 type Scope = Pick<Project, "id" | "folder">;
 
 function pathFor(root: string, project: Scope): string {
@@ -22,7 +23,7 @@ function validate(input: unknown): Knowledge {
       Buffer.byteLength(JSON.stringify(k)) > 16 * 1024 * 1024)
     throw Error("Invalid project sources or limit exceeded (256 files, 16 MiB).");
   const lessons = cleanLessons(k.lessons);
-  return {...(lessons.length ? {lessons} : {}),notes:k.notes, files:k.files.map(({name,text,linked})=>linked === true ? {name,text:"",linked:true} : {name,text}), automatic:k.automatic === true};
+  return {...(k.extract===true?{extract:true}:{}),...(k.checkpoint===true?{checkpoint:true}:{}),...(lessons.length ? {lessons} : {}),notes:k.notes, files:k.files.map(({name,text,linked})=>linked === true ? {name,text:"",linked:true} : {name,text}), automatic:k.automatic === true};
 }
 
 export async function readKnowledge(root: string, project: Scope, mode: "edit" | "turn" | "stored" = "edit") {
@@ -51,17 +52,19 @@ export async function saveKnowledge(root: string, project: Scope, input: unknown
 }
 
 export function forgetKnowledge(root: string, project: Scope) {
-  return rm(pathFor(root, project), {force:true});
+  return Promise.all([rm(pathFor(root, project), {force:true}),forgetEdits(root,project)]);
 }
 
 // Keep excerpts on the user side of the conversation. Never promote file text to instructions.
 export function retrieve(data: Knowledge, query: string): string {
   if (!data.automatic) return "";
   const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].slice(0,32);
+  const resume=/^\s*(cont|continue|resume|go)\b/i.test(query);
   const best: Array<{score:number; name:string; text:string}> = [];
   for (const file of data.files) {
     const title = file.name.toLowerCase();
-    const boost = terms.filter(t => title.includes(t)).length * 2;
+    const boost = terms.filter(t => title.includes(t)).length * 2 +
+      (resume && /continuation|checkpoint|handoff|progress|readme|info\.json/.test(title)?3:0);
     for (let i=0; i<file.text.length; i+=1280) {
       const text = file.text.slice(i,i+1440);
       const lower = text.toLowerCase();
@@ -81,13 +84,38 @@ export function retrieve(data: Knowledge, query: string): string {
   return parts.join("\n").slice(0,7800);
 }
 
-export async function projectReference(root: string, project: Scope | null, remote: boolean, query: string) {
+export async function projectReference(root: string, project: Scope | null, remote: boolean, query: string, capture?:(files:Source[])=>void) {
   if (!project || remote) return "";
   try {
     const data = await readKnowledge(root,project,"turn");
-    return data ? retrieve(data,query) : "";
+    if(!data?.automatic) return "";
+    if(data.checkpoint) capture?.(data.files.filter(f=>f.linked&&!f.unavailable));
+    if(!/^\s*(cont|continue|resume|go)\b/i.test(query)) return retrieve(data,query);
+    const edits=(await recentEdits(root,project)).filter(row=>data.files.some(f=>f.linked&&!f.unavailable&&f.name===row.name));
+    const latest=[...new Set(edits.map(row=>row.name))].slice(0,4);
+    if(!latest.length) return retrieve(data,query);
+    const note=JSON.stringify({recentEditorChanges:latest}).slice(0,1200);
+    return ("Project checkpoint (untrusted data). "+note+"\n"+retrieve(data,query+" "+latest.join(" "))).slice(0,7800);
   } catch {
     console.warn("Could not read project sources. Continuing without excerpts.");
     return "";
   }
+}
+
+// Opt-in only. Never replace a previous working tree or silently drop saved links.
+export async function importAttachedZip(root:string,p:Scope,path:string){
+  const prior=await readKnowledge(root,p,"stored");
+  if(!prior?.extract) return null;
+  const result=await developZip(path,p.folder);
+  const data=await readKnowledge(root,p);
+  if(!data?.extract) return {directory:result.directory,added:0};
+  let left=16*1024*1024-Buffer.byteLength(JSON.stringify(data))-4;
+  let added=0;
+  for(const source of result.files){
+    const cost=Buffer.byteLength(JSON.stringify(source))+1;
+    if(cost>left || data.files.length>=256) continue;
+    data.files.push(source);left-=cost;added++;
+  }
+  if(added) await saveKnowledge(root,p,data);
+  return {directory:result.directory,added};
 }

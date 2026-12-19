@@ -58,7 +58,7 @@ function fakePick(kind: "images" | "files"): string[] | null {
 /** At most this many paths a dialog returned are remembered (a long session picks a lot). */
 const PICKED_MAX = 500;
 
-export function wireAttachmentIpc(opts: { window: () => BrowserWindow | null; stateDir: string }): void {
+export function wireAttachmentIpc(opts: { window: () => BrowserWindow | null; stateDir: string; develop?:(id:string,folder:string,path:string)=>Promise<unknown> }): void {
   const picked = new Set<string>();
   const remember = (p: string) => {
     picked.add(p);
@@ -99,11 +99,25 @@ export function wireAttachmentIpc(opts: { window: () => BrowserWindow | null; st
     return readPickedImage(p);
   });
 
+  const archives=new Set<string>();
+  async function save(source:AttachmentSource){
+    const result=await saveAttachment(opts.stateDir,source);
+    if(result.ok && result.mimeType==="application/zip" && /\.zip$/i.test(result.name)){
+      archives.add(result.path);
+      if(archives.size>100) archives.delete(archives.values().next().value!);
+    }
+    return result;
+  }
+  ipcMain.handle("attachments:develop",async(event,id,folder,path)=>{
+    if(event.sender!==opts.window()?.webContents || event.senderFrame!==event.sender.mainFrame ||
+       typeof path!=="string" || !archives.delete(path)) return null;
+    return opts.develop?.(id,folder,path);
+  });
   // Only the isolated preload can derive this path from a native File.
   ipcMain.handle("attachments:dropZip", async (event,path:unknown)=>{
     if(event.sender!==opts.window()?.webContents || event.senderFrame!==event.sender.mainFrame ||
        typeof path!=="string" || !/\.zip$/i.test(path)) throw Error("Invalid ZIP drop.");
-    return saveAttachment(opts.stateDir,{path});
+    return save({path});
   });
 
   ipcMain.handle("attachments:save", async (_event, payload: unknown) => {
@@ -120,7 +134,7 @@ export function wireAttachmentIpc(opts: { window: () => BrowserWindow | null; st
       return { ok: false, reason: "unreadable", error: "The file could not be read" };
     }
     try {
-      return await saveAttachment(opts.stateDir, source);
+      return await save(source);
     } catch {
       return { ok: false, reason: "unreadable", error: "The file could not be saved" };
     }

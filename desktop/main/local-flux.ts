@@ -178,6 +178,7 @@ export function localFlux(root:string,busy:()=>boolean,folder:(id:string)=>strin
     const base=dir(p.project);
     if(action==="start") return queue.enqueue(p);
     if(action==="cancel") return queue.cancel(p.id);
+    if(action==="monitor") return {...queue.status(),free:await vram().catch(()=>null)};
     if(action==="jobs") return queue.list(p.project);
     if(action==="history"){
       const ids=await readdir(base).catch(()=>[]);

@@ -291,6 +291,11 @@ function attAdd(sources, method) {
     const transcribe = kind === 'audio' && typeof trxOffer === 'function' && trxOffer();
     const item = {id: 'att' + (++ATT.seq), key, name: name || 'file', size: size || 0, method,
       kind: kind === 'image' ? 'image' : transcribe ? 'audio' : 'document', status: 'preparing', thumb: null, error: '', warn: '', saved: null};
+    if(attExtension(name)==='zip' && typeof PROJECTS!=='undefined' && typeof incognitoOn==='function' && !incognitoOn(S.agentSession)){
+      const id=PROJECTS.state.chats[S.agentSession] || (!S.agentSession && PROJECTS.newFor?.log===S.log && PROJECTS.newFor?.id);
+      const project=id && PROJECTS.state.projects.find(p=>p.id===id);
+      if(project?.folder) item.devProject={id,folder:project.folder};
+    }
     ATT.items.push(item);
     added++;
     if (transcribe) { trxPrepare(item, path).catch(() => attFail(item, 'The file could not be read')); continue; }
@@ -364,6 +369,15 @@ async function attPrepare(item, src) {
   ATT_OWNED.add(res.path);
   item.kind = res.kind === 'image' ? 'image' : 'document';
   item.size = res.bytes;
+  if(item.devProject && BR.developAttachment){
+    try{
+      const result=await BR.developAttachment(item.devProject.id,item.devProject.folder,res.path);
+      if(result){
+        item.devFolder=result.directory;
+        toast('Extracted to '+result.directory,result.added+' files linked in Project Sources');
+      }
+    }catch(err){item.warn='ZIP attached. Extraction failed. '+err.message;toast('ZIP extraction failed',err.message,'bad');}
+  }
   item.status = 'ready';
   if (item.kind === 'image' && attModelSeesImages() === false) item.warn = 'The chosen model may not see images. The agent gets the file and says so if it cannot look at it';
   try { if (typeof ANX !== 'undefined' && ANX.attachmentAdded) ANX.attachmentAdded(item.kind, res.bytes, item.method); } catch (e) { /* never in the way */ }
@@ -430,6 +444,8 @@ function attHasReady() { return ATT.items.some((i) => i.status === 'ready'); }
 function attComposeMessage(caption) {
   const ready = ATT.items.filter((i) => i.status === 'ready');
   if (!ready.length) return caption;
+  const folders=ready.filter(i=>i.devFolder).map(i=>i.devFolder);
+  if(folders.length) caption=(caption||'')+'\nEditable project subfolders: '+folders.join(', ');
   return attBuildMessage(caption, ready.map((i) => ({path: i.saved.path, mimeType: i.saved.mimeType, bytes: i.saved.bytes})));
 }
 /** The message went: the chips go (their files stay, the message names them). */
