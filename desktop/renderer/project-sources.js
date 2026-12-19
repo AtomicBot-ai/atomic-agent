@@ -23,7 +23,7 @@ const ForgeworksSources = (() => {
 
   function save(storage, folder, record) {
     validate(record);
-    if (!record.notes && !record.files.length) storage.removeItem(key(folder));
+    if (!record.notes && !record.files.length && !record.lessons?.length) storage.removeItem(key(folder));
     else storage.setItem(key(folder), JSON.stringify(record));
   }
 
@@ -67,6 +67,50 @@ const ForgeworksSources = (() => {
     if (PROJECTS.edit === e && S.overlay === 'pedit') projectEditRedraw({});
   }
 
+  const categories = {observation:'Observation', fix:'Successful fix', avoid:'Failed approach', convention:'Project convention'};
+
+  function suggestions(groups, projectId) {
+    const choices = [];
+    for (const group of groups) {
+      if (group.projectId !== projectId) continue;
+      for (const worker of group.workers) {
+        if (!['failed','done'].includes(worker.status) || !worker.summary?.trim()) continue;
+        choices.push({label:worker.status + ' · ' + worker.task.slice(0,70),
+          text:(worker.task.slice(0,300) + '\n' + worker.summary).slice(0,1200)});
+        if (choices.length === 12) return choices;
+      }
+    }
+    return choices;
+  }
+
+  function lessonsHTML(e,x) {
+    const list = x.data.lessons || [];
+    if (!x.choices) x.choices = suggestions(typeof PWORKERS === 'undefined' ? [] : PWORKERS.groups,e.id);
+    const items = list.map((item,i) =>
+      '<div class="fw-file"><button type="button" class="btn btn-s sm" data-lesson-remove="'+i+'">Remove</button>'+
+      '<select aria-label="Lesson category" data-lesson-kind="'+i+'">'+Object.entries(categories).map(([key,title]) =>
+        '<option value="'+key+'"'+(key===item.kind?' selected':'')+'>'+title+'</option>').join('')+'</select>'+
+      '<textarea class="tk-inp" aria-label="Project lesson" rows="3" maxlength="1200" data-lesson-text="'+i+'">'+esc(item.text)+'</textarea>'+
+      '<label><input type="checkbox" data-lesson-use="'+i+'"'+(item.enabled?' checked':'')+'> Use in project chats</label></div>').join('');
+    const choices = x.choices.length ? '<label class="sd-cap">Review a worker result<select id="fw-result"><option value="">Choose a result…</option>'+
+      x.choices.map((c,i)=>'<option value="'+i+'">'+esc(c.label)+'</option>').join('')+'</select></label>' : '';
+    return '<details id="fw-lessons"'+(x.lessonsOpen?' open':'')+'><summary>Project lessons · '+list.length+'</summary>'+
+      '<p class="sd-cap">Review results before enabling them. With automatic sources on, matching lessons and project conventions can reach the selected model. Save to keep changes.</p>'+
+      '<button type="button" class="btn btn-s sm" id="fw-add-lesson">Add lesson</button> '+choices+items+'</details>';
+  }
+
+  function addLesson(x,text) {
+    const list = x.data.lessons ||= [];
+    if (list.length >= 100) x.error = 'Limit of 100 project lessons reached.';
+    else {
+      list.push({kind:'observation',text,enabled:false});
+      x.dirty = true;
+      x.error = '';
+    }
+    x.lessonsOpen = x.open = true;
+    projectEditRedraw({});
+  }
+
   function html(e, p) {
     if (!p || !p.folder) return '';
     if (e.x && e.x.folder) return '<p class="sd-cap">Save the folder change and reopen Project Sources to edit the new folder.</p>';
@@ -92,6 +136,7 @@ const ForgeworksSources = (() => {
     ).join('');
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
+      lessonsHTML(e,x)+
       '<label class="sd-cap">Add UTF-8 text files · 16 MiB total<input type="file" id="fw-files" multiple></label>'+
       '<label class="sd-cap">Import a folder of text files<input type="file" id="fw-folder" webkitdirectory multiple></label>'+
       '<button type="button" class="btn btn-s sm" data-fw-pick="zip">Import ZIP…</button> '+
@@ -110,7 +155,15 @@ const ForgeworksSources = (() => {
     const x = e.sources;
     if (x.reading) throw Error('Wait for the import to finish.');
     if (e.x && e.x.folder && (x.dirty || x.insert)) throw Error('Undo the folder change and save your sources first.');
-    if (x.dirty) validate(x.data);
+    if (x.dirty) {
+      const seen = new Set();
+      for (const lesson of x.data.lessons || []) {
+        const key = lesson.text.trim().replace(/\s+/g,' ').toLowerCase();
+        if (!key || seen.has(key)) throw Error('Remove blank or duplicate project lessons before saving.');
+        seen.add(key);
+      }
+      validate(x.data);
+    }
     if (x.insert) {
       if (!canInsert(x.folder)) throw Error('Open a chat in this project first.');
       x.session = S.agentSession;
@@ -139,11 +192,19 @@ const ForgeworksSources = (() => {
 
   if (typeof document !== 'undefined') {
     document.addEventListener('toggle', ev => {
+      if (ev.target.id === 'fw-lessons' && ev.target.isConnected && PROJECTS.edit?.sources)
+        PROJECTS.edit.sources.lessonsOpen = ev.target.open;
       if (ev.target.matches?.('.fw-sources') && ev.target.isConnected && PROJECTS.edit?.sources)
         PROJECTS.edit.sources.open = ev.target.open;
     }, true);
     document.addEventListener('input', ev => {
       const t = ev.target;
+      if (t.dataset?.lessonText !== undefined) {
+        const x = PROJECTS.edit.sources;
+        x.data.lessons[Number(t.dataset.lessonText)].text = t.value;
+        x.dirty = true;
+        return;
+      }
       if (t.id !== 'fw-notes') return;
       const x = PROJECTS.edit.sources;
       x.data.notes = t.value;
@@ -153,6 +214,15 @@ const ForgeworksSources = (() => {
       const t = ev.target;
       if (!t.closest?.('.fw-sources')) return;
       const e = PROJECTS.edit, x = e.sources;
+      if (t.id === 'fw-result' && t.value !== '') return addLesson(x,x.choices[Number(t.value)].text);
+      if (t.dataset.lessonKind !== undefined) {
+        x.data.lessons[Number(t.dataset.lessonKind)].kind = t.value;
+        x.dirty = true;
+      }
+      if (t.dataset.lessonUse !== undefined) {
+        x.data.lessons[Number(t.dataset.lessonUse)].enabled = t.checked;
+        x.dirty = true;
+      }
       if (t.id === 'fw-auto') { x.data.automatic = t.checked; x.dirty = true; }
       if (t.id === 'fw-insert') x.insert = t.checked;
       if (t.dataset.fwSelect !== undefined) {
@@ -172,6 +242,14 @@ const ForgeworksSources = (() => {
       }
     });
     document.addEventListener('click', async ev => {
+      if (ev.target.id === 'fw-add-lesson') return addLesson(PROJECTS.edit.sources,'');
+      if (ev.target.dataset?.lessonRemove !== undefined) {
+        const x = PROJECTS.edit.sources;
+        x.data.lessons.splice(Number(ev.target.dataset.lessonRemove),1);
+        x.dirty = x.open = x.lessonsOpen = true;
+        projectEditRedraw({});
+        return;
+      }
       const kind = ev.target.dataset?.fwPick;
       if (kind) {
         const e = PROJECTS.edit, x = e.sources;
@@ -204,6 +282,6 @@ const ForgeworksSources = (() => {
       projectEditRedraw({});
     });
   }
-  return {html, prepare, commit, load, save, add, context};
+  return {html, prepare, commit, load, save, add, context, suggestions};
 })();
 if (typeof module !== 'undefined') module.exports = ForgeworksSources;

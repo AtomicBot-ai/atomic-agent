@@ -16,3 +16,9 @@ From the original project chat menu, open **Split into worker chats**. Choose **
 ## Learning and privacy
 
 Chatting does not retrain the model. Saved project sources provide additional context when enabled. Linked files refresh on retrieval. ZIP imports are snapshots. Excerpts can be sent to the selected cloud provider if you choose one. Use a local model for local inference.
+
+## Project lessons
+
+In Edit project → Project Sources → Project lessons, add a lesson or select a recent worker result. A worker report is a suggestion and can contain mistakes or private details. Review its text and category, check Use in project chats, enable automatic project sources, then save. Matching uses shared words. Conventions are eligible even without a match. Up to three entries fit in a turn. Disable or remove entries here to stop future retrieval. Previously sent messages may still contain them.
+
+The previous release does not understand lessons. If you roll back, avoid editing project sources with the older version because saving there can discard the new fields.
