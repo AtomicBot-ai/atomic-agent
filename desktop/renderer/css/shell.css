@@ -597,3 +597,7 @@ body.electron.platform-linux #toolbar.sb-open{padding-left:272px}
 .fw-editor textarea{height:42vh;margin:10px 0}
 .fw-editor pre{max-height:22vh}
 .fw-editor pre[hidden]{display:none}
+.fw-download{padding:14px 16px;margin:10px 0 16px;border:1px solid #8886;border-radius:12px;overflow-wrap:anywhere;line-height:1.6;display:flow-root}
+.fw-download [data-fw-save]{float:right;margin:0 0 8px 12px}
+.fw-download summary{cursor:pointer}
+.fw-download code{user-select:all;white-space:normal}

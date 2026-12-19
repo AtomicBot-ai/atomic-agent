@@ -26,6 +26,8 @@ import { folderForTurn, readChatFolders, writeChatFolders } from "./chat-folders
 import { clearMagenta } from "./preview-key.js";
 import { localFlux } from "./local-flux.js";
 import { isIncognitoChat } from "./incognito-chats.js";
+import { inboxDir } from "./attachments.js";
+import { priorBundle, continuation, developmentInstructions, Deliveries } from "./development-turn.js";
 import { checkpointChanges, editLinked } from "./project-edits.js";
 import { developZip, importZip, linkFiles, readBounded } from "./project-import.js";
 import { importAttachedZip, readKnowledge, saveKnowledge, forgetKnowledge, projectReference } from "./project-knowledge.js";
@@ -1576,6 +1578,33 @@ function wireIpc(client: AgentClient): void {
      approval was drawn over whatever the new page showed. The page takes
      these over (agent:liveTurns) before it asks for the approvals still
      pending (agent:replayApprovals). */
+  const deliveries=new Deliveries();
+  ipcMain.handle("forgeworks:delivery",async(event,id,index)=>{
+    if(!win||event.sender!==win.webContents||event.senderFrame!==event.sender.mainFrame||typeof id!=="string")
+      throw Error("Open this delivery in the main window.");
+    const owner=win;
+    if(index===undefined)return deliveries.finish(id);
+    if(!Number.isInteger(index)||index<0||index>3)throw Error("Invalid delivery.");
+    return deliveries.save(id,index,async name=>{
+      const result=await dialog.showSaveDialog(owner,{title:"Save verified ZIP",defaultPath:join(app.getPath("downloads"),name),
+        filters:[{name:"ZIP archive",extensions:["zip"]}]});
+      return result.canceled?undefined:result.filePath;
+    });
+  });
+  ipcMain.handle("forgeworks:recheck",async(event,sid,path)=>{
+    if(!win||event.sender!==win.webContents||event.senderFrame!==event.sender.mainFrame||client.isRemote||
+       typeof sid!=="string"||!sid||isIncognitoChat(sid)||typeof path!=="string"||!/\.zip$/i.test(path))
+      throw Error("Open a saved local conversation first.");
+    const data=await client.session(sid) as {turns?:Array<{kind:string;attachments?:string[]}>};
+    if(!Array.isArray(data.turns)||!data.turns.some(t=>t?.kind==="assistant_reply" && Array.isArray(t.attachments)&&t.attachments.includes(path)))
+      throw Error("This file is not a reply attachment in this chat.");
+    const scope=turnProject(readProjects(DESKTOP_STATE_DIR),{sessionId:sid,windowDir:client.status.workingDir,remote:client.isRemote});
+    if(!scope.workingDir)throw Error("No local project folder.");
+    const id=randomUUID();
+    deliveries.begin(id,scope.workingDir,0);
+    deliveries.record(id,[path]);
+    return {id,files:await deliveries.finish(id)};
+  });
   const finishCheckpoint=new Map<string,()=>Promise<void>>();
   const liveTurns = new Map<string, {
     turnId: string; sessionId: string | null; text: string; startedAt: number; firstTurn: boolean;
@@ -1584,6 +1613,7 @@ function wireIpc(client: AgentClient): void {
     const rec = typeof ev?.turnId === "string" ? liveTurns.get(ev.turnId) : undefined;
     if (!rec) return;
     const p = ev.payload && typeof ev.payload === "object" ? (ev.payload as Record<string, unknown>) : null;
+    if(ev.kind==="reply_attachments") deliveries.record(rec.turnId,p?.attachments);
     if (ev.kind === "session_id" && p) {
       const sid = typeof p.sessionId === "string" ? p.sessionId : typeof p.session_id === "string" ? p.session_id : null;
       if (sid) rec.sessionId = sid;
@@ -2012,7 +2042,7 @@ function wireIpc(client: AgentClient): void {
     workDir?: string,
     /** ATO-4205: the mode a fresh chat picked before it had an id, applied to that chat before its first turn. */
     newChatMode?: string,
-  ): Promise<{ ok: true; turnId: string } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; turnId: string; development?:boolean } | { ok: false; error: string }> {
     const leave=flux.queue.enter();
     if(!leave) return {ok:false,error:"GPU reserved for private previews. Retry when Qwen is restored."};
     try {
@@ -2028,9 +2058,14 @@ function wireIpc(client: AgentClient): void {
     const sourceScope = turnProject(readProjects(DESKTOP_STATE_DIR), {
       sessionId:sid, projectId, windowDir:client.status.workingDir, remote:client.isRemote
     }).project;
+    const raw=clean.at(-1)?.content??"";
+    const resume=!workDir && !client.isRemote && !isIncognitoChat(sid) && clean.at(-1)?.role==="user"
+      ? continuation(raw):null;
+    const previous=resume && sid && !raw.includes("\n\n[attachments]\n") && chatCodingModes.get(sid)!=="plan"
+      ? priorBundle(await client.session(sid).catch(()=>null),inboxDir(DESKTOP_STATE_DIR)):"";
     let before:Array<{name:string;text:string}>=[];
     const reference = await projectReference(DESKTOP_STATE_DIR, sourceScope, client.isRemote || isIncognitoChat(sid),
-      clean.at(-1)?.content ?? "",files=>{before=files;});
+      resume?.query ?? raw,files=>{before=files;});
     // One restart can follow another; the turn starts with no await after the last look.
     let waited = false;
     for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) {
@@ -2077,11 +2112,19 @@ function wireIpc(client: AgentClient): void {
        sidebar draws as a project, and where it wins over a project by path)
        takes that one's instructions. */
     const filed = folderForTurn(readChatFolders(DESKTOP_STATE_DIR), known, projectId);
-    const instructions = filed ? (filed.instructions ? { name: filed.name, text: filed.instructions } : null) : proj.instructions;
+    const originalInstructions = filed ? (filed.instructions ? { name: filed.name, text: filed.instructions } : null) : proj.instructions;
     const include = reference && !filed && !client.isRemote && sourceScope &&
       sourceScope.id === proj.project?.id && sourceScope.folder === proj.project.folder;
-    const messages = include ? sent.map((m,i) => i === sent.length-1 && m.role === "user"
-      ? {...m, content: reference + "\n\nUser request:\n" + m.content} : m) : sent;
+    const mode=newChatMode || (chatId && chatCodingModes.get(chatId));
+    const development=!!resume && !filed && !client.isRemote && mode!=="plan" &&
+      !!(proj.project || previous || /\.zip \(application\/zip,/i.test(raw));
+    const {instructions,fallback}=development
+      ? developmentInstructions(originalInstructions,proj.project?.name||"Development")
+      : {instructions:originalInstructions,fallback:""};
+    const prefix=fallback+(development?previous:"")+(include?reference+"\n\nUser request:\n":"");
+    const messages = prefix ? sent.map((m,i) => i === sent.length-1 && m.role === "user"
+      ? {...m, content: prefix + m.content} : m) : sent;
+    if(development && proj.workingDir)deliveries.begin(turnId,inWorktree?.dir??proj.workingDir,queuedAt);
     if(before.length && sourceScope && !filed && !client.isRemote && !workDir && !inWorktree &&
         sourceScope.id===proj.project?.id && sourceScope.folder===proj.project.folder){
       finishCheckpoint.set(turnId,async()=>{
@@ -2091,7 +2134,7 @@ function wireIpc(client: AgentClient): void {
       });
     }
     void client.chat(turnId, messages, chatId, workDir ?? inWorktree?.dir ?? proj.workingDir, instructions, reasoning, turnModel ?? undefined);
-    return { ok: true, turnId };
+    return { ok: true, turnId, development };
     } finally { leave(); }
   }
 

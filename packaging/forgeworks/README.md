@@ -50,3 +50,19 @@ Open Edit project → Project Sources in a saved folder project. Save the option
 - Enable automatic sources and checkpointing together to retain prior versions of changed linked UTF-8 files up to 1 MiB after ordinary local project turns. This excludes worker copies, remote agents and incognito. Concurrent changes from outside the app may also be captured. Checkpoints are local to the desktop profile. Deleting the project clears its checkpoint directory. They are not a full project backup.
 - For a saved link choose Edit, review changes, then Save and checkpoint. The editor writes directly to disk. To roll back, select a previous version from the recent checkpoint list and review and save again. The list covers the latest 40 project changes. With automatic sources enabled, cont or resume prioritizes recent linked files and continuation notes. Review cloud sharing settings before enabling retrieval.
 - FLUX shows desktop workload, queue and free VRAM. Remove magenta saves a separate private preview with edge-connected magenta pixels made transparent. Check the result for lost details. Enlarge allows local side-by-side reference comparison. Reference files stay in the viewer. The bridge has no qualified reference-conditioned generation or generative editing route in this build.
+
+### Development in chat
+
+In a saved local project chat, attach the working ZIP and handoff and put
+`cont` or `cont Project name` on the last line. Continue in that chat with
+`cont`. Keep the original attachments in the desktop inbox. A continuation
+can reuse the latest ZIP bundle from the same session. Plan mode and existing
+permission settings still apply.
+
+The assistant is asked to return Package, Changes, Fresh tests and Blockers.
+Use Save ZIP to choose a new filename. The desktop checks the archive and
+compares the saved copy's SHA-256. These checks cannot establish whether
+the model ran the reported tests or whether the contents work in game.
+If no verified archive arrives, Implement and package prepares a follow-up
+for you to review and send. Reopened attachments depend on the original
+files remaining in the workspace.

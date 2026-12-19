@@ -3199,7 +3199,7 @@ function item(m) {
   if (m.k === 'assistant' && stoppedSentence(m)) return stoppedRowHTML(m);
   // 0.6.7 item 10: a reply nothing has reached yet has "Working…" over it.
   if (m.k === 'assistant') return workingRowHTML(m) + stoppedNoteHTML(m, esc) + '<div class="turn"><div></div>'
-    + '<div class="tk-asst"><div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + renderProse(stoppedReplyBody(m)) + '</div>' + replyFilesStrip(m) + changedFilesCardHTML(m.changed, {esc, ic}) + (typeof researchCardsHTML === 'function' ? researchCardsHTML(m.research, {esc, ic}) : '') + attachStrip(m) + replyDot(m) + msgActs(m)
+    + '<div class="tk-asst">' + (typeof DevelopmentDelivery!=='undefined'?DevelopmentDelivery.html(m,esc):'') + '<div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + renderProse(stoppedReplyBody(m)) + '</div>' + replyFilesStrip(m) + changedFilesCardHTML(m.changed, {esc, ic}) + (typeof researchCardsHTML === 'function' ? researchCardsHTML(m.research, {esc, ic}) : '') + attachStrip(m) + replyDot(m) + msgActs(m)
     /* Item 1 (plan hand-off): INSIDE the content column, before its two closing
        divs — appended after them the bar would leave `.turn` and lose the
        two-column grid alignment this branch exists to keep. It hangs off the
@@ -10793,6 +10793,7 @@ function startLiveTurn(text) {
     // Backlog 25: the streaming row knows its own turn, which Stop reads
     // (screenTurnId): S.turnId moves on with the next turn in any chat.
     streaming.turn = res.turnId;
+    streaming.development = res.development === true;
     // item 6: the sidebar's running dot follows the stream, not S.busy.
     RUNNING.set(res.turnId, session || null);
     if (opensChat) FIRST_TURNS.set(res.turnId, text);
@@ -12226,6 +12227,7 @@ function onChatEvent(ev) {
        chat on screen (the turnId guard above), which is the only transcript
        the bar could honestly attach to. */
     // ATO-1046: View › Read Replies Aloud reads a finished reply of the chat on screen.
+    if(ev.kind==='done' && item?.development && typeof DevelopmentDelivery!=='undefined') void DevelopmentDelivery.finish(item,ev.turnId);
     if (ev.kind === 'done' && item && typeof ttsTurnEnded === 'function') ttsTurnEnded(item);
     // ATO-1047: a stopped or failed turn has no reply to read; conversation mode stops.
     if ((ev.kind === 'aborted' || ev.kind === 'error') && item && typeof convTurnFailed === 'function') convTurnFailed();
@@ -22491,6 +22493,7 @@ async function openSession(id) {
   if (typeof goalRestore === 'function') goalRestore(id, data.goal, live);
   const turns = Array.isArray(data.turns) ? data.turns : [];
   const log = sessionTurnsToLog(turns);
+  if(!live && typeof DevelopmentDelivery!=='undefined')DevelopmentDelivery.restore(log);
   /* Item 38: the stored transcript has nothing of a turn that is running
      (the agent stores a turn when it ends). A turn this window started is
      drawn under it from what the window kept of it, and streams on there;
