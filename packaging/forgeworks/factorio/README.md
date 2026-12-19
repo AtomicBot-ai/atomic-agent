@@ -97,3 +97,25 @@ the file digest. Read again before another edit. If a request times out,
 inspect the file before retrying. A permission denial is final for that action.
 Do not switch to another writer. Confirm the edit in the built ZIP and report
 native checks separately.
+
+## Isolated host Lua tests
+
+Requires bubblewrap and a system Lua 5.4 shared library. Installation checks
+both success and failure in isolation before restarting the existing service.
+Use factorio_lua_tests after editing and before packaging. Example arguments
+(replace the three directories with the current extracted working copies)
+
+    {"path":"Factorio-Mods/work/modsrc/example_1.0.0","tests":"Factorio-Mods/work/tests","core":"Factorio-Mods/work/modsrc/forgeworks-core_0.7.0"}
+
+Only Lua and info.json files are staged. Each top-level Lua test runs in
+a new Bubblewrap namespace with read-only system /usr and staged files,
+no host network, no inherited library path and a five-second timeout.
+The suite stops at first failure or 45 seconds. Inspect ok, passed, total,
+snapshot_sha256 and failed/diagnostic before reporting. Diagnostics are
+untrusted output. Never retry sandbox failures through the shell.
+
+Ordinary tests receive the mod path. test_recovered_core.lua receives Core
+and test_recovery33_core_deferred.lua receives Core then mod. Omit core
+if neither is present. Python receipt checks, overlay compilation, native
+acceptance and release qualification are separate. This does not run
+run_recovery.py. A new test snapshot does not certify an existing ZIP.

@@ -175,4 +175,49 @@ class Build(unittest.TestCase):
         self.assertEqual(set(schema['required']),{'path','expected_sha256'})
         self.assertEqual(len(schema['anyOf']),5)
         self.assertEqual(schema['maxProperties'],4)
+    def test_lua_scope(self):
+        for args in ({'path':self.path},dict(path=self.path,tests='../escape'),
+                     dict(path=self.path,tests='other/tests'),
+                     dict(path=self.path,tests=self.path,command='run')):
+            self.assertTrue(self.workflow('factorio_lua_tests',args)['isError'])
+
+    def test_lua_report(self):
+        import mod_lua
+        tests=self.src.parent/'tests'
+        tests.mkdir()
+        args=dict(path=self.path,tests='Factorio-Mods/tests')
+        (tests/'test.lua').write_text('assert(true)')
+        (tests/'notes.txt').write_text('excluded')
+        (tests/mod_lua.PAIRED).write_text('assert(arg[2])')
+        def run():
+            return self.workflow('factorio_lua_tests',args)
+        self.assertIn('core',run()['content'][0]['text'])
+        args['core']=self.path
+        def inspect(folder,lib,case,seconds):
+            self.assertFalse((folder/'tests/notes.txt').exists())
+            self.assertEqual((folder/'path/data.lua').read_text(),self.lua.read_text())
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',side_effect=inspect) as execute:
+            first=run()['structuredContent']
+            self.assertEqual(first['passed'],2)
+            self.assertTrue(first['ok'])
+            self.assertEqual(first['native'],'NOT RUN')
+            self.lua.write_text('local ore = 3')
+            execute.side_effect=[None,'assertion failed']
+            second=run()['structuredContent']
+            self.assertFalse(second['ok'])
+            self.assertEqual(second['passed'],1)
+            self.assertNotEqual(first['snapshot_sha256'],second['snapshot_sha256'])
+
+    def test_lua_command(self):
+        import mod_lua
+        with patch.object(mod_lua.subprocess,'run') as proc:
+            proc.return_value.returncode=1
+            self.assertTrue(mod_lua.execute(self.root,'lib',mod_lua.PAIRED,2))
+            cmd=proc.call_args.args[0]
+            self.assertIn('--unshare-all',cmd)
+            self.assertEqual(cmd[-2:],['/src/core','/src/path'])
+            self.assertNotIn('LD_LIBRARY_PATH',proc.call_args.kwargs['env'])
+            proc.side_effect=mod_lua.subprocess.TimeoutExpired('worker',2)
+            self.assertIn('time limit',mod_lua.execute(self.root,'lib',mod_lua.CORE,2))
+
 if __name__=='__main__': unittest.main()

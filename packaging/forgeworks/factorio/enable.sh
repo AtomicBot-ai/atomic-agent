@@ -26,6 +26,7 @@ if [[ -e "$drop" || -L "$drop" ]]; then
     managed || { echo 'Unrecognised override left intact'; exit 1; }
     previous=$(sha256sum < "$drop")
 fi
+/usr/bin/python3 -I -B mod_lua.py --preflight
 dest=$(mktemp -d "$HOME/.local/share/forgeworks-factorio.XXXXXXXX")
 /usr/bin/python3 -I -B stage.py "$base" "$dest"
 mkdir -p "$folder"

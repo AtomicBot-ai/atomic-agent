@@ -11,7 +11,7 @@ def stage(base, dest):
     marker="TOOLS.extend(workspace.TOOLS)"
     if original.count(hook)!=1 or original.count(marker)!=1 or 'mod_builder' in original:
         raise ValueError('Unrecognised bridge hooks. Service unchanged.')
-    for n in ('mod_builder.py','mod_workflow.py','test_mod_builder.py'):
+    for n in ('mod_builder.py','mod_workflow.py','mod_lua.py','test_mod_builder.py'):
         shutil.copyfile(src/n,dest/n)
     patch=original.replace(marker,marker+'\nsys.path.append('+repr(str(dest))+')\nimport mod_builder\nTOOLS.extend(mod_builder.TOOLS)')
     patch=patch.replace(hook,'if name in mod_builder.SPECS or name in mod_builder.workflow.BY_NAME: return mod_builder.call(name,a)\n        '+hook)
@@ -34,7 +34,7 @@ def stage(base, dest):
             out=subprocess.check_output([sys.executable,'-I','-B',str(path),'--preflight'],timeout=20)
             return set(json.loads(out)['server_tools'])
         before=names(base/'bridge.py')
-        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod'}:
+        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests'}:
             raise ValueError('Unexpected tool inventory')
         (dest/'tools.json').write_text(json.dumps(sorted(before)))
 
