@@ -4,7 +4,8 @@ import type { ToolCallBatch } from "../llm/grammar/tool-call-grammar.js";
 import type { CompressedToolResult } from "../compressor/result-compressor.js";
 
 const root="/mnt/other/ChatGPT-Workspace";
-type State={changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,{path:string,sha256:string}>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+type Mod={path:string,sha256:string};
+type State={failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
 const turns=new Map<string,State>();
 
 // Scope is a desktop development turn, never a global preference or an MCP
@@ -22,16 +23,16 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
   const notice="Use "+prefix+" tools first. Available: "+capabilities.join(", ")+
-    ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
+    ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. Inspect host_lua on recovery builds. A failed test requires a correction before rebuilding. Never retry unchanged errors or substitute a shell command. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
   const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
   const followUp="No source edit has been confirmed in this turn. A new ZIP alone does not advance development. If the first fix is present, choose another outstanding permitted task from the handoff without asking for routine prioritisation. Reproduce it, edit via factorio_edit and run a fresh relevant check. Use factorio_inventory for actual host availability. Respect restrictions and denials. Never make cosmetic changes just to produce a diff. If blocked, report the concrete blocker once.";
   function holdReply(){
-    if(!automatic||state.held||state.denied||state.changed.size||!has("factorio_edit"))return;
+    if(!automatic||state.failures||state.held||state.denied||state.changed.size||!has("factorio_edit"))return;
     state.held=true;
     return followUp;
   }
@@ -43,6 +44,13 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(rel==="Factorio-Mods"||rel.startsWith("Factorio-Mods/"))return rel;
   }
   function route(batch:ToolCallBatch):ToolCallBatch {
+    if(automatic && state.failures>=4 && state.firstFailure && deps.registry.has("reply") && ctx.toolFilter?.("reply")!==false){
+      return {kind:"single",calls:[{tool:"reply",args:{
+        text:"Paused after "+state.failures+" consecutive failed calls. First failure — "+state.firstFailure+
+          ". Expand that tool in the activity list for the full error. Work already saved is retained.",
+        ...(state.archives.size?{attachments:[...state.archives.values()]}:{})
+      }}]};
+    }
     const call=batch.calls[0];
     if(batch.calls.length!==1||!call||!deps.registry.has(call.tool)||ctx.toolFilter?.(call.tool)===false)return batch;
     const {tool,args:a}=call;
@@ -63,7 +71,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       const test=state.smoke.entries().next().value;
       if(!ctx.terminalOnly&&!ctx.toolSet&&test&&has("factorio_smoke")){
         state.smoke.delete(test[0]);
-        return send("factorio_smoke",{mods:[test[1]],mode:mode.slice(6)});
+        return send("factorio_smoke",{mods:test[1],mode:mode.slice(6)});
       }
       if(!state.archives.size||!(a.attachments===undefined||Array.isArray(a.attachments)))return batch;
       const attachments=[...new Set([...(a.attachments??[]),...state.archives.values()])];
@@ -111,13 +119,35 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   }
   function observe(result:CompressedToolResult,args:Record<string,unknown>){
     if(result.details?.approvalDenied||result.details?.deniedByUser)state.denied=true;
-    if(!names.includes(result.tool))return;
+    const payload=result.details?.structuredContent as Record<string,unknown>|undefined;
+    const local=names.includes(result.tool);
+    if(result.status==="error" || (local&&payload?.ok===false)){
+      const summary=result.summary;
+      const reason=state.denied?"permission denied":
+        /-32602|invalid arguments|check tool arguments/i.test(summary)?"invalid tool arguments":
+        /ECONNREFUSED|connection refused/i.test(summary)?"connection refused":
+        /timed? ?out/i.test(summary)?"request timed out":
+        /not initialized|session expired/i.test(summary)?"MCP session unavailable":
+        /ENOENT|no such file/i.test(summary)?"file or folder missing":
+        /digest|sha256|conflict/i.test(summary)?"file revision or hash error":
+        payload?.host_lua?"host Lua checks blocked delivery":"tool returned an error";
+      state.firstFailure??=result.tool.replace(/[^a-zA-Z0-9_.-]/g,"").slice(0,120)+" ("+reason+")";
+      state.failures++;
+    }else if(result.status==="ok"){
+      state.failures=0;
+      delete state.firstFailure;
+    }
+    if(!local)return;
     const n=result.tool.slice(prefix.length);
     if(n==="factorio_mod_build"){
       if(typeof args.path==="string") state.dirty.delete(args.path);
       if(result.status==="error") state.dirty.clear();
     }
-    if(n==="factorio_smoke")state.smoke.clear();
+    if(n==="factorio_smoke" && Array.isArray(args.mods)){
+      for(const [source,mods] of state.smoke){
+        if(args.mods.some(m=>m?.path===mods[0]?.path&&m?.sha256===mods[0]?.sha256))state.smoke.delete(source);
+      }
+    }
     if(result.status!=="ok")return;
     const r=(result.details?.structuredContent??result.details?.workspaceRevision) as Record<string,unknown>|undefined;
     if(!r)return;
@@ -150,7 +180,24 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       state.dirty.delete(r.source);
       state.archives.set(r.source,r.absolute_path);
       if(mode.startsWith("smoke-") && typeof r.sha256==="string" && /^[a-f0-9]{64}$/.test(r.sha256))
-        state.smoke.set(r.source,{path:String(r.path),sha256:r.sha256});
+      {
+        const candidate={path:String(r.path),sha256:r.sha256};
+        const mods=[candidate];
+        if(r.smoke_mods!==undefined || r.host_lua!==undefined){
+          const pair=r.smoke_mods;
+          const host=r.host_lua as {ok?:boolean,candidate_sha256?:string,core_zip?:Mod}|undefined;
+          const kit=/^(Factorio-Mods\/Tests\/[^/]+)\/modsrc\/forgeworks-orbital-industry_[0-9]+\.[0-9]+\.[0-9]+$/.exec(r.source);
+          if(!kit||!Array.isArray(pair)||pair.length!==2||host?.ok!==true||
+             host.candidate_sha256!==candidate.sha256||pair[0]?.path!==candidate.path||pair[0]?.sha256!==candidate.sha256)return;
+          const core=pair[1];
+          if(typeof core?.path!=="string"||typeof core.sha256!=="string"||
+             !/^[a-f0-9]{64}$/.test(core.sha256)||host.core_zip?.path!==core.path||host.core_zip?.sha256!==core.sha256||
+             !core.path.startsWith(kit[1]+"/mods/")||!/^forgeworks-core_\d+\.\d+\.\d+\.zip$/.test(core.path.slice(kit[1]!.length+6))||
+             scoped(root+"/"+core.path)!==core.path)return;
+          mods.push({path:core.path,sha256:core.sha256});
+        }
+        state.smoke.set(r.source,mods);
+      }
     }
   }
   function shellAlternative(a:Record<string,unknown>){
@@ -166,5 +213,5 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
-  return {notice:automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice,route,observe,shellAlternative,holdReply};
+  return {notice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice,route,observe,shellAlternative,holdReply};
 }

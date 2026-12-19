@@ -72,3 +72,32 @@ it('leaves manual work, denials and edited turns alone',()=>{
   r.observe(edited,{});
   expect(r.holdReply()).toBeUndefined();
 });
+it('ends a failure streak with the first tool and a safe reason, never raw arguments',()=>{
+  const r=router('auto',true,'streak')!;
+  const error={...edited,status:'error' as const,summary:'MCP error -32602 secret123'};
+  for(let i=0;i<4;i++)r.observe(error,{});
+  const stopped=r.route(batch('os.shell.run',{cmd:'retry'})).calls[0]!;
+  expect(stopped.tool).toBe('reply');
+  expect(stopped.args.text).toContain('factorio_edit (invalid tool arguments)');
+  expect(stopped.args.text).not.toContain('secret123');
+  expect(r.holdReply()).toBeUndefined();
+  r.observe(edited,{});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('uses the matching recovery Core only for approved smoke mode',()=>{
+  const kit='Factorio-Mods/Tests/FOI-recovery52-owner-work';
+  const mod=kit+'/modsrc/forgeworks-orbital-industry_0.15.0';
+  const candidate={path:zip,sha256};
+  const run=(mode:string,file:string)=>{
+    const r=router(mode,true,mode+file)!;
+    const core={path:file,sha256:'b'.repeat(64)};
+    r.observe({...built,details:{structuredContent:{...built.details.structuredContent,source:mod,
+      host_lua:{ok:true,candidate_sha256:sha256,core_zip:core},smoke_mods:[candidate,core]}}},{path:mod});
+    return r.route(reply).calls[0]!;
+  };
+  const file=kit+'/mods/forgeworks-core_0.7.0.zip';
+  expect(run('smoke-base',file).args.mods).toEqual([candidate,{path:file,sha256:'b'.repeat(64)}]);
+  expect(run('auto',file).tool).toBe('reply');
+  expect(run('smoke-base',file.replace('52','51')).tool).toBe('reply');
+  expect(run('smoke-base',file.replace('mods/','mods/../')).tool).toBe('reply');
+});
