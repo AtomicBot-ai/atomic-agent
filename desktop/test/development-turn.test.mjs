@@ -96,3 +96,13 @@ test('saved bridge preferences choose automatic, manual, smoke or disabled routi
     assert.equal(result.fallback.startsWith('[Forgeworks local Factorio '+mode+']'),mode!=='off');
   }
 });
+test('two development reports show the latest and keep differing evidence accessible',()=>{
+  const report='**Package**\nore.zip\n## Changes\nA\nFresh tests\nB\nBlockers\nC';
+  const item={development:true};
+  assert.equal(ui.report(item,report+'\n'+report,String),report);
+  const revised=report+'\nUpdated';
+  const output=ui.report(item,report+'\n'+revised,String);
+  assert.ok(output.startsWith(revised+'<details>'));
+  assert.ok(output.includes(report+'</details>'));
+  assert.equal(ui.report({},report+'\n'+report,String),report+'\n'+report);
+});

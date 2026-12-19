@@ -17,7 +17,7 @@ TOOLS = [dict(name=k, description=v+' '+HELP,
               annotations=dict(readOnlyHint=k.endswith('_check'),destructiveHint=False,openWorldHint=False))
          for k,v in SPECS.items()]
 
-FOLDERS = {'path','folder','dir','directory','mod','mod_path','mod_dir','mod_folder',
+FOLDERS = {'path','folder','dir','directory','mod','mod_path','mod_dir','mod_folder','mod_folder_path',
            'source','source_path','source_dir','folder_path','modPath','modDir','modFolder',
            'sourcePath','sourceDir','project_path','project_dir','mod_root','modRoot'}
 

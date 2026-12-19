@@ -19,6 +19,7 @@ export function prepareStepDispatch(
   batch: ToolCallBatch,
   completion: CompletionResult,
   policy: StepBatchPolicy,
+  holdDevelopmentReply?: () => string | undefined,
 ) {
   const progressNote = policy.progressNote;
 
@@ -102,6 +103,11 @@ export function prepareStepDispatch(
   if (tail !== undefined && ctx.terminalOnly !== true) {
     const notices: string[] = [];
     const refusals: string[] = [];
+    const retry = replyText!==null && calls.length===1 ? holdDevelopmentReply?.() : undefined;
+    if (retry) {
+      notices.push(retry);
+      refusals.push(retry);
+    }
     if (unverified.length > 0 && deps.claimEvidence?.noticed() === false) {
       deps.claimEvidence.markNoticed();
       notices.push(formatUnverifiedClaimNotice(unverified));

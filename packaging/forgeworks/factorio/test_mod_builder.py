@@ -63,7 +63,7 @@ class Build(unittest.TestCase):
         return json.loads(reply['content'][0]['text'])
     def test_arguments(self):
         expected=self.call()
-        for args in [{'mod_dir':self.path},{'modPath':str(self.src)},
+        for args in [{'mod_folder_path':self.path},{'mod_dir':self.path},{'modPath':str(self.src)},
                      {'arguments':{'path':'./'+self.path+'/'}},
                      {'source_dir':self.path+'/info.json'}]:
             result=self.dispatch(args)

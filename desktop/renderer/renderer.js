@@ -3199,7 +3199,7 @@ function item(m) {
   if (m.k === 'assistant' && stoppedSentence(m)) return stoppedRowHTML(m);
   // 0.6.7 item 10: a reply nothing has reached yet has "Working…" over it.
   if (m.k === 'assistant') return workingRowHTML(m) + stoppedNoteHTML(m, esc) + '<div class="turn"><div></div>'
-    + '<div class="tk-asst">' + (typeof DevelopmentDelivery!=='undefined'?DevelopmentDelivery.html(m,esc):'') + '<div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + renderProse(stoppedReplyBody(m)) + '</div>' + replyFilesStrip(m) + changedFilesCardHTML(m.changed, {esc, ic}) + (typeof researchCardsHTML === 'function' ? researchCardsHTML(m.research, {esc, ic}) : '') + attachStrip(m) + replyDot(m) + msgActs(m)
+    + '<div class="tk-asst">' + (typeof DevelopmentDelivery!=='undefined'?DevelopmentDelivery.html(m,esc):'') + '<div class="prose' + (m.placeholder ? ' tk-ph' : '') + '">' + (typeof DevelopmentDelivery!=='undefined' ? DevelopmentDelivery.report(m,stoppedReplyBody(m),renderProse) : renderProse(stoppedReplyBody(m))) + '</div>' + replyFilesStrip(m) + changedFilesCardHTML(m.changed, {esc, ic}) + (typeof researchCardsHTML === 'function' ? researchCardsHTML(m.research, {esc, ic}) : '') + attachStrip(m) + replyDot(m) + msgActs(m)
     /* Item 1 (plan hand-off): INSIDE the content column, before its two closing
        divs — appended after them the bar would leave `.turn` and lose the
        two-column grid alignment this branch exists to keep. It hangs off the

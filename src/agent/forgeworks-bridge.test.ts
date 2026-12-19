@@ -2,10 +2,10 @@ import {it, expect} from 'vitest';
 import {factorioBridge} from './forgeworks-bridge.js';
 import type {StepContext,StepDependencies} from './step/step-contract.js';
 const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
-function router(mode='auto',trusted=true) {
-  const list=['factorio_extract_mod','factorio_edit','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+function router(mode='auto',trusted=true,id=mode) {
+  const list=['factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
   const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
-  return factorioBridge(ctx as StepContext,{turnId:mode,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
+  return factorioBridge(ctx as StepContext,{turnId:id,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
 }
 function batch(tool:string,args:Record<string,unknown>={}) {
   return {kind:'single' as const,calls:[{tool,args}]};
@@ -48,4 +48,27 @@ it('manual mode and smoke mode differ; a native request binds path and hash',()=
   r.observe(built,{path:source});
   expect(r.route(reply).calls[0]).toMatchObject({tool:prefix+'factorio_smoke',args:{mode:'space-age',mods:[{path:zip,sha256}]}});
   expect(r.route(reply).calls[0]?.tool).toBe('reply');
+});
+it('checks an unedited recovery first and holds an audit reply only once',()=>{
+  const r=router('auto',true,'recovery')!;
+  const attempt=batch(prefix+'factorio_mod_build',{mod_folder_path:source});
+  expect(r.route(attempt).calls[0]).toMatchObject({tool:prefix+'factorio_mod_check',args:{path:source}});
+  expect(r.route(attempt)).toBe(attempt);
+  r.observe(built,{path:source});
+  expect(r.holdReply()).toMatch(/outstanding permitted task/);
+  expect(r.holdReply()).toBeUndefined();
+  expect(r.route(reply).calls[0]?.args.text).toContain('Build only');
+  r.observe(edited,{});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+  r.observe(built,{path:source});
+  expect(r.route(reply).calls[0]?.args.text).toBe('report');
+});
+it('leaves manual work, denials and edited turns alone',()=>{
+  expect(router('manual',true,'manual-2')!.holdReply()).toBeUndefined();
+  const denied=router('auto',true,'denied')!;
+  denied.observe({...edited,status:'error',details:{approvalDenied:true}},{});
+  expect(denied.holdReply()).toBeUndefined();
+  const r=router('auto',true,'change')!;
+  r.observe(edited,{});
+  expect(r.holdReply()).toBeUndefined();
 });

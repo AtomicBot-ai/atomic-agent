@@ -1,6 +1,28 @@
 // Agent prose and locally checked archives are independent. Never infer a
 // successful build, test or native acceptance from the assistant's wording.
 const DevelopmentDelivery=(()=>{
+  // Some providers stream a provisional report followed by the revised reply.
+  // Keep both accessible when they differ. Never fold arbitrary Markdown.
+  function report(item,text,render){
+    if(!(item.development||item.replyFiles?.some(p=>/\.zip$/i.test(p)))||typeof text!=='string')
+      return render(text);
+    const heads=[];
+    let fence=false;
+    for(const match of text.matchAll(/^.*$/gm)){
+      const line=match[0].trim();
+      if(/^(?:```|~~~)/.test(line))fence=!fence;
+      if(fence)continue;
+      const title=line.replace(/^#{1,6}\s+/,'').replace(/\*\*/g,'').replace(/:$/,'').trim().toLowerCase();
+      if(['package','changes','fresh tests','blockers'].includes(title))heads.push([title,match.index]);
+    }
+    const labels='package,changes,fresh tests,blockers';
+    if(heads.map(h=>h[0]).join(',')!==labels+','+labels)return render(text);
+    const first=text.slice(heads[0][1],heads[4][1]).trim();
+    const last=text.slice(heads[4][1]).trim();
+    const before=text.slice(0,heads[0][1]).trim();
+    return render([before,last].filter(Boolean).join('\n\n'))+
+      (first===last?'':'<details><summary>Earlier report from this reply</summary>'+render(first)+'</details>');
+  }
   function restore(log){
     const last=log.at(-1);
     if(last?.k!=='assistant'||last.placeholder||last.replyFiles?.some(f=>/\.zip$/i.test(f)))return;
@@ -63,6 +85,6 @@ const DevelopmentDelivery=(()=>{
     }catch(e){toast('Could not save ZIP',e.message,'bad');}
     finally{button.disabled=false;}
   });
-  return {html,finish,restore};
+  return {html,finish,restore,report};
 })();
 if(typeof module!=='undefined')module.exports=DevelopmentDelivery;

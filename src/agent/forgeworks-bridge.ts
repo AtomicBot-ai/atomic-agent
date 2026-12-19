@@ -4,7 +4,7 @@ import type { ToolCallBatch } from "../llm/grammar/tool-call-grammar.js";
 import type { CompressedToolResult } from "../compressor/result-compressor.js";
 
 const root="/mnt/other/ChatGPT-Workspace";
-type State={smoke:Map<string,{path:string,sha256:string}>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+type State={changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,{path:string,sha256:string}>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
 const turns=new Map<string,State>();
 
 // Scope is a desktop development turn, never a global preference or an MCP
@@ -22,12 +22,19 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
   const notice="Use "+prefix+" tools first. Available: "+capabilities.join(", ")+
     ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
+  const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
+  const followUp="No source edit has been confirmed in this turn. A new ZIP alone does not advance development. If the first fix is present, choose another outstanding permitted task from the handoff without asking for routine prioritisation. Reproduce it, edit via factorio_edit and run a fresh relevant check. Use factorio_inventory for actual host availability. Respect restrictions and denials. Never make cosmetic changes just to produce a diff. If blocked, report the concrete blocker once.";
+  function holdReply(){
+    if(!automatic||state.held||state.denied||state.changed.size||!has("factorio_edit"))return;
+    state.held=true;
+    return followUp;
+  }
   function scoped(path:unknown){
     if(typeof path!=="string"||!path||path.split("/").includes(".."))return;
     const full=resolve(cwd,path);
@@ -40,6 +47,13 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(batch.calls.length!==1||!call||!deps.registry.has(call.tool)||ctx.toolFilter?.(call.tool)===false)return batch;
     const {tool,args:a}=call;
     const send=(n:string,args:Record<string,unknown>)=>has(n)?{...batch,calls:[{...call,tool:prefix+n,args}]}:batch;
+    if(automatic&&tool===prefix+"factorio_mod_build"&&has("factorio_mod_check")&&has("factorio_edit")){
+      const source=a.path??a.mod_folder_path;
+      if(typeof source==="string"&&Object.keys(a).length===1&&!state.changed.has(source)&&!state.checked.has(source)){
+        state.checked.add(source);
+        return send("factorio_mod_check",{path:source});
+      }
+    }
     if(tool==="reply"){
       const source=state.dirty.values().next().value;
       if(!ctx.terminalOnly&&!ctx.toolSet&&mode!=="manual"&&source&&has("factorio_mod_build")){
@@ -53,7 +67,10 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       }
       if(!state.archives.size||!(a.attachments===undefined||Array.isArray(a.attachments)))return batch;
       const attachments=[...new Set([...(a.attachments??[]),...state.archives.values()])];
-      return {...batch,calls:[{...call,args:{...a,attachments}}]};
+      const unconfirmed=[...state.archives.keys()].filter(k=>!state.changed.has(k)).map(k=>state.archives.get(k)!.split("/").pop());
+      const text=unconfirmed.length&&typeof a.text==="string"
+        ? "**Build only — no bridge source edit confirmed for "+unconfirmed.join(", ")+" this turn.**\n\n"+a.text : a.text;
+      return {...batch,calls:[{...call,args:{...a,text,attachments}}]};
     }
     if(ctx.terminalOnly||ctx.toolSet)return batch;
     const path=scoped(a.path);
@@ -93,6 +110,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     return batch;
   }
   function observe(result:CompressedToolResult,args:Record<string,unknown>){
+    if(result.details?.approvalDenied||result.details?.deniedByUser)state.denied=true;
     if(!names.includes(result.tool))return;
     const n=result.tool.slice(prefix.length);
     if(n==="factorio_mod_build"){
@@ -114,14 +132,17 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
           state.archives.delete(source);
           state.smoke.delete(source);
           state.dirty.add(source);
+          state.changed.add(source);
         }
       }
     }
     if(typeof r.source!=="string"||scoped(root+"/"+r.source)!==r.source)return;
+    if(n==="factorio_mod_check")state.checked.add(r.source);
     if(n==="factorio_edit"){
       state.archives.delete(r.source);
       state.smoke.delete(r.source);
       state.dirty.add(r.source);
+      state.changed.add(r.source);
     }
     if(n==="factorio_mod_build"&&r.ok===true&&typeof r.absolute_path==="string"&&
         /^Factorio-Mods\/Builds\/[a-f0-9]{20}\/[\w-]+_\d+\.\d+\.\d+\.zip$/.test(String(r.path))&&
@@ -145,5 +166,5 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
-  return {notice,route,observe,shellAlternative};
+  return {notice:automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice,route,observe,shellAlternative,holdReply};
 }
