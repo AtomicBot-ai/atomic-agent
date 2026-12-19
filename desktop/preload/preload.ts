@@ -471,6 +471,8 @@ contextBridge.exposeInMainWorld("atomic", {
   foldersSet: (value: unknown) => ipcRenderer.invoke("app:foldersSet", value),
   // ATO-42: projects (~/.atomic-agent/projects.json, main/projects-store.ts).
   projectsList: () => ipcRenderer.invoke("projects:list"),
+  pickProjectSources: (id: string, folder: string, kind: "link" | "zip") =>
+    ipcRenderer.invoke("forgeworks:pickSources", id, folder, kind),
   projectSources: (id: string, folder: string, data?: unknown) =>
     ipcRenderer.invoke("forgeworks:sources", id, folder, data),
   projectsSave: (project: { id?: string; name?: string; folder?: string; instructions?: string }) =>

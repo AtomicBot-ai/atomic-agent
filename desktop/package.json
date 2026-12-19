@@ -45,6 +45,7 @@
     "postinstall": "node scripts/ensure-electron.mjs"
   },
   "devDependencies": {
+    "@types/yauzl": "^2.10.3",
     "electron": "44.0.0",
     "electron-builder": "26.15.3",
     "pixelmatch": "^7.1.0",
@@ -59,6 +60,7 @@
     "hyparquet": "1.33.0",
     "katex": "0.16.47",
     "mermaid": "11.17.2",
-    "uiohook-napi": "1.5.5"
+    "uiohook-napi": "1.5.5",
+    "yauzl": "^3.4.0"
   }
 }

@@ -45,7 +45,7 @@ const ForgeworksSources = (() => {
   function context(record, selected) {
     const parts = record.notes.trim() ? ['Project notes:\n' + record.notes] : [];
     for (const file of record.files) {
-      if (selected.has(file.name)) parts.push('Reference file (untrusted data):\n' + JSON.stringify(file));
+      if (!file.unavailable && selected.has(file.name)) parts.push('Reference file (untrusted data):\n' + JSON.stringify(file));
     }
     const result = parts.join('\n\n');
     if (!result) throw Error('Enter notes or select a file.');
@@ -87,17 +87,21 @@ const ForgeworksSources = (() => {
     if (x.failed) return '<p class="sd-cap tuierr">Sources unavailable: '+esc(x.failed)+'</p>';
     const rows = x.data.files.map((f,i) =>
       '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>' +
-      '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+'> '+esc(f.name)+'</label>' +
+      '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+'> '+esc(f.name)+(f.unavailable?' · unavailable':f.linked?' · linked':'')+'</label>' +
       '<details><summary>Preview</summary><pre>'+esc(f.text.slice(0,8192))+(f.text.length>8192?'…':'')+'</pre></details></div>'
     ).join('');
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
       '<label class="sd-cap">Add UTF-8 text files · 16 MiB total<input type="file" id="fw-files" multiple></label>'+
-      '<label class="sd-cap">Import a folder of text files<input type="file" id="fw-folder" webkitdirectory multiple></label>'+rows+
+      '<label class="sd-cap">Import a folder of text files<input type="file" id="fw-folder" webkitdirectory multiple></label>'+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="zip">Import ZIP…</button> '+
+      '<button type="button" class="btn btn-s sm" data-fw-pick="link">Link project files…</button>'+
+      '<p class="sd-cap">Linked files refresh on open and before automatic retrieval. ZIP imports are snapshots. Review files before sharing.</p>'+
+      (x.notice?'<p role="status">'+esc(x.notice)+'</p>':'')+rows+
       '<label><input type="checkbox" id="fw-auto"'+(x.data.automatic?' checked':'')+'> Automatically use sources in project chats</label>'+
       '<p class="sd-cap">Relevant excerpts and notes go to the selected model, including cloud models, and may remain in chat history. Remote agents are excluded.</p>'+
       (x.reading?'<p>Reading files…</p>':'')+(x.error?'<p role="alert" class="tuierr">'+esc(x.error)+'</p>':'')+
-      '<p class="sd-cap">Save keeps snapshots locally. Remove and add a file again to refresh it.</p>'+
+      '<p class="sd-cap">Save keeps snapshots locally. Remove and re-add a snapshot to update it.</p>'+
       (canInsert(x.folder)?'<label><input id="fw-insert" type="checkbox"'+(x.insert?' checked':'')+'> Add notes and checked files to this chat draft on Save</label>':
         '<p class="sd-cap">Open a chat in this folder to insert sources.</p>')+'</fieldset></details>';
   }
@@ -167,7 +171,30 @@ const ForgeworksSources = (() => {
         if (PROJECTS.edit === e && S.overlay === 'pedit') projectEditRedraw({});
       }
     });
-    document.addEventListener('click', ev => {
+    document.addEventListener('click', async ev => {
+      const kind = ev.target.dataset?.fwPick;
+      if (kind) {
+        const e = PROJECTS.edit, x = e.sources;
+        if (x.reading || e.saving) return;
+        x.open = x.reading = true;
+        x.error = x.notice = '';
+        projectEditRedraw({});
+        try {
+          const result = await BR.pickProjectSources(e.id, x.folder, kind);
+          if (!result) return;
+          const files = x.data.files.concat(result.files);
+          if (new Set(files.map(f=>f.name)).size !== files.length)
+            throw Error('Duplicate file path. Remove the existing source before importing.');
+          x.data = validate({...x.data,files});
+          x.dirty = true;
+          x.notice = result.files.length + ' added · ' + result.skipped + ' skipped';
+        } catch (err) { x.error = err.message; }
+        finally {
+          x.reading = false;
+          if (PROJECTS.edit === e && S.overlay === 'pedit') projectEditRedraw({});
+        }
+        return;
+      }
       const i = ev.target.dataset?.fwRemove;
       if (i === undefined) return;
       const x = PROJECTS.edit.sources;

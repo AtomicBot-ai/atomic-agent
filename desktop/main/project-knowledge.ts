@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Project } from "./projects-store.js";
 
-type Source = { name: string; text: string };
+import { refreshLinked, type Source } from "./project-import.js";
 type Knowledge = { notes: string; files: Source[]; automatic: boolean };
 type Scope = Pick<Project, "id" | "folder">;
 
@@ -20,14 +20,17 @@ function validate(input: unknown): Knowledge {
       new Set(k.files.map(f => f.name)).size !== k.files.length ||
       Buffer.byteLength(JSON.stringify(k)) > 16 * 1024 * 1024)
     throw Error("Invalid project sources or limit exceeded (256 files, 16 MiB).");
-  return {notes:k.notes, files:k.files.map(({name,text})=>({name,text})), automatic:k.automatic === true};
+  return {notes:k.notes, files:k.files.map(({name,text,linked})=>linked === true ? {name,text:"",linked:true} : {name,text}), automatic:k.automatic === true};
 }
 
-export async function readKnowledge(root: string, project: Scope) {
+export async function readKnowledge(root: string, project: Scope, mode: "edit" | "turn" | "stored" = "edit") {
   try {
     const stored = JSON.parse(await readFile(pathFor(root, project), "utf8"));
     if (stored.folder !== project.folder || stored.id !== project.id) return null;
-    return validate(stored.data);
+    const data = validate(stored.data);
+    if (mode !== "stored" && (mode !== "turn" || data.automatic))
+      data.files = await refreshLinked(project.folder,data.files);
+    return data;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
@@ -77,7 +80,7 @@ export function retrieve(data: Knowledge, query: string): string {
 export async function projectReference(root: string, project: Scope | null, remote: boolean, query: string) {
   if (!project || remote) return "";
   try {
-    const data = await readKnowledge(root,project);
+    const data = await readKnowledge(root,project,"turn");
     return data ? retrieve(data,query) : "";
   } catch {
     console.warn("Could not read project sources. Continuing without excerpts.");

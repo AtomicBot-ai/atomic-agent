@@ -23,6 +23,7 @@ import { resetCoreForRedownload, seedBundledCore } from "./core-seed.js";
 import { engineBusy, retryWhileEngineBusy } from "./engine-busy-retry.js";
 import { coreUpdateNoticeVersion, readDismissedCoreUpdate, writeDismissedCoreUpdate } from "./core-update-notice.js";
 import { folderForTurn, readChatFolders, writeChatFolders } from "./chat-folders.js";
+import { importZip, linkFiles, readBounded } from "./project-import.js";
 import { readKnowledge, saveKnowledge, forgetKnowledge, projectReference } from "./project-knowledge.js";
 import { assignChat, deleteProject, readProjects, saveProject, turnProject, updateProjects } from "./projects-store.js";
 import { newChatSessionId } from "./chat-session.js";
@@ -2953,13 +2954,38 @@ function wireIpc(client: AgentClient): void {
   // ATO-42: projects (~/.atomic-agent/projects.json, main/projects-store.ts); every write says projects:changed.
   const projectsChanged = () => send("projects:changed");
   ipcMain.handle("projects:list", () => ({ ok: true, data: readProjects(DESKTOP_STATE_DIR) }));
+  const pickedSources = new Map<string, Set<string>>();
+  ipcMain.handle("forgeworks:pickSources", async (event, id: unknown, folder: unknown, kind: unknown) => {
+    if (!win || event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw Error("Project sources require the main window.");
+    const project = readProjects(DESKTOP_STATE_DIR).projects.find(p => p.id === id && p.folder === folder);
+    if (!project || (kind !== "zip" && kind !== "link")) throw Error("Invalid project or import.");
+    const picked = await dialog.showOpenDialog(win, kind === "zip" ? {
+      title:"Import ZIP snapshot", properties:["openFile"], filters:[{name:"ZIP",extensions:["zip"]}]
+    } : {title:"Link text files inside this project",defaultPath:project.folder,properties:["openFile","multiSelections"]});
+    if (picked.canceled || !picked.filePaths.length) return null;
+    if (kind === "zip") return importZip(await readBounded(picked.filePaths[0]!,64*1024*1024));
+    const files = await linkFiles(project.folder,picked.filePaths);
+    const key = JSON.stringify([id,folder]);
+    const names = pickedSources.get(key) ?? new Set<string>();
+    for (const file of files) names.add(file.name);
+    pickedSources.set(key,names);
+    return {files,skipped:0};
+  });
   ipcMain.handle("forgeworks:sources", async (event, id: unknown, folder: unknown, data?: unknown) => {
     if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame)
       throw Error("Project sources require the main window.");
     const project = readProjects(DESKTOP_STATE_DIR).projects.find(p => p.id === id && p.folder === folder);
     if (!project) throw Error("Project changed. Reopen the editor.");
     if (data === undefined) return readKnowledge(DESKTOP_STATE_DIR, project);
+    const key = JSON.stringify([id,folder]);
+    const permitted = new Set(pickedSources.get(key));
+    const previous = await readKnowledge(DESKTOP_STATE_DIR, project, "stored");
+    for (const f of previous?.files ?? []) if (f.linked) permitted.add(f.name);
+    for (const f of (data as {files: Array<{linked?:boolean;name:string}>}).files)
+      if (f.linked && !permitted.has(f.name)) throw Error("Select linked files in the project picker.");
     await saveKnowledge(DESKTOP_STATE_DIR, project, data);
+    pickedSources.delete(key);
     return true;
   });
   ipcMain.handle("projects:save", (_event, input: unknown) => {
