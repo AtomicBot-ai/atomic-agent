@@ -573,13 +573,10 @@ body.electron.platform-linux #toolbar{padding-left:20px}
 body.electron.platform-win32 #toolbar.sb-open,
 body.electron.platform-linux #toolbar.sb-open{padding-left:272px}
 
-.fw-projects{flex:none;justify-content:flex-start;gap:9px;padding:7px 12px;color:var(--ink);background:transparent}
-#sidebar.rail .fw-projects span{display:none}
-@media(max-width:1000px){#sidebar:not(.drawer) .fw-projects span{display:none}}
-.fw-sources{width:min(620px,85vw);max-height:80vh;background:var(--panel);color:var(--ink);border:1px solid #8886;border-radius:14px;padding:22px;overflow-wrap:anywhere}
-.fw-sources::backdrop{background:#0007}
-.fw-sources textarea,.fw-sources pre{display:block;width:100%;box-sizing:border-box;background:#8881;color:inherit;border:1px solid #8886;border-radius:6px;padding:10px;white-space:pre-wrap;max-height:180px;overflow:auto}
-.fw-sources button{background:#8882;color:inherit;border-radius:6px;margin:5px;padding:7px 10px;cursor:pointer}
-.fw-sources button:hover{background:#8884}
-.fw-sources button:disabled{opacity:.5}
-.fw-sources [role=alert]{color:#e96c55}
+.fw-sources{margin:12px 0;padding:10px 12px;border:1px solid #8885;border-radius:10px}
+.fw-sources summary{cursor:pointer;font-weight:550;overflow-wrap:anywhere}
+.fw-sources fieldset{border:0;margin:8px 0 0;padding:0;min-width:0}
+.fw-sources textarea,.fw-sources input[type=file]{width:100%;margin:6px 0}
+.fw-sources pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.fw-sources .fw-file{border-top:1px solid #8884;padding:8px 0;overflow-wrap:anywhere}
+.fw-sources .fw-file button{float:right}

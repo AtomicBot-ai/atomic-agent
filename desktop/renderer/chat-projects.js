@@ -349,6 +349,10 @@ function projectEditRedraw(patch) {
 async function projectEditSave() {
   const e = PROJECTS.edit, api = projectsApi();
   if (!e || !api || e.saving) return;
+  if (e.sources) {
+    try { ForgeworksSources.prepare(e); }
+    catch (err) { projectEditRedraw({error:err.message}); return; }
+  }
   const name = String(e.name || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
   if (!name) { projectEditRedraw({error: 'A project name cannot be empty'}); return; }
   if ([...name].length > PROJECT_NAME_MAX) { projectEditRedraw({error: 'A project name is at most ' + PROJECT_NAME_MAX + ' characters'}); return; }
@@ -377,6 +381,10 @@ async function projectEditSave() {
   const i = PROJECTS.state.projects.findIndex((x) => x.id === p.id);
   if (i >= 0) PROJECTS.state.projects[i] = p;
   if (typeof projectEditExtrasSaved === 'function') projectEditExtrasSaved(e, p);   // ATO-1012: the project's model
+  if (e.sources) {
+    try { ForgeworksSources.commit(e, p); }
+    catch (err) { projectEditRedraw({saving:false, error:'Project saved. ' + err.message}); return; }
+  }
   PROJECTS.edit = null;
   if (S.overlay === 'pedit') S.overlay = null;
   render();
@@ -392,6 +400,7 @@ function projectEditHTML() {
     // ATO-1012: the folder with Change folder…, the model and the folder's AGENTS.md (project-edit-extras.js).
     + (typeof projectEditFolderHTML === 'function' ? projectEditFolderHTML(e, p)
       : p && p.folder ? '<p class="sd-cap mono" title="' + esc(p.folder) + '">' + esc(p.folder) + '</p>' : '')
+    + (typeof ForgeworksSources !== 'undefined' ? ForgeworksSources.html(e, p) : '')
     + (p && p.folder && typeof worktreeListHTML === 'function' ? worktreeListHTML(e.id) : '')   // ATO-576
     + '<label class="sd-cap" for="pedit-instr">Instructions for every chat in this project</label>'
     + '<textarea id="pedit-instr" class="tk-inp sd-json" rows="8" maxlength="' + PROJECT_INSTRUCTIONS_MAX + '"'

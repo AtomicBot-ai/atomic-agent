@@ -16,7 +16,7 @@ test('project data survives reload, isolates folders and clears on removal', asy
 test('imports are atomic and reject invalid, duplicate and oversized files', async () => {
   const good = new File(['ok'], 'a');
   for (const bad of [good, new File(['\0'], 'b'), new File([Uint8Array.of(255)], 'b'),
-      new File(['é'.repeat(32768)], 'b')]) {
+      new File(['é'.repeat(1048576)], 'b')]) {
     await assert.rejects(sources.add(empty, [good, bad]));
   }
   assert.deepEqual(empty.files, []);
@@ -29,4 +29,31 @@ test('only selected files enter the draft', async () => {
   assert.match(draft, /visible/);
   assert.doesNotMatch(draft, /private/);
   assert.equal(sources.context({...data,notes:'build'}, new Set()), 'Project notes:\nbuild');
+});
+
+test('large Markdown stays staged until project save and is scoped to the edited folder', async () => {
+  const storage = new Map();
+  globalThis.localStorage = {setItem:(k,v)=>storage.set(k,v), getItem:k=>storage.get(k)??null};
+  globalThis.esc = s => String(s).replaceAll('<','&lt;');
+  globalThis.S = {room:'chat'};
+  globalThis.projectPendingFolder = () => '/home/other';
+  try {
+    const p = {folder:'/work'}, e = {};
+    assert.match(sources.html(e,p), /Project Sources/);
+    const data = await sources.add(empty,[new File(['a'.repeat(140000)],'rules.md')]);
+    Object.assign(e.sources,{dirty:true,data});
+    assert.doesNotMatch(sources.html(e,p), /fw-insert/);
+    sources.prepare(e);
+    assert.equal(storage.size,0);
+    assert.throws(()=>sources.commit(e,{folder:'/elsewhere'}));
+    e.x = {folder:'/elsewhere'};
+    assert.throws(()=>sources.prepare(e));
+    e.x = null;
+    sources.commit(e,p);
+    assert.deepEqual(sources.load(localStorage,p.folder),data);
+    assert.deepEqual(sources.load(localStorage,'/home/other'),empty);
+    assert.match(sources.html({},p),/rules.md/);
+  } finally {
+    for (const name of ['localStorage','esc','S','projectPendingFolder']) delete globalThis[name];
+  }
 });

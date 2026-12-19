@@ -1,6 +1,6 @@
 // Local text snapshots. Only an explicit insertion transfers content to a draft.
 const ForgeworksSources = (() => {
-  const maxBytes = 65536;
+  const maxBytes = 2 * 1024 * 1024;
   const bytes = text => new TextEncoder().encode(text).length;
   const key = folder => 'forgeworks.sources.v1:' + folder;
 
@@ -11,7 +11,7 @@ const ForgeworksSources = (() => {
           typeof f.text !== 'string' || f.text.includes('\0')) ||
         new Set(record.files.map(f => f.name)).size !== record.files.length ||
         bytes(JSON.stringify(record)) > maxBytes) {
-      throw Error('Invalid snapshot or project limit exceeded (24 files, 64 KiB total).');
+      throw Error('Invalid snapshot or project limit exceeded (24 files, 2 MiB total).');
     }
     return record;
   }
@@ -31,7 +31,7 @@ const ForgeworksSources = (() => {
     const next = record.files.slice();
     if (files.length + next.length > 24) throw Error('Choose up to 24 files per project.');
     for (const file of files) {
-      if (file.size > maxBytes) throw Error('File exceeds 64 KiB: ' + file.name);
+      if (file.size > maxBytes) throw Error('File exceeds 2 MiB: ' + file.name);
       if (next.some(f => f.name === file.name)) throw Error('Remove the previous copy first: ' + file.name);
       const text = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer());
       next.push({name:file.name, text});
@@ -50,88 +50,103 @@ const ForgeworksSources = (() => {
     return result;
   }
 
-  function open(folder, choose, insert) {
-    const dialog = document.createElement('dialog');
-    dialog.className = 'fw-sources';
-    dialog.setAttribute('aria-label', 'Project Sources');
-    dialog.innerHTML = `
-      <h2>Project Sources</h2><strong></strong><button>Save and change folder…</button>
-      <p>Notes and text snapshots stay in this desktop profile. Remove and re-add a file to refresh it.</p>
-      <label>Project notes<textarea rows="4" maxlength="8192"></textarea></label>
-      <p>Add UTF-8 files · 24 files, 64 KiB total</p><input type="file" multiple>
-      <section></section><p role="alert"></p>
-      <p>Inserting adds notes and checked files to the draft. Sending shares them with the selected model.</p>
-      <button>Save</button><button>Save and insert</button><button>Cancel</button>`;
-    const one = selector => dialog.querySelector(selector);
-    const [change, persist, use, cancel] = dialog.querySelectorAll('button');
-    const notes = one('textarea'), picker = one('input'), list = one('section');
-    const error = one('[role=alert]');
-    const selected = new Set();
-    one('strong').textContent = folder;
-    document.body.append(dialog);
-    dialog.onclose = () => dialog.remove();
-    dialog.onkeydown = event => event.stopPropagation();
-    cancel.onclick = () => dialog.close();
-    dialog.showModal();
-    let record;
-    try { record = load(localStorage, folder); }
-    catch (err) {
-      error.textContent = 'Cannot read project: ' + err.message;
-      persist.disabled = use.disabled = picker.disabled = notes.disabled = true;
-      return;
-    }
-    notes.value = record.notes;
-    const snapshot = () => ({notes:notes.value, files:record.files});
-    function draw() {
-      list.replaceChildren();
-      for (const file of record.files) {
-        const row = document.createElement('div');
-        const check = document.createElement('input');
-        check.type = 'checkbox';
-        check.checked = selected.has(file.name);
-        check.onchange = () => check.checked ? selected.add(file.name) : selected.delete(file.name);
-        const label = document.createElement('label');
-        label.append(check, ' ' + file.name);
-        const remove = document.createElement('button');
-        remove.textContent = 'Remove';
-        remove.onclick = () => {
-          selected.delete(file.name);
-          record.files = record.files.filter(f => f !== file);
-          draw();
-        };
-        const preview = document.createElement('details');
-        const title = document.createElement('summary');
-        title.textContent = 'Preview';
-        const pre = document.createElement('pre');
-        pre.textContent = file.text;
-        preview.append(title, pre);
-        row.append(label, remove, preview);
-        list.append(row);
-      }
-    }
-    draw();
-    picker.onchange = async () => {
-      error.textContent = '';
-      list.inert = picker.disabled = persist.disabled = use.disabled = change.disabled = true;
-      try { record = await add(snapshot(), Array.from(picker.files)); draw(); }
-      catch (err) { error.textContent = err.message; }
-      finally {
-        picker.value = '';
-        list.inert = picker.disabled = persist.disabled = use.disabled = change.disabled = false;
-      }
-    };
-    function finish(action) {
-      try {
-        const data = snapshot();
-        const text = action === use ? context(data, selected) : '';
-        save(localStorage, folder, data);
-        if (text) insert(text, folder);
-        dialog.close();
-        if (action === change) choose();
-      } catch (err) { error.textContent = err.message; }
-    }
-    for (const button of [change, persist, use]) button.onclick = () => finish(button);
+  function canInsert(folder) {
+    return S.room === 'chat' && !S.settings &&
+      (projectPendingFolder() || ProjectModels.folderOf(S.agentSession || null, workingDir())) === folder;
   }
-  return {open, load, save, add, context};
+
+  function html(e, p) {
+    if (!p || !p.folder) return '';
+    if (e.x && e.x.folder) return '<p class="sd-cap">Save the folder change and reopen Project Sources to edit the new folder.</p>';
+    if (!e.sources) {
+      try {
+        e.sources = {folder:p.folder, data:load(localStorage, p.folder), selected:new Set(), open:false};
+      } catch (err) {
+        return '<p class="sd-cap tuierr">Cannot load Project Sources: ' + esc(err.message) + '</p>';
+      }
+    }
+    const x = e.sources;
+    const rows = x.data.files.map((f,i) =>
+      '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>' +
+      '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+'> '+esc(f.name)+'</label>' +
+      '<details><summary>Preview</summary><pre>'+esc(f.text.slice(0,8192))+(f.text.length>8192?'…':'')+'</pre></details></div>'
+    ).join('');
+    return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 24 files</summary>' +
+      '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
+      '<label class="sd-cap">Add UTF-8 text files · 2 MiB total<input type="file" id="fw-files" multiple></label>'+rows+
+      (x.reading?'<p>Reading files…</p>':'')+(x.error?'<p role="alert" class="tuierr">'+esc(x.error)+'</p>':'')+
+      '<p class="sd-cap">Save keeps snapshots locally. Remove and add a file again to refresh it.</p>'+
+      (canInsert(x.folder)?'<label><input id="fw-insert" type="checkbox"'+(x.insert?' checked':'')+'> Add notes and checked files to this chat draft on Save</label>':
+        '<p class="sd-cap">Open a chat in this folder to insert sources.</p>')+'</fieldset></details>';
+  }
+
+  function prepare(e) {
+    const x = e.sources;
+    if (x.reading) throw Error('Wait for the import to finish.');
+    if (e.x && e.x.folder && (x.dirty || x.insert)) throw Error('Undo the folder change and save your sources first.');
+    if (x.dirty) validate(x.data);
+    if (x.insert) {
+      if (!canInsert(x.folder)) throw Error('Open a chat in this project first.');
+      x.session = S.agentSession;
+      x.text = context(x.data, x.selected);
+    }
+  }
+
+  function commit(e, p) {
+    const x = e.sources;
+    if (!x.dirty && !x.insert) return;
+    if (p.folder !== x.folder) throw Error('Folder changed. Sources were not saved.');
+    if (x.dirty) save(localStorage, x.folder, x.data);
+    if (x.insert) {
+      if (S.agentSession !== x.session || !canInsert(x.folder)) throw Error('Chat changed. Nothing inserted.');
+      S.draft = [S.draft, x.text].filter(Boolean).join('\\n\\n');
+      ctxDraftChanged();
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('toggle', ev => {
+      if (ev.target.matches?.('.fw-sources') && ev.target.isConnected && PROJECTS.edit?.sources)
+        PROJECTS.edit.sources.open = ev.target.open;
+    }, true);
+    document.addEventListener('input', ev => {
+      const t = ev.target;
+      if (t.id !== 'fw-notes') return;
+      const x = PROJECTS.edit.sources;
+      x.data.notes = t.value;
+      x.dirty = true;
+    });
+    document.addEventListener('change', async ev => {
+      const t = ev.target;
+      if (!t.closest?.('.fw-sources')) return;
+      const e = PROJECTS.edit, x = e.sources;
+      if (t.id === 'fw-insert') x.insert = t.checked;
+      if (t.dataset.fwSelect !== undefined) {
+        const name = x.data.files[Number(t.dataset.fwSelect)].name;
+        if (t.checked) x.selected.add(name); else x.selected.delete(name);
+      }
+      if (t.id !== 'fw-files' || x.reading || !t.files.length) return;
+      const files = Array.from(t.files);
+      x.open = x.reading = true;
+      x.error = '';
+      projectEditRedraw({});
+      try { x.data = await add(x.data, files); x.dirty = true; }
+      catch (err) { x.error = err.message; }
+      finally {
+        x.reading = false;
+        if (PROJECTS.edit === e && S.overlay === 'pedit') projectEditRedraw({});
+      }
+    });
+    document.addEventListener('click', ev => {
+      const i = ev.target.dataset?.fwRemove;
+      if (i === undefined) return;
+      const x = PROJECTS.edit.sources;
+      x.selected.delete(x.data.files.splice(Number(i),1)[0].name);
+      x.dirty = x.open = true;
+      x.error = '';
+      projectEditRedraw({});
+    });
+  }
+  return {html, prepare, commit, load, save, add, context};
 })();
 if (typeof module !== 'undefined') module.exports = ForgeworksSources;
