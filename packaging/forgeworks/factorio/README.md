@@ -188,3 +188,5 @@ factorio_edit flags documentation and simple comment-only Lua edits
 as advisory feedback. This heuristic does not prove functional progress.
 
 The bridge rejects a narrow class of Lua edits before writing. If a new guard only tests nearby local values and all paths return the same boolean or nil as before, implement a measurable change with regression coverage instead. This check does not establish functional correctness. Other edits still require review and testing.
+
+Include a new local function and its consumer in one factorio_edit operation. A function name appearing only at declaration is rejected. Existing unused helpers produce lua_warnings during checks and builds without blocking unrelated changes. The lexical check skips long brackets, complex escapes and files over 512 Ki characters. References alone do not establish execution.

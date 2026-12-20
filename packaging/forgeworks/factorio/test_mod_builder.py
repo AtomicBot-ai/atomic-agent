@@ -458,4 +458,33 @@ local sample=dofile("fixtures/a.lua")
         self.assertFalse(redundant_guards('return "a"','return "'+guard+'"'))
         self.assertFalse(redundant_guards(old.replace('false','false,2'),new.replace('false end end','false,2 end end')))
 
+
+    def test_unwired_helper(self):
+        path=self.path+'/data.lua'
+        old=self.lua.read_text()
+        new="local function track(x) return x end\n-- track(2)\nlocal label='track'\n"+old
+        args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],oldString=old,newString=new)
+        reply=self.workflow('factorio_edit',args)
+        self.assertIn('Unreferenced local function: track',reply['content'][0]['text'])
+        self.assertEqual(self.lua.read_text(),old)
+        args['newString']=new+'\nreturn track(ore)'
+        self.assertFalse(self.workflow('factorio_edit',args).get('isError'))
+        self.assertNotIn('lua_warnings',self.call())
+
+    def test_legacy_helper_warning(self):
+        path=self.path+'/data.lua'
+        self.lua.write_text('local function legacy() end\nreturn 4')
+        reply=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                                                 oldString='return 4',newString='return 5'))
+        self.assertFalse(reply.get('isError'))
+        for mode in ('check','build'):
+            result=self.call(mode)
+            self.assertTrue(result['ok'])
+            self.assertIn('unreferenced local function legacy',result['lua_warnings'][0])
+
+    def test_helper_exports(self):
+        from mod_workflow import unused_helpers
+        for end in ['return {handler=f}', 'register(f)', 'return f', 'local text=[[f]]']:
+            self.assertFalse(unused_helpers('local function f() end\n'+end))
+
 if __name__=='__main__': unittest.main()

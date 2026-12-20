@@ -39,6 +39,8 @@ def verify():
         raise ValueError('Stale Lua recovery contract')
     if 'Discovers project fixtures' not in catalog['factorio_lua_tests']['description']:
         raise ValueError('Missing project fixture support on port 8001')
+    if 'unreferenced local functions' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Missing Lua helper checks on port 8001')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'redundant Lua guards' not in edit['description']:

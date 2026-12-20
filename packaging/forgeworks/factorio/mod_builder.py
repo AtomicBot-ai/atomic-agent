@@ -7,7 +7,7 @@ import mod_workflow as workflow
 
 SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
-    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
+    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
 HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
@@ -116,6 +116,7 @@ def handle(name,a):
             match=workflow.DEPENDENCY.fullmatch(dep.strip())
             if not match: errors.append('Malformed dependency: '+dep[:120])
             elif match[2]==info['name']: errors.append('Self dependency')
+        warnings = []
         lua = checked = 0
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED) as z:
             for rel,f in files(ws,root,mid,base):
@@ -132,6 +133,10 @@ def handle(name,a):
                     src = f.read(8*MIB+1)
                     if len(src)>8*MIB or src.startswith(b'\x1b'):
                         raise ValueError('Expected Lua source')
+                    if len(warnings)<15:
+                        for fn in sorted(workflow.unused_helpers(src.decode('utf8')))[:15-len(warnings)]:
+                            warnings.append(rel+' unreferenced local function '+fn[:100]+
+                                            '. Verify a consumer before claiming behavior.')
                     prefix = '__'+info['name']+'__/'
                     for ref in re.findall(r"""\b(?:icon|filename)\s*=\s*["']([^"'\r\n]{1,2048}\.png)["']""",src.decode('utf8')):
                         if ref.startswith(prefix):
@@ -159,6 +164,7 @@ def handle(name,a):
         result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
                       declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
+        if warnings: result['lua_warnings']=warnings
         result['aio']=workflow.scenarios(info['name'],paths)
         if errors or not publish:
             return result

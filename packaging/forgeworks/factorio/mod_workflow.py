@@ -36,7 +36,7 @@ TOOLS=[
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
-    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards. Saves a backup. Never use workspace_write to retry a refused edit.',
+    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards and new unreferenced local functions. Include the consumer in the same edit. Saves a backup. Never use workspace_write to retry a refused edit.',
          EDIT_PROPS,['path','expected_sha256']),
     spec('factorio_extract_mod','Extract one canonical name_version.zip into a new private editable folder. Requires exact workspace_stat digest. Never launches scripts.',
          {'path':w.PATH,'sha256':w.SHA},['path','sha256'])
@@ -91,6 +91,12 @@ def edit(ws,p,a):
         else: raise ValueError('No enclosing mod directory')
     if p[-1].endswith('.lua') and redundant_guards(text,updated.decode()):
         raise ValueError('No functional change. Redundant Lua guards return the same literal without any observable action. File unchanged. Add a test that fails before the fix and implement the missing behavior, or choose another permitted task. Do not retry through another writer.')
+    if p[-1].endswith('.lua'):
+        unused=unused_helpers(updated.decode())-unused_helpers(text)
+        if unused:
+            raise ValueError('File unchanged. Unreferenced local function: '+sorted(unused)[0][:100]+
+                             '. Include its real consumer in the same edit and test the observable result. '
+                             'Do not add dummy calls or retry through another writer.')
     result=ws.commit(a['path'],io.BytesIO(updated),len(updated),w.digest(updated),a['expected_sha256'])
     kind=edit_kind(a['path'],text,updated.decode())
     result['edit_kind']=kind
@@ -339,3 +345,24 @@ def redundant_guards(before, after):
 
     end=branch(i,0)
     return end is not None and new[end:]==old[i+2:]
+
+def unused_helpers(source):
+    """High-confidence single-occurrence local functions, not full data flow."""
+    if 'local' not in source or len(source)>512*1024 or re.search(r'\[=*\[|\\(?:z|[\r\n])',source):
+        return set()
+    from collections import Counter
+    names=Counter()
+    helpers=set()
+    prev=last=None
+    for match in _LUA_TOKEN.finditer(source):
+        token=match[0]
+        if token.startswith('--'):
+            continue
+        if token in ('"',"'"):
+            return set()
+        if token.isidentifier():
+            names[token]+=1
+            if prev=='local' and last=='function':
+                helpers.add(token)
+        prev,last=last,token
+    return {name for name in helpers if names[name]==1}
