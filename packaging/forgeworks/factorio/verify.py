@@ -5,13 +5,13 @@ url='http://127.0.0.1:8001/mcp'
 class LocalOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):
         return None
-def verify():
+def connect():
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly())
     headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
     def send(method,params,i=None):
         body=dict(jsonrpc='2.0',method=method,params=params)
         if i: body['id']=i
-        with client.open(urllib.request.Request(url,json.dumps(body).encode(),headers),timeout=4) as r:
+        with client.open(urllib.request.Request(url,json.dumps(body).encode(),headers),timeout=180 if method=="tools/call" else 4) as r:
             if r.headers.get('Mcp-Session-Id'):
                 headers['Mcp-Session-Id']=r.headers['Mcp-Session-Id']
             if not i: return
@@ -19,13 +19,22 @@ def verify():
                 for line in r:
                     if line.startswith(b'data:'):
                         data=json.loads(line[5:])
-                        if data.get('id')==i: return data['result']
+                        if data.get('id')==i: return unpack(data,i)
                 raise ValueError('Missing response')
-            return json.load(r)['result']
+            return unpack(json.load(r),i)
     init=send('initialize',dict(protocolVersion='2025-03-26',clientInfo=dict(name='forgeworks-check',version='1'),capabilities={}),1)
     headers['MCP-Protocol-Version']=init['protocolVersion']
     send('notifications/initialized',{})
     catalog={x['name']:x for x in send('tools/list',{},2)['tools']}
+    return send,catalog
+
+def unpack(data,i):
+    if data.get('id')!=i: raise ValueError('MCP response ID mismatch')
+    if 'error' in data: raise ValueError(str(data['error'])[:500])
+    return data['result']
+
+def verify():
+    _,catalog=connect()
     validate_catalog(catalog,json.loads(Path(sys.argv[1]).read_text()))
 
 def validate_catalog(catalog,baseline):
