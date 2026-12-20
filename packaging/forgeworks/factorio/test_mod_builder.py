@@ -584,4 +584,78 @@ return seen"""
                         dict(plan,ticks=0),dict(mods=[candidate],cases=plan['cases'],save=dict(save,sha256='b'*64))):
                 self.assertTrue(inspect(bad)['isError'])
             native.assert_not_called()
+    def test_campaign_dependencies(self):
+        import factorio_test as ft
+        library=self.root/'library'
+        library.mkdir()
+        def installed(name,v,deps):
+            stem=name+'_'+v
+            with zipfile.ZipFile(library/(stem+'.zip'),'w') as z:
+                z.writestr(stem+'/info.json',json.dumps(dict(name=name,version=v,dependencies=deps)))
+        installed('a','2.0.0',['b >= 2.0'])
+        installed('a','1.0.0',['b >= 1.0'])
+        installed('b','1.0.0',[])
+        meta=json.loads(self.meta.read_text())
+        meta['dependencies']=['a >= 1.0','? c','! b >= 2.0','space-age']
+        self.meta.write_text(json.dumps(meta))
+        build=self.call()
+        pin={k:build[k] for k in ('path','sha256')}
+        def prepare(mode='space-age',candidate=pin):
+            return self.workflow('factorio_native_prepare',dict(mods=[candidate],mode=mode))
+        with patch.object(ft,'MODS',library):
+            self.assertTrue(prepare('base')['isError'])
+            self.assertTrue(prepare(candidate=dict(pin,sha256='0'*64))['isError'])
+            result=prepare()
+            self.assertIn('structuredContent',result)
+            staged=result['structuredContent']['mods']
+            self.assertEqual(staged[0],pin)
+            self.assertEqual([Path(i['path']).name for i in staged[1:]],['a_1.0.0.zip','b_1.0.0.zip'])
+            for item in staged[1:]:
+                self.assertEqual(self.ws.stat_file(item['path'])['sha256'],item['sha256'])
+            self.assertEqual(len(list(library.iterdir())),3)
+            (library/'b_1.0.0.zip').unlink()
+            self.assertTrue(prepare()['isError'])
+
+    def test_campaign_persistence(self):
+        (self.src/'aio.json').write_text('{}')
+        args=dict(path=self.path,objectives=['Implement the next production requirement'])
+        write=self.workflow('factorio_checkpoint',args)
+        self.assertIn('structuredContent',write)
+        self.assertTrue(self.workflow('factorio_checkpoint',args)['isError'])
+        data=self.workflow('factorio_campaign',dict(path=self.path))['structuredContent']
+        self.assertEqual(data['checkpoint']['objectives'],args['objectives'])
+        self.assertEqual(data['artifacts'][0]['kind'],'definition candidate')
+        reply=self.workflow('factorio_checkpoint',dict(args,objectives=[],expected_sha256=data['checkpoint']['sha256']))
+        self.assertIn('structuredContent',reply)
+        self.assertFalse(any(p.name.startswith('Objective-') for p in self.src.iterdir()))
+
+    def test_native_diagnostic(self):
+        import mod_campaign as c
+        path='Factorio-Mods/Tests/Smoke-'+'1'*32
+        folder=self.root/path
+        folder.mkdir(parents=True)
+        (folder/'smoke.log').write_text('x'*4000+'fatal')
+        report=c.receipt(dict(job=path,status='FAIL'))['structuredContent']
+        self.assertFalse(report['ok'])
+        self.assertEqual(len(report['log_tails']['smoke.log']),2048)
+        self.assertTrue(report['log_tails']['smoke.log'].endswith('fatal'))
+        self.assertTrue(c.receipt(dict(job=path,status='PASS'))['structuredContent']['ok'])
+
+    def test_generated_assertions(self):
+        import mod_lua
+        self.lua.write_text('return {price=function(n) return n*2 end}')
+        args=dict(path=self.path,module='data',function='price',cases=[dict(args=[3],expected=6)])
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value=None):
+            result=self.workflow('factorio_regression',args)['structuredContent']
+            self.assertIn('assert(target(3) == 6',(self.root/result['test']).read_text())
+            self.assertTrue(result['ok'])
+            self.assertEqual(self.workflow('factorio_regression',args)['structuredContent']['test'],result['test'])
+        self.assertTrue(self.workflow('factorio_regression',dict(args,module='../outside'))['isError'])
+    def test_campaign_case_discovery(self):
+        plan=dict(mods=[dict(path='Factorio-Mods/Tests/ore_1.2.3.zip',sha256='a'*64)],
+                  scenario='ore/trip',cases=[dict(id='trip',min_tick=3,min_players=0)])
+        (self.src/'aio.json').write_text(json.dumps(plan))
+        result=self.workflow('factorio_campaign',dict(path=self.path))['structuredContent']
+        self.assertEqual(result['artifacts'][0]['definition']['cases'],['trip'])
+        self.assertEqual(result['native'],'NOT RUN')
 if __name__=='__main__': unittest.main()

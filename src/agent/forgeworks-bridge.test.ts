@@ -3,8 +3,8 @@ import {it, expect} from 'vitest';
 import {factorioBridge} from './forgeworks-bridge.js';
 import type {StepContext,StepDependencies} from './step/step-contract.js';
 const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
-function router(mode='auto',trusted=true,id=mode) {
-  const list=['factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+function router(mode='auto',trusted=true,id=mode,prepare=false) {
+  const list=[...(prepare?['factorio_native_prepare','factorio_campaign']:[]),'factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
   const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
   return factorioBridge(ctx as StepContext,{turnId:id,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
 }
@@ -205,4 +205,39 @@ it('does not queue builds after denial or intervene in manual delivery',()=>{
   m.observe(change,{});
   expect(m.repeatNotice(buildRequest)).toBeUndefined();
   expect(m.route(reply)).toBe(reply);
+});
+it('stages only verified dependencies before native smoke and excludes failed candidates',()=>{
+  const r=router('smoke-base',true,'staged',true)!;
+  r.observe(built,{path:source});
+  const prep=r.route(reply).calls[0]!;
+  expect(prep.tool).toBe(prefix+'factorio_native_prepare');
+  const dep={path:'Factorio-Mods/Tests/Dependencies-'+'c'.repeat(24)+'/ore_1.0.0.zip',sha256};
+  const mods=[{path:zip,sha256},dep];
+  r.observe({...edited,tool:prep.tool,details:{structuredContent:{mode:'base',mods,ok:true}}},prep.args);
+  const smoke=r.route(reply).calls[0]!;
+  expect(smoke).toMatchObject({tool:prefix+'factorio_smoke',args:{mods,mode:'base'}});
+  r.observe({...edited,tool:smoke.tool,details:{structuredContent:{status:'FAIL',ok:false}}},smoke.args);
+  expect(r.route(reply).calls[0]?.args.attachments).toEqual([]);
+  expect(r.holdReply()).toContain('job logs');
+  expect(r.holdReply()).toBeUndefined();
+  r.observe(change,{});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('rejects substituted native pins without launching the game',()=>{
+  const r=router('smoke-base',true,'substitution',true)!;
+  r.observe(built,{path:source});
+  const prep=r.route(reply).calls[0]!;
+  r.observe({...edited,tool:prep.tool,details:{structuredContent:{mode:'base',mods:[{path:zip,sha256:'1'.repeat(64)}],ok:true}}},prep.args);
+  expect(r.route(reply).calls[0]?.args.text).toContain('Delivery incomplete');
+});
+it('replays the failed selection after correction before a new build',()=>{
+  const r=router('auto',true,'repair')!;
+  const args={path:source,tests:['test_ore.lua']};
+  r.observe(change,{});
+  r.observe({...pass,details:{structuredContent:{source,ok:false,failed:'test_ore.lua'}}},args);
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
+  r.observe(change,{});
+  expect(r.route(buildRequest).calls[0]).toMatchObject({tool:suite,args});
+  r.observe(pass,args);
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
 });

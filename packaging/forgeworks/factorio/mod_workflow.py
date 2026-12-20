@@ -38,7 +38,14 @@ def edit_args(a):
                         oldString=a[before],newString=a[after])
     raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
 
+import factorio_aio as aio
+import mod_campaign as campaign
+SCALAR={'type':['integer','boolean','string']}
 TOOLS=[
+    spec('factorio_native_prepare','Resolve required transitive installed ZIPs, preserve exact pins and stage missing dependencies privately. No launch. Pass returned mods unchanged to factorio_smoke.',dict(mods=aio.MODS,mode=aio.MODE),['mods','mode']),
+    spec('factorio_campaign','Discover test definitions, scenarios, test ZIPs and saved objectives under one project folder. Read this on continuation.',dict(path=w.PATH),['path'],True),
+    spec('factorio_checkpoint','Persist remaining objectives for this project folder across chats. Supply prior checkpoint SHA-256 when replacing. Empty list clears objectives.',dict(path=w.PATH,objectives=dict(type='array',maxItems=12,items=dict(type='string',maxLength=400)),expected_sha256=w.SHA),['path','objectives']),
+    spec('factorio_regression','Generate and run isolated Lua assertions for an exported pure function. path is mod folder. module is relative without .lua. Use expected outcomes from the specification, never observed output alone.',dict(path=w.PATH,module=w.PATH,function=w.PATH,cases=dict(type='array',minItems=1,maxItems=32,items=w.schema(dict(args=dict(type='array',items=SCALAR,maxItems=12),expected=SCALAR),['args','expected']))),['path','module','function','cases']),
     spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Optional plan is an existing factorio_aio JSON request under Factorio-Mods/Tests. Validate candidate, test mods, cases and scenario or disposable save. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA,'plan':w.PATH},['path'],True),
     spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Discovers project fixtures from selected tests or -- forgeworks-fixture: declarations. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
          {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
@@ -181,9 +188,13 @@ def run(name,a):
     schema=BY_NAME[name]['inputSchema']
     if not set(schema['required'])<=set(a)<=set(schema['properties']):
         raise ValueError(f"{name} requires {schema['required']}. Allowed keys {list(schema['properties'])}")
+    if name=='factorio_native_prepare': return campaign.prepare(w.ws(),a)
     p=w.parts(a['path'])
     if p[0]!='Factorio-Mods': raise ValueError('Expected Factorio-Mods workspace path')
     ws=w.ws()
+    if name=='factorio_campaign': return campaign.discover(ws,a['path'])
+    if name=='factorio_checkpoint': return campaign.checkpoint(ws,a)
+    if name=='factorio_regression': return campaign.regression(ws,a)
     if name=='factorio_aio_inspect': return inspect_aio(ws,p,a)
     if name=='factorio_lua_tests':
         import mod_lua

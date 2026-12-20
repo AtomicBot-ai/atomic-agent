@@ -204,6 +204,6 @@ def call(name,args):
     """Return repairable MCP errors to the model without replaying writes."""
     try:
         result=workflow.run(name,args) if name in workflow.BY_NAME else handle(name,args)
-    except (ValueError, FileNotFoundError, NotADirectoryError) as exc:
+    except (ValueError, FileNotFoundError, NotADirectoryError, zipfile.BadZipFile, KeyError) as exc:
         return {'isError':True,'content':[{'type':'text','text':str(exc)[:700]}]}
     return {'structuredContent':result,'content':[{'type':'text','text':json.dumps(result,indent=2)}]}

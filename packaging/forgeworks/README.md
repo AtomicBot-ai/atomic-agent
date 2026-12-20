@@ -72,3 +72,11 @@ files remaining in the workspace.
 Close the desktop and finish bridge jobs. On a machine already using the local bridge 0.10.0 service, run `bash update-local.sh` from the combined package. This checks both manifests, updates the existing user service overlay and installs the desktop. It does not change the tunnel. For the desktop alone use `bash update.sh`. Desktop rollback uses `bash rollback.sh`. Running `bash factorio/enable.sh rollback` removes the managed overlay and restores the base service, not an older overlay.
 
 In automatic Factorio mode the agent gets one review reminder per edited source on a single build request. Successful repeated test requests no longer trigger packaging. Correct a failed check in source before rebuilding or use manual mode to investigate. After edits, prior managed ZIPs are excluded from automatic delivery for that source. These safeguards apply within the current turn. They cannot detect changes made externally or establish native gameplay behaviour.
+
+## Native mod testing
+
+For isolated map creation after development builds, put one line in Edit project → Instructions for every chat. Use `Forgeworks bridge: smoke-space-age` for Space Age or `Forgeworks bridge: smoke-base` for base. Replace an existing preference instead of adding another. Restart the desktop after installing. Use `Forgeworks bridge: auto` for development without automatic smoke. Permissions still apply.
+
+When native preparation is available, the agent queues staging on a proposed final reply, then sends candidate and dependency hashes to the existing smoke tool. A failed check excludes the affected candidate from automatic delivery. Correct the source before retrying. After an observed Lua failure, automatic mode queues the saved selection on the next build or reply after an edit. A new candidate must be built for native testing. Passing map creation cannot qualify gameplay.
+
+The agent can use factorio_campaign and factorio_checkpoint to read and save outstanding objectives keyed by the same relative project folder. Use the same kit folder across chats. Saving objectives and choosing assertions depend on model tool use. Review AIO requests separately. This release never converts map results to gameplay acceptance.
