@@ -320,20 +320,21 @@ class Build(unittest.TestCase):
     def test_ltn_direct_and_packaged(self):
         import mod_lua as lua, hashlib
         kit=self.recovery_fixture().parent.parent
-        (kit/'tests'/lua.LTN_CASE).write_text('assert(true)')
-        fixture=kit/lua.LTN_PATH
+        (kit/'tests'/'test_recovery30_ltn_fixture.lua').write_text(
+            "local fixture=arg[2] or debug.getinfo(1,'S').source:sub(2):gsub('tests/test_recovery30_ltn_fixture.lua$','native/recovery29/ltn.lua')")
+        fixture=kit/'native/recovery29/ltn.lua'
         fixture.parent.mkdir(parents=True)
         fixture.write_text('return 29')
         (fixture.parent/'other.lua').write_text('error()')
         def inspect(folder,lib,case,timeout):
-            self.assertEqual((folder/lua.LTN_PATH).read_bytes(),fixture.read_bytes())
-            self.assertFalse((folder/lua.LTN_PATH).with_name('other.lua').exists())
+            self.assertEqual((folder/'native/recovery29/ltn.lua').read_bytes(),fixture.read_bytes())
+            self.assertFalse((folder/'native/recovery29/ltn.lua').with_name('other.lua').exists())
         with patch.object(lua,'runtime',return_value='fixture'),patch.object(lua,'execute',side_effect=inspect):
             def direct():
-                return self.workflow('factorio_lua_tests',dict(path=self.path,tests=[lua.LTN_CASE]))['structuredContent']
+                return self.workflow('factorio_lua_tests',dict(path=self.path,tests=['test_recovery30_ltn_fixture.lua']))['structuredContent']
             one=direct()
             build=self.call()
-            self.assertEqual(one['fixtures'],{lua.LTN_PATH:hashlib.sha256(fixture.read_bytes()).hexdigest()})
+            self.assertEqual(one['fixtures'],{'native/recovery29/ltn.lua':hashlib.sha256(fixture.read_bytes()).hexdigest()})
             self.assertEqual(build['host_lua']['fixtures'],one['fixtures'])
             with zipfile.ZipFile(build['absolute_path']) as z:
                 self.assertFalse(any(x.endswith('/ltn.lua') for x in z.namelist()))
@@ -343,19 +344,50 @@ class Build(unittest.TestCase):
     def test_ltn_unsafe_and_missing(self):
         import mod_lua as lua
         kit=self.recovery_fixture().parent.parent
-        (kit/'tests'/lua.LTN_CASE).write_text('assert(true)')
-        fixture=kit/lua.LTN_PATH
+        (kit/'tests'/'test_recovery30_ltn_fixture.lua').write_text(
+            "local fixture=arg[2] or debug.getinfo(1,'S').source:sub(2):gsub('tests/test_recovery30_ltn_fixture.lua$','native/recovery29/ltn.lua')")
+        fixture=kit/'native/recovery29/ltn.lua'
         fixture.parent.mkdir(parents=True)
         with patch.object(lua,'runtime',return_value='fixture'),patch.object(lua,'execute',return_value=None) as run:
             for data in (None,b'\x1bLua',b'x'*1048577):
                 if data: fixture.write_bytes(data)
                 result=self.call()
                 self.assertFalse(result['ok'])
-                self.assertIn(lua.LTN_PATH,result['host_lua']['diagnostic'])
+                self.assertIn('native/recovery29/ltn.lua',result['host_lua']['diagnostic'])
             fixture.unlink()
             fixture.symlink_to(kit/'tests'/lua.PAIRED)
             self.assertFalse(self.call()['ok'])
             run.assert_not_called()
             focused=self.workflow('factorio_lua_tests',dict(path=self.path,tests=[lua.PAIRED]))
             self.assertEqual(focused['structuredContent']['fixtures'],{})
+    def test_unrelated_mod_nested_fixtures(self):
+        import mod_lua as lua
+        tests=self.src/'spec'
+        tests.mkdir()
+        (tests/'sample.lua').write_text("""-- 'fixtures/missing.lua'
+local sample=dofile("fixtures/a.lua")
+-- forgeworks-fixture: tests/testdata/input.csv
+""")
+        (tests/'testdata').mkdir()
+        (tests/'testdata/input.csv').write_text('a,b')
+        (self.src/'fixtures').mkdir()
+        (self.src/'fixtures/a.lua').write_text("return dofile('native/example/b.lua')")
+        (self.src/'native/example').mkdir(parents=True)
+        (self.src/'native/example/b.lua').write_text("-- forgeworks-fixture: fixtures/a.lua")
+        (self.src/'native/example/unused.lua').write_text('return false')
+        def inspect(folder,*args):
+            self.assertTrue((folder/'fixtures/a.lua').is_file())
+            self.assertEqual((folder/'tests/testdata/input.csv').read_text(),'a,b')
+            self.assertFalse((folder/'native/example/unused.lua').exists())
+        with patch.object(lua,'runtime',return_value='fixture'),patch.object(lua,'execute',side_effect=inspect):
+            result=self.workflow('factorio_lua_tests',dict(path=self.path,tests=self.path+'/spec'))
+            self.assertEqual(len(result['structuredContent']['fixtures']),3)
+
+    def test_generic_fixture_boundaries(self):
+        import mod_lua as lua
+        for ref in ['fixtures/../outside.lua','native/.hidden/data.lua','testdata/password.txt',
+                    'fixtures/x.cfg/../../bad.lua','fixtures/file.py','/outside.lua']:
+            with self.assertRaises(ValueError):
+                list(lua.fixture_refs(('-- forgeworks-fixture: '+ref).encode()))
+        self.assertEqual(list(lua.fixture_refs(b"return './fixtures/name.json' -- 'native/missing.lua'")),['fixtures/name.json'])
 if __name__=='__main__': unittest.main()

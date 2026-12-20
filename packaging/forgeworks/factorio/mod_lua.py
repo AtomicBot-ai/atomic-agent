@@ -160,29 +160,90 @@ def recovery(ws, base, target, scratch=None, request=None):
     return report
 
 
-LTN_CASE = 'test_recovery30_ltn_fixture.lua'
-LTN_PATH = 'native/recovery29/ltn.lua'
+# Only fixture namespaces below the suite parent, never arbitrary workspace paths.
+FIXTURE_ROOTS = ('native/', 'fixtures/', 'testdata/', 'tests/fixtures/', 'tests/testdata/')
+FIXTURE_TYPES = ('.lua', '.json', '.txt', '.cfg', '.csv')
 
 
-def stage_ltn(ws, root, mid, kit, folder, digest, remaining):
+def fixture_refs(data):
+    """Discover literal paths without evaluating project code or Lua expressions."""
+    import re
     import workspace as w
-    parts = LTN_PATH.split('/')
-    try:
-        with ws.directory(root,mid,kit+parts[:-1]) as d, os.fdopen(ws.file_fd(d,mid,parts[-1]),'rb') as f:
-            before = w.signature(os.fstat(f.fileno()))
-            data = f.read(1048577)
-            if before != w.signature(os.fstat(f.fileno())):
-                raise ValueError('Fixture changed while reading')
-    except (OSError,ValueError) as exc:
-        raise ValueError('Missing or unsafe recovery fixture '+LTN_PATH) from exc
-    if not data or len(data)>min(remaining,1048576) or data.startswith(b'\x1b'):
-        raise ValueError('Expected bounded Lua source at '+LTN_PATH)
-    dest = folder/LTN_PATH
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    dest.write_bytes(data)
-    sha = hashlib.sha256(data)
-    digest.update(LTN_PATH.encode()+b'\0'+sha.digest())
-    return sha.hexdigest()
+    source = data.decode('utf-8')
+    # A declaration also covers paths constructed at runtime.
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('-- forgeworks-fixture:'):
+            values = [stripped.partition(':')[2].strip()]
+        elif stripped.startswith('--'):
+            continue
+        else:
+            values = [m[1] or m[2] for m in re.finditer(
+                r"""'([^']*)'|"([^"]*)"|--.*""",line) if m[1] or m[2]]
+        for name in values:
+            name = name.removeprefix('./')
+            if not name.startswith(FIXTURE_ROOTS) or not name.endswith(FIXTURE_TYPES):
+                if stripped.startswith('-- forgeworks-fixture:'):
+                    raise ValueError('Unsupported fixture declaration')
+                continue
+            if ':' in name or chr(92) in name:
+                raise ValueError('Invalid fixture path')
+            w.parts(name)
+            yield name
+
+
+def stage_fixtures(ws, root, mid, suite, folder, cases, digest, remaining, deadline):
+    import workspace as w
+    pending = set()
+    hashes = {}
+
+    def discover(data):
+        for name in fixture_refs(data):
+            if name not in hashes:
+                pending.add(name)
+            if len(pending)+len(hashes)>128:
+                raise ValueError('Too many fixture references')
+
+    for case in cases:
+        discover((folder/'tests'/case).read_bytes())
+    if pending and len(suite)<3:
+        raise ValueError('Fixtures require a project-specific tests directory')
+    while pending:
+        if time.monotonic()>deadline:
+            raise ValueError('Fixture snapshot timeout')
+        name = min(pending)
+        pending.remove(name)
+        parts = w.parts(name)
+        dest = folder/name
+        # tests is the sandbox alias of the caller-supplied suite directory.
+        local = parts[0]=='tests'
+        base = suite if local else suite[:-1]
+        rel = parts[1:] if local else parts
+        try:
+            if local and dest.is_file():
+                data = dest.read_bytes()
+            else:
+                source = base+rel
+                w.parts('/'.join(source))
+                with ws.directory(root,mid,source[:-1]) as d, os.fdopen(ws.file_fd(d,mid,source[-1]),'rb') as f:
+                    before = w.signature(os.fstat(f.fileno()))
+                    data = f.read(1048577)
+                    if before != w.signature(os.fstat(f.fileno())):
+                        raise ValueError('Fixture changed while reading')
+                remaining -= len(data)
+        except (OSError,ValueError) as exc:
+            raise ValueError('Missing or unsafe fixture '+name) from exc
+        if remaining<0 or len(data)>1048576 or data.startswith(b'\x1b') or b'\x00' in data:
+            raise ValueError('Expected bounded text fixture at '+name)
+        data.decode('utf-8')
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_bytes(data)
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        if name.endswith('.lua'):
+            discover(data)
+    for name, value in sorted(hashes.items()):
+        digest.update(os.fsencode(name)+b'\0'+bytes.fromhex(value))
+    return hashes
 
 
 def run(ws, a, archives=None, selection=None):
@@ -227,10 +288,8 @@ def run(ws, a, archives=None, selection=None):
             cases = selection
         if {CORE,PAIRED}.intersection(cases) and 'core' not in a:
             raise ValueError('Provide core pointing to the extracted Core source')
-        fixtures = {}
-        if archives and LTN_CASE in cases:
-            kit = w.parts(a['path'])[:-2]
-            fixtures[LTN_PATH] = stage_ltn(ws,root,mid,kit,folder,digest,67108864-total)
+        fixtures = stage_fixtures(ws,root,mid,w.parts(a['tests']),folder,cases,digest,
+                                  67108864-total,deadline)
         lib = runtime()
         report = dict(ok=False,scope='Lua host only',native='NOT RUN',passed=0,
                       total=len(cases),fixtures=fixtures,snapshot_sha256=digest.hexdigest(),source=a['path'])
@@ -260,13 +319,13 @@ assert(not io.open('/src/write','w'))""")
         error = execute(folder,lib,PAIRED,5)
         if error:
             raise SystemExit(error)
-        probe = folder/LTN_PATH
+        probe = folder/'fixtures/sample.lua'
         probe.parent.mkdir(parents=True)
         probe.write_text('return 29')
-        (folder/'tests'/LTN_CASE).write_text("""local path=debug.getinfo(1,'S').source:sub(2):gsub('tests/test_recovery30_ltn_fixture.lua$','native/recovery29/ltn.lua')
+        (folder/'tests'/'test_sample.lua').write_text("""local path=debug.getinfo(1,'S').source:sub(2):gsub('tests/test_sample.lua$','fixtures/sample.lua')
 assert(dofile(path)==29)
 assert(not io.open(path,'a'))""")
-        error = execute(folder,lib,LTN_CASE,5)
+        error = execute(folder,lib,'test_sample.lua',5)
         if error:
             raise SystemExit(error)
         fixture.write_text("error('expected failure')")

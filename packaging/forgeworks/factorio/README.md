@@ -153,9 +153,22 @@ factorio_mod_check for syntax checking. A subset never replaces the full
 build suite. Core hints naming the kit's modsrc, matching Core folder or
 mods directory resolve to the recorded ZIP. Foreign locations are refused.
 
-The RECOVERY30 LTN test reads native/recovery29/ltn.lua relative to its
-test script. Both direct and ZIP checks stage only this named external
-fixture when selected. The fixtures field records its SHA-256 and the
-snapshot digest covers its bytes. No native directory is mounted and
-the fixture is excluded from the deliverable. Installation tests the
-same relative lookup with a synthetic read-only fixture.
+### Shared Lua fixture discovery
+
+For any mod, provide path to the mod and tests to its suite directory.
+The runner looks for quoted paths in the selected test scripts and follows
+nested references in Lua fixtures. Paths starting with native/, fixtures/
+or testdata/ resolve beside the suite directory. Paths starting with
+tests/fixtures/ or tests/testdata/ resolve inside the supplied suite.
+For a computed path, declare the exact file on its own line in the test.
+
+    -- forgeworks-fixture: fixtures/example/expected.json
+
+Supported text formats are Lua, JSON, CSV, CFG and TXT. Use UTF-8 and
+forward slashes. Discovery handles simple single and double quoted paths.
+It does not evaluate expressions or resolve arbitrary module names.
+Missing required files stop the run. Each fixture is limited to 1 MiB,
+with at most 128 references to distinct files in the 64 MiB snapshot.
+The fixtures field records SHA-256 digests. No extra host directory is
+mounted. Staging adds nothing to a mod ZIP. Files already in the mod
+source tree remain subject to the normal builder rules.

@@ -37,8 +37,8 @@ def verify():
         raise ValueError('Recovery Lua checks missing from active bridge')
     if catalog['factorio_lua_tests']['inputSchema']['required']!=['path']:
         raise ValueError('Stale Lua recovery contract')
-    if 'RECOVERY29 LTN' not in catalog['factorio_lua_tests']['description']:
-        raise ValueError('Missing LTN fixture support on port 8001')
+    if 'Discovers project fixtures' not in catalog['factorio_lua_tests']['description']:
+        raise ValueError('Missing project fixture support on port 8001')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'oldString' not in edit['description']:
