@@ -26,8 +26,11 @@ def verify():
     headers['MCP-Protocol-Version']=init['protocolVersion']
     send('notifications/initialized',{})
     catalog={x['name']:x for x in send('tools/list',{},2)['tools']}
+    validate_catalog(catalog,json.loads(Path(sys.argv[1]).read_text()))
+
+def validate_catalog(catalog,baseline):
     names=set(catalog)
-    required=set(json.loads(Path(sys.argv[1]).read_text()))|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression'}
+    required=set(baseline)|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression'}
     if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
     for name in ('factorio_mod_check','factorio_mod_build'):
         tool=catalog[name]
@@ -45,13 +48,24 @@ def verify():
         raise ValueError('AIO plan inspection unavailable')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
-    if not {'oldString','newString','old_string','new_string','find','replace','edits'}<=set(fields) or 'write-only locals' not in edit or 'lua_warnings' not in edit['description'] or 'redundant Lua guards' not in edit['description']:
-        raise ValueError('Stale factorio_edit schema on port 8001')
+    required_fields={'oldString','newString','old_string','new_string','find','replace','edits'}
+    missing=sorted(required_fields-set(fields))
+    if missing:
+        raise ValueError('Missing factorio_edit fields: '+', '.join(missing))
+    description=edit.get('description','')
+    for feature in ('write-only locals','lua_warnings','redundant Lua guards'):
+        if feature not in description:
+            raise ValueError('Missing factorio_edit feature in description: '+feature)
     print('Verified local MCP tools:',len(names))
-for attempt in range(6):
-    try:
-        verify()
-        break
-    except (OSError,ValueError,KeyError):
-        if attempt==5: raise
-        time.sleep(1)
+if __name__=='__main__':
+    if len(sys.argv)==3 and sys.argv[2]=='--staged':
+        tools=json.load(sys.stdin)['result']['tools']
+        validate_catalog({t['name']:t for t in tools},json.loads(Path(sys.argv[1]).read_text()))
+        sys.exit(0)
+    for attempt in range(6):
+        try:
+            verify()
+            break
+        except (OSError,ValueError,KeyError):
+            if attempt==5: raise
+            time.sleep(1)

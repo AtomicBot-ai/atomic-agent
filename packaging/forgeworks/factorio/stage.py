@@ -48,6 +48,12 @@ def stage(base, dest):
         if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression'}:
             raise ValueError('Unexpected tool inventory')
         (dest/'tools.json').write_text(json.dumps(sorted(before)))
+        # Check the staged MCP response before changing the service drop-in.
+        request=dict(jsonrpc='2.0',id=1,method='tools/list',params={})
+        response=subprocess.check_output([sys.executable,'-I','-B',str(tmp/'bridge.py'),'--stdio'],
+            input=(json.dumps(request)+'\n').encode(),cwd=d,timeout=20)
+        subprocess.run([sys.executable,'-I','-B',str(src/'verify.py'),str(dest/'tools.json'),'--staged'],
+            input=response,timeout=20,check=True)
 
 if __name__=='__main__':
     stage(Path(sys.argv[1]),Path(sys.argv[2]))
