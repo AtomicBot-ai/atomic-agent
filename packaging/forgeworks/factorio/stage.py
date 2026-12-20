@@ -6,6 +6,14 @@ def stage(base, dest):
     if not base.is_dir() or base.resolve()!=base or base.stat().st_uid!=os.getuid() or base.stat().st_mode&0o022:
         raise ValueError('Expected an owned private bridge directory')
     src=Path(__file__).resolve().parent
+    for name,key in [('factorio_test.py','game_version_output'),('factorio_aio.py','version')]:
+        source=(base/name).read_text()
+        marker=f"report['{key}']=(out/'version.log').read_text(errors='replace')[:2048]"
+        if source.count(marker)!=1:
+            raise ValueError('Unrecognised version check in '+name)
+        indent=source.split(marker)[0].split('\n')[-1]
+        check=rf"""if not __import__('re').search(r'^Version: 2\.1\.[0-9]+(?:\s|$)',report['{key}'],8): raise ValueError('Native testing requires Factorio 2.1.x')"""
+        (dest/name).write_text(source.replace(marker,marker+'\n'+indent+check))
     original=(base/'bridge.py').read_text()
     hook="if name in workspace.SPECS:"
     marker="TOOLS.extend(workspace.TOOLS)"
@@ -46,7 +54,7 @@ def stage(base, dest):
         tmp=Path(d)
         for p in base.glob('*.py'):
             if p.name!='bridge.py':
-                (tmp/p.name).symlink_to(p)
+                (tmp/p.name).symlink_to(dest/p.name if p.name in ('factorio_test.py','factorio_aio.py') else p)
         shutil.copyfile(dest/'bridge.py',tmp/'bridge.py')
         subprocess.run([sys.executable,'-I','-B','-c',
             'import sys,runpy;sys.path.insert(0,sys.argv.pop());runpy.run_path(sys.argv.pop(),run_name="__main__")',str(dest/'test_mod_builder.py'),d],

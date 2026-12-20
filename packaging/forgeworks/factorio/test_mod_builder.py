@@ -20,6 +20,12 @@ class Build(unittest.TestCase):
     def call(self,mode='build',**kwargs):
         args={'path':self.path,**kwargs}
         return self.dispatch(args,mode)
+    def test_target(self):
+        for version in ('1.1','2.0','2.10','2.2'):
+            self.meta.write_text(json.dumps(dict(json.loads(self.meta.read_text()),factorio_version=version)))
+            result=self.call()
+            self.assertFalse(result['ok'])
+            self.assertNotIn('path',result)
     def test_package(self):
         (self.src/'.env').write_text('omit')
         (self.src/'old.zip').write_bytes(b'omit')
@@ -627,6 +633,13 @@ return seen"""
                 self.assertEqual(result['status'],'INPUTS VALIDATED')
                 self.assertEqual(result['native'],'NOT RUN')
                 self.assertEqual(result['request'],valid)
+            rebuilt=self.call()
+            directory=tests/'kit'
+            directory.mkdir()
+            (directory/'aio.json').write_text(json.dumps(plan))
+            match=bridge.mod_builder.workflow.match_plan(self.ws,'Factorio-Mods/Tests/kit',rebuilt['path'],rebuilt['sha256'])
+            self.assertEqual(match['request']['mods'][0]['path'],rebuilt['path'])
+            self.assertEqual(match['native'],'NOT RUN')
             for bad in (dict(plan,mods=[fixture]),dict(plan,scenario='probe/missing'),dict(plan,cases=[]),
                         dict(plan,save=save),dict(plan,mods=[candidate,dict(fixture,sha256='a'*64)]),
                         dict(plan,ticks=0),dict(mods=[candidate],cases=plan['cases'],save=dict(save,sha256='b'*64))):

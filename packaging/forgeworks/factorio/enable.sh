@@ -30,7 +30,7 @@ fi
 dest=$(mktemp -d "$HOME/.local/share/forgeworks-factorio.XXXXXXXX")
 /usr/bin/python3 -I -B stage.py "$base" "$dest"
 mkdir -p "$folder"
-printf '%s\n[Service]\nBindReadOnlyPaths=%s/bridge.py:%s/bridge.py\n' "$marker" "$dest" "$base" > "$dest/service.conf"
+printf '%s\n[Service]\nBindReadOnlyPaths=%s/bridge.py:%s/bridge.py\nBindReadOnlyPaths=%s/factorio_test.py:%s/factorio_test.py\nBindReadOnlyPaths=%s/factorio_aio.py:%s/factorio_aio.py\n' "$marker" "$dest" "$base" "$dest" "$base" "$dest" "$base" > "$dest/service.conf"
 restore() {
     echo "Restoring previous service configuration"
     if [[ -n "$previous" ]]; then

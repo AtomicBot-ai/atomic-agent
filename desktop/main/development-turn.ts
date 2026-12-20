@@ -14,7 +14,7 @@ export function continuation(text:string){
   const caption=(marker<0?text:text.slice(0,marker)).trim()
     .replace(/(?:^|\n)Editable project subfolders: Imported-[\w-]+(?:, Imported-[\w-]+)*$/,"").trim();
   const last=caption.split(/\r?\n/).at(-1)?.trim()??"";
-  if(!/^(?:cont(?:inue)?|resume|go)(?:[.!]|\s+(?:development|implementation|building|coding)[.!]?)?$/i.test(last)
+  if(!/^(?:cont(?:inue)?|resume|max batch|go)(?:[.!]|\s+(?:development|implementation|building|coding)[.!]?)?$/i.test(last)
      && !/^cont\s+[^?\n]{1,180}$/i.test(last)) return null;
   if(/\b(?:read[- ]only|audit only|report only|review only|plan only|status only|no changes|do not (?:edit|modify|implement))\b/i.test(last)) return null;
   if(/^(?:read[- ]only|audit only|report only|review only|plan only|status only|do not (?:edit|modify|implement))\b/im.test(caption))return null;
@@ -38,7 +38,7 @@ export function developmentInstructions(original:{name:string;text:string}|null,
   const enabled = pref ? pref !== "off" : /factorio/i.test(projectName);
   const route = enabled ? "[Forgeworks local Factorio "+(pref??"auto")+"]\n" : "";
   const build=enabled ?
-    "For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. A missing scenario or assertion set blocks only that native test. Map smoke does not prove gameplay acceptance. Continue independent implementation. Comments, unused locals and discarded results alone do not demonstrate new behaviour. Give one final report that supersedes any earlier draft.\n" : "";
+    "Target Factorio 2.1 exclusively. Verify the installed patch and match the API version. For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. A missing scenario or assertion set blocks only that native test. Map smoke does not prove gameplay acceptance. Continue independent implementation. Comments, unused locals and discarded results alone do not demonstrate new behaviour. Give one final report that supersedes any earlier draft.\n" : "";
   return {instructions:original,fallback:route+directive+"\n"+build+"\nUser request and context:\n"};
 }
 

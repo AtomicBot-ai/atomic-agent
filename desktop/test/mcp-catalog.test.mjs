@@ -64,7 +64,7 @@ test('an unfilled pick is refused with the placeholder named', () => {
 
 test('the Web & growth shelf (ATO-1133)', () => {
   assert.deepEqual(C.mcpCatalogList().filter((e) => e.shelf === 'web-growth').map((e) => e.id),
-    ['exa', 'firecrawl', 'apify', 'brightdata', 'tavily', 'brave-search', 'monid']);
+    ['tinyfish', 'exa', 'firecrawl', 'apify', 'brightdata', 'tavily', 'brave-search', 'monid']);
 });
 
 test('the catalog block: a chip per server, and the picked one says what to replace and where', () => {

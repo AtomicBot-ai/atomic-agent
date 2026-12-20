@@ -10,7 +10,7 @@ SPECS = {
     'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. All modsrc kits run sibling Lua tests against the exact ZIP with optional pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
-HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
+HELP = ('Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
         'Example: '+EXAMPLE+'. Do not pass output paths, filenames or options.')
 TOOLS = [dict(name=k, description=v+' '+HELP,
               inputSchema=w.schema({'path':dict(w.PATH,description=HELP)},['path']),
@@ -116,6 +116,8 @@ def handle(name,a):
             match=workflow.DEPENDENCY.fullmatch(dep.strip())
             if not match: errors.append('Malformed dependency: '+dep[:120])
             elif match[2]==info['name']: errors.append('Self dependency')
+        if info['factorio_version'] != '2.1':
+            errors.append('Forgeworks requires factorio_version 2.1. Review API compatibility before migrating.')
         warnings = []
         lua = checked = 0
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED) as z:
@@ -159,7 +161,7 @@ def handle(name,a):
             if z.testzip() is not None:
                 raise ValueError('CRC failure')
         errors.extend('Missing local PNG: '+p for p in sorted(refs-paths)[:15])
-        result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
+        result = dict(target_factorio='2.1',source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
                       declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
         if warnings:
@@ -194,6 +196,10 @@ def handle(name,a):
         if result['sha256']!=digest:
             raise ValueError('Saved archive differs')
         if 'host_lua' in result:
+            try:
+                result['aio_discovery'] = workflow.match_plan(ws,'/'.join(base[:-2]),path,digest)
+            except (ValueError,OSError,KeyError,RecursionError,TypeError,zipfile.BadZipFile) as exc:
+                result['aio_discovery'] = dict(status='BLOCKED',reason=str(exc)[:240])
             result['host_lua']['candidate_sha256'] = digest
             result['smoke_mods'] = [dict(path=path,sha256=digest)]
             if report.get('core_zip'):

@@ -282,7 +282,19 @@ def scenarios(mod, paths, limit=32):
     return dict(scenarios=found[:limit],scenario_count=len(found),native='NOT RUN',requirements=AIO_HELP)
 
 
-def inspect_aio(ws,p,a):
+def match_plan(ws,project,path,digest):
+    scan=campaign.discover(ws,project)
+    plans=[r['path'] for r in scan['artifacts'] if isinstance(r.get('definition'),dict)
+           and digest in r['definition'].get('pins',[])]
+    if len(plans)!=1:
+        return dict(status='REVIEW REQUIRED' if plans or scan['partial'] else 'INPUTS REQUIRED',
+                    matching_plans=plans,partial=scan['partial'],native='NOT RUN')
+    result=inspect_aio(ws,w.parts(path),dict(path=path,sha256=digest,plan=plans[0]),same_bytes=True)
+    return dict(partial=scan['partial'],status=result['status'],plan=plans[0],plan_sha256=result['plan_sha256'],
+                request=result['request'],native='NOT RUN')
+
+
+def inspect_aio(ws,p,a,same_bytes=False):
     import factorio_aio as aio
     result=inspect_zip(ws,p,a,all_scenarios='plan' in a)
     result['status']='INPUTS REQUIRED'
@@ -307,6 +319,11 @@ def inspect_aio(ws,p,a):
     error=aio_error(request)
     if error: raise ValueError(error)
     candidate=result['mods'][0]
+    if same_bytes and candidate not in request['mods']:
+        matches=[m for m in request['mods'] if m['sha256']==candidate['sha256']
+                 and m['path'].split('/')[-1]==candidate['path'].split('/')[-1]]
+        if len(matches)==1:
+            request['mods'][request['mods'].index(matches[0])]=candidate
     if candidate not in request['mods']:
         raise ValueError('Plan does not pin this exact candidate path and SHA-256')
     ticks=request.get('ticks',36000)

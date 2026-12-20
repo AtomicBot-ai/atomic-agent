@@ -22,12 +22,13 @@ const common = new Set("the and with that for this from how what can you use are
 export function relevantLessons(lessons: Lesson[], query: string): string[] {
   const tokens = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)?.filter(t=>!common.has(t)));
   const terms = tokens(query.slice(0,8192));
+  const resume = /^(?:continue\s+)?(?:cont(?:inue)?|max batch|resume|go)[.!]?$/i.test(query.trim());
   const ranked = lessons.filter(l=>l.enabled).map((lesson,index)=>{
     const words = tokens(lesson.text);
     let score = 0;
     for (const t of terms) if (words.has(t)) score++;
     return {lesson,index,score};
-  }).filter(r=>r.score || r.lesson.kind === "convention")
+  }).filter(r=>r.score || r.lesson.kind === "convention" || (resume && ["fix","avoid"].includes(r.lesson.kind)))
     .sort((a,b)=>b.score-a.score || b.index-a.index);
   const result: string[] = [];
   let left = 2600;

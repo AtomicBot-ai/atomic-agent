@@ -49,3 +49,8 @@ test('lessons survive a reload, respect scope and can be removed independently',
   await saveKnowledge(root,project,{...data,lessons:[]});
   assert.equal(await projectReference(root,project,false,'furnace'),'');
 });
+test('short continuations recall approved fixes without leaking disabled observations',()=>{
+  for(const q of ['cont','continue cont ','max batch']){
+    assert.equal(relevantLessons([fix,{...fix,enabled:false},{...fix,kind:'observation'}],q).length,1);
+  }
+});

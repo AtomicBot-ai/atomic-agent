@@ -154,7 +154,7 @@ def definition(ws,path,size):
         if 'cases' in data and 'mods' in data:
             from mod_workflow import aio_error
             if aio_error(data): return 'incomplete AIO definition'
-            return dict(kind='AIO request',cases=[c['id'] for c in data['cases']],
+            return dict(kind='AIO request',pins=[m['sha256'] for m in data['mods']],cases=[c['id'] for c in data['cases']],
                         input='scenario' if 'scenario' in data else 'save',sha256=raw['sha256'],
                         verification='Schema only. Use factorio_aio_inspect to verify archives.')
         return 'other format'
@@ -173,6 +173,7 @@ def discover(ws,path):
     except FileNotFoundError: pass
     queue=[(path,0)]
     found=[]
+    definitions=0
     pages=0
     partial=False
     while queue and pages<48 and len(found)<100:
@@ -198,7 +199,11 @@ def discover(ws,path):
                     kind='mod ZIP candidate' if ft.ZIP.fullmatch(name) else 'possible disposable save'
                 if kind:
                     record=dict(path=file,kind=kind)
-                    if kind=='definition candidate' and len(found)<24:
+                    if kind!='definition candidate' and len(found)-definitions>=76:
+                        partial=True
+                        continue
+                    if kind=='definition candidate' and definitions<24:
+                        definitions+=1
                         record['definition']=definition(ws,file,e['size'])
                     found.append(record)
                     if len(found)==100:

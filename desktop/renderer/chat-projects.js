@@ -391,6 +391,9 @@ async function projectEditSave() {
 }
 
 /** The Edit project sheet (S.overlay === 'pedit'), on the overlay layer. */
+function bridgePreference(text) {
+  return text.match(/^Forgeworks bridge: (off|manual|auto|smoke-base|smoke-space-age)$/im)?.[1].toLowerCase() || '';
+}
 function projectEditHTML() {
   const e = PROJECTS.edit;
   if (!e) return '';
@@ -400,6 +403,9 @@ function projectEditHTML() {
     // ATO-1012: the folder with Change folder…, the model and the folder's AGENTS.md (project-edit-extras.js).
     + (typeof projectEditFolderHTML === 'function' ? projectEditFolderHTML(e, p)
       : p && p.folder ? '<p class="sd-cap mono" title="' + esc(p.folder) + '">' + esc(p.folder) + '</p>' : '')
+    + (p&&p.folder ? '<label class="sd-cap">Factorio 2.1 · Local Bridge<select class="tk-inp" id="fw-route">'+
+      Object.entries({'':'Project default',auto:'Automatic',manual:'Manual', 'smoke-base':'Automatic + base smoke', 'smoke-space-age':'Automatic + Space Age smoke',off:'Off'}).map(([key,label])=>
+        '<option value="'+key+'"'+(key===bridgePreference(e.instructions)?' selected':'')+'>'+label+'</option>').join('')+'</select></label>' : '')
     + (typeof ForgeworksSources !== 'undefined' ? ForgeworksSources.html(e, p) : '')
     + (p && p.folder && typeof worktreeListHTML === 'function' ? worktreeListHTML(e.id) : '')   // ATO-576
     + '<details class="ph-instructions"' + (e.instructionsOpen?' open':'') + '><summary>Instructions</summary><label class="sd-cap" for="pedit-instr">Instructions for every chat in this project</label>'
@@ -421,7 +427,15 @@ if (typeof document !== 'undefined') {
     else if (c && t.id === 'pnew-instr') c.instructions = t.value;
     if (!e) return;
     if (t.id === 'pedit-name') e.name = t.value;
-    else if (t.id === 'pedit-instr') e.instructions = t.value;
+    else if (t.id === 'pedit-instr') {
+      e.instructions = t.value;
+      const route = document.getElementById('fw-route');
+      if (route) route.value = bridgePreference(t.value);
+    } else if (t.id === 'fw-route') {
+      const body = e.instructions.replace(/^Forgeworks bridge: (off|manual|auto|smoke-base|smoke-space-age)\r?\n?/gim,'');
+      e.shownInstructions = e.instructions = (t.value?'Forgeworks bridge: '+t.value+'\n':'') + body;
+      document.getElementById('pedit-instr').value = e.instructions;
+    }
   });
 }
 
@@ -562,6 +576,7 @@ function projectHome(id) {
     if (!data.length) list.textContent = sources ?
       (!p.folder?'Choose a project folder to add sources.':failure || (loading?'Loading sources…':query?'No matching sources':'No sources yet')) :
       query?'No matching chats':'No chats yet';
+    const folders = new Map();
     for (const {title,at,r} of data) {
       const row = document.createElement(sources?'details':'button');
       const label = sources ? row.appendChild(document.createElement('summary')) : row;
@@ -580,7 +595,18 @@ function projectHome(id) {
         note.textContent = at ? new Date(at).toLocaleDateString(undefined,{month:'short',day:'numeric'}) : '';
         row.onclick = () => { dlg.close(); act('ses:'+r.id); };
       }
-      list.appendChild(row);
+      if (sources && !query && title.includes('/')) {
+        const root = title.split('/')[0];
+        if (!folders.has(root)) {
+          const group = list.appendChild(document.createElement('details'));
+          group.appendChild(document.createElement('summary')).className='ph-row';
+          folders.set(root,group);
+        }
+        const group = folders.get(root);
+        group.appendChild(row);
+        group.firstChild.textContent = root+' /  ·  '+(group.childElementCount-1)+' files';
+        text.textContent = title.slice(root.length+1);
+      } else list.appendChild(row);
     }
   }
   async function load() {
@@ -616,9 +642,26 @@ function projectHome(id) {
     if (go==='settings'||go==='manage') projectEditOpen(id,go==='manage');
   };
   dlg.onclose = () => dlg.remove();
-  document.body.appendChild(dlg);
-  draw();
-  dlg.showModal();
+  const main = document.getElementById('main');
+  if (main && window.innerWidth >= 1000) {
+    main.appendChild(dlg);
+    draw();
+    dlg.show();
+    const close = ev => {
+      if (ev.type==='keydown' ? ev.key==='Escape' && !search.value : !dlg.contains(ev.target)) dlg.close();
+    };
+    document.addEventListener('click',close,true);
+    document.addEventListener('keydown',close,true);
+    dlg.onclose = () => {
+      document.removeEventListener('click',close,true);
+      document.removeEventListener('keydown',close,true);
+      dlg.remove();
+    };
+  } else {
+    document.body.appendChild(dlg);
+    draw();
+    dlg.showModal();
+  }
 }
 
 if (typeof document !== 'undefined') {

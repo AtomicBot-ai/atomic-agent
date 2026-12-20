@@ -92,17 +92,25 @@ const ForgeworksSources = (() => {
 
   function lessonsHTML(e,x) {
     const list = x.data.lessons || [];
-    if (!x.choices) x.choices = suggestions(typeof PWORKERS === 'undefined' ? [] : PWORKERS.groups,e.id);
+    if (!x.choices) {
+      x.choices = suggestions(typeof PWORKERS === 'undefined' ? [] : PWORKERS.groups,e.id);
+      if (typeof S !== 'undefined' && S.sessionId && S.room==='chat' && !S.busy &&
+          typeof incognitoOn==='function' && !incognitoOn(S.agentSession) && !incognitoArmed() &&
+          projectOf(PROJECTS.state,chatById(S.sessionId),homeDir())?.id===e.id) {
+        const reply=S.log.findLast(row=>row.k==='assistant' && !row.placeholder && typeof row.text==='string' && row.text.trim());
+        if (reply) x.choices.unshift({label:'Latest chat reply · review first 1,200 characters',text:reply.text.trim().slice(0,1200)});
+      }
+    }
     const items = list.map((item,i) =>
       '<div class="fw-file"><button type="button" class="btn btn-s sm" data-lesson-remove="'+i+'">Remove</button>'+
       '<select aria-label="Lesson category" data-lesson-kind="'+i+'">'+Object.entries(categories).map(([key,title]) =>
         '<option value="'+key+'"'+(key===item.kind?' selected':'')+'>'+title+'</option>').join('')+'</select>'+
       '<textarea class="tk-inp" aria-label="Project lesson" rows="3" maxlength="1200" data-lesson-text="'+i+'">'+esc(item.text)+'</textarea>'+
       '<label><input type="checkbox" data-lesson-use="'+i+'"'+(item.enabled?' checked':'')+'> Use in project chats</label></div>').join('');
-    const choices = x.choices.length ? '<label class="sd-cap">Review a worker result<select id="fw-result"><option value="">Choose a result…</option>'+
+    const choices = x.choices.length ? '<label class="sd-cap">Learn from a result<select id="fw-result"><option value="">Choose a result…</option>'+
       x.choices.map((c,i)=>'<option value="'+i+'">'+esc(c.label)+'</option>').join('')+'</select></label>' : '';
     return '<details id="fw-lessons"'+(x.lessonsOpen?' open':'')+'><summary>Project lessons · '+list.length+'</summary>'+
-      '<p class="sd-cap">Review results before enabling them. With automatic sources on, matching lessons and project conventions can reach the selected model. Save to keep changes.</p>'+
+      '<p class="sd-cap">Review results before enabling them. With automatic sources on, matching lessons and project conventions can reach the selected model. Short continuations also recall recent enabled fixes and mistakes to avoid. Save to keep changes.</p>'+
       '<button type="button" class="btn btn-s sm" id="fw-add-lesson">Add lesson</button> '+choices+items+'</details>';
   }
 
