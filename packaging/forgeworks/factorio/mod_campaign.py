@@ -244,8 +244,18 @@ def assertion_script(a):
     return data
 
 
+SIBLING_HINT=('factorio_regression only generates assertions for an exported pure function; path must be the mod folder '
+              'containing info.json. To run an existing sibling test such as test_recovery48_x.lua call factorio_lua_tests with '
+              'path (kit modsrc folder) and tests ["test_recovery48_x.lua"]. No assertions ran.')
+
+
 def regression(ws,a):
     import mod_lua
+    leaf=str(a.get('path','')).rsplit('/',1)[-1]
+    if leaf.endswith('.lua') or str(a.get('module','')).rsplit('/',1)[-1].startswith('test_'):
+        return dict(ok=False,validation_error=True,executed=False,source=a.get('path'),
+                    diagnostic='path or module names a Lua test, not a mod folder and exported module',
+                    native='NOT RUN',hint=SIBLING_HINT)
     try:
         data=assertion_script(a)
     except ValueError as exc:
@@ -261,7 +271,13 @@ def regression(ws,a):
     try: ws.commit(file,BytesIO(data),len(data),w.digest(data))
     except ValueError:
         if ws.stat_file(file)['sha256']!=w.digest(data): raise
-    report=mod_lua.run(ws,dict(path=a['path'],tests=folder),selection=['test_generated.lua'])
+    try:
+        report=mod_lua.run(ws,dict(path=a['path'],tests=folder),selection=['test_generated.lua'])
+    except (NotADirectoryError,FileNotFoundError) as exc:
+        # path must be the mod folder containing info.json. A file or missing folder
+        # (often a sibling test passed as the target) is a request error, not a crash.
+        return dict(ok=False,validation_error=True,executed=False,source=a['path'],
+                    diagnostic='path is not a mod folder: '+type(exc).__name__,native='NOT RUN',hint=SIBLING_HINT)
     return dict(report,test=file,test_sha256=w.digest(data),assertions=len(a["cases"]),executed=True)
 
 

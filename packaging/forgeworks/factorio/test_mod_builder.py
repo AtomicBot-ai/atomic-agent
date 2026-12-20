@@ -715,6 +715,22 @@ return seen"""
         self.assertFalse(rejected['ok'])
         self.assertFalse(rejected['executed'])
 
+    def test_regression_rejects_test_file_target(self):
+        import mod_lua
+        base=dict(function='f',cases=[dict(args=[],expected=1)])
+        with patch.object(mod_lua,'run') as run:
+            for args in (dict(base,path=self.path+'/test_x.lua',module='data'),dict(base,path=self.path,module='tests/test_recovery48_x')):
+                result=self.workflow('factorio_regression',args)['structuredContent']
+                self.assertTrue(result['validation_error'])
+                self.assertFalse(result['executed'])
+                self.assertIn('factorio_lua_tests',result['hint'])
+            run.assert_not_called()
+            run.side_effect=NotADirectoryError(20,'Not a directory')
+            self.lua.write_text('return {f=function() return 1 end}')
+            result=self.workflow('factorio_regression',dict(base,path=self.path,module='data'))['structuredContent']
+            self.assertTrue(result['validation_error'])
+            self.assertEqual(result['native'],'NOT RUN')
+
     def test_nil_assertions_and_validation(self):
         import mod_campaign,mod_lua
         args=dict(path=self.path,module='data',function='callback',cases=[dict(args=[None,False,None],expected=None)])
