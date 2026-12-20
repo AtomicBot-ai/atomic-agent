@@ -66,3 +66,39 @@
   #scroller .prose.usr.bubble {max-width:88%}
   #scroller .prose .mdtbl tr :is(td,th) {padding:8px 6px}
 }
+
+/* Project home uses the native dialog focus boundary and Escape handling. */
+dialog.ph {
+  --ph-card:light-dark(var(--panel),#1c1c1c);
+  --ph-line:light-dark(var(--line),#252525);
+  --ph-muted:light-dark(var(--ink-2),#aaa);
+  width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;
+  border:0;padding:0;background:light-dark(var(--paper),#000);color:var(--ink);
+  font:var(--fs-ui)/1.5 var(--font-ui);overflow:auto;overscroll-behavior:contain;
+}
+.ph section {width:min(100%,824px);margin:auto;padding:clamp(24px,7vh,88px) clamp(16px,4vw,32px) 64px}
+.ph :is(header,nav,.ph-tools,.ph-row,.ph-new) {display:flex;align-items:center;gap:10px}
+.ph h2,.ph span {min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph h2 {font-size:24px;font-weight:600;margin:0}
+.ph svg {width:18px;height:18px;flex:none}
+.ph header>svg {width:25px;height:25px}
+.ph header button {display:grid;place-items:center;width:36px;height:36px;border:1px solid var(--ph-line)}
+.ph :is(button,select,input) {color:inherit;font:inherit;cursor:pointer;border-radius:22px}
+.ph :is(button,summary,select):hover,.ph nav [aria-pressed="true"] {background:var(--ph-card)}
+.ph :focus-visible,.sb-fname:focus-visible {outline:2px solid light-dark(#21643a,#79c58a);outline-offset:1px}
+.ph .ph-new {width:100%;padding:15px 20px;background:var(--ph-card);border-radius:30px;text-align:left;margin:24px 0;color:var(--ph-muted)}
+.ph .ph-new:hover {color:var(--ink);background:var(--panel-2)}
+.ph nav {gap:4px;margin-bottom:14px}
+.ph nav button,.ph .ph-tools button,.ph select {padding:7px 14px}
+.ph select {margin-left:auto;background:var(--ph-card);border:0}
+.ph .ph-tools {flex-wrap:wrap;margin-bottom:12px}
+.ph .ph-tools button {color:light-dark(#21643a,#79c58a)}
+.ph input {min-width:0;flex:1 1 180px;padding:9px 14px;background:transparent;border:1px solid var(--ph-line);cursor:text}
+.ph .ph-results {color:var(--ph-muted);padding:8px 0}
+.ph .ph-row {width:100%;text-align:left;color:var(--ink);padding:16px 12px;border-radius:8px;cursor:pointer;border-bottom:1px solid var(--ph-line)}
+.ph small {color:var(--ph-muted);font-size:var(--fs-cap)}
+.ph pre {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;max-height:320px;overflow:auto;background:var(--ph-card);padding:16px;border-radius:14px}
+.sheet-project .ph-instructions {margin:12px 0}
+.sheet-project .ph-instructions summary {cursor:pointer;font-weight:600;padding:8px 0}
+.sheet-project #pedit-name {width:100%;border-radius:10px}
+.sheet-project .fw-sources fieldset>label {display:block;margin:10px 0}

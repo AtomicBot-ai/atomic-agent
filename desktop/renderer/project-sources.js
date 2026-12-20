@@ -217,7 +217,7 @@ const ForgeworksSources = (() => {
     if (!e.sources) {
       try {
         const native = typeof BR !== 'undefined' && BR?.projectSources;
-        e.sources = {folder:p.folder, data:native ? null : load(localStorage,p.folder), selected:new Set(), open:false};
+        e.sources = {folder:p.folder, data:native ? null : load(localStorage,p.folder), selected:new Set(), open:!!e.showSources};
         if (native) {
           e.sources.loading = true;
           void hydrate(e,p,e.sources);
@@ -442,6 +442,6 @@ const ForgeworksSources = (() => {
       projectEditRedraw({});
     });
   }
-  return {autoEdit, changePreview, html, prepare, commit, load, save, add, context, suggestions, fileList};
+  return {validate, autoEdit, changePreview, html, prepare, commit, load, save, add, context, suggestions, fileList};
 })();
 if (typeof module !== 'undefined') module.exports = ForgeworksSources;

@@ -326,16 +326,16 @@ function projectAny(id) {
   return PROJECTS.state.projects.find((x) => x.id === id) || null;
 }
 
-function projectEditOpen(id) {
+function projectEditOpen(id, showSources = false) {
   const p = projectAny(id);
   if (!p) return;
   const instructions = p.instructions || '';
-  PROJECTS.edit = {id, name: p.name, instructions, shownName: p.name, shownInstructions: instructions, error: null, saving: false};
+  PROJECTS.edit = {id, showSources, name: p.name, instructions, shownName: p.name, shownInstructions: instructions, error: null, saving: false};
   S.overlay = 'pedit';
   render();
   if (p.folder && typeof worktreeLoad === 'function') worktreeLoad(id);   // ATO-576: its worktrees (chat-worktree.js)
   const f = typeof document !== 'undefined' && document.getElementById('pedit-name');
-  if (f) f.focus();
+  if (f && !showSources) f.focus();
 }
 
 function projectEditRedraw(patch) {
@@ -402,9 +402,9 @@ function projectEditHTML() {
       : p && p.folder ? '<p class="sd-cap mono" title="' + esc(p.folder) + '">' + esc(p.folder) + '</p>' : '')
     + (typeof ForgeworksSources !== 'undefined' ? ForgeworksSources.html(e, p) : '')
     + (p && p.folder && typeof worktreeListHTML === 'function' ? worktreeListHTML(e.id) : '')   // ATO-576
-    + '<label class="sd-cap" for="pedit-instr">Instructions for every chat in this project</label>'
+    + '<details class="ph-instructions"' + (e.instructionsOpen?' open':'') + '><summary>Instructions</summary><label class="sd-cap" for="pedit-instr">Instructions for every chat in this project</label>'
     + '<textarea id="pedit-instr" class="tk-inp sd-json" rows="8" maxlength="' + PROJECT_INSTRUCTIONS_MAX + '"'
-      + ' placeholder="For example: answer in English, run the tests before you say it works."' + (e.saving ? ' disabled' : '') + '>' + esc(e.shownInstructions) + '</textarea>'
+      + ' placeholder="For example: answer in English, run the tests before you say it works."' + (e.saving ? ' disabled' : '') + '>' + esc(e.shownInstructions) + '</textarea></details>'
     + (typeof projectEditMoreHTML === 'function' ? projectEditMoreHTML(e, p) : '')
     + (e.error ? '<div class="tk-notice tk-notice--red">' + ic('alert') + '<span class="grow">' + esc(e.error) + '</span></div>' : '');
   return sheet('Edit project', body,
@@ -453,6 +453,7 @@ function projectAct(k, v) {
   if (k === 'pnewpick') { projectCreatePick(); return true; }
   if (k === 'pnewclear') { projectCreateRedraw({folder: ''}); return true; }
   if (k === 'pnewsave') { projectCreateSave(); return true; }
+  if (k === 'phome') { projectHome(v); return true; }
   if (k === 'ptoggle') { projectToggle(v); render(); if (typeof nameVisibleSessions === 'function') nameVisibleSessions(); return true; }
   if (k === 'pmore') { PROJECTS.showAll = PROJECTS.showAll !== true; render(); if (typeof nameVisibleSessions === 'function') nameVisibleSessions(); return true; }
   if (k === 'pdelask') {
@@ -500,7 +501,7 @@ function projectsSidebarHTML(groups, folders) {
           + ' title="' + esc(g.name + where + ' · ' + g.rows.length + (g.rows.length === 1 ? ' chat' : ' chats')) + '">'
           + '<span class="sb-fchev">' + ic(shut ? 'chevR' : 'chevD') + '</span>'
           + '<span class="sb-fic">' + (folder && typeof folderGlyphHTML === 'function' ? folderGlyphHTML(g.item, g.rows) : ic('folder')) + '</span>'
-          + '<span class="sb-fname">' + esc(g.name) + '</span>'
+          + '<span class="sb-fname" role="button" tabindex="0" title="Open project" data-act="phome:' + esc(g.id) + '">' + esc(g.name) + '</span>'
           + (shut && typeof groupBusyDotHTML === 'function' ? groupBusyDotHTML(g.rows) : '')   // ATO-1688
           + (g.rows.length ? '<span class="ct tnum">' + g.rows.length + '</span>' : '')
           + (folder || !g.item.folder || typeof worktreeHeadButton !== 'function' ? '' : worktreeHeadButton(g.id))   // ATO-576 (chat-worktree.js)
@@ -523,4 +524,112 @@ function projectPickItems(sid) {
   return items.map((g) => ({act: 'fput:' + g.id + ':' + sid, label: g.name, icon: 'folder', on: g.id === here}))
     .concat(here ? [{act: 'fput::' + sid, label: 'No project', icon: 'x'}] : [])
     .concat([{act: 'pnew:' + sid, label: 'New project…', icon: 'plus', sep: items.length > 0}]);
+}
+
+// Keep the current transcript and any draft mounted under the project browser.
+function projectHome(id) {
+  const p = projectAny(id);
+  if (!p || document.querySelector('dialog.ph')) return;
+  const stored = new Set(SESSIONS.map(s => s.id));
+  const rows = splitArchived(SESSIONS, chatArchivedIds()).live.concat(
+    [...PENDING_CHATS.values()].filter(s => !stored.has(s.id)));
+  const groups = projectGroups(PROJECTS.state, rows, FOLDERS.state, homeDir());
+  const item = projectItems(groups.groups, folderGroups(FOLDERS.state,groups.rest).groups)
+    .find(g => g.id === id);
+  if (!item) return;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'ph';
+  dlg.setAttribute('aria-labelledby','ph-name');
+  dlg.innerHTML = '<section><header>'+ic('folder')+'<h2 id="ph-name">'+esc(p.name)+'</h2>'+
+    '<button data-go="settings" aria-label="Project settings" title="Project settings">'+ic('edit')+'</button>'+
+    '<button data-go="close" aria-label="Close project">'+ic('x')+'</button></header>'+
+    '<button class="ph-new" data-go="new">'+ic('plus')+'<span>New chat in '+esc(p.name)+'</span></button>'+
+    '<nav><button aria-pressed="true" data-go="chats">Chats</button><button aria-pressed="false" data-go="sources">Sources</button>'+
+    '<select aria-label="Sort list"><option value="default">Newest</option><option value="name">Name A–Z</option></select></nav>'+
+    '<div class="ph-tools"><input type="search" aria-label="Search project" placeholder="Search chats">'+
+    '<button hidden data-go="manage">'+(p.folder?'Add or manage sources':'Choose folder')+'</button></div>'+
+    '<div class="ph-results"></div></section>';
+  const list = dlg.querySelector('.ph-results'), search = dlg.querySelector('input'), sort = dlg.querySelector('select');
+  let sources = false, files, failure = '', loading = false;
+  function draw() {
+    const query = search.value.trim().toLowerCase();
+    const data = (sources ? files || [] : item.rows).map((r,i) => ({
+      title: sources ? r.name : r.t || 'New chat', at: Number(r.updatedAt)||0, r, i
+    })).filter(x => x.title.toLowerCase().includes(query));
+    data.sort((a,b) => sort.value === 'name' ? a.title.localeCompare(b.title,undefined,{numeric:true}) :
+      sources ? b.i-a.i : b.at-a.at);
+    list.replaceChildren();
+    if (!data.length) list.textContent = sources ?
+      (!p.folder?'Choose a project folder to add sources.':failure || (loading?'Loading sources…':query?'No matching sources':'No sources yet')) :
+      query?'No matching chats':'No chats yet';
+    for (const {title,at,r} of data) {
+      const row = document.createElement(sources?'details':'button');
+      const label = sources ? row.appendChild(document.createElement('summary')) : row;
+      label.className = 'ph-row';
+      const text = label.appendChild(document.createElement('span'));
+      text.textContent = title;
+      text.title = title;
+      const note = label.appendChild(document.createElement('small'));
+      if (sources) {
+        note.textContent = r.unavailable?'Unavailable':r.linked?'Linked':'Snapshot';
+        row.ontoggle = () => {
+          if (row.open && !row.querySelector('pre')) row.appendChild(document.createElement('pre')).textContent =
+            r.text.slice(0,8192)+(r.text.length>8192?'…':'');
+        };
+      } else {
+        note.textContent = at ? new Date(at).toLocaleDateString(undefined,{month:'short',day:'numeric'}) : '';
+        row.onclick = () => { dlg.close(); act('ses:'+r.id); };
+      }
+      list.appendChild(row);
+    }
+  }
+  async function load() {
+    if (!p.folder || files || loading || failure) return;
+    loading = true;
+    draw();
+    try {
+      const disk = typeof BR !== 'undefined' && BR?.projectSources ? await BR.projectSources(id,p.folder) : null;
+      files = (disk ? ForgeworksSources.validate(disk) : ForgeworksSources.load(localStorage,p.folder)).files;
+    } catch (err) { failure = 'Sources unavailable. '+err.message; }
+    loading = false;
+    if (dlg.open && sources) draw();
+  }
+  search.oninput = sort.onchange = draw;
+  dlg.onkeydown = e => e.stopPropagation();
+  dlg.onclick = e => {
+    e.stopPropagation();
+    const go = e.target.closest('[data-go]')?.dataset.go;
+    if (!go) return;
+    if (go === 'chats' || go === 'sources') {
+      sources = go === 'sources';
+      for (const b of dlg.querySelectorAll('nav button')) b.setAttribute('aria-pressed',String(b.dataset.go===go));
+      dlg.querySelector('[data-go="manage"]').hidden = !sources;
+      search.value = '';
+      search.placeholder = sources?'Filter by filename or path':'Search chats';
+      sort.options[0].text = sources?'Last added':'Newest';
+      draw();
+      if (sources) void load();
+      return;
+    }
+    dlg.close();
+    if (go==='new') projectNewChat(id);
+    if (go==='settings'||go==='manage') projectEditOpen(id,go==='manage');
+  };
+  dlg.onclose = () => dlg.remove();
+  document.body.appendChild(dlg);
+  draw();
+  dlg.showModal();
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('toggle', e => {
+    if (e.target.matches?.('.ph-instructions') && PROJECTS.edit && e.target.isConnected)
+      PROJECTS.edit.instructionsOpen = e.target.open;
+  },true);
+  document.addEventListener('keydown', e => {
+    if ((e.key==='Enter'||e.key===' ') && e.target.matches?.('.sb-fname[data-act^="phome:"]')) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
 }
