@@ -6,6 +6,7 @@ import type { CompressedToolResult } from "../compressor/result-compressor.js";
 const root="/mnt/other/ChatGPT-Workspace";
 type Mod={path:string,sha256:string};
 type State={
+  checkpoints:Map<string,string>,causes:Map<string,string>,
   retests:Map<string,{tool:string,args:Record<string,unknown>}>,
   native:Map<string,Mod[]>,prepared:Set<string>,repairOffered:Set<string>,
   review:Set<string>, reviewed:Set<string>, blocked:Set<string>, obsolete:Set<string>,
@@ -52,7 +53,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{retests:new Map(),native:new Map(),prepared:new Set(),repairOffered:new Set(),review:new Set(),reviewed:new Set(),blocked:new Set(),obsolete:new Set(),warnings:new Map(),limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{checkpoints:new Map(),causes:new Map(),retests:new Map(),native:new Map(),prepared:new Set(),repairOffered:new Set(),review:new Set(),reviewed:new Set(),blocked:new Set(),obsolete:new Set(),warnings:new Map(),limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|forgeworks_reference$|comfyui_flux_|render_)/.test(n));
@@ -71,6 +72,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     state.archives.delete(source);
     state.smoke.delete(source);
     state.blocked.delete(source);
+    state.causes.delete(source);
     state.warnings.delete(source);
   }
   function holdReply(){
@@ -105,10 +107,14 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     const call=batch.calls[0];
     if(!call || batch.calls.length!==1)return;
     const path=call.args.path??call.args.mod_folder_path;
+    if(automatic && !state.denied && call.tool===prefix+"factorio_campaign" &&
+       typeof path==="string" && Object.keys(call.args).length===1 && state.checkpoints.has(path)){
+      return "Campaign already read this turn. Reuse the existing objectives. For factorio_checkpoint on this folder use expected_sha256 "+state.checkpoints.get(path)+". No fresh read. If the revision conflicts, reread before updating.";
+    }
     if(automatic && call.tool===prefix+"factorio_mod_build" && typeof path==="string" &&
        Object.keys(call.args).length===1 && has("factorio_mod_build")){
       if(state.denied)return "Approval denied. Report the blocker without retrying.";
-      if(state.blocked.has(path))return "Delivery paused after a failed check or build. Correct the source before rebuilding or report the failure.";
+      if(state.blocked.has(path))return "Delivery paused after a failed check or build ("+(state.causes.get(path)??"native verification")+"). Correct the source before rebuilding or report the failure. No service reset is required.";
       if(state.archives.has(path))return "A ZIP already exists for this source this turn. No new build ran. Reply to deliver the existing result or finish outstanding changes first.";
       if(state.review.has(path)&&!state.reviewed.has(path)){
         state.reviewed.add(path);
@@ -254,6 +260,19 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(!local)return;
     const n=result.tool.slice(prefix.length);
     const target=args.path??args.mod_folder_path;
+    if(automatic && typeof target==="string" && scoped(root+"/"+target)===target){
+      if(n==="factorio_checkpoint")state.checkpoints.delete(target);
+      if(n==="factorio_campaign" && result.status==="ok" && payload?.project===target){
+        const revision=(payload.checkpoint as {sha256?:unknown}|undefined)?.sha256;
+        if(typeof revision==="string" && /^[a-f0-9]{64}$/.test(revision))state.checkpoints.set(target,revision);
+      }
+      if(n==="workspace_write" || n==="factorio_edit" || n==="factorio_extract_mod")state.checkpoints.clear();
+      // Only the bridge validator can declare that no assertion was executed.
+      // A malformed request must never clear an existing failure or denial.
+      if(n==="factorio_regression" && payload?.validation_error===true &&
+         payload.executed===false && payload.ok===false && payload.source===target &&
+         !payload.failed && !state.denied)return;
+    }
     if(automatic&&typeof target==="string"&&scoped(root+"/"+target)===target&&
        ["factorio_regression","factorio_lua_tests"].includes(n)){
       const check=state.retests.get(target);
@@ -269,7 +288,9 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(automatic && typeof target==="string" && scoped(root+"/"+target)===target &&
        ["factorio_regression","factorio_lua_tests","factorio_mod_check","factorio_mod_build"].includes(n) &&
        (result.status==="error"||payload?.ok===false)){
+      const cause=state.causes.get(target)??n;
       invalidate(target);
+      state.causes.set(target,cause);
       state.blocked.add(target);
       state.dirty.delete(target);
     }

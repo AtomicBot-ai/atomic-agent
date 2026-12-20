@@ -210,15 +210,15 @@ def discover(ws,path):
 
 
 def literal(value):
+    if value is None: return "nil"
     if type(value) is bool: return 'true' if value else 'false'
     if type(value) is int and abs(value)<2**53: return str(value)
     if isinstance(value,str) and len(value)<=256:
         return '"'+''.join(chr(b) if 32<=b<127 and b not in (34,92) else '\\%03d'%b for b in value.encode())+'"'
-    raise ValueError('Expected short string, boolean or safe integer')
+    raise ValueError('Expected null (Lua nil), short string, boolean or safe integer')
 
 
-def regression(ws,a):
-    import mod_lua
+def assertion_script(a):
     module=a['module']
     function=a['function']
     cases=a['cases']
@@ -236,6 +236,18 @@ def regression(ws,a):
         lines.append(f'assert(target({args}) == {literal(c["expected"])}, "case {i} failed")')
     data=('\n'.join(lines)+'\n').encode()
     if len(data)>w.CHUNK: raise ValueError('Generated test too large')
+    return data
+
+
+def regression(ws,a):
+    import mod_lua
+    try:
+        data=assertion_script(a)
+    except ValueError as exc:
+        # A protocol error discards structuredContent in the desktop client.
+        return dict(ok=False,validation_error=True,executed=False,source=a['path'],
+                    diagnostic=str(exc),native='NOT RUN',
+                    hint='Use cases=[{"args":[null],"expected":null}] for Lua nil. No assertions ran.')
     folder='Factorio-Mods/Tests/Regression-'+w.digest(a['path'].encode()+b'\0'+data)[:24]
     file=folder+'/test_generated.lua'
     for directory in ['Factorio-Mods/Tests',folder]:
@@ -245,7 +257,7 @@ def regression(ws,a):
     except ValueError:
         if ws.stat_file(file)['sha256']!=w.digest(data): raise
     report=mod_lua.run(ws,dict(path=a['path'],tests=folder),selection=['test_generated.lua'])
-    return dict(report,test=file,test_sha256=w.digest(data),assertions=len(cases))
+    return dict(report,test=file,test_sha256=w.digest(data),assertions=len(a["cases"]),executed=True)
 
 
 def receipt(report):

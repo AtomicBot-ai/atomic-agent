@@ -27,6 +27,13 @@ class Verification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'fields: edits'):
             verify.validate_catalog(tools,[])
 
+    def test_missing_nil(self):
+        tools=copy.deepcopy(self.catalog)
+        fields=tools['factorio_regression']['inputSchema']['properties']['cases']['items']['properties']
+        fields['expected']['type'].remove('null')
+        with self.assertRaisesRegex(ValueError,'Lua nil'):
+            verify.validate_catalog(tools,[])
+
     def test_http(self):
         for sse in (False,True):
             def reply(request,timeout):

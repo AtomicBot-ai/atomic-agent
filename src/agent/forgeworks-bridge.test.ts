@@ -4,7 +4,7 @@ import {factorioBridge} from './forgeworks-bridge.js';
 import type {StepContext,StepDependencies} from './step/step-contract.js';
 const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
 function router(mode='auto',trusted=true,id=mode,prepare=false) {
-  const list=[...(prepare?['factorio_native_prepare','factorio_campaign','forgeworks_reference','factorio_release_review']:[]),'factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+  const list=[...(prepare?['factorio_native_prepare','factorio_campaign','forgeworks_reference','factorio_release_review']:[]),'factorio_checkpoint','factorio_regression','factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
   const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
   return factorioBridge(ctx as StepContext,{turnId:id,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
 }
@@ -246,4 +246,27 @@ it('advertises reference paging and evidence review only when discovered',()=>{
   const notice=router('auto',true,'records',true)!.notice;
   expect(notice).toContain('resume_offset');
   expect(notice).toContain('factorio_release_review');
+});
+
+it('a rejected regression request does not poison delivery or clear a genuine failure',()=>{
+  const r=router('auto',true,'validation')!;
+  const rejected={...pass,tool:prefix+'factorio_regression',status:'error' as const,
+    details:{structuredContent:{source,ok:false,validation_error:true,executed:false}}};
+  r.observe(change,{});
+  r.observe(rejected,{path:source});
+  r.observe(pass,{path:source});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+  r.observe({...rejected,details:{structuredContent:{source,ok:false,failed:'case.lua'}}},{path:source});
+  r.observe(rejected,{path:source});
+  r.observe(pass,{path:source});
+  expect(r.repeatNotice(buildRequest)).toContain('factorio_regression');
+});
+it('reuses only the matching campaign revision and refreshes after a checkpoint conflict',()=>{
+  const r=router('auto',true,'checkpoint-cache',true)!;
+  const tool=prefix+'factorio_campaign';
+  r.observe({...pass,tool,details:{structuredContent:{project:source,checkpoint:{sha256}}}},{path:source});
+  expect(r.repeatNotice(batch(tool,{path:source}))).toContain(sha256);
+  expect(r.repeatNotice(batch(tool,{path:source+'2'}))).toBeUndefined();
+  r.observe({...pass,tool:prefix+'factorio_checkpoint',status:'error'},{path:source});
+  expect(r.repeatNotice(batch(tool,{path:source}))).toBeUndefined();
 });

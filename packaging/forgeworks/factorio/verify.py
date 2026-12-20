@@ -46,6 +46,10 @@ def validate_catalog(catalog,baseline):
         raise ValueError('Missing Lua helper checks on port 8001')
     if 'plan' not in catalog['factorio_aio_inspect']['inputSchema']['properties']:
         raise ValueError('AIO plan inspection unavailable')
+    case=catalog['factorio_regression']['inputSchema']['properties']['cases']['items']['properties']
+    for item in (case['args']['items'],case['expected']):
+        if 'null' not in item.get('type',[]):
+            raise ValueError('Stale regression schema. Lua nil support missing.')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     required_fields={'oldString','newString','old_string','new_string','find','replace','edits'}

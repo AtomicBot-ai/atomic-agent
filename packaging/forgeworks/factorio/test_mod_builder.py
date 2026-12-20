@@ -650,7 +650,26 @@ return seen"""
             self.assertIn('assert(target(3) == 6',(self.root/result['test']).read_text())
             self.assertTrue(result['ok'])
             self.assertEqual(self.workflow('factorio_regression',args)['structuredContent']['test'],result['test'])
-        self.assertTrue(self.workflow('factorio_regression',dict(args,module='../outside'))['isError'])
+        rejected=self.workflow('factorio_regression',dict(args,module='../outside'))['structuredContent']
+        self.assertFalse(rejected['ok'])
+        self.assertFalse(rejected['executed'])
+
+    def test_nil_assertions_and_validation(self):
+        import mod_campaign,mod_lua
+        args=dict(path=self.path,module='data',function='callback',cases=[dict(args=[None,False,None],expected=None)])
+        self.assertIn(b'assert(target(nil,false,nil) == nil',mod_campaign.assertion_script(args))
+        with patch.object(mod_lua,'run') as run:
+            for case in [dict(args=[]),dict(args=[{}],expected=None),dict(args=[],expected=[])]:
+                result=self.workflow('factorio_regression',dict(args,cases=[case]))['structuredContent']
+                self.assertTrue(result['validation_error'])
+                self.assertFalse(result['executed'])
+                self.assertEqual(result['source'],self.path)
+            run.assert_not_called()
+            run.return_value=dict(ok=False,failed='test_generated.lua')
+            result=self.workflow('factorio_regression',args)['structuredContent']
+            self.assertTrue(result['executed'])
+            self.assertFalse(result['ok'])
+            self.assertNotIn('validation_error',result)
     def test_campaign_case_discovery(self):
         plan=dict(mods=[dict(path='Factorio-Mods/Tests/ore_1.2.3.zip',sha256='a'*64)],
                   scenario='ore/trip',cases=[dict(id='trip',min_tick=3,min_players=0)])
