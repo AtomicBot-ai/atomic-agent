@@ -186,3 +186,5 @@ An ordinary map smoke cannot qualify gameplay. Inspection launches no game.
 
 factorio_edit flags documentation and simple comment-only Lua edits
 as advisory feedback. This heuristic does not prove functional progress.
+
+The bridge rejects a narrow class of Lua edits before writing. If a new guard only tests nearby local values and all paths return the same boolean or nil as before, implement a measurable change with regression coverage instead. This check does not establish functional correctness. Other edits still require review and testing.

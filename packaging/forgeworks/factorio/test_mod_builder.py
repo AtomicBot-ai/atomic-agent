@@ -428,4 +428,34 @@ local sample=dofile("fixtures/a.lua")
         import mod_workflow as m
         self.assertEqual(m.edit_kind(path,'return 1','return 2'),'content changed')
         self.assertEqual(m.edit_kind(path,'[[\n--a\n]]','[[\n--b\n]]'),'content changed')
+
+    def test_guard_only_edit_preserves_source(self):
+        path=self.path+'/data.lua'
+        original='local value,reason=inspect(...)\nreturn nil'
+        self.lua.write_text(original)
+        for guard in ["if not value then\nif reason~='a' and reason~='b' then return nil end\nreturn nil end -- rejected\nreturn nil",
+                      "if value then return nil else return nil end"]:
+            reply=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                                oldString='return nil',newString=guard))
+            self.assertTrue(reply['isError'])
+            self.assertIn('Redundant Lua guards',reply['content'][0]['text'])
+            self.assertEqual(self.lua.read_text(),original)
+
+    def test_guard_exceptions(self):
+        from mod_workflow import redundant_guards
+        start='function allow(item)\n'
+        old=start+'return false end'
+        guard='if item then return false end '
+        new=start+guard+'return false end'
+        self.assertTrue(redundant_guards(old,new))
+        self.assertFalse(redundant_guards(new,old))
+        for change in ['if item then log(item) return false end ', 'if item then return true end ',
+                       'if item.valid then return false end ', 'if probe() then return false end ',
+                       'if external then return false end ', 'if item then return false,1 end ',
+                       'if item then count=count+1 return false end ']:
+            self.assertFalse(redundant_guards(old,start+change+'return false end'),change)
+        self.assertFalse(redundant_guards(old,new.replace('allow','deny')))
+        self.assertFalse(redundant_guards('return "a"','return "'+guard+'"'))
+        self.assertFalse(redundant_guards(old.replace('false','false,2'),new.replace('false end end','false,2 end end')))
+
 if __name__=='__main__': unittest.main()

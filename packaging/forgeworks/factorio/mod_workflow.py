@@ -36,7 +36,7 @@ TOOLS=[
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
-    spec('factorio_edit',EDIT_HELP+' Saves a backup. Never use workspace_write to retry a refused edit.',
+    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards. Saves a backup. Never use workspace_write to retry a refused edit.',
          EDIT_PROPS,['path','expected_sha256']),
     spec('factorio_extract_mod','Extract one canonical name_version.zip into a new private editable folder. Requires exact workspace_stat digest. Never launches scripts.',
          {'path':w.PATH,'sha256':w.SHA},['path','sha256'])
@@ -89,6 +89,8 @@ def edit(ws,p,a):
                 break
             except FileNotFoundError: continue
         else: raise ValueError('No enclosing mod directory')
+    if p[-1].endswith('.lua') and redundant_guards(text,updated.decode()):
+        raise ValueError('No functional change. Redundant Lua guards return the same literal without any observable action. File unchanged. Add a test that fails before the fix and implement the missing behavior, or choose another permitted task. Do not retry through another writer.')
     result=ws.commit(a['path'],io.BytesIO(updated),len(updated),w.digest(updated),a['expected_sha256'])
     kind=edit_kind(a['path'],text,updated.decode())
     result['edit_kind']=kind
@@ -267,3 +269,73 @@ def edit_kind(path,before,after):
             if code(before)==code(after):
                 return 'comments or whitespace'
     return 'content changed'
+
+# Narrow Lua check for inserted, side-effect-free guards at a literal return.
+# Preserve quoted tokens and operator boundaries. Abstain on long brackets.
+_LUA_TOKEN = re.compile(r"""--[^\r\n]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\w+|~=|==|<=|>=|//|>>|<<|::|\.\.\.?|\S""")
+
+def redundant_guards(before, after):
+    if 'if' not in after or re.search(r'\[=*\[|\\(?:z|[\r\n])', before+after):
+        return False
+
+    def tokens(source):
+        return [m[0] for m in _LUA_TOKEN.finditer(source) if not m[0].startswith('--')]
+
+    old, new = tokens(before), tokens(after)
+    if len(new) <= len(old) or any(t in ('"', "'") for t in new):
+        return False
+    i = next((j for j,t in enumerate(old) if new[j]!=t), len(old))
+    if old[i:i+1]!=['return'] or new[i]!='if' or old[i+1:i+2] not in (['nil'],['true'],['false']):
+        return False
+    if old[i+2:i+3] not in ([], ['end'], ['else'], ['elseif'], ['until'], [';']):
+        return False
+
+    # Only trust names introduced by the immediately preceding declaration.
+    # A global lookup or field read could invoke a metamethod.
+    prefix = new[max(0,i-128):i]
+    start = max((j for j,t in enumerate(prefix) if t in ('local','function')), default=-1)
+    if start<0:
+        return False
+    decl = prefix[start:]
+    try:
+        if decl[0]=='function':
+            if decl[-1]!=')': return False
+            names=decl[decl.index('(')+1:-1]
+        else:
+            eq=decl.index('=')
+            if set(decl[eq:]) & {'do','then','end','else','repeat','until','goto'}: return False
+            names=decl[1:eq]
+    except ValueError:
+        return False
+    if not names or any((t!=',' if j%2 else not t.isidentifier()) for j,t in enumerate(names)):
+        return False
+
+    literal=old[i+1]
+    def branch(pos,depth):
+        if depth>12: return None
+        if new[pos:pos+2]==['return',literal]:
+            return pos+2
+        if new[pos:pos+1]!=['if']: return None
+        pos+=1
+        while True:
+            if new[pos:pos+1]==['not']: pos+=1
+            if pos>=len(new) or new[pos] not in names[::2]: return None
+            pos+=1
+            if new[pos:pos+1] in (['=='],['~=']):
+                pos+=1
+                if pos>=len(new) or (new[pos][0] not in "\"'" and new[pos] not in ('nil','true','false')):
+                    return None
+                pos+=1
+            if new[pos:pos+1]==['then']: break
+            if new[pos:pos+1] not in (['and'],['or']): return None
+            pos+=1
+        left=branch(pos+1,depth+1)
+        if left is None: return None
+        if new[left:left+1]==['end']: return branch(left+1,depth+1)
+        if new[left:left+1]!=['else']: return None
+        right=branch(left+1,depth+1)
+        if right is not None and new[right:right+1]==['end']: return right+1
+        return None
+
+    end=branch(i,0)
+    return end is not None and new[end:]==old[i+2:]

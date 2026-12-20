@@ -41,7 +41,7 @@ def verify():
         raise ValueError('Missing project fixture support on port 8001')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
-    if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'oldString' not in edit['description']:
+    if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'redundant Lua guards' not in edit['description']:
         raise ValueError('Stale factorio_edit schema on port 8001')
     print('Verified local MCP tools:',len(names))
 for attempt in range(6):
