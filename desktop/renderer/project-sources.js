@@ -197,6 +197,7 @@ const ForgeworksSources = (() => {
     return actions+[...groups].map(([group,items])=>{
       const rows=items.map(({f,i})=>
         '<div class="fw-file"><button type="button" class="btn btn-s sm" data-fw-remove="'+i+'">Remove</button>'+
+        '<label style="float:right;margin-right:10px"><input type="checkbox" data-fw-pin="'+i+'"'+(f.pinned?' checked':'')+'> Pin</label>'+
         (f.linked&&!f.unavailable?'<button type="button" class="btn btn-s sm" data-fw-edit="'+i+'">Edit</button>':'')+
         '<label><input type="checkbox" data-fw-select="'+i+'"'+(x.selected.has(f.name)?' checked':'')+(f.unavailable?' disabled':'')+'> '+
         esc(group?f.name.slice(group.length+1):f.name)+(f.unavailable?' · unavailable':f.linked?' · linked':'')+'</label>'+
@@ -228,7 +229,7 @@ const ForgeworksSources = (() => {
     const x = e.sources;
     if (x.loading) return '<p class="sd-cap">Loading Project Sources…</p>';
     if (x.failed) return '<p class="sd-cap tuierr">Sources unavailable: '+esc(x.failed)+'</p>';
-    const rows=x.data.files.length?'<div class="fw-actions"><input type="search" id="fw-search" class="tk-inp" placeholder="Filter by filename or path" aria-label="Filter sources" value="'+esc(x.query||'')+'"><span id="fw-count">'+x.selected.size+' selected</span></div>'+
+    const rows=x.data.files.length?'<div class="fw-actions"><input type="search" id="fw-search" class="tk-inp" placeholder="Filter by filename or path" aria-label="Filter sources" value="'+esc(x.query||'')+'"><span id="fw-count">'+x.selected.size+' selected for insertion</span></div>'+
       '<div id="fw-list">'+fileList(x)+'</div>':'';
     return '<details class="fw-sources"'+(x.open?' open':'')+'><summary>Project Sources · '+x.data.files.length+' / 256 files</summary>' +
       '<fieldset'+(e.saving || x.reading?' disabled':'')+'><label class="sd-cap">Project notes<textarea id="fw-notes" class="tk-inp" rows="3" maxlength="8192">'+esc(x.data.notes)+'</textarea></label>' +
@@ -246,10 +247,10 @@ const ForgeworksSources = (() => {
       '<button type="button" class="btn btn-s sm" data-fw-pick="develop">Extract ZIP for development… · 500 MiB</button>'+
       '<p class="sd-cap">Creates an editable folder immediately, even if you cancel. Some paths are skipped. Save links before editing. Review before running code.</p>'+
       (x.notice?'<p role="status">'+esc(x.notice)+'</p>':'')+rows+
-      '<label><input type="checkbox" id="fw-extract"'+(x.data.extract?' checked':'')+'> Extract ZIPs attached in project chats and link eligible text immediately, even if the draft is discarded</label>'+
-      '<label><input type="checkbox" id="fw-auto"'+(x.data.automatic?' checked':'')+'> Automatically use sources in project chats</label>'+
-      '<label><input type="checkbox" id="fw-checkpoint"'+(x.data.checkpoint?' checked':'')+'> With automatic sources, checkpoint changed linked text after each local project turn (1 MiB per file)</label>'+
-      '<p class="sd-cap">Relevant excerpts and notes go to the selected model, including cloud models, and may remain in chat history. Remote agents are excluded.</p>'+
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="fw-extract"'+(x.data.extract?' checked':'')+'> Extract ZIPs attached in project chats and link eligible text immediately, even if the draft is discarded</label>'+
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="fw-auto"'+(x.data.automatic?' checked':'')+'> Automatically use sources in project chats</label>'+
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="fw-checkpoint"'+(x.data.checkpoint?' checked':'')+'> With automatic sources, checkpoint changed linked text after each local project turn (1 MiB per file)</label>'+
+      '<p class="sd-cap">Pins prioritise files within the automatic excerpt budget. Relevant excerpts and notes go to the selected model, including cloud models, and may remain in chat history. Remote agents are excluded.</p>'+
       (x.reading?'<p>Reading files…</p>':'')+(x.error?'<p role="alert" class="tuierr">'+esc(x.error)+'</p>':'')+
       '<p class="sd-cap">Save keeps snapshots locally. Remove and re-add a snapshot to update it.</p>'+
       (canInsert(x.folder)?'<label><input id="fw-insert" type="checkbox"'+(x.insert?' checked':'')+'> Add notes and checked files to this chat draft on Save</label>':
@@ -343,10 +344,14 @@ const ForgeworksSources = (() => {
       if(t.id==='fw-checkpoint'){x.data.checkpoint=t.checked;x.dirty=true;}
       if (t.id === 'fw-auto') { x.data.automatic = t.checked; x.dirty = true; }
       if (t.id === 'fw-insert') x.insert = t.checked;
+      if (t.dataset.fwPin !== undefined) {
+        x.data.files[Number(t.dataset.fwPin)].pinned=t.checked;
+        x.dirty=true;
+      }
       if (t.dataset.fwSelect !== undefined) {
         const name = x.data.files[Number(t.dataset.fwSelect)].name;
         if (t.checked) x.selected.add(name); else x.selected.delete(name);
-        document.getElementById('fw-count').textContent=x.selected.size+' selected';
+        document.getElementById('fw-count').textContent=x.selected.size+' selected for insertion';
       }
       if (!['fw-files','fw-folder'].includes(t.id) || x.reading || !t.files.length) return;
       const files = Array.from(t.files);

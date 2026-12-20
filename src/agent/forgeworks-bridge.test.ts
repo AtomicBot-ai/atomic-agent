@@ -4,7 +4,7 @@ import {factorioBridge} from './forgeworks-bridge.js';
 import type {StepContext,StepDependencies} from './step/step-contract.js';
 const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
 function router(mode='auto',trusted=true,id=mode,prepare=false) {
-  const list=[...(prepare?['factorio_native_prepare','factorio_campaign']:[]),'factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+  const list=[...(prepare?['factorio_native_prepare','factorio_campaign','forgeworks_reference','factorio_release_review']:[]),'factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
   const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
   return factorioBridge(ctx as StepContext,{turnId:id,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
 }
@@ -240,4 +240,10 @@ it('replays the failed selection after correction before a new build',()=>{
   expect(r.route(buildRequest).calls[0]).toMatchObject({tool:suite,args});
   r.observe(pass,args);
   expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('advertises reference paging and evidence review only when discovered',()=>{
+  expect(router('auto',true,'old')!.notice).not.toContain('forgeworks_reference');
+  const notice=router('auto',true,'records',true)!.notice;
+  expect(notice).toContain('resume_offset');
+  expect(notice).toContain('factorio_release_review');
 });

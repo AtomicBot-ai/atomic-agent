@@ -80,3 +80,7 @@ For isolated map creation after development builds, put one line in Edit project
 When native preparation is available, the agent queues staging on a proposed final reply, then sends candidate and dependency hashes to the existing smoke tool. A failed check excludes the affected candidate from automatic delivery. Correct the source before retrying. After an observed Lua failure, automatic mode queues the saved selection on the next build or reply after an edit. A new candidate must be built for native testing. Passing map creation cannot qualify gameplay.
 
 The agent can use factorio_campaign and factorio_checkpoint to read and save outstanding objectives keyed by the same relative project folder. Use the same kit folder across chats. Saving objectives and choosing assertions depend on model tool use. Review AIO requests separately. This release never converts map results to gameplay acceptance.
+
+### Project context
+
+In Edit project, use Pin to prioritise a source during automatic retrieval. Selection for manual insertion stays separate. Each eligible turn sends at most eight distinct excerpts within the existing 7,800 character budget. A continuation can prioritise section 16 of the workflow rules, project state and saved pins. The chat lists excerpt filenames sent to the model. This does not prove the model followed them. Where an imported working link matches a snapshot's relative path, retrieval skips the snapshot even when the link is unavailable. Review competing imports manually. The local instruction section now allows up to 4,096 tokens.

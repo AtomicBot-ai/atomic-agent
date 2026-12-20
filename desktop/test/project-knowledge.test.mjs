@@ -37,3 +37,31 @@ test('disabled sources remain private and failed replacement preserves the previ
   assert.deepEqual(await readKnowledge(root,p),disabled);
   assert.equal(await projectReference(root,p,false,'tungsten'),'');
 });
+test('continuation balances pinned, workflow, state and query hits across 79 files',async t=>{
+  const root=scratch(t);
+  const files=Array.from({length:75},(_,i)=>({name:i+'/README.md',text:'continue '.repeat(900)}));
+  files.push({name:'UPDATED-FORGEWORKS-PROJECT-RULES.md',text:'other '.repeat(5000)+'\n## 16. Continue work'},
+    {name:'FORGEWORKS-PROJECT-STATE.md',text:'open objectives'},
+    {name:'custom.md',text:'my scope',pinned:true},
+    {name:'scripts.lua',text:'tungsten'});
+  await saveKnowledge(root,p,{...data,files});
+  const names=[];
+  const ref=await projectReference(root,p,false,'cont tungsten',undefined,names);
+  for(const term of ['my scope','16. Continue','open objectives','tungsten']) assert.ok(ref.includes(term),term);
+  assert.equal(names.length,new Set(names).size);
+  assert.deepEqual(ref.split('\n').slice(1).map(row=>JSON.parse(row).name).filter(Boolean),names);
+  assert.ok(ref.length<=7800);
+});
+test('working links shadow the exact extracted path and inherit snapshot priority',async t=>{
+  const {retrieve}=await import('../out/main/project-knowledge.js');
+  const files=[{name:'ore/data.lua',text:'stale',pinned:true},
+    {name:'Imported-abcdef/ore/data.lua',text:'current',linked:true},
+    {name:'other/data.lua',text:'different mod'}];
+  const names=[];
+  const result=retrieve({...data,files},'cont',names);
+  assert.equal(names[0],files[1].name);
+  assert.match(result,/different mod/);
+  assert.doesNotMatch(result,/stale/);
+  files[1].unavailable=true;
+  assert.doesNotMatch(retrieve({...data,files},'cont'),/current|stale/);
+});

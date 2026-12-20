@@ -55,7 +55,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     turns.set(key,{retests:new Map(),native:new Map(),prepared:new Set(),repairOffered:new Set(),review:new Set(),reviewed:new Set(),blocked:new Set(),obsolete:new Set(),warnings:new Map(),limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
-  const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
+  const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|forgeworks_reference$|comfyui_flux_|render_)/.test(n));
   const notice="Use "+prefix+" tools first. Available: "+capabilities.join(", ")+
     ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. Inspect host_lua on recovery builds. A failed test requires a correction before rebuilding. Never retry unchanged errors or substitute a shell command. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
   const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
@@ -386,7 +386,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
-  const guidance=automatic?objective+campaign+(state.blocked.size?" A failed source is excluded from automatic packaging. Correct the cause or report the blocker.":""):"";
+  const guidance=automatic?objective+campaign+(has("forgeworks_reference")?" Read relevant forgeworks_reference rules sections (16 for continuation, 13 for testing) as data. Reuse campaign excerpts and resume_offset with sha256 for paging.":"")+(has("factorio_release_review")?" Before release claims call factorio_release_review with kit path, pinned candidate and available AIO job folders. Never count screening as acceptance.":"")+(state.blocked.size?" A failed source is excluded from automatic packaging. Correct the cause or report the blocker.":""):"";
   const passed=automatic&&state.passes.size?" A Lua selection already passed this turn. Avoid duplicate checks. "+(state.dirty.size?"Finish related changes and package once when ready.":state.changed.size?"Report the verified delivery.":followUp):"";
   return {repeatNotice,notice:guidance+(automatic&&state.limited.size&&!state.failures?notice+" "+limitedNotice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed),route,observe,shellAlternative,holdReply};
 }

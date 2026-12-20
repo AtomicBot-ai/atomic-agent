@@ -10794,6 +10794,11 @@ function startLiveTurn(text) {
     // (screenTurnId): S.turnId moves on with the next turn in any chat.
     streaming.turn = res.turnId;
     streaming.development = res.development === true;
+    if (Array.isArray(res.sourceNames) && res.sourceNames.length && S.log.includes(streaming)) {
+      S.log.splice(S.log.indexOf(streaming),0,{id:nid(),k:'system',note:true,
+        text:esc('Project excerpts sent · '+res.sourceNames.join(' · '))});
+      render();
+    }
     // item 6: the sidebar's running dot follows the stream, not S.busy.
     RUNNING.set(res.turnId, session || null);
     if (opensChat) FIRST_TURNS.set(res.turnId, text);

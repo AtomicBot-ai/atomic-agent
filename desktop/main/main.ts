@@ -2042,7 +2042,7 @@ function wireIpc(client: AgentClient): void {
     workDir?: string,
     /** ATO-4205: the mode a fresh chat picked before it had an id, applied to that chat before its first turn. */
     newChatMode?: string,
-  ): Promise<{ ok: true; turnId: string; development?:boolean } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; turnId: string; development?:boolean; sourceNames?:string[] } | { ok: false; error: string }> {
     const leave=flux.queue.enter();
     if(!leave) return {ok:false,error:"GPU reserved for private previews. Retry when Qwen is restored."};
     try {
@@ -2064,8 +2064,9 @@ function wireIpc(client: AgentClient): void {
     const previous=resume && sid && !raw.includes("\n\n[attachments]\n") && chatCodingModes.get(sid)!=="plan"
       ? priorBundle(await client.session(sid).catch(()=>null),inboxDir(DESKTOP_STATE_DIR)):"";
     let before:Array<{name:string;text:string}>=[];
+    const sourceNames:string[]=[];
     const reference = await projectReference(DESKTOP_STATE_DIR, sourceScope, client.isRemote || isIncognitoChat(sid),
-      resume?.query ?? raw,files=>{before=files;});
+      resume?.query ?? raw,files=>{before=files;},sourceNames);
     // One restart can follow another; the turn starts with no await after the last look.
     let waited = false;
     for (let r = switchRestartOnItsWay(); r; r = switchRestartOnItsWay()) {
@@ -2134,7 +2135,7 @@ function wireIpc(client: AgentClient): void {
       });
     }
     void client.chat(turnId, messages, chatId, workDir ?? inWorktree?.dir ?? proj.workingDir, instructions, reasoning, turnModel ?? undefined);
-    return { ok: true, turnId, development };
+    return { ok: true, turnId, development, sourceNames:include?sourceNames:[] };
     } finally { leave(); }
   }
 

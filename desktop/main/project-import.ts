@@ -5,7 +5,7 @@ import type { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 import { open as openArchive, fromBuffer, type Entry, type ZipFile } from "yauzl";
 
-export type Source = { name: string; text: string; linked?: boolean; unavailable?: boolean };
+export type Source = { name: string; text: string; pinned?: boolean; linked?: boolean; unavailable?: boolean };
 const limit = 16 * 1024 * 1024;
 const allowed = /\.(?:md|txt|mdx|rst|json|jsonc|lua|cfg|ini|toml|ya?ml|csv|xml|html?|css|scss|[cm]?[jt]sx?|py|rs|go|java|kt|c|cpp|cs|h|hpp|sh|bash|fish|sql|vue|svelte|rb|php|swift|zig|diff|patch)$/i;
 function safeName(name: string) {
@@ -129,8 +129,8 @@ export async function refreshLinked(folder: string, files: Source[]) {
       const [current] = await linkFiles(folder,[join(folder,f.name)]);
       if (!current || current.name !== f.name || Buffer.byteLength(current.text) > remaining) throw Error();
       remaining -= Buffer.byteLength(current.text);
-      result.push(current);
-    } catch { result.push({name:f.name,linked:true,unavailable:true,text:""}); }
+      result.push(f.pinned ? {...current,pinned:true} : current);
+    } catch { result.push({...(f.pinned?{pinned:true}:{}),name:f.name,linked:true,unavailable:true,text:""}); }
   }
   return result;
 }
