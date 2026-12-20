@@ -10,7 +10,7 @@ def spec(name,description,props,required,read=False):
 
 EDIT_PAIRS=(('oldString','newString'),('old_string','new_string'),('old','new'),
             ('find','replace'),('old_text','new_text'))
-EDIT_HELP=('factorio_edit requires exactly path, expected_sha256, oldString, newString. '
+EDIT_HELP=('factorio_edit requires path, expected_sha256 and either oldString, newString or edits (1-12 non-overlapping {oldString,newString} replacements against the original file, saved together). '
            'Use workspace_read with encoding utf8 first. Supply its current 64-character SHA-256 '
            'and one unique literal match. Example: {"path":"Factorio-Mods/MyMod/data.lua",'
            '"expected_sha256":"<current digest>","oldString":"count = 1","newString":"count = 2"}.')
@@ -20,7 +20,16 @@ for before,after in EDIT_PAIRS:
     EDIT_PROPS[before]=dict(type='string',minLength=1,maxLength=16000,description='Exact existing text. Prefer oldString.')
     EDIT_PROPS[after]=dict(type='string',maxLength=16000,description='Literal replacement. Prefer newString.')
 
+EDIT_PROPS['edits']=dict(type='array',minItems=1,maxItems=12,
+    items=w.schema({k:EDIT_PROPS[k] for k in ('oldString','newString')},['oldString','newString']))
+
 def edit_args(a):
+    if set(a)=={'path','expected_sha256','edits'}:
+        edits=a['edits']
+        if (not isinstance(edits,list) or not 1<=len(edits)<=12 or
+            any(not isinstance(e,dict) or set(e)!={'oldString','newString'} for e in edits)):
+            raise ValueError(EDIT_HELP)
+        return a
     for before,after in EDIT_PAIRS:
         if set(a)=={'path','expected_sha256',before,after}:
             if not w.sha_ok(a['expected_sha256']):
@@ -44,7 +53,7 @@ TOOLS=[
 BY_NAME={t['name']:t for t in TOOLS}
 
 BY_NAME['factorio_edit']['inputSchema'].update(
-    anyOf=[{'required':list(pair)} for pair in EDIT_PAIRS],maxProperties=4)
+    anyOf=[{'required':list(pair)} for pair in EDIT_PAIRS]+[dict(required=["edits"])],maxProperties=4)
 
 def find(ws,a):
     pattern=a.get('pattern','*')
@@ -67,20 +76,35 @@ def find(ws,a):
 
 def edit(ws,p,a):
     ws.writable()
-    old,new=a['oldString'],a['newString']
-    if (not all(isinstance(x,str) and len(x)<=16000 for x in (old,new)) or not old or old==new
-        or not w.sha_ok(a['expected_sha256']) or Path(p[-1]).suffix not in ('.lua','.cfg','.json','.txt','.md')):
-        raise ValueError('Expected one literal source change with a valid digest')
+    edits=a.get('edits',[a])
+    if not w.sha_ok(a['expected_sha256']) or Path(p[-1]).suffix not in ('.lua','.cfg','.json','.txt','.md'):
+        raise ValueError('Expected source file with valid digest')
+    for item in edits:
+        old,new=item['oldString'],item['newString']
+        if not all(isinstance(x,str) and len(x)<=16000 for x in (old,new)) or not old or old==new:
+            raise ValueError('Expected a nonempty literal match and a different replacement')
     with ws.anchor() as (root,mid),ws.directory(root,mid,p[:-1]) as d:
         with os.fdopen(ws.file_fd(d,mid,p[-1]),'rb') as f:
             data=f.read(4*1024**2+1)
         if len(data)>4*1024**2 or w.digest(data)!=a['expected_sha256']:
             raise ValueError('Stale or oversized source. Read again.')
         text=data.decode('utf8')
-        first=text.find(old)
-        if first<0: raise ValueError('No literal match. Read the current file and copy whitespace exactly.')
-        if text.find(old,first+1)>=0: raise ValueError('Multiple matches. Include surrounding lines to identify one edit.')
-        updated=text.replace(old,new,1).encode()
+        spans=[]
+        for index,item in enumerate(edits,1):
+            old=item['oldString']
+            first=text.find(old)
+            if first<0: raise ValueError(f'No literal match for edit {index}. Read the original file again.')
+            if text.find(old,first+1)>=0: raise ValueError(f'Multiple matches for edit {index}. Include surrounding lines.')
+            spans.append((first,first+len(old),item['newString']))
+        parts=[]
+        cursor=0
+        for start,end,replacement in sorted(spans):
+            if start<cursor: raise ValueError('Overlapping edits. Combine into one replacement.')
+            parts.extend((text[cursor:start],replacement))
+            cursor=end
+        updated=(''.join(parts)+text[cursor:]).encode()
+        if updated==data or len(updated)>4*1024**2:
+            raise ValueError('Unchanged or oversized result. Nothing written.')
         if p[-1].endswith('.json'): json.loads(updated,object_pairs_hook=ft.unique_metadata)
         for n in range(len(p)-1,1,-1):
             try:
@@ -107,6 +131,7 @@ def edit(ws,p,a):
         result['lua_warnings']=warnings
         result['review']='Edit saved. Review these findings before running tests or building. Verify an observable effect with a targeted test. Preserve unrelated code.'
     result['edit_kind']=kind
+    result['replacement_count']=len(edits)
     if kind!='content changed':
         result['guidance']='No implementation demonstrated. Continue with a permitted functional change before packaging a development update.'
     return dict(result,source='/'.join(p[:n]))

@@ -5,7 +5,9 @@ import type { CompressedToolResult } from "../compressor/result-compressor.js";
 
 const root="/mnt/other/ChatGPT-Workspace";
 type Mod={path:string,sha256:string};
-type State={limited:Set<string>,passes:Map<string,string>,failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+type State={
+  review:Set<string>, reviewed:Set<string>, blocked:Set<string>, obsolete:Set<string>,
+  warnings:Map<string,number>,limited:Set<string>,passes:Map<string,string>,failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
 const turns=new Map<string,State>();
 
 // A new binding for the same call is insufficient evidence on its own.
@@ -48,7 +50,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{review:new Set(),reviewed:new Set(),blocked:new Set(),obsolete:new Set(),warnings:new Map(),limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
@@ -57,6 +59,15 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
   const followUp="No source edit has been confirmed in this turn. A new ZIP alone does not advance development. If the first fix is present, choose another outstanding permitted task from the handoff without asking for routine prioritisation. Reproduce it, edit via factorio_edit and run a fresh relevant check. Use factorio_inventory for actual host availability. Respect restrictions and denials. Never make cosmetic changes just to produce a diff. If blocked, report the concrete blocker once.";
   const limitedNotice="Only documentation, formatting or a result binding has been observed for this source. Show where the value affects a real outcome and test it, or implement another permitted change. Report a blocker if no functional change is possible.";
+  const objective=" Work towards the outstanding user-visible objective. When factorio_edit advertises edits, group non-overlapping oldString and newString pairs in its edits array against one original file. Combine related implementation and regression coverage before requesting one final ZIP. Do not chase warning counts or add private flags, counters or logging as a substitute for the objective. Use an assertion that distinguishes the previous result from the intended result. If no safe implementation is possible, identify the concrete blocker. Separate host checks from native acceptance.";
+  function invalidate(source:string){
+    const archive=state.archives.get(source);
+    if(archive)state.obsolete.add(archive);
+    state.archives.delete(source);
+    state.smoke.delete(source);
+    state.blocked.delete(source);
+    state.warnings.delete(source);
+  }
   function holdReply(){
     if(!automatic||state.failures||state.held||state.denied||state.changed.size||!has("factorio_edit"))return;
     state.held=true;
@@ -80,6 +91,19 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   function repeatNotice(batch:ToolCallBatch){
     const call=batch.calls[0];
     if(!call || batch.calls.length!==1)return;
+    const path=call.args.path??call.args.mod_folder_path;
+    if(automatic && call.tool===prefix+"factorio_mod_build" && typeof path==="string" &&
+       Object.keys(call.args).length===1 && has("factorio_mod_build")){
+      if(state.denied)return "Approval denied. Report the blocker without retrying.";
+      if(state.blocked.has(path))return "Delivery paused after a failed check or build. Correct the source before rebuilding or report the failure.";
+      if(state.archives.has(path))return "A ZIP already exists for this source this turn. No new build ran. Reply to deliver the existing result or finish outstanding changes first.";
+      if(state.review.has(path)&&!state.reviewed.has(path)){
+        state.reviewed.add(path);
+        const count=state.warnings.get(path)??0;
+        return "Build deferred once for review. No ZIP created."+(count?" Review "+count+" Lua findings in the edit result.":"")+
+          objective+" If the change is ready, request the build now. Avoid repeating successful checks.";
+      }
+    }
     const key=testKey(call.tool,call.args);
     const previous=key&&state.passes.get(key);
     if(previous)return "Skipped a duplicate Lua request. Earlier this turn "+previous+
@@ -97,10 +121,6 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(batch.calls.length!==1||!call||!deps.registry.has(call.tool)||ctx.toolFilter?.(call.tool)===false)return batch;
     const {tool,args:a}=call;
     const send=(n:string,args:Record<string,unknown>)=>has(n)?{...batch,calls:[{...call,tool:prefix+n,args}]}:batch;
-    if(repeatNotice(batch)&&typeof a.path==="string"&&state.dirty.has(a.path)&&
-       !state.denied&&has("factorio_mod_build")){
-      return send("factorio_mod_build",{path:a.path});
-    }
     if(automatic&&tool===prefix+"factorio_mod_build"&&has("factorio_mod_check")&&has("factorio_edit")){
       const source=a.path??a.mod_folder_path;
       if(typeof source==="string"&&Object.keys(a).length===1&&!state.changed.has(source)&&!state.checked.has(source)){
@@ -109,15 +129,24 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       }
     }
     if(tool==="reply"){
-      const source=state.dirty.values().next().value;
+      const source=state.denied?undefined:[...state.dirty].find(path=>!state.blocked.has(path));
       if(!ctx.terminalOnly&&!ctx.toolSet&&mode!=="manual"&&source&&has("factorio_mod_build")){
-        state.dirty.delete(source); // never repeat an unsuccessful or denied build
+        if(!state.review.has(source)||state.reviewed.has(source))state.dirty.delete(source);
         return send("factorio_mod_build",{path:source});
       }
       const test=state.smoke.entries().next().value;
-      if(!ctx.terminalOnly&&!ctx.toolSet&&test&&has("factorio_smoke")){
+      if(!state.denied&&!ctx.terminalOnly&&!ctx.toolSet&&test&&has("factorio_smoke")){
         state.smoke.delete(test[0]);
         return send("factorio_smoke",{mods:test[1],mode:mode.slice(6)});
+      }
+      if(automatic&&Array.isArray(a.attachments)&&state.obsolete.size){
+        const attachments=a.attachments.filter(file=>!state.obsolete.has(String(file)));
+        if(attachments.length!==a.attachments.length)
+          return route({...batch,calls:[{...call,args:{...a,attachments}}]});
+      }
+      if(automatic&&state.blocked.size&&typeof a.text==="string"){
+        const attachments=[...new Set([...(Array.isArray(a.attachments)?a.attachments:[]),...state.archives.values()])];
+        return {...batch,calls:[{...call,args:{...a,attachments,text:"**Delivery incomplete.** A check or build failed for "+state.blocked.size+" source(s). Earlier packages for those sources were excluded.\n\n"+a.text}}]};
       }
       if(automatic&&state.limited.size&&!state.changed.size&&typeof a.text==="string"){
         return {...batch,calls:[{...call,args:{...a,text:"**Functional change unconfirmed.** The observed edits alone do not establish new behaviour.\n\n"+a.text}}]};
@@ -200,9 +229,16 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     }
     if(!local)return;
     const n=result.tool.slice(prefix.length);
+    const target=args.path??args.mod_folder_path;
+    if(automatic && typeof target==="string" && scoped(root+"/"+target)===target &&
+       ["factorio_lua_tests","factorio_mod_check","factorio_mod_build"].includes(n) &&
+       (result.status==="error"||payload?.ok===false)){
+      invalidate(target);
+      state.blocked.add(target);
+      state.dirty.delete(target);
+    }
     if(n==="factorio_mod_build"){
-      if(typeof args.path==="string") state.dirty.delete(args.path);
-      if(result.status==="error") state.dirty.clear();
+      if(typeof target==="string") state.dirty.delete(target);
     }
     if(n==="factorio_smoke" && Array.isArray(args.mods)){
       for(const [source,mods] of state.smoke){
@@ -220,8 +256,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
         if(!name.endsWith("/info.json"))continue;
         const source=name.slice(0,-10);
         if(file.startsWith(source+"/")&&scoped(root+"/"+source)===source){
-          state.archives.delete(source);
-          state.smoke.delete(source);
+          invalidate(source);
           if(automatic&&!state.changed.has(source)&&limitedEdit(file,null,{})){
             state.limited.add(source);
             continue;
@@ -235,8 +270,11 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(typeof r.source!=="string"||scoped(root+"/"+r.source)!==r.source)return;
     if(n==="factorio_mod_check")state.checked.add(r.source);
     if(n==="factorio_edit"){
-      state.archives.delete(r.source);
-      state.smoke.delete(r.source);
+      invalidate(r.source);
+      if(automatic&&r.edit_kind==="content changed"){
+        state.review.add(r.source);
+        if(Array.isArray(r.lua_warnings))state.warnings.set(r.source,r.lua_warnings.length);
+      }
       if(automatic&&!state.changed.has(r.source)&&limitedEdit(r.path??args.path,r.edit_kind,args)){
         state.limited.add(r.source);
         return;
@@ -250,6 +288,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
         r.absolute_path===root+"/"+String(r.path)&&scoped(r.absolute_path)){
       state.dirty.delete(r.source);
       if(automatic&&state.limited.has(r.source))return;
+      state.obsolete.delete(r.absolute_path);
       state.archives.set(r.source,r.absolute_path);
       if(mode.startsWith("smoke-") && typeof r.sha256==="string" && /^[a-f0-9]{64}$/.test(r.sha256))
       {
@@ -285,6 +324,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
-  const passed=automatic&&state.passes.size?" A Lua selection already passed this turn. Avoid duplicate checks. "+(state.dirty.size?"Package edited sources now.":state.changed.size?"Report the verified delivery.":followUp):"";
-  return {repeatNotice,notice:automatic&&state.limited.size&&!state.failures?notice+" "+limitedNotice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed,route,observe,shellAlternative,holdReply};
+  const guidance=automatic?objective+(state.blocked.size?" A failed source is excluded from automatic packaging. Correct the cause or report the blocker.":""):"";
+  const passed=automatic&&state.passes.size?" A Lua selection already passed this turn. Avoid duplicate checks. "+(state.dirty.size?"Finish related changes and package once when ready.":state.changed.size?"Report the verified delivery.":followUp):"";
+  return {repeatNotice,notice:guidance+(automatic&&state.limited.size&&!state.failures?notice+" "+limitedNotice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed),route,observe,shellAlternative,holdReply};
 }

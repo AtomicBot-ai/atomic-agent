@@ -66,3 +66,9 @@ the model ran the reported tests or whether the contents work in game.
 If no verified archive arrives, Implement and package prepares a follow-up
 for you to review and send. Reopened attachments depend on the original
 files remaining in the workspace.
+
+## Batch development on Linux
+
+Close the desktop and finish bridge jobs. On a machine already using the local bridge 0.10.0 service, run `bash update-local.sh` from the combined package. This checks both manifests, updates the existing user service overlay and installs the desktop. It does not change the tunnel. For the desktop alone use `bash update.sh`. Desktop rollback uses `bash rollback.sh`. Running `bash factorio/enable.sh rollback` removes the managed overlay and restores the base service, not an older overlay.
+
+In automatic Factorio mode the agent gets one review reminder per edited source on a single build request. Successful repeated test requests no longer trigger packaging. Correct a failed check in source before rebuilding or use manual mode to investigate. After edits, prior managed ZIPs are excluded from automatic delivery for that source. These safeguards apply within the current turn. They cannot detect changes made externally or establish native gameplay behaviour.

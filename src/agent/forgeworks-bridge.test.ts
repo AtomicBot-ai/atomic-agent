@@ -34,12 +34,12 @@ it('queues one build then delivers the checked workspace artifact without native
   const r=router()!;
   r.observe(edited,{});
   expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
-  expect(r.route(reply)).toBe(reply);
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
   r.observe(built,{path:source});
   expect(r.route(reply).calls[0]?.args.attachments).toEqual([cwd+'/'+zip]);
   r.observe(edited,{});
   r.observe({...built,status:'error'},{path:source});
-  expect(r.route(reply)).toBe(reply);
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
 });
 it('manual mode and smoke mode differ; a native request binds path and hash',()=>{
   const manual=router('manual')!;
@@ -114,7 +114,7 @@ it('remembers an exact successful suite within a turn and invalidates on edit',(
   r.observe(edited,{});
   expect(r.repeatNotice(request)).toBeUndefined();
   r.observe(pass,{path:source});
-  expect(r.route(request).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+  expect(r.route(request)).toBe(request);
 });
 it('does not suppress failures, manual checks or partial passes',()=>{
   const request=batch(suite,{path:source});
@@ -166,4 +166,43 @@ it('manual mode leaves documentation delivery available',()=>{
   r.observe(edited,{oldString:'-- a',newString:'-- b'});
   r.observe(built,{path:source});
   expect(r.route(reply).calls[0]?.args.attachments).toEqual([cwd+'/'+zip]);
+});
+
+const change={...edited,details:{structuredContent:{...edited.details.structuredContent,edit_kind:'content changed',lua_warnings:['test']}}};
+const buildRequest=batch(prefix+'factorio_mod_build',{path:source});
+it('reviews an edited source once, then packages only its latest revision',()=>{
+  const r=router('auto',true,'review')!;
+  r.observe(change,{});
+  const first=r.route(reply);
+  expect(r.repeatNotice(first)).toContain('1 Lua findings');
+  r.observe(change,{});
+  const next=r.route(reply);
+  expect(next.calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+  expect(r.repeatNotice(next)).toBeUndefined();
+  r.observe(built,{path:source});
+  expect(r.repeatNotice(buildRequest)).toContain('already exists');
+  r.observe(change,{});
+  expect(r.repeatNotice(buildRequest)).toBeUndefined();
+  const replacement=cwd+'/'+zip.replace('bbbb','aaaa');
+  r.observe({...built,details:{structuredContent:{...built.details.structuredContent,path:replacement.slice(cwd.length+1),absolute_path:replacement}}},{path:source});
+  expect(r.route(batch('reply',{text:'done',attachments:[cwd+'/'+zip]})).calls[0]?.args.attachments).toEqual([replacement]);
+});
+it('excludes failed checks from delivery until a correction',()=>{
+  const r=router('auto',true,'failed-check')!;
+  r.observe(change,{});
+  r.observe({...pass,details:{structuredContent:{source,ok:false}}},{path:source});
+  expect(r.route(reply).calls[0]?.args.text).toContain('Delivery incomplete');
+  expect(r.repeatNotice(buildRequest)).toContain('failed check');
+  r.observe(change,{});
+  expect(r.repeatNotice(buildRequest)).toContain('deferred once');
+});
+it('does not queue builds after denial or intervene in manual delivery',()=>{
+  const r=router('auto',true,'denied-build')!;
+  r.observe(change,{});
+  r.observe({...edited,status:'error',details:{approvalDenied:true}},{});
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
+  const m=router('manual',true,'manual-build')!;
+  m.observe(change,{});
+  expect(m.repeatNotice(buildRequest)).toBeUndefined();
+  expect(m.route(reply)).toBe(reply);
 });

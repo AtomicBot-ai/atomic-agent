@@ -173,7 +173,7 @@ class Build(unittest.TestCase):
         self.assertIn('oldString',tool['description'])
         schema=tool['inputSchema']
         self.assertEqual(set(schema['required']),{'path','expected_sha256'})
-        self.assertEqual(len(schema['anyOf']),5)
+        self.assertEqual(len(schema['anyOf']),6)
         self.assertEqual(schema['maxProperties'],4)
     def test_lua_scope(self):
         for args in ({'path':self.path},dict(path=self.path,tests='../escape'),
@@ -533,4 +533,24 @@ return seen"""
         self.assertFalse(lua_locals('local _=1; _=2')[2])
         self.assertFalse(lua_locals('local config={}; config.enabled=true')[2])
 
+    def test_single_revision_batch(self):
+        path=self.path+'/data.lua'
+        args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],edits=[
+            dict(oldString='1',newString='price(3)'),
+            dict(oldString='local ore',newString='local function price(n) return n*2 end\nlocal ore')])
+        receipt=self.workflow('factorio_edit',args)['structuredContent']
+        self.assertEqual(receipt['replacement_count'],2)
+        self.assertTrue(self.lua.read_text().endswith('local ore = price(3)'))
+        self.assertNotIn('lua_warnings',receipt)
+        self.assertTrue(self.workflow('factorio_edit',args)['isError'])
+
+    def test_invalid_batch_never_writes(self):
+        path=self.path+'/data.lua'
+        first=dict(oldString='ore',newString='item')
+        for edits in [[],[first]*13,[first,dict(oldString='item',newString='x')],
+                      [first,dict(oldString='local ore',newString='x')],[first,{}],
+                      [first,dict(oldString='1',newString=None)]]:
+            args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],edits=edits)
+            self.assertTrue(self.workflow('factorio_edit',args)['isError'])
+            self.assertEqual(self.lua.read_text(),'local ore = 1')
 if __name__=='__main__': unittest.main()

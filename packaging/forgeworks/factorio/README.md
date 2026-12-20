@@ -194,3 +194,5 @@ Include a new local function and its consumer in one factorio_edit operation. A 
 Edit responses report unreferenced local functions and table declarations before packaging. Table warnings are advisory. An unscanned baseline cannot establish that a helper was newly introduced.
 
 Simple local assignments with repeated writes and no apparent read generate advisory warnings. This lexical scan cannot resolve scopes or prove reachability. The behavior_evidence field describes the limits of automated validation. Cite a changed assertion separately.
+
+Use factorio_edit with path, expected_sha256 and an edits array of 1 to 12 objects with oldString and newString. Every oldString must match once in the same original file. Non-overlapping replacements are applied together under one workspace revision check and backup. Validation errors leave the file untouched. This single-file operation does not provide cross-file transactions.
