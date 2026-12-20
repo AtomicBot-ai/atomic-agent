@@ -20,6 +20,7 @@ export function prepareStepDispatch(
   completion: CompletionResult,
   policy: StepBatchPolicy,
   holdDevelopmentReply?: () => string | undefined,
+  repeatedCheck?: string,
 ) {
   const progressNote = policy.progressNote;
 
@@ -104,6 +105,10 @@ export function prepareStepDispatch(
     const notices: string[] = [];
     const refusals: string[] = [];
     const retry = replyText!==null && calls.length===1 ? holdDevelopmentReply?.() : undefined;
+    if (repeatedCheck && calls.length===1 && fabricated===null) {
+      notices.push(repeatedCheck);
+      refusals.push(repeatedCheck);
+    }
     if (retry) {
       notices.push(retry);
       refusals.push(retry);

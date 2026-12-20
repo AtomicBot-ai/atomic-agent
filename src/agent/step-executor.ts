@@ -241,7 +241,7 @@ async function executeStepInner(
     const filter=ctx.toolFilter;
     ctx={...ctx,toolFilter:name=>name!=="os.shell.run" && (filter?.(name)??true)};
   }
-  const admission = prepareStepDispatch(ctx, deps, batch, completion, policy, bridge?.holdReply);
+  const admission = prepareStepDispatch(ctx, deps, batch, completion, policy, bridge?.holdReply, bridge?.repeatNotice(batch));
   const { calls, batchSize } = admission;
   const progressNote = policy.progressNote;
 

@@ -5,7 +5,7 @@ import type { CompressedToolResult } from "../compressor/result-compressor.js";
 
 const root="/mnt/other/ChatGPT-Workspace";
 type Mod={path:string,sha256:string};
-type State={failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+type State={passes:Map<string,string>,failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
 const turns=new Map<string,State>();
 
 // Scope is a desktop development turn, never a global preference or an MCP
@@ -23,7 +23,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
@@ -43,6 +43,22 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     const rel=relative(root,full);
     if(rel==="Factorio-Mods"||rel.startsWith("Factorio-Mods/"))return rel;
   }
+  // Evidence belongs to one automatic turn. Match the exact test scope and
+  // forget it after a potential write. Builds still verify the packaged bytes.
+  function testKey(tool:string,args:Record<string,unknown>){
+    if(!automatic || tool!==prefix+"factorio_lua_tests" || !has("factorio_lua_tests") ||
+       typeof args.path!=="string" || scoped(root+"/"+args.path)!==args.path ||
+       Object.keys(args).some(k=>!["path","tests","core"].includes(k)))return;
+    return JSON.stringify([args.path,args.tests,args.core]);
+  }
+  function repeatNotice(batch:ToolCallBatch){
+    const call=batch.calls[0];
+    if(!call || batch.calls.length!==1)return;
+    const key=testKey(call.tool,call.args);
+    const previous=key&&state.passes.get(key);
+    if(previous)return "Skipped a duplicate Lua request. Earlier this turn "+previous+
+      " passed for this selection. No fresh execution. Use the result to implement the next permitted change or report a concrete blocker. Do not repeat the check through another tool.";
+  }
   function route(batch:ToolCallBatch):ToolCallBatch {
     if(automatic && state.failures>=4 && state.firstFailure && deps.registry.has("reply") && ctx.toolFilter?.("reply")!==false){
       return {kind:"single",calls:[{tool:"reply",args:{
@@ -55,6 +71,10 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(batch.calls.length!==1||!call||!deps.registry.has(call.tool)||ctx.toolFilter?.(call.tool)===false)return batch;
     const {tool,args:a}=call;
     const send=(n:string,args:Record<string,unknown>)=>has(n)?{...batch,calls:[{...call,tool:prefix+n,args}]}:batch;
+    if(repeatNotice(batch)&&typeof a.path==="string"&&state.dirty.has(a.path)&&
+       !state.denied&&has("factorio_mod_build")){
+      return send("factorio_mod_build",{path:a.path});
+    }
     if(automatic&&tool===prefix+"factorio_mod_build"&&has("factorio_mod_check")&&has("factorio_edit")){
       const source=a.path??a.mod_folder_path;
       if(typeof source==="string"&&Object.keys(a).length===1&&!state.changed.has(source)&&!state.checked.has(source)){
@@ -137,6 +157,18 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       state.failures=0;
       delete state.firstFailure;
     }
+    const key=testKey(result.tool,args);
+    if(key){
+      state.passes.delete(key);
+      if(result.status==="ok"&&payload?.ok===true&&payload.source===args.path&&
+         typeof payload.total==="number"&&Number.isInteger(payload.total)&&payload.total>0&&
+         payload.passed===payload.total&&typeof payload.snapshot_sha256==="string"&&
+         /^[0-9a-f]{64}$/.test(payload.snapshot_sha256)){
+        state.passes.set(key,payload.total+"/"+payload.total+" host cases");
+      }
+    }else if(!local || !/^(workspace_(read|stat|list|status)|factorio_(find|inventory|mod_info|mod_check|dependencies|mod_build))$/.test(result.tool.slice(prefix.length))){
+      state.passes.clear();
+    }
     if(!local)return;
     const n=result.tool.slice(prefix.length);
     if(n==="factorio_mod_build"){
@@ -213,5 +245,6 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       [/\b(?:blender)\s+(-b|--background)/,"render_model_review"],
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
-  return {notice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice,route,observe,shellAlternative,holdReply};
+  const passed=automatic&&state.passes.size?" A Lua selection already passed this turn. Avoid duplicate checks. "+(state.dirty.size?"Package edited sources now.":state.changed.size?"Report the verified delivery.":followUp):"";
+  return {repeatNotice,notice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed,route,observe,shellAlternative,holdReply};
 }

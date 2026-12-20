@@ -1,9 +1,10 @@
+import {prepareStepDispatch} from "./step/step-evidence.js";
 import {it, expect} from 'vitest';
 import {factorioBridge} from './forgeworks-bridge.js';
 import type {StepContext,StepDependencies} from './step/step-contract.js';
 const cwd='/mnt/other/ChatGPT-Workspace', prefix='mcp.local-bridge-bridge.',source='Factorio-Mods/Tests/M',path=source+'/data.lua',sha256='a'.repeat(64);
 function router(mode='auto',trusted=true,id=mode) {
-  const list=['factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
+  const list=['factorio_lua_tests','factorio_extract_mod','factorio_edit','factorio_mod_check','factorio_mod_build','workspace_read','workspace_list','factorio_smoke','factorio_find','workspace_write'].map(n=>({name:prefix+n,forgeworksLocal:trusted}));
   const ctx={session:{id:'run',workingDir:cwd},userMessage:'[Forgeworks local Factorio '+mode+']\ncont'};
   return factorioBridge(ctx as StepContext,{turnId:id,registry:{has:()=>true,list:()=>list}} as unknown as StepDependencies);
 }
@@ -100,4 +101,45 @@ it('uses the matching recovery Core only for approved smoke mode',()=>{
   expect(run('auto',file).tool).toBe('reply');
   expect(run('smoke-base',file.replace('52','51')).tool).toBe('reply');
   expect(run('smoke-base',file.replace('mods/','mods/../')).tool).toBe('reply');
+});
+const suite=prefix+'factorio_lua_tests';
+const pass={...edited,tool:suite,details:{structuredContent:{source,ok:true,total:50,passed:50,snapshot_sha256:sha256}}};
+it('remembers an exact successful suite within a turn and invalidates on edit',()=>{
+  const r=router('auto',true,'same-suite')!;
+  const request=batch(suite,{path:source});
+  r.observe(pass,{path:source});
+  expect(router('auto',true,'same-suite')!.repeatNotice(request)).toContain('50/50');
+  expect(router('auto',true,'other-turn')!.repeatNotice(request)).toBeUndefined();
+  expect(r.repeatNotice(batch(suite,{path:source,tests:['test_one.lua']}))).toBeUndefined();
+  r.observe(edited,{});
+  expect(r.repeatNotice(request)).toBeUndefined();
+  r.observe(pass,{path:source});
+  expect(r.route(request).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('does not suppress failures, manual checks or partial passes',()=>{
+  const request=batch(suite,{path:source});
+  const manual=router('manual',true,'repeat-manual')!;
+  manual.observe(pass,{path:source});
+  expect(manual.repeatNotice(request)).toBeUndefined();
+  const r=router('auto',true,'repeat-error')!;
+  r.observe({...pass,status:'error'},{path:source});
+  expect(r.repeatNotice(request)).toBeUndefined();
+  r.observe({...pass,details:{structuredContent:{...pass.details.structuredContent,passed:49}}},{path:source});
+  expect(r.repeatNotice(request)).toBeUndefined();
+  r.observe(pass,{path:source});
+  r.observe({...edited,tool:'os.shell.run'},{});
+  expect(r.repeatNotice(request)).toBeUndefined();
+});
+it('withholds the duplicate at admission and sends a correction without pretending a fresh execution',()=>{
+  const r=router('auto',true,'admission-pass')!;
+  const request=batch(suite,{path:source});
+  r.observe(pass,{path:source});
+  const notes:string[]=[];
+  const policy={fabricationOf:()=>null,progressNote:null,appendTrimNotice:(n:string)=>notes.push(n)};
+  const dispatch=prepareStepDispatch({} as StepContext,{} as StepDependencies,request,
+    {} as Parameters<typeof prepareStepDispatch>[3],policy as unknown as Parameters<typeof prepareStepDispatch>[4],
+    r.holdReply,r.repeatNotice(request));
+  expect(dispatch.calls).toHaveLength(0);
+  expect(dispatch.suppressed?.call.tool).toBe(suite);
+  expect(notes[0]).toContain('No fresh execution');
 });
