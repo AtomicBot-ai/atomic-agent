@@ -227,6 +227,48 @@ class Build(unittest.TestCase):
         with patch.object(Path,"is_file",lambda p: str(p) in ("/usr/bin/bwrap","/usr/lib/liblua.so")):
             with self.assertRaisesRegex(ValueError,"pacman -S --needed lua54"):
                 mod_lua.runtime()
+    def standalone(self,name='ore',deps=None):
+        kit=self.root/'Factorio-Mods/Tests/group/demo'
+        (kit/'modsrc').mkdir(parents=True)
+        (kit/'tests').mkdir()
+        (kit/'tests/test_demo.lua').write_text('assert(true)')
+        self.meta.write_text(json.dumps(dict(json.loads(self.meta.read_text()),name=name,dependencies=deps or [])))
+        dest=kit/'modsrc'/(name+'_1.2.3')
+        self.src.rename(dest)
+        self.path=str(dest.relative_to(self.root))
+        return kit
+
+    def test_single_candidate(self):
+        import mod_lua
+        self.standalone()
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value=None):
+            res=self.call()
+            direct=mod_lua.direct(self.ws,w.parts(self.path),dict(path=self.path,tests=['test_demo.lua']))
+        self.assertEqual(direct['passed'],1)
+        self.assertEqual(res['host_lua']['input_kind'],'candidate ZIP')
+        self.assertEqual(res['smoke_mods'],[dict(path=res['path'],sha256=res['sha256'])])
+
+    def test_core_never_paired_with_itself(self):
+        import mod_lua
+        kit=self.standalone('forgeworks-core')
+        (kit/'SOURCE-RECORD.json').write_text(json.dumps(dict(packages={'forgeworks-core_1.2.3':{}})))
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value=None):
+            result=self.call()
+        self.assertEqual(len(result['smoke_mods']),1)
+        self.assertNotIn('core_zip',result['host_lua'])
+
+    def test_required_pin_missing(self):
+        self.standalone(deps=['forgeworks-core >= 0.7.0'])
+        result=self.call()
+        self.assertFalse(result['ok'])
+        self.assertIn('paired Core',result['host_lua']['diagnostic'])
+        self.assertNotIn('absolute_path',result)
+
+    def test_empty_suite(self):
+        kit=self.standalone()
+        (kit/'tests/test_demo.lua').unlink()
+        self.assertFalse(self.call()['ok'])
+
     def recovery_fixture(self):
         import hashlib, mod_lua
         kit=self.root/'Factorio-Mods/Tests/FOI-recovery52-owner-work'
@@ -247,6 +289,12 @@ class Build(unittest.TestCase):
         self.src.rename(dest)
         self.path=str(dest.relative_to(self.root))
         return core
+
+    def test_incompatible_core(self):
+        self.recovery_fixture()
+        meta=self.root/self.path/'info.json'
+        meta.write_text(json.dumps(dict(json.loads(meta.read_text()),dependencies=['forgeworks-core >= 0.8.0'])))
+        self.assertIn('violates',self.call()['host_lua']['diagnostic'])
 
     def test_recovery_build(self):
         import mod_lua

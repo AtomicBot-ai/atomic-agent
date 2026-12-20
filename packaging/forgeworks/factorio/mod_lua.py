@@ -89,54 +89,89 @@ def archive_files(path):
                     yield name, stream
 
 
+def is_kit(base):
+    return len(base)>=5 and base[:2]==['Factorio-Mods','Tests'] and base[-2]=='modsrc'
+
+
 def direct(ws, base, args):
-    import re
-    if (len(base)>=5 and base[:2]==['Factorio-Mods','Tests'] and base[-2]=='modsrc'
-            and re.fullmatch(r'forgeworks-orbital-industry_[0-9]+\.[0-9]+\.[0-9]+',base[-1])):
+    if is_kit(base):
         with tempfile.TemporaryDirectory() as tmp:
             return recovery(ws,base,None,Path(tmp),args)
     if not isinstance(args.get('tests'),str):
-        raise ValueError('Expected tests directory. For Orbital Industry use only path to the mod under modsrc.')
+        raise ValueError('Expected tests directory. For test kits use only path to the mod under modsrc.')
     return run(ws,args)
 
 
-def recovery(ws, base, target, scratch=None, request=None):
+def recovery(ws, base, target, scratch=None, request=None, meta=None):
     """Use only the paired Core specified in this recovery kit."""
     import json, re
     import workspace as w
     import factorio_test as ft
     kit = base[:-2]
     with ws.anchor() as (root,mid), ws.directory(root,mid,kit) as parent:
-        with os.fdopen(ws.file_fd(parent,mid,'SOURCE-RECORD.json'),'rb') as f:
-            record = json.loads(f.read(1048577),object_pairs_hook=ft.unique_metadata)
+        if meta is None:
+            with ws.directory(root,mid,base) as src, os.fdopen(ws.file_fd(src,mid,'info.json'),'rb') as f:
+                meta=json.loads(f.read(131073),object_pairs_hook=ft.unique_metadata)
+        if not isinstance(meta,dict) or base[-1]!=f"{meta.get('name')}_{meta.get('version')}" or (target and target.stem!=base[-1]):
+            raise ValueError('Expected modsrc/name_version matching info.json')
+        try:
+            fd=ws.file_fd(parent,mid,'SOURCE-RECORD.json')
+        except FileNotFoundError:
+            record={'packages':{base[-1]:{}}}
+        else:
+            with os.fdopen(fd,'rb') as f:
+                record=json.loads(f.read(1048577),object_pairs_hook=ft.unique_metadata)
         if not isinstance(record,dict) or not isinstance(record.get('packages'),dict):
             raise ValueError('Invalid recovery source record')
         packages = record['packages']
         matches = [k for k in packages if re.fullmatch(r'forgeworks-core_[0-9]+\.[0-9]+\.[0-9]+',k)]
         candidate = target.stem if target else base[-1]
-        if len(matches)!=1 or candidate not in packages:
-            raise ValueError('Expected one paired Core and matching candidate identity')
-        stem = matches[0]
-        row = packages[stem]
-        filename = stem+'.zip'
-        if (not isinstance(row,dict) or row.get('path')!='mods/'+filename
-                or not w.sha_ok(row.get('sha256')) or record.get('core_sha256')!=row['sha256']):
-            raise ValueError('Invalid paired Core path or digest')
-        core = (target.parent if target else scratch)/filename
-        with ws.directory(root,mid,kit+['mods']) as d, os.fdopen(ws.file_fd(d,mid,filename),'rb') as f:
-            data = f.read(33554433)
-        if len(data)>33554432 or hashlib.sha256(data).hexdigest()!=row['sha256']:
-            raise ValueError('Core ZIP oversized or changed since source record')
-        core.write_bytes(data)
-    args = dict(path='/'.join(base),tests='/'.join(kit+['tests']),core='/'.join(kit+['mods',filename]))
+        if candidate not in packages:
+            raise ValueError('Missing candidate in source record')
+        from mod_workflow import DEPENDENCY
+        deps=meta.get('dependencies',[])
+        if not isinstance(deps,list) or not all(isinstance(d,str) for d in deps):
+            raise ValueError('Invalid dependency list')
+        rules=[]
+        for dep in deps:
+            m=DEPENDENCY.fullmatch(dep.strip())
+            if not m: raise ValueError('Invalid dependency')
+            if m[2]=='forgeworks-core': rules.append((m[1],m[3],m[4]))
+        required=any(flag in (None,'~') for flag,_,_ in rules)
+        paired=meta['name']!='forgeworks-core' and (bool(matches) or required or 'core_sha256' in record)
+        if paired:
+            if len(matches)!=1:
+                raise ValueError('Expected one paired Core and matching candidate identity')
+            stem = matches[0]
+            row = packages[stem]
+            filename = stem+'.zip'
+            if (not isinstance(row,dict) or row.get('path')!='mods/'+filename
+                    or not w.sha_ok(row.get('sha256')) or record.get('core_sha256')!=row['sha256']):
+                raise ValueError('Invalid paired Core path or digest')
+            core = (target.parent if target else scratch)/filename
+            with ws.directory(root,mid,kit+['mods']) as d, os.fdopen(ws.file_fd(d,mid,filename),'rb') as f:
+                data = f.read(33554433)
+            if len(data)>33554432 or hashlib.sha256(data).hexdigest()!=row['sha256']:
+                raise ValueError('Core ZIP oversized or changed since source record')
+            core.write_bytes(data)
+            import mod_campaign
+            with core.open('rb') as stream:
+                pin=mod_campaign.metadata(stream,filename,row['sha256'])
+            if not mod_campaign.compatible(pin['version'],rules):
+                raise ValueError('Pinned Core violates candidate dependency requirements')
+    args = dict(path='/'.join(base),tests='/'.join(kit+['tests']))
+    if paired:
+        args['core']='/'.join(kit+['mods',filename])
+    elif request and 'core' in request:
+        raise ValueError('No paired Core in source record')
     selection = None
-    archives = {'core':core}
+    archives = {'core':core} if paired else {}
     if target:
         archives['path'] = target
     else:
-        supplied = request.get('core',args['core'])
-        aliases = ['/'.join(kit+['modsrc']), '/'.join(kit+['modsrc',stem]), '/'.join(kit+['mods'])]
-        if supplied not in [args['core'],*aliases]:
+        supplied = request.get('core',args.get('core'))
+        aliases = ['/'.join(kit+['modsrc']), '/'.join(kit+['modsrc',stem]), '/'.join(kit+['mods'])] if paired else []
+        if paired and supplied not in [args['core'],*aliases]:
             raise ValueError('Core differs from the recovery record. Omit core and send only path.')
         tests = request.get('tests',args['tests'])
         if isinstance(tests,list):
@@ -156,7 +191,7 @@ def recovery(ws, base, target, scratch=None, request=None):
     report['input_kind'] = 'candidate ZIP' if target else 'editable source'
     report['selection'] = selection if selection else 'all'
 
-    report['core_zip'] = dict(path=args['core'],sha256=row['sha256'])
+    if paired: report['core_zip'] = dict(path=args['core'],sha256=row['sha256'])
     return report
 
 

@@ -7,7 +7,7 @@ import mod_workflow as workflow
 
 SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
-    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
+    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. All modsrc kits run sibling Lua tests against the exact ZIP with optional pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
 HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
@@ -168,15 +168,14 @@ def handle(name,a):
         result['aio']=workflow.scenarios(info['name'],paths)
         if errors or not publish:
             return result
-        if (info['name']=='forgeworks-orbital-industry' and base[:2]==['Factorio-Mods','Tests']
-                and len(base)>=5 and base[-2]=='modsrc'):
-            import mod_lua
+        import mod_lua
+        if mod_lua.is_kit(base):
             try:
-                report = mod_lua.recovery(ws,base,target)
+                report = mod_lua.recovery(ws,base,target,meta=info)
             except (ValueError,OSError,KeyError,zipfile.BadZipFile) as exc:
                 report = dict(ok=False,diagnostic=str(exc)[:600],native='NOT RUN')
             result['host_lua'] = report
-            if not report['ok']:
+            if not report['ok'] or not report.get('total') or report.get('passed')!=report['total'] or report.get('input_kind')!='candidate ZIP':
                 result.update(ok=False,errors=['Host Lua checks blocked delivery. Inspect host_lua before retrying.'])
                 return result
         folder = 'Factorio-Mods/Builds'
@@ -196,7 +195,9 @@ def handle(name,a):
             raise ValueError('Saved archive differs')
         if 'host_lua' in result:
             result['host_lua']['candidate_sha256'] = digest
-            result['smoke_mods'] = [dict(path=path,sha256=digest),result['host_lua']['core_zip']]
+            result['smoke_mods'] = [dict(path=path,sha256=digest)]
+            if report.get('core_zip'):
+                result['smoke_mods'].append(report['core_zip'])
         try:
             result['handoff']=workflow.mod_records.handoff(ws,result,base,paths)
         except (ValueError,OSError,RecursionError) as exc:

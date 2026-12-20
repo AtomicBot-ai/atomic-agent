@@ -123,12 +123,16 @@ if neither is present. Python receipt checks, overlay compilation, native
 acceptance and release qualification are separate. This does not run
 run_recovery.py. A new test snapshot does not certify an existing ZIP.
 
-## Orbital Industry recovery builds
+## Candidate testing for all mods and Core
 
-For Forgeworks Orbital Industry under Factorio-Mods/Tests/<kit>/modsrc/<mod>,
+For any project under Factorio-Mods/Tests/<kit>/modsrc/<name_version>,
 factorio_mod_build automatically runs the kit's top-level tests/*.lua
 before saving the development ZIP. It uses the exact candidate archive
-and verifies mods/forgeworks-core_<version>.zip against both Core digests
+and requires 1–128 sibling test cases. Keep each kit scoped to one suite.
+Standalone mods can omit the record. Core never pairs with itself.
+Outside this layout, builds retain static checks only.
+If a mod requires Core or a pairing is recorded, the bridge checks the
+declared constraints and verifies mods/forgeworks-core_<version>.zip against both Core digests
 in SOURCE-RECORD.json. Keep the original recovery record and Core intact.
 The recorded candidate is the pre-edit baseline. The new candidate digest
 is in host_lua.candidate_sha256. Missing or inconsistent fixtures, sandbox
@@ -142,9 +146,9 @@ alone does not establish that all integrations are installed or accepted.
 
 ### Direct recovery checks
 
-For factorio_lua_tests on an editable Orbital Industry recovery, send only
+For factorio_lua_tests on any editable test kit, send only
 
-    {"path":"Factorio-Mods/Tests/FOI-recovery52-owner-work/modsrc/forgeworks-orbital-industry_0.15.0"}
+    {"path":"Factorio-Mods/Tests/Example/modsrc/example_1.0.0"}
 
 Use the actual active kit and version. The tool discovers tests and the
 recorded Core archive. To select individual cases add a tests array such

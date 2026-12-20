@@ -58,7 +58,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|forgeworks_reference$|comfyui_flux_|render_)/.test(n));
   const notice="Use "+prefix+" tools first. Available: "+capabilities.join(", ")+
-    ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. Inspect host_lua on recovery builds. A failed test requires a correction before rebuilding. Never retry unchanged errors or substitute a shell command. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
+    ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. Inspect host_lua on all test kits. Use sibling tests and pinned dependencies from the same project only. A failed test requires a correction before rebuilding. Never retry unchanged errors or substitute a shell command. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
   const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
   const followUp="No source edit has been confirmed in this turn. A new ZIP alone does not advance development. If the first fix is present, choose another outstanding permitted task from the handoff without asking for routine prioritisation. Reproduce it, edit via factorio_edit and run a fresh relevant check. Use factorio_inventory for actual host availability. Respect restrictions and denials. Never make cosmetic changes just to produce a diff. If blocked, report the concrete blocker once.";
   const limitedNotice="Only documentation, formatting or a result binding has been observed for this source. Show where the value affects a real outcome and test it, or implement another permitted change. Report a blocker if no functional change is possible.";
@@ -379,9 +379,15 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
         if(r.smoke_mods!==undefined || r.host_lua!==undefined){
           const pair=r.smoke_mods;
           const host=r.host_lua as {ok?:boolean,candidate_sha256?:string,core_zip?:Mod}|undefined;
-          const kit=/^(Factorio-Mods\/Tests\/[^/]+)\/modsrc\/forgeworks-orbital-industry_[0-9]+\.[0-9]+\.[0-9]+$/.exec(r.source);
-          if(!kit||!Array.isArray(pair)||pair.length!==2||host?.ok!==true||
-             host.candidate_sha256!==candidate.sha256||pair[0]?.path!==candidate.path||pair[0]?.sha256!==candidate.sha256)return;
+          const kit=/^(Factorio-Mods\/Tests\/(?:[\w .-]+\/)*[\w .-]+)\/modsrc\/([\w.-]+)$/.exec(r.source);
+          if(!Array.isArray(pair)||host?.ok!==true||host.candidate_sha256!==candidate.sha256||
+             pair[0]?.path!==candidate.path||pair[0]?.sha256!==candidate.sha256)return;
+          if(pair.length===1&&!host.core_zip){
+            state.native.set(r.source,mods);
+            state.smoke.set(r.source,mods);
+            return;
+          }
+          if(!kit||pair.length!==2||/^forgeworks-core(?:_|$)/.test(kit[2]!))return;
           const core=pair[1];
           if(typeof core?.path!=="string"||typeof core.sha256!=="string"||
              !/^[a-f0-9]{64}$/.test(core.sha256)||host.core_zip?.path!==core.path||host.core_zip?.sha256!==core.sha256||

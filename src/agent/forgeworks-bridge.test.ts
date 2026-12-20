@@ -85,9 +85,9 @@ it('ends a failure streak with the first tool and a safe reason, never raw argum
   r.observe(edited,{});
   expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
 });
-it('uses the matching recovery Core only for approved smoke mode',()=>{
+it.each(['forgeworks-orbital-industry','another-mod'])('uses only the matching Core for %s in approved smoke mode',(name)=>{
   const kit='Factorio-Mods/Tests/FOI-recovery52-owner-work';
-  const mod=kit+'/modsrc/forgeworks-orbital-industry_0.15.0';
+  const mod=kit+'/modsrc/'+name+'_0.15.0';
   const candidate={path:zip,sha256};
   const run=(mode:string,file:string)=>{
     const r=router(mode,true,mode+file)!;
@@ -269,4 +269,16 @@ it('reuses only the matching campaign revision and refreshes after a checkpoint 
   expect(r.repeatNotice(batch(tool,{path:source+'2'}))).toBeUndefined();
   r.observe({...pass,tool:prefix+'factorio_checkpoint',status:'error'},{path:source});
   expect(r.repeatNotice(batch(tool,{path:source}))).toBeUndefined();
+});
+
+it('routes a single verified ZIP without inventing a Core dependency',()=>{
+  for(const digest of [sha256,'c'.repeat(64)]){
+    const r=router('smoke-base',true,'single-'+digest)!;
+    const candidate={path:zip,sha256};
+    r.observe({...built,details:{structuredContent:{...built.details.structuredContent,
+      host_lua:{ok:true,candidate_sha256:digest},smoke_mods:[candidate]}}},{path:source});
+    const call=r.route(reply).calls[0]!;
+    if(digest===sha256)expect(call.args.mods).toEqual([candidate]);
+    else expect(call.tool).toBe('reply');
+  }
 });

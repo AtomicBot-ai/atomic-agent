@@ -36,7 +36,7 @@ def recover(send,path,root):
         if data.get('crc')!='PASS' or not isinstance(data.get('lua_files'),int) or data.get('syntax_passed')!=data['lua_files']:
             raise ValueError(name+' missing verified static results')
     host=data.get('host_lua')
-    if host is not None or ('/modsrc/' in path and data['mod'].startswith('forgeworks-orbital-industry_')):
+    if host is not None or (path.startswith('Factorio-Mods/Tests/') and path.split('/')[-2]=='modsrc'):
         if not host or host.get('ok') is not True or host.get('candidate_sha256')!=data['sha256'] or not host.get('total') or host['total']!=host.get('passed'):
             raise ValueError('Missing or failed candidate host tests')
     file=validate_zip(root,data)

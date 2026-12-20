@@ -45,6 +45,8 @@ def validate_catalog(catalog,baseline):
         tool=catalog[name]
         if tool['inputSchema'].get('required')!=['path'] or '{"path":"Factorio-Mods/' not in tool['description']:
             raise ValueError('Stale Factorio tool contract on port 8001')
+    if 'All modsrc kits' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Active bridge lacks cross-project candidate checks')
     if 'pinned Core' not in catalog['factorio_mod_build']['description']:
         raise ValueError('Recovery Lua checks missing from active bridge')
     if catalog['factorio_lua_tests']['inputSchema']['required']!=['path']:
