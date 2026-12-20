@@ -18,7 +18,12 @@ def stage(base, dest):
     guard="""if name=='workspace_write' and (not {'path','data'}<=set(a) or set(a)-{'path','data','encoding','expected_sha256'}):
             return {'isError':True,'content':txt('workspace_write requires path and data. Optional encoding and expected_sha256. For a literal mod edit use factorio_edit with path, expected_sha256, oldString and newString. Never retry a denied operation through another tool.')}
         """
+    guard += """if name=='factorio_aio':
+            hint=mod_builder.workflow.aio_error(a)
+            if hint: return {'isError':True,'content':txt(hint)}
+        """
     patch=patch.replace(hook,guard+hook)
+    patch=patch.replace('TOOLS.extend(mod_builder.TOOLS)', 'TOOLS.extend(mod_builder.TOOLS)\nfor _tool in factorio_aio.TOOLS:\n    if _tool["name"]=="factorio_aio": _tool["description"]=mod_builder.workflow.AIO_HELP+" "+_tool["description"]')
     (dest/'bridge.py').write_text(patch)
     # Run against the actual installed modules, without touching the live workspace.
     with tempfile.TemporaryDirectory() as d:
@@ -34,7 +39,7 @@ def stage(base, dest):
             out=subprocess.check_output([sys.executable,'-I','-B',str(path),'--preflight'],timeout=20)
             return set(json.loads(out)['server_tools'])
         before=names(base/'bridge.py')
-        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests'}:
+        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect'}:
             raise ValueError('Unexpected tool inventory')
         (dest/'tools.json').write_text(json.dumps(sorted(before)))
 

@@ -159,6 +159,7 @@ def handle(name,a):
         result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
                       declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
+        result['aio']=workflow.scenarios(info['name'],paths)
         if errors or not publish:
             return result
         if (info['name']=='forgeworks-orbital-industry' and base[:2]==['Factorio-Mods','Tests']

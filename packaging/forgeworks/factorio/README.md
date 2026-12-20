@@ -172,3 +172,17 @@ with at most 128 references to distinct files in the 64 MiB snapshot.
 The fixtures field records SHA-256 digests. No extra host directory is
 mounted. Staging adds nothing to a mod ZIP. Files already in the mod
 source tree remain subject to the normal builder rules.
+
+### Native scenario discovery
+
+factorio_mod_check and factorio_mod_build report scenario identifiers
+under aio. For an existing workspace ZIP, call factorio_aio_inspect
+with path and optionally sha256. The returned mods array covers only
+that ZIP. Include the other required verified dependencies when testing.
+An identifier means a scenario control.lua exists. It does not prove
+that the script emits test assertions. Use only documented case IDs,
+minimum ticks and player counts with an authorized scenario or test save.
+An ordinary map smoke cannot qualify gameplay. Inspection launches no game.
+
+factorio_edit flags documentation and simple comment-only Lua edits
+as advisory feedback. This heuristic does not prove functional progress.

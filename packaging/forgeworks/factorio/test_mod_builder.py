@@ -390,4 +390,42 @@ local sample=dofile("fixtures/a.lua")
             with self.assertRaises(ValueError):
                 list(lua.fixture_refs(('-- forgeworks-fixture: '+ref).encode()))
         self.assertEqual(list(lua.fixture_refs(b"return './fixtures/name.json' -- 'native/missing.lua'")),['fixtures/name.json'])
+    def test_real_scenarios_only(self):
+        self.assertEqual(self.call('check')['aio']['scenario_count'],0)
+        folder=self.src/'scenarios'/'ore_trip'
+        folder.mkdir(parents=True)
+        (folder/'control.lua').write_text('return true')
+        build=self.call()
+        with patch.object(bridge.factorio_aio,'handle') as native:
+            result=self.workflow('factorio_aio_inspect',{'path':build['path']})['structuredContent']
+            self.assertEqual(result['scenarios'],['ore/ore_trip'])
+            self.assertEqual(result['scenarios'],build['aio']['scenarios'])
+            self.assertEqual(result['mods'],[dict(path=build['path'],sha256=build['sha256'])])
+            self.assertEqual(result['native'],'NOT RUN')
+            self.assertTrue(self.workflow('factorio_aio_inspect',dict(path=build['path'],sha256='0'*64))['isError'])
+            native.assert_not_called()
+
+    def test_aio_contract(self):
+        import mod_workflow as m
+        args=dict(mods=[dict(path='Factorio-Mods/work/ore_1.2.3.zip',sha256='1'*64)],
+                  cases=[dict(id='trip',min_tick=10,min_players=0)],scenario='ore/trip')
+        self.assertIsNone(m.aio_error(args))
+        with patch.object(bridge.factorio_aio,'handle') as native:
+            for data in [dict(path=self.path),dict(zip='a.zip'),dict(zip_path='a.zip'),
+                         dict(args,cases=[]),dict(args,save={}),dict(args,scenario='bad')]:
+                result=self.workflow('factorio_aio',data)
+                self.assertTrue(result['isError'])
+                self.assertIn('min_tick',result['content'][0]['text'])
+            native.assert_not_called()
+        self.assertIn('factorio_aio_inspect',next(t for t in bridge.TOOLS if t['name']=='factorio_aio')['description'])
+
+    def test_comment_only_guidance(self):
+        path=self.path+'/data.lua'
+        result=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                             oldString='local ore',newString='-- documentation\nlocal ore'))['structuredContent']
+        self.assertEqual(result['edit_kind'],'comments or whitespace')
+        self.assertIn('No implementation',result['guidance'])
+        import mod_workflow as m
+        self.assertEqual(m.edit_kind(path,'return 1','return 2'),'content changed')
+        self.assertEqual(m.edit_kind(path,'[[\n--a\n]]','[[\n--b\n]]'),'content changed')
 if __name__=='__main__': unittest.main()

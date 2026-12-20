@@ -30,6 +30,7 @@ def edit_args(a):
     raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
 
 TOOLS=[
+    spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Returns real scenario IDs and mod digest. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA},['path'],True),
     spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Discovers project fixtures from selected tests or -- forgeworks-fixture: declarations. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
          {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
@@ -89,6 +90,10 @@ def edit(ws,p,a):
             except FileNotFoundError: continue
         else: raise ValueError('No enclosing mod directory')
     result=ws.commit(a['path'],io.BytesIO(updated),len(updated),w.digest(updated),a['expected_sha256'])
+    kind=edit_kind(a['path'],text,updated.decode())
+    result['edit_kind']=kind
+    if kind!='content changed':
+        result['guidance']='No implementation demonstrated. Continue with a permitted functional change before packaging a development update.'
     return dict(result,source='/'.join(p[:n]))
 
 def extract(ws,p,a):
@@ -139,6 +144,7 @@ def run(name,a):
     p=w.parts(a['path'])
     if p[0]!='Factorio-Mods': raise ValueError('Expected Factorio-Mods workspace path')
     ws=w.ws()
+    if name=='factorio_aio_inspect': return inspect_aio(ws,p,a)
     if name=='factorio_lua_tests':
         import mod_lua
         return mod_lua.direct(ws,p,a)
@@ -183,3 +189,81 @@ def dependencies(ws,p):
         else: status='REQUIRED ZIP MISSING'
         result.append(dict(dependency=value,status=status,filename=match))
     return dict(inventory=result,scope='Installed ZIP filenames only. Confirm actual load and prototypes with factorio_smoke.')
+
+AIO_HELP = ('factorio_aio requires mods [{path,sha256}], cases [{id,min_tick,min_players}] '
+            'and exactly one scenario "MOD/SCENARIO" or save {path,sha256} under Factorio-Mods/Tests. '
+            'Use factorio_aio_inspect with path to a staged ZIP. Never invent assertion IDs or thresholds. '
+            'For authorized map smoke only use factorio_smoke. Smoke is not gameplay acceptance.')
+
+
+def aio_error(a):
+    import factorio_aio as aio
+    schema = aio.SPECS['factorio_aio']
+    try:
+        if not set(schema['required']) <= set(a) <= set(schema['properties']):
+            return AIO_HELP
+        ft.args_ok(a['mods'],a.get('mode','base'))
+        aio.cases_ok(a['cases'])
+        if ('scenario' in a)==('save' in a):
+            return AIO_HELP
+        if 'save' in a:
+            aio.valid_save(a['save'])
+        elif not isinstance(a['scenario'],str) or not aio.SCENARIO.fullmatch(a['scenario']):
+            return AIO_HELP
+    except (ValueError,TypeError) as exc:
+        return str(exc)[:160]+'. '+AIO_HELP
+
+
+def scenarios(mod, paths):
+    import factorio_aio as aio
+    found = []
+    for path in sorted(paths):
+        parts = path.split('/')
+        if len(parts)==3 and parts[0]=='scenarios' and parts[2]=='control.lua':
+            identifier = mod+'/'+parts[1]
+            if aio.SCENARIO.fullmatch(identifier):
+                found.append(identifier)
+    return dict(scenarios=found[:32],scenario_count=len(found),native='NOT RUN',requirements=AIO_HELP)
+
+
+def inspect_aio(ws,p,a):
+    import zipfile
+    ft.zip_name(p[-1])
+    with tempfile.TemporaryDirectory() as tmp, ws.anchor() as (root,mid),ws.directory(root,mid,p[:-1]) as d:
+        target=Path(tmp)/p[-1]
+        with os.fdopen(ws.file_fd(d,mid,p[-1]),'rb') as f,target.open('xb') as out:
+            size=os.fstat(f.fileno()).st_size
+            if size>500*1024**2: raise ValueError('ZIP exceeds 500 MiB')
+            remaining=size
+            while remaining:
+                chunk=f.read(min(remaining,1024**2))
+                if not chunk: raise ValueError('ZIP changed during inspection')
+                out.write(chunk)
+                remaining-=len(chunk)
+            if f.read(1): raise ValueError('ZIP grew during inspection')
+        with target.open('rb') as f:
+            digest=w.file_hash(f)
+        if 'sha256' in a and a['sha256']!=digest:
+            raise ValueError('ZIP hash mismatch')
+        try:
+            name,version=ft.validate_zip(target)
+            with ft.native_archive(target) as (z,entries):
+                result=scenarios(name,[i.filename.split('/',1)[1] for i in entries if not i.is_dir()])
+        except (zipfile.BadZipFile,KeyError,IndexError,RuntimeError) as exc:
+            raise ValueError('Invalid staged mod ZIP') from exc
+        result.update(mods=[dict(path=a['path'],sha256=digest)],version=version)
+        return result
+
+
+def edit_kind(path,before,after):
+    if path.endswith(('.md','.txt')):
+        return 'documentation'
+    if path.endswith('.lua'):
+        # Be conservative with Lua long strings and escaped line breaks.
+        if not re.search(r'\[=*\[|\\(?:z|[\r\n])',before+after):
+            def code(text):
+                return [line.rstrip() for line in text.split('\n')
+                        if line.strip() and not line.lstrip().startswith('--')]
+            if code(before)==code(after):
+                return 'comments or whitespace'
+    return 'content changed'
