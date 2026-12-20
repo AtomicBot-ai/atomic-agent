@@ -36,7 +36,7 @@ TOOLS=[
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
-    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards and new unreferenced local functions. Include the consumer in the same edit. Review lua_warnings before testing and packaging. Saves a backup. Never use workspace_write to retry a refused edit.',
+    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards and new unreferenced local functions. Include the consumer in the same edit. Check lua_warnings for write-only locals. Complete related edits before testing and packaging once. Saves a backup. Never use workspace_write to retry a refused edit.',
          EDIT_PROPS,['path','expected_sha256']),
     spec('factorio_extract_mod','Extract one canonical name_version.zip into a new private editable folder. Requires exact workspace_stat digest. Never launches scripts.',
          {'path':w.PATH,'sha256':w.SHA},['path','sha256'])
@@ -354,11 +354,13 @@ def redundant_guards(before, after):
     return end is not None and new[end:]==old[i+2:]
 
 def lua_locals(source):
-    """High-confidence single-occurrence local functions, not full data flow."""
+    """Lexical unused declarations and write-only locals. No scope resolution."""
     if 'local' not in source or len(source)>512*1024 or re.search(r'\[=*\[|\\(?:z|[\r\n])',source):
         return None
     from collections import Counter
     names=Counter()
+    assignments=Counter()
+    locals_seen=set()
     helpers=set()
     tables=set()
     prior=prev=last=None
@@ -372,15 +374,25 @@ def lua_locals(source):
             names[token]+=1
             if prev=='local' and last=='function':
                 helpers.add(token)
+        # Equality is a distinct token. A simple assignment target is not a read.
+        if token=='=' and last and last.isidentifier() and prev not in ('.',':'):
+            assignments[last]+=1
+            if prev=='local' and not last.startswith('_'):
+                locals_seen.add(last)
         if token=='{' and prior=='local' and prev.isidentifier() and last=='=':
             tables.add(prev)
         prior,prev,last=prev,last,token
-    return tuple({name for name in group if names[name]==1} for group in (helpers,tables))
+    unused=[{name for name in group if names[name]==1} for group in (helpers,tables)]
+    write_only={name for name in locals_seen if names[name]==assignments[name] and assignments[name]>1}
+    return (*unused,write_only)
 
 def lua_warnings(path, findings):
     if not findings:
         return []
     warnings=[]
+    for name in sorted(findings[2])[:15]:
+        warnings.append(path+' write-only local '+name[:100]+
+                        '. Assignments found without a read. Check the intended outcome, avoid dummy reads.')
     for kind,names in zip(('function','table'),findings):
         for name in sorted(names)[:15-len(warnings)]:
             warnings.append(path+' unreferenced local '+kind+' '+name[:100]+

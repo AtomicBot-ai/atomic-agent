@@ -43,7 +43,7 @@ def verify():
         raise ValueError('Missing Lua helper checks on port 8001')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
-    if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'lua_warnings' not in edit['description'] or 'redundant Lua guards' not in edit['description']:
+    if not {'oldString','newString','old_string','new_string','find','replace'}<=set(fields) or 'write-only locals' not in edit or 'lua_warnings' not in edit['description'] or 'redundant Lua guards' not in edit['description']:
         raise ValueError('Stale factorio_edit schema on port 8001')
     print('Verified local MCP tools:',len(names))
 for attempt in range(6):

@@ -162,7 +162,9 @@ def handle(name,a):
         result = dict(source='/'.join(base),ok=not errors,errors=errors[:15],files=len(paths),lua_files=lua,
                       syntax_passed=checked,compiler=compiler or 'NOT RUN',native='NOT RUN',
                       declared_dependencies=deps,local_png_references=len(refs),crc='PASS',mod=stem)
-        if warnings: result['lua_warnings']=warnings
+        if warnings:
+            result['lua_warnings']=warnings
+        result['behavior_evidence']='Unverified. Syntax, archive integrity and passing suites alone do not prove changed behavior. Cite a specific assertion distinguishing old and new results or report the effect as unverified.'
         result['aio']=workflow.scenarios(info['name'],paths)
         if errors or not publish:
             return result

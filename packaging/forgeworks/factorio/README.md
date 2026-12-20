@@ -192,3 +192,5 @@ The bridge rejects a narrow class of Lua edits before writing. If a new guard on
 Include a new local function and its consumer in one factorio_edit operation. A function name appearing only at declaration is rejected. Existing unused helpers produce lua_warnings during checks and builds without blocking unrelated changes. The lexical check skips long brackets, complex escapes and files over 512 Ki characters. References alone do not establish execution.
 
 Edit responses report unreferenced local functions and table declarations before packaging. Table warnings are advisory. An unscanned baseline cannot establish that a helper was newly introduced.
+
+Simple local assignments with repeated writes and no apparent read generate advisory warnings. This lexical scan cannot resolve scopes or prove reachability. The behavior_evidence field describes the limits of automated validation. Cite a changed assertion separately.

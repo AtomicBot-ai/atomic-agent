@@ -512,4 +512,25 @@ return seen"""
         result=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
                              oldString='[[old]]',newString='"new"'))['structuredContent']
         self.assertIn('function legacy',result['lua_warnings'][0])
+    def test_write_only_local_across_operations(self):
+        path=self.path+'/data.lua'
+        src="local drift=false\nlocal function tick(x) if x then drift=true end end\nreturn tick"
+        result=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                             oldString=self.lua.read_text(),newString=src))['structuredContent']
+        for receipt in (result,self.call('check'),self.call()):
+            self.assertIn('write-only local drift',receipt['lua_warnings'][0])
+        self.lua.write_text(src.replace('return tick','return tick,function() return drift end'))
+        build=self.call()
+        self.assertNotIn('lua_warnings',build)
+        self.assertIn('Unverified',build['behavior_evidence'])
+
+    def test_assignment_is_not_read(self):
+        from mod_workflow import lua_locals
+        src="local n=0\nn=2 -- n\nprint('n')\n"
+        self.assertEqual(lua_locals(src)[2],{'n'})
+        for consumer in ['return n==2','if n~=0 then print(1) end','n=n+1','return {count=n}']:
+            self.assertFalse(lua_locals(src+consumer)[2])
+        self.assertFalse(lua_locals('local _=1; _=2')[2])
+        self.assertFalse(lua_locals('local config={}; config.enabled=true')[2])
+
 if __name__=='__main__': unittest.main()
