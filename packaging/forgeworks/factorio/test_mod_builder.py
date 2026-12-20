@@ -483,8 +483,33 @@ local sample=dofile("fixtures/a.lua")
             self.assertIn('unreferenced local function legacy',result['lua_warnings'][0])
 
     def test_helper_exports(self):
-        from mod_workflow import unused_helpers
+        from mod_workflow import lua_locals, lua_warnings
         for end in ['return {handler=f}', 'register(f)', 'return f', 'local text=[[f]]']:
-            self.assertFalse(unused_helpers('local function f() end\n'+end))
+            self.assertFalse(lua_warnings('x',lua_locals('local function f() end\n'+end)))
 
+
+    def test_edit_review_before_build(self):
+        path=self.path+'/data.lua'
+        source="""local limits={a=1} -- limits
+local seen={}
+seen.a=1
+return seen"""
+        args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                  oldString=self.lua.read_text(),newString=source)
+        receipt=self.workflow('factorio_edit',args)['structuredContent']
+        self.assertIn('before running tests',receipt['review'])
+        self.assertEqual(len(receipt['lua_warnings']),1)
+        self.assertIn('table limits',receipt['lua_warnings'][0])
+        self.assertIn('table limits',self.call('check')['lua_warnings'][0])
+        self.assertFalse((self.root/'Factorio-Mods/Builds').exists())
+        args.update(expected_sha256=self.ws.stat_file(path)['sha256'],oldString='seen.a=1',newString='seen.a=limits.a')
+        self.assertNotIn('lua_warnings',self.workflow('factorio_edit',args)['structuredContent'])
+        self.assertNotIn('lua_warnings',self.call())
+
+    def test_skipped_baseline_is_not_proof_of_new_helper(self):
+        self.lua.write_text('local function legacy() end\nreturn [[old]]')
+        path=self.path+'/data.lua'
+        result=self.workflow('factorio_edit',dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],
+                             oldString='[[old]]',newString='"new"'))['structuredContent']
+        self.assertIn('function legacy',result['lua_warnings'][0])
 if __name__=='__main__': unittest.main()

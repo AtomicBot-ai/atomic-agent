@@ -36,7 +36,7 @@ TOOLS=[
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
     spec('factorio_find','List a Factorio-Mods directory with an optional glob. Highest numbered recovery folders first. Verify source identity before editing.',
          {'path':w.PATH,'pattern':w.PATH,'offset':w.int_schema(0,5000)},['path'],True),
-    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards and new unreferenced local functions. Include the consumer in the same edit. Saves a backup. Never use workspace_write to retry a refused edit.',
+    spec('factorio_edit',EDIT_HELP+' Rejects redundant Lua guards and new unreferenced local functions. Include the consumer in the same edit. Review lua_warnings before testing and packaging. Saves a backup. Never use workspace_write to retry a refused edit.',
          EDIT_PROPS,['path','expected_sha256']),
     spec('factorio_extract_mod','Extract one canonical name_version.zip into a new private editable folder. Requires exact workspace_stat digest. Never launches scripts.',
          {'path':w.PATH,'sha256':w.SHA},['path','sha256'])
@@ -91,14 +91,21 @@ def edit(ws,p,a):
         else: raise ValueError('No enclosing mod directory')
     if p[-1].endswith('.lua') and redundant_guards(text,updated.decode()):
         raise ValueError('No functional change. Redundant Lua guards return the same literal without any observable action. File unchanged. Add a test that fails before the fix and implement the missing behavior, or choose another permitted task. Do not retry through another writer.')
+    warnings=[]
     if p[-1].endswith('.lua'):
-        unused=unused_helpers(updated.decode())-unused_helpers(text)
+        current=lua_locals(updated.decode())
+        previous=lua_locals(text)
+        warnings=lua_warnings(a['path'],current)
+        unused=current[0]-previous[0] if current and previous else set()
         if unused:
             raise ValueError('File unchanged. Unreferenced local function: '+sorted(unused)[0][:100]+
                              '. Include its real consumer in the same edit and test the observable result. '
                              'Do not add dummy calls or retry through another writer.')
     result=ws.commit(a['path'],io.BytesIO(updated),len(updated),w.digest(updated),a['expected_sha256'])
     kind=edit_kind(a['path'],text,updated.decode())
+    if warnings:
+        result['lua_warnings']=warnings
+        result['review']='Edit saved. Review these findings before running tests or building. Verify an observable effect with a targeted test. Preserve unrelated code.'
     result['edit_kind']=kind
     if kind!='content changed':
         result['guidance']='No implementation demonstrated. Continue with a permitted functional change before packaging a development update.'
@@ -346,23 +353,36 @@ def redundant_guards(before, after):
     end=branch(i,0)
     return end is not None and new[end:]==old[i+2:]
 
-def unused_helpers(source):
+def lua_locals(source):
     """High-confidence single-occurrence local functions, not full data flow."""
     if 'local' not in source or len(source)>512*1024 or re.search(r'\[=*\[|\\(?:z|[\r\n])',source):
-        return set()
+        return None
     from collections import Counter
     names=Counter()
     helpers=set()
-    prev=last=None
+    tables=set()
+    prior=prev=last=None
     for match in _LUA_TOKEN.finditer(source):
         token=match[0]
         if token.startswith('--'):
             continue
         if token in ('"',"'"):
-            return set()
+            return None
         if token.isidentifier():
             names[token]+=1
             if prev=='local' and last=='function':
                 helpers.add(token)
-        prev,last=last,token
-    return {name for name in helpers if names[name]==1}
+        if token=='{' and prior=='local' and prev.isidentifier() and last=='=':
+            tables.add(prev)
+        prior,prev,last=prev,last,token
+    return tuple({name for name in group if names[name]==1} for group in (helpers,tables))
+
+def lua_warnings(path, findings):
+    if not findings:
+        return []
+    warnings=[]
+    for kind,names in zip(('function','table'),findings):
+        for name in sorted(names)[:15-len(warnings)]:
+            warnings.append(path+' unreferenced local '+kind+' '+name[:100]+
+                            '. Verify a consumer before claiming behavior.')
+    return warnings

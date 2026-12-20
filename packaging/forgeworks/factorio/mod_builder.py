@@ -134,9 +134,7 @@ def handle(name,a):
                     if len(src)>8*MIB or src.startswith(b'\x1b'):
                         raise ValueError('Expected Lua source')
                     if len(warnings)<15:
-                        for fn in sorted(workflow.unused_helpers(src.decode('utf8')))[:15-len(warnings)]:
-                            warnings.append(rel+' unreferenced local function '+fn[:100]+
-                                            '. Verify a consumer before claiming behavior.')
+                        warnings.extend(workflow.lua_warnings(rel,workflow.lua_locals(src.decode('utf8')))[:15-len(warnings)])
                     prefix = '__'+info['name']+'__/'
                     for ref in re.findall(r"""\b(?:icon|filename)\s*=\s*["']([^"'\r\n]{1,2048}\.png)["']""",src.decode('utf8')):
                         if ref.startswith(prefix):
