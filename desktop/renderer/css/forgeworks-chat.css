@@ -1,0 +1,68 @@
+/* Forgeworks chat. Follow the resolved app scheme, including OS changes. */
+#window {
+  --chat-bg: light-dark(var(--well), #000);
+  --chat-ink: light-dark(var(--ink), #ededed);
+  --chat-soft: light-dark(var(--ink-2), #b4b4b4);
+  --chat-rule: light-dark(var(--line), #262626);
+  --chat-card: light-dark(var(--panel), #1b1b1b);
+  --chat-link: light-dark(#21643a, #79c58a);
+  --chat-width: 824px;
+}
+#window :is(#toolbar,#content,#scroller) {background-color:var(--chat-bg)}
+#window #sidebar::before {
+  inset:0; border-radius:0; box-shadow:none; background:var(--chat-bg);
+  border-right:1px solid var(--chat-rule);
+}
+#sidebar:not(.rail) :is(.sb-new,.sesrow,.sb-fhead,.wschip) {border-radius:9px}
+#sidebar:not(.rail) .wschip:not(:hover) {background:transparent}
+#sidebar:not(.rail) .sesrow {height:32px;color:var(--chat-soft);font-weight:400}
+#sidebar:not(.rail) .sesrow:is(:hover,.on) {color:var(--chat-ink);background:var(--chat-card)}
+#sidebar:not(.rail) .sesrow.on {background:light-dark(var(--panel-2),#232323)}
+#sidebar .sesrow.on :is(.sesmore,.t1) {color:inherit}
+#sidebar .sdot.running {background:var(--chat-link);border-color:var(--chat-link)}
+#sidebar .sb-list-head {color:var(--chat-soft);font-weight:500}
+
+#scroller > .col720,#content .composerwrap,#content .emptychat {max-width:var(--chat-width)}
+#scroller > .col720 {gap:18px}
+#scroller .turn.usr {margin:8px 0 12px}
+#scroller .prose {color:var(--chat-ink);font-size:calc(var(--fs-body) + 1px);line-height:1.6}
+#scroller .prose.usr.bubble {
+  background:light-dark(#d8f2da,#225e32);color:light-dark(#103b20,#f5fff6);
+  border-radius:23px;padding:10px 18px;
+}
+#scroller .prose:not(.usr) a {color:var(--chat-link);text-underline-offset:3px}
+#scroller .prose .mdh {font-weight:700;letter-spacing:-.012em;margin:9px 0 3px}
+#scroller .prose h2.mdh {font-size:1.23em}
+#scroller .prose h3.mdh {font-size:1.1em}
+#scroller .prose .mdlist li {margin:3px 0}
+#scroller .prose .mdblock,#scroller .prose > .mdpre {
+  background:var(--chat-card);border:0;border-radius:18px;box-shadow:none;margin:7px 0;
+}
+#scroller .prose .mdbar {background:transparent;padding:8px 12px 4px 16px;color:var(--chat-ink)}
+#scroller .prose .mdpre {background:var(--chat-card);padding:10px 16px 15px;overflow-x:auto}
+#scroller .prose .mdpre code {font-size:var(--fs-cap);line-height:1.65}
+#scroller .prose .mdcopy {color:var(--chat-soft)}
+#scroller .prose .mdcopy:is(:hover,:focus-visible) {color:var(--chat-link)}
+#scroller .prose .mdtblx {border:0;border-radius:0;box-shadow:none;background:transparent}
+#scroller .prose .mdtbl table {width:100%}
+#scroller .prose .mdtbl tr :is(td,th) {
+  background:transparent;padding:11px 10px;border-bottom-color:var(--chat-rule);
+}
+#scroller .prose .mdtbl tr > :first-child {padding-left:0}
+#scroller .prose .mdtbl th {color:var(--chat-ink);font-weight:600}
+#content #composer {
+  background:var(--chat-card);border-radius:26px;padding:8px 10px 6px;
+  gap:2px;box-shadow:0 0 0 1px var(--chat-rule);
+}
+#content #composer:focus-within {box-shadow:0 0 0 1px color-mix(in srgb,var(--chat-link) 55%,var(--chat-rule))}
+#composer .field .attbtn {order:-1;align-self:flex-end}
+#composer #entry {padding-left:4px;color:var(--chat-ink)}
+#composer .cfoot {margin:0 3px}
+#composer .cfoot .cchip {height:28px}
+#composer .sendbtn:not(.stop,.locked,.mute) {background:#347843;color:white}
+#composer .sendbtn:not(.stop,.locked,.mute):hover {background:#286137}
+@media (max-width:720px) {
+  #content .composerwrap {padding-inline:16px}
+  #scroller .prose.usr.bubble {max-width:88%}
+  #scroller .prose .mdtbl tr :is(td,th) {padding:8px 6px}
+}
