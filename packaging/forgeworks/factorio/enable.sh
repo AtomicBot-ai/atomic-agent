@@ -56,3 +56,4 @@ restart
 trap - EXIT
 if [[ -n "$previous" ]]; then unlink "$saved"; fi
 echo 'Factorio MCP builder active. Reopen Forgeworks AI to refresh tool descriptions.'
+if [[ -d "$dest/references" ]]; then echo "Local workflow references in $dest/references"; fi

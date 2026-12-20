@@ -7,7 +7,7 @@ import mod_workflow as workflow
 
 SPECS = {
     'factorio_mod_check': 'Check an edited Factorio-Mods folder containing info.json. Validate metadata, local literal PNG references and optional system luac syntax. No game launch.',
-    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
+    'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. Orbital Industry recovery builds run sandboxed Lua tests against the exact ZIP and pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
 HELP = ('Provide only the mod directory containing info.json, relative to the bridge workspace. '
@@ -197,6 +197,10 @@ def handle(name,a):
         if 'host_lua' in result:
             result['host_lua']['candidate_sha256'] = digest
             result['smoke_mods'] = [dict(path=path,sha256=digest),result['host_lua']['core_zip']]
+        try:
+            result['handoff']=workflow.mod_records.handoff(ws,result,base,paths)
+        except (ValueError,OSError,RecursionError) as exc:
+            result['handoff_error']=str(exc)[:300]
         result['absolute_path'] = str(Path(ws.root)/path)
         return result
 

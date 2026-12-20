@@ -658,4 +658,65 @@ return seen"""
         result=self.workflow('factorio_campaign',dict(path=self.path))['structuredContent']
         self.assertEqual(result['artifacts'][0]['definition']['cases'],['trip'])
         self.assertEqual(result['native'],'NOT RUN')
+    def test_reference_pages(self):
+        import mod_records as m
+        with patch.object(m,'ROOT',self.root):
+            f=self.root/m.FILES['rules']
+            f.write_text('## 16. Continue\n'+'a'*5000+'\n## 17. Next\n')
+            args=dict(document='rules',section=16)
+            first=self.workflow('forgeworks_reference',args)['structuredContent']
+            args.update(offset=first['next_offset'],sha256=first['sha256'])
+            self.assertNotIn('Next',m.reference(args)['text'])
+            f.write_text('changed')
+            with self.assertRaises(ValueError): m.reference(args)
+            with self.assertRaises(ValueError): m.reference(dict(document='../rules'))
+
+    def test_dev_handoff(self):
+        self.workflow('factorio_checkpoint',dict(path=self.path,objectives=['check trains']))
+        a=self.call()
+        file=self.root/a['handoff']['path']
+        self.assertIn('check trains',file.read_text())
+        self.assertIn(a['sha256'],file.read_text())
+        self.assertEqual(w.digest(file.read_bytes()),a['handoff']['sha256'])
+        self.assertFalse((self.src/file.name).exists())
+
+    def test_candidate_review(self):
+        (self.src/'debug-test.lua').write_text('return 1')
+        a=self.call()
+        artifact=dict(path=a['path'],sha256=a['sha256'])
+        ledger=self.src/'RC1-ACCEPTANCE.json'
+        case=dict(id='train',required=True,status='PENDING')
+        ledger.write_text(json.dumps(dict(cases=[case],outstanding_required=['a','b'],candidate_sha256='0'*64)))
+        args=dict(path=self.path,candidate=artifact)
+        result=self.workflow('factorio_release_review',args)['structuredContent']
+        self.assertEqual(result['status'],'BLOCKED')
+        self.assertIn('Ledger candidate hash differs',result['blockers'])
+        self.assertEqual(result['production_screen']['flagged_count'],1)
+        self.assertEqual(result['acceptance']['pending'],1)
+        self.assertEqual(result['acceptance']['outstanding'],2)
+        ledger.write_text(json.dumps(dict(cases=[case,case])))
+        self.assertTrue(self.workflow('factorio_release_review',args)['isError'])
+        self.assertIn('acceptance_error',self.workflow('factorio_campaign',dict(path=self.path))['structuredContent'])
+    def test_saved_native_markers(self):
+        import mod_records as m
+        job='Factorio-Mods/Tests/AIO-'+'a'*32
+        folder=self.root/job
+        folder.mkdir(parents=True)
+        log=folder/'aio.log'
+        log.write_text('FWL_CASE load PASS tick=25 players=1\n')
+        report=dict(job=job,status='PASS',mode='base',reported_failures=[],exit_code=0,
+                    mods=[dict(name='ore',sha256='b'*64)],
+                    cases=dict(load=dict(status='PASS',required_tick=20,required_players=1,
+                                          observations=[dict(tick=25,players=1)])))
+        def save():
+            report['logs']={'aio.log':self.ws.stat_file(job+'/aio.log')}
+            (folder/'report.json').write_text(json.dumps(report))
+        save()
+        self.assertEqual(m.replay(self.ws,job,'b'*64,None)['markers'],['load'])
+        for candidate,core in [('c'*64,None),('b'*64,'d'*64)]:
+            with self.assertRaises(ValueError): m.replay(self.ws,job,candidate,core)
+        log.write_text('FWL_CASE load FAIL tick=25 players=1\n')
+        with self.assertRaisesRegex(ValueError,'identity'): m.replay(self.ws,job,'b'*64,None)
+        save()
+        with self.assertRaisesRegex(ValueError,'markers'): m.replay(self.ws,job,'b'*64,None)
 if __name__=='__main__': unittest.main()

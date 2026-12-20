@@ -40,10 +40,13 @@ def edit_args(a):
 
 import factorio_aio as aio
 import mod_campaign as campaign
+import mod_records
 SCALAR={'type':['integer','boolean','string']}
 TOOLS=[
     spec('factorio_native_prepare','Resolve required transitive installed ZIPs, preserve exact pins and stage missing dependencies privately. No launch. Pass returned mods unchanged to factorio_smoke.',dict(mods=aio.MODS,mode=aio.MODE),['mods','mode']),
-    spec('factorio_campaign','Discover test definitions, scenarios, test ZIPs and saved objectives under one project folder. Read this on continuation.',dict(path=w.PATH),['path'],True),
+    spec('forgeworks_reference','Read a local reference page. For rules select section 0 through 17. Pass next_offset as offset and pin sha256 on subsequent pages.',dict(document=dict(type='string',enum=list(mod_records.FILES)),section=w.int_schema(0,17),offset=w.int_schema(0,524288),sha256=w.SHA),['document'],True),
+    spec('factorio_release_review','Screen a pinned candidate ZIP against RC1-ACCEPTANCE.json in project path and flag possible development files. Optional jobs are AIO directories for log replay. Never grants release approval.',dict(path=w.PATH,jobs=dict(type='array',items=w.PATH,maxItems=8,uniqueItems=True),candidate=w.schema(dict(path=w.PATH,sha256=w.SHA),['path','sha256'])),['path','candidate'],True),
+    spec('factorio_campaign','Read project state, acceptance and continuation rules. Discover test definitions, scenarios, test ZIPs and saved objectives under one project folder. Read this on continuation.',dict(path=w.PATH),['path'],True),
     spec('factorio_checkpoint','Persist remaining objectives for this project folder across chats. Supply prior checkpoint SHA-256 when replacing. Empty list clears objectives.',dict(path=w.PATH,objectives=dict(type='array',maxItems=12,items=dict(type='string',maxLength=400)),expected_sha256=w.SHA),['path','objectives']),
     spec('factorio_regression','Generate and run isolated Lua assertions for an exported pure function. path is mod folder. module is relative without .lua. Use expected outcomes from the specification, never observed output alone.',dict(path=w.PATH,module=w.PATH,function=w.PATH,cases=dict(type='array',minItems=1,maxItems=32,items=w.schema(dict(args=dict(type='array',items=SCALAR,maxItems=12),expected=SCALAR),['args','expected']))),['path','module','function','cases']),
     spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Optional plan is an existing factorio_aio JSON request under Factorio-Mods/Tests. Validate candidate, test mods, cases and scenario or disposable save. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA,'plan':w.PATH},['path'],True),
@@ -188,11 +191,13 @@ def run(name,a):
     schema=BY_NAME[name]['inputSchema']
     if not set(schema['required'])<=set(a)<=set(schema['properties']):
         raise ValueError(f"{name} requires {schema['required']}. Allowed keys {list(schema['properties'])}")
+    if name=='forgeworks_reference': return mod_records.reference(a)
     if name=='factorio_native_prepare': return campaign.prepare(w.ws(),a)
     p=w.parts(a['path'])
     if p[0]!='Factorio-Mods': raise ValueError('Expected Factorio-Mods workspace path')
     ws=w.ws()
-    if name=='factorio_campaign': return campaign.discover(ws,a['path'])
+    if name=='factorio_release_review': return mod_records.review(ws,a)
+    if name=='factorio_campaign': return dict(campaign.discover(ws,a['path']),**mod_records.context(ws,a['path']))
     if name=='factorio_checkpoint': return campaign.checkpoint(ws,a)
     if name=='factorio_regression': return campaign.regression(ws,a)
     if name=='factorio_aio_inspect': return inspect_aio(ws,p,a)

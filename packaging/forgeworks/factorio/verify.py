@@ -30,7 +30,7 @@ def verify():
 
 def validate_catalog(catalog,baseline):
     names=set(catalog)
-    required=set(baseline)|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression'}
+    required=set(baseline)|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review'}
     if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
     for name in ('factorio_mod_check','factorio_mod_build'):
         tool=catalog[name]

@@ -11,8 +11,18 @@ def stage(base, dest):
     marker="TOOLS.extend(workspace.TOOLS)"
     if original.count(hook)!=1 or original.count(marker)!=1 or 'mod_builder' in original:
         raise ValueError('Unrecognised bridge hooks. Service unchanged.')
-    for n in ('mod_builder.py','mod_campaign.py','mod_workflow.py','mod_lua.py','test_mod_builder.py'):
+    for n in ('mod_builder.py','mod_campaign.py','mod_records.py','mod_workflow.py','mod_lua.py','test_mod_builder.py'):
         shutil.copyfile(src/n,dest/n)
+    refs=src/'references'
+    if refs.exists():
+        if refs.is_symlink(): raise ValueError('Unsafe references folder')
+        (dest/'references').mkdir(mode=0o700)
+        for name in ('UPDATED-FORGEWORKS-PROJECT-RULES.md','FORGEWORKS-CONTINUATION-TEMPLATE.md',
+                     'FORGEWORKS-TEST-KIT-TEMPLATE.md','FORGEWORKS-MOD-PORTAL-TEMPLATE.md'):
+            f=refs/name
+            if f.is_symlink() or not f.is_file() or f.stat().st_size>524288:
+                raise ValueError('Invalid reference '+name)
+            shutil.copyfile(f,dest/'references'/name)
     patch=original.replace(marker,marker+'\nsys.path.append('+repr(str(dest))+')\nimport mod_builder\nTOOLS.extend(mod_builder.TOOLS)')
     patch=patch.replace(hook,'if name in mod_builder.SPECS or name in mod_builder.workflow.BY_NAME: return mod_builder.call(name,a)\n        '+hook)
     guard="""if name=='workspace_write' and (not {'path','data'}<=set(a) or set(a)-{'path','data','encoding','expected_sha256'}):
@@ -45,7 +55,7 @@ def stage(base, dest):
             out=subprocess.check_output([sys.executable,'-I','-B',str(path),'--preflight'],timeout=20)
             return set(json.loads(out)['server_tools'])
         before=names(base/'bridge.py')
-        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression'}:
+        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review'}:
             raise ValueError('Unexpected tool inventory')
         (dest/'tools.json').write_text(json.dumps(sorted(before)))
         # Check the staged MCP response before changing the service drop-in.
