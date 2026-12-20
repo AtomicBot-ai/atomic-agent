@@ -38,7 +38,7 @@ export function developmentInstructions(original:{name:string;text:string}|null,
   const enabled = pref ? pref !== "off" : /factorio/i.test(projectName);
   const route = enabled ? "[Forgeworks local Factorio "+(pref??"auto")+"]\n" : "";
   const build=enabled ?
-    "For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. Report unavailable checks and finish independent work.\n" : "";
+    "For Factorio mods under Factorio-Mods, use the Local Bridge factorio_mod_build on the edited mod folder when available. Attach the returned absolute_path via reply. Distinguish static checks from native tests. Never install or compile Lua, clean temporary trees or force-delete files to run checks. A missing scenario or assertion set blocks only that native test. Map smoke does not prove gameplay acceptance. Continue independent implementation. Comments, unused locals and discarded results alone do not demonstrate new behaviour. Give one final report that supersedes any earlier draft.\n" : "";
   return {instructions:original,fallback:route+directive+"\n"+build+"\nUser request and context:\n"};
 }
 

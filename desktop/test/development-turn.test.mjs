@@ -106,3 +106,13 @@ test('two development reports show the latest and keep differing evidence access
   assert.ok(output.includes(report+'</details>'));
   assert.equal(ui.report({},report+'\n'+report,String),report+'\n'+report);
 });
+test('a joined Package heading supersedes an obsolete no-ZIP draft without losing it',()=>{
+  const item={development:true};
+  const draft='**Package**\nNo new ZIP\nChanges\nNone\nFresh tests\nNone\nBlockers\n1. Pending.';
+  const final=draft.replace('No new ZIP','mod.zip');
+  const out=ui.report(item,draft+draft+final,String);
+  assert.ok(out.startsWith(final+'<details>'));
+  assert.equal(out.split('No new ZIP').length,2);
+  const code=draft+'\n```\n'+final+'\n```';
+  assert.equal(ui.report(item,code,String),code);
+});

@@ -5,8 +5,33 @@ import type { CompressedToolResult } from "../compressor/result-compressor.js";
 
 const root="/mnt/other/ChatGPT-Workspace";
 type Mod={path:string,sha256:string};
-type State={passes:Map<string,string>,failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
+type State={limited:Set<string>,passes:Map<string,string>,failures:number,firstFailure?:string,changed:Set<string>,checked:Set<string>,held?:boolean,denied?:boolean,smoke:Map<string,Mod[]>,revisions:Map<string,string>,dirty:Set<string>,archives:Map<string,string>};
 const turns=new Map<string,State>();
+
+// A new binding for the same call is insufficient evidence on its own.
+// Do not infer whether a later edit will use it or whether behaviour changed.
+function limitedEdit(file:unknown,kind:unknown,args:Record<string,unknown>){
+  if(kind==="documentation"||kind==="comments or whitespace")return true;
+  if(typeof file!=="string")return false;
+  if(/\.(md|txt)$/i.test(file))return true;
+  if(!file.endsWith(".lua"))return false;
+  const before=args.oldString??args.old_string??args.old??args.find??args.old_text;
+  const after=args.newString??args.new_string??args.new??args.replace??args.new_text;
+  if(typeof before!=="string"||typeof after!=="string")return false;
+  const code=(text:string)=>text.split("\n").map(line=>line.trim()).filter(line=>line&&!line.startsWith("--"));
+  const left=code(before), right=code(after);
+  if(left.length!==right.length)return false;
+  const binding=/^local\s+([a-zA-Z_]\w*(?:\s*,\s*[a-zA-Z_]\w*)*)\s*=\s*(.+)$/;
+  return right.every((line,i)=>{
+    const old=left[i]!;
+    if(line===old)return true;
+    const next=binding.exec(line),previous=binding.exec(old);
+    if(!next||next[2]!== (previous?.[2]??old)||!/^\w+[.:\w]*\s*\(.*\)$/.test(next[2]!))return false;
+    const existing=previous?.[1]?.split(/\s*,\s*/)??[];
+    const names=next[1]!.split(/\s*,\s*/);
+    return names.length>existing.length&&existing.every((name,j)=>names[j]===name);
+  });
+}
 
 // Scope is a desktop development turn, never a global preference or an MCP
 // server name guessed from a plugin. All translations precede normal admission.
@@ -23,7 +48,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
   const key=JSON.stringify([ctx.session.id,deps.turnId,cwd,prefix]);
   if(!turns.has(key)){
     if(turns.size>=64)turns.delete(turns.keys().next().value!);
-    turns.set(key,{passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
+    turns.set(key,{limited:new Set(),passes:new Map(),failures:0,changed:new Set(),checked:new Set(),smoke:new Map(),revisions:new Map(),dirty:new Set(),archives:new Map()});
   }
   const state=turns.get(key)!;
   const capabilities=names.map(n=>n.slice(prefix.length)).filter(n=>/^(workspace_|factorio_|comfyui_flux_|render_)/.test(n));
@@ -31,10 +56,11 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     ". Discover recovery candidates via factorio_find on Factorio-Mods/Tests. Verify active source and info.json before edits. Use existing qualified ComfyUI tools for authorized private previews and existing render tools for Blender only when requested. Use workspace_read utf8 then factorio_edit with expected_sha256. Use workspace_stat then factorio_extract_mod on canonical mod ZIPs. Build with factorio_mod_build. Inspect host_lua on recovery builds. A failed test requires a correction before rebuilding. Never retry unchanged errors or substitute a shell command. For authorized native tests use factorio_smoke with exact ZIP paths and hashes including dependencies. Respect qualification and graphics restrictions. Use shell only for unsupported tasks. Never bypass a refused call.";
   const automatic=mode!=="manual"&&!ctx.terminalOnly&&!ctx.toolSet;
   const followUp="No source edit has been confirmed in this turn. A new ZIP alone does not advance development. If the first fix is present, choose another outstanding permitted task from the handoff without asking for routine prioritisation. Reproduce it, edit via factorio_edit and run a fresh relevant check. Use factorio_inventory for actual host availability. Respect restrictions and denials. Never make cosmetic changes just to produce a diff. If blocked, report the concrete blocker once.";
+  const limitedNotice="Only documentation, formatting or a result binding has been observed for this source. Show where the value affects a real outcome and test it, or implement another permitted change. Report a blocker if no functional change is possible.";
   function holdReply(){
     if(!automatic||state.failures||state.held||state.denied||state.changed.size||!has("factorio_edit"))return;
     state.held=true;
-    return followUp;
+    return state.limited.size?limitedNotice:followUp;
   }
   function scoped(path:unknown){
     if(typeof path!=="string"||!path||path.split("/").includes(".."))return;
@@ -92,6 +118,9 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
       if(!ctx.terminalOnly&&!ctx.toolSet&&test&&has("factorio_smoke")){
         state.smoke.delete(test[0]);
         return send("factorio_smoke",{mods:test[1],mode:mode.slice(6)});
+      }
+      if(automatic&&state.limited.size&&!state.changed.size&&typeof a.text==="string"){
+        return {...batch,calls:[{...call,args:{...a,text:"**Functional change unconfirmed.** The observed edits alone do not establish new behaviour.\n\n"+a.text}}]};
       }
       if(!state.archives.size||!(a.attachments===undefined||Array.isArray(a.attachments)))return batch;
       const attachments=[...new Set([...(a.attachments??[]),...state.archives.values()])];
@@ -193,6 +222,11 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
         if(file.startsWith(source+"/")&&scoped(root+"/"+source)===source){
           state.archives.delete(source);
           state.smoke.delete(source);
+          if(automatic&&!state.changed.has(source)&&limitedEdit(file,null,{})){
+            state.limited.add(source);
+            continue;
+          }
+          state.limited.delete(source);
           state.dirty.add(source);
           state.changed.add(source);
         }
@@ -203,6 +237,11 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     if(n==="factorio_edit"){
       state.archives.delete(r.source);
       state.smoke.delete(r.source);
+      if(automatic&&!state.changed.has(r.source)&&limitedEdit(r.path??args.path,r.edit_kind,args)){
+        state.limited.add(r.source);
+        return;
+      }
+      state.limited.delete(r.source);
       state.dirty.add(r.source);
       state.changed.add(r.source);
     }
@@ -210,6 +249,7 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
         /^Factorio-Mods\/Builds\/[a-f0-9]{20}\/[\w-]+_\d+\.\d+\.\d+\.zip$/.test(String(r.path))&&
         r.absolute_path===root+"/"+String(r.path)&&scoped(r.absolute_path)){
       state.dirty.delete(r.source);
+      if(automatic&&state.limited.has(r.source))return;
       state.archives.set(r.source,r.absolute_path);
       if(mode.startsWith("smoke-") && typeof r.sha256==="string" && /^[a-f0-9]{64}$/.test(r.sha256))
       {
@@ -246,5 +286,5 @@ export function factorioBridge(ctx:StepContext,deps:StepDependencies) {
     ] as const) if(rx.test(cmd)&&has(name))return prefix+name;
   }
   const passed=automatic&&state.passes.size?" A Lua selection already passed this turn. Avoid duplicate checks. "+(state.dirty.size?"Package edited sources now.":state.changed.size?"Report the verified delivery.":followUp):"";
-  return {repeatNotice,notice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed,route,observe,shellAlternative,holdReply};
+  return {repeatNotice,notice:automatic&&state.limited.size&&!state.failures?notice+" "+limitedNotice:state.failures?notice+" First failure — "+state.firstFailure+". Correct the cause or report the blocker now.":automatic&&state.checked.size&&!state.changed.size&&!state.denied?notice+" "+followUp:notice+passed,route,observe,shellAlternative,holdReply};
 }

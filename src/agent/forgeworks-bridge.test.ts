@@ -143,3 +143,27 @@ it('withholds the duplicate at admission and sends a correction without pretendi
   expect(dispatch.suppressed?.call.tool).toBe(suite);
   expect(notes[0]).toContain('No fresh execution');
 });
+it('does not auto-deliver a comment edit or an extra unused result binding',()=>{
+  const r=router('auto',true,'result-binding')!;
+  r.observe({...edited,details:{structuredContent:{...edited.details.structuredContent,edit_kind:'comments or whitespace'}}},{});
+  expect(r.route(reply).calls[0]?.tool).toBe('reply');
+  r.observe(edited,{oldString:'inspect(x)',newString:'-- explain\nlocal value, reason = inspect(x)'});
+  expect(r.holdReply()).toContain('result binding');
+  r.observe(built,{path:source});
+  expect(r.route(reply).calls[0]?.args.attachments).toBeUndefined();
+  expect(r.route(reply).calls[0]?.args.text).toContain('Functional change unconfirmed');
+  r.observe(edited,{oldString:'return nil',newString:'return reason'});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('keeps a functional edit dirty when comments are edited later',()=>{
+  const r=router('auto',true,'mixed')!;
+  r.observe(edited,{oldString:'return 1',newString:'return 2'});
+  r.observe(edited,{oldString:'-- a',newString:'-- b'});
+  expect(r.route(reply).calls[0]?.tool).toBe(prefix+'factorio_mod_build');
+});
+it('manual mode leaves documentation delivery available',()=>{
+  const r=router('manual',true,'manual-docs')!;
+  r.observe(edited,{oldString:'-- a',newString:'-- b'});
+  r.observe(built,{path:source});
+  expect(r.route(reply).calls[0]?.args.attachments).toEqual([cwd+'/'+zip]);
+});

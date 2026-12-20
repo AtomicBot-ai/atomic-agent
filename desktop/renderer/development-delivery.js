@@ -12,16 +12,26 @@ const DevelopmentDelivery=(()=>{
       const line=match[0].trim();
       if(/^(?:```|~~~)/.test(line))fence=!fence;
       if(fence)continue;
+      // A streamed final answer can start directly after the last blocker.
+      const joined=/(?:\*\*Package:?\*\*|#{1,6}\s+Package:?)$/i.exec(match[0]);
+      if(joined&&joined.index>0&&match[0].slice(0,joined.index).trim()&&heads.at(-1)?.[0]==='blockers'){
+        heads.push(['package',match.index+joined.index]);
+        continue;
+      }
       const title=line.replace(/^#{1,6}\s+/,'').replace(/\*\*/g,'').replace(/:$/,'').trim().toLowerCase();
       if(['package','changes','fresh tests','blockers'].includes(title))heads.push([title,match.index]);
     }
-    const labels='package,changes,fresh tests,blockers';
-    if(heads.map(h=>h[0]).join(',')!==labels+','+labels)return render(text);
-    const first=text.slice(heads[0][1],heads[4][1]).trim();
-    const last=text.slice(heads[4][1]).trim();
+    const labels=['package','changes','fresh tests','blockers'];
+    if(heads.length<8||heads.length%4||heads.some(([h],i)=>h!==labels[i%4]))return render(text);
+    const last=text.slice(heads.at(-4)[1]).trim();
+    const previous=new Set();
+    for(let i=0;i<heads.length-4;i+=4){
+      const earlier=text.slice(heads[i][1],heads[i+4][1]).trim();
+      if(earlier!==last)previous.add(earlier);
+    }
     const before=text.slice(0,heads[0][1]).trim();
     return render([before,last].filter(Boolean).join('\n\n'))+
-      (first===last?'':'<details><summary>Earlier report from this reply</summary>'+render(first)+'</details>');
+      [...previous].map(first=>'<details><summary>Earlier report from this reply</summary>'+render(first)+'</details>').join('');
   }
   function restore(log){
     const last=log.at(-1);
