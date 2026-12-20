@@ -196,3 +196,9 @@ Edit responses report unreferenced local functions and table declarations before
 Simple local assignments with repeated writes and no apparent read generate advisory warnings. This lexical scan cannot resolve scopes or prove reachability. The behavior_evidence field describes the limits of automated validation. Cite a changed assertion separately.
 
 Use factorio_edit with path, expected_sha256 and an edits array of 1 to 12 objects with oldString and newString. Every oldString must match once in the same original file. Non-overlapping replacements are applied together under one workspace revision check and backup. Validation errors leave the file untouched. This single-file operation does not provide cross-file transactions.
+
+## Native AIO input checks
+
+Call factorio_aio_inspect with path pointing to the candidate ZIP and optional plan pointing to an existing reviewed JSON request under Factorio-Mods/Tests (up to 24 KiB). Supply the complete factorio_aio arguments directly in the JSON. Include mods with exact paths and SHA-256 values, including the candidate and any separate test mod. Provide 1–32 cases with id, min_tick and min_players, plus either scenario (MOD/SCENARIO in any staged mod) or save (disposable Tests ZIP with path and sha256). Only use assertions actually implemented by the harness. Never translate acceptance ledger labels into passing markers.
+
+INPUTS VALIDATED means structural checks passed. Review the returned request before separately authorizing execution. Inspection cannot verify emitted FWL_CASE markers, native loading, compatibility or gameplay. Re-pin changed inputs after review. Keep custom GUI and reload campaigns separate when they use a different evidence format.

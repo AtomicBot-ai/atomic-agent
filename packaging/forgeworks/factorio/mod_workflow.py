@@ -39,7 +39,7 @@ def edit_args(a):
     raise ValueError(EDIT_HELP+' Do not mix pairs or include extra options.')
 
 TOOLS=[
-    spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Returns real scenario IDs and mod digest. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA},['path'],True),
+    spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Optional plan is an existing factorio_aio JSON request under Factorio-Mods/Tests. Validate candidate, test mods, cases and scenario or disposable save. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA,'plan':w.PATH},['path'],True),
     spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. Orbital Industry recovery: send only path to the editable mod directory. Automatically uses sibling kit tests and verified Core ZIP. Discovers project fixtures from selected tests or -- forgeworks-fixture: declarations. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
          {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
@@ -232,7 +232,7 @@ def dependencies(ws,p):
 
 AIO_HELP = ('factorio_aio requires mods [{path,sha256}], cases [{id,min_tick,min_players}] '
             'and exactly one scenario "MOD/SCENARIO" or save {path,sha256} under Factorio-Mods/Tests. '
-            'Use factorio_aio_inspect with path to a staged ZIP. Never invent assertion IDs or thresholds. '
+            'Use factorio_aio_inspect with path to a staged ZIP and optional plan. Zero embedded scenarios does not exclude a separate test mod or disposable save. Look for an existing aio.json in the test kit. Only FWL_CASE markers count. Never invent assertion IDs or thresholds. '
             'For authorized map smoke only use factorio_smoke. Smoke is not gameplay acceptance.')
 
 
@@ -254,7 +254,7 @@ def aio_error(a):
         return str(exc)[:160]+'. '+AIO_HELP
 
 
-def scenarios(mod, paths):
+def scenarios(mod, paths, limit=32):
     import factorio_aio as aio
     found = []
     for path in sorted(paths):
@@ -263,12 +263,65 @@ def scenarios(mod, paths):
             identifier = mod+'/'+parts[1]
             if aio.SCENARIO.fullmatch(identifier):
                 found.append(identifier)
-    return dict(scenarios=found[:32],scenario_count=len(found),native='NOT RUN',requirements=AIO_HELP)
+    return dict(scenarios=found[:limit],scenario_count=len(found),native='NOT RUN',requirements=AIO_HELP)
 
 
 def inspect_aio(ws,p,a):
+    import factorio_aio as aio
+    result=inspect_zip(ws,p,a,all_scenarios='plan' in a)
+    result['status']='INPUTS REQUIRED'
+    result['next']='Inspect the test kit for an explicit case list and a staged scenario mod or test save. Continue independent work if absent.'
+    if 'plan' not in a:
+        return result
+    path=a['plan']
+    parts=w.parts(path)
+    if parts[:2]!=['Factorio-Mods','Tests'] or not path.endswith('.json'):
+        raise ValueError('Expected an existing JSON plan under Factorio-Mods/Tests')
+    if ws.stat_file(path)['size']>w.CHUNK:
+        raise ValueError('Plan exceeds one workspace chunk')
+    data=ws.read(path,encoding='utf8')
+    if data['next_offset'] is not None:
+        raise ValueError('Incomplete plan')
+    try:
+        request=json.loads(data['data'],object_pairs_hook=ft.unique_metadata)
+    except RecursionError as exc:
+        raise ValueError('Plan nesting limit exceeded') from exc
+    if not isinstance(request,dict):
+        raise ValueError('Expected factorio_aio request object')
+    error=aio_error(request)
+    if error: raise ValueError(error)
+    candidate=result['mods'][0]
+    if candidate not in request['mods']:
+        raise ValueError('Plan does not pin this exact candidate path and SHA-256')
+    ticks=request.get('ticks',36000)
+    phase=request.get('phase','journey')
+    if (not w.integer(ticks,1,aio.MAX_TICKS) or not w.integer(request.get('timeout_seconds',120),15,180)
+        or not isinstance(phase,str) or not aio.CASE.fullmatch(phase) or phase.startswith('-')):
+        raise ValueError('Invalid native run bounds or phase')
+    scenario=request.get('scenario')
+    found=False
+    total=0
+    for artifact in request['mods']:
+        total+=ws.stat_file(artifact['path'])['size']
+        if total>10*w.GIB: raise ValueError('Aggregate size bound')
+        inspected=result if artifact==candidate else inspect_zip(ws,w.parts(artifact['path']),artifact,all_scenarios=True)
+        if scenario in inspected['scenarios']: found=True
+    if scenario and not found:
+        raise ValueError('Scenario missing from inspected staged mods')
+    if 'save' in request:
+        save=request['save']
+        if total+ws.stat_file(save['path'])['size']>10*w.GIB:
+            raise ValueError('Aggregate size bound')
+        inspect_zip(ws,w.parts(save['path']),save,save_only=True)
+    result['scenarios']=result['scenarios'][:32]
+    result.update(status='INPUTS VALIDATED',plan_sha256=data['sha256'],request=request,
+                  next='Review the pinned request and authorization before factorio_aio. Gameplay assertions have not run.')
+    return result
+
+
+def inspect_zip(ws,p,a,save_only=False,all_scenarios=False):
     import zipfile
-    ft.zip_name(p[-1])
+    if not save_only: ft.zip_name(p[-1])
     with tempfile.TemporaryDirectory() as tmp, ws.anchor() as (root,mid),ws.directory(root,mid,p[:-1]) as d:
         target=Path(tmp)/p[-1]
         with os.fdopen(ws.file_fd(d,mid,p[-1]),'rb') as f,target.open('xb') as out:
@@ -286,9 +339,13 @@ def inspect_aio(ws,p,a):
         if 'sha256' in a and a['sha256']!=digest:
             raise ValueError('ZIP hash mismatch')
         try:
+            if save_only:
+                import factorio_aio as aio
+                aio.validate_save(target)
+                return
             name,version=ft.validate_zip(target)
             with ft.native_archive(target) as (z,entries):
-                result=scenarios(name,[i.filename.split('/',1)[1] for i in entries if not i.is_dir()])
+                result=scenarios(name,[i.filename.split('/',1)[1] for i in entries if not i.is_dir()],limit=None if all_scenarios else 32)
         except (zipfile.BadZipFile,KeyError,IndexError,RuntimeError) as exc:
             raise ValueError('Invalid staged mod ZIP') from exc
         result.update(mods=[dict(path=a['path'],sha256=digest)],version=version)

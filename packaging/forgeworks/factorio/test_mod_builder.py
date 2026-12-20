@@ -553,4 +553,35 @@ return seen"""
             args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],edits=edits)
             self.assertTrue(self.workflow('factorio_edit',args)['isError'])
             self.assertEqual(self.lua.read_text(),'local ore = 1')
+    def test_external_aio_inputs(self):
+        build=self.call()
+        candidate={k:build[k] for k in ('path','sha256')}
+        tests=self.root/'Factorio-Mods/Tests'
+        tests.mkdir(exist_ok=True)
+        def artifact(name,entries):
+            target=tests/name
+            with zipfile.ZipFile(target,'w') as z:
+                for key,value in entries.items(): z.writestr(key,value)
+            return dict(path=str(target.relative_to(self.root)),sha256=w.digest(target.read_bytes()))
+        fixture=artifact('probe_1.0.0.zip',{'probe_1.0.0/info.json':'{"name":"probe","version":"1.0.0"}',
+                        'probe_1.0.0/scenarios/journey/control.lua':'-- structural fixture only'})
+        save=artifact('test.zip',{'test/level.dat':'fixture'})
+        def inspect(plan):
+            (tests/'aio.json').write_text(json.dumps(plan))
+            return self.workflow('factorio_aio_inspect',dict(candidate,plan='Factorio-Mods/Tests/aio.json'))
+        plan=dict(mods=[candidate,fixture],cases=[dict(id='trip',min_tick=1,min_players=0)],scenario='probe/journey')
+        with patch.object(bridge.factorio_aio,'handle') as native:
+            for valid in (plan,dict(mods=[candidate],cases=plan['cases'],save=save)):
+                reply=inspect(valid)
+                self.assertIn('structuredContent',reply)
+                result=reply['structuredContent']
+                self.assertEqual(result['scenario_count'],0)
+                self.assertEqual(result['status'],'INPUTS VALIDATED')
+                self.assertEqual(result['native'],'NOT RUN')
+                self.assertEqual(result['request'],valid)
+            for bad in (dict(plan,mods=[fixture]),dict(plan,scenario='probe/missing'),dict(plan,cases=[]),
+                        dict(plan,save=save),dict(plan,mods=[candidate,dict(fixture,sha256='a'*64)]),
+                        dict(plan,ticks=0),dict(mods=[candidate],cases=plan['cases'],save=dict(save,sha256='b'*64))):
+                self.assertTrue(inspect(bad)['isError'])
+            native.assert_not_called()
 if __name__=='__main__': unittest.main()

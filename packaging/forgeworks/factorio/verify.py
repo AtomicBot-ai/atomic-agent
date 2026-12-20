@@ -41,6 +41,8 @@ def verify():
         raise ValueError('Missing project fixture support on port 8001')
     if 'unreferenced local functions' not in catalog['factorio_mod_build']['description']:
         raise ValueError('Missing Lua helper checks on port 8001')
+    if 'plan' not in catalog['factorio_aio_inspect']['inputSchema']['properties']:
+        raise ValueError('AIO plan inspection unavailable')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
     if not {'oldString','newString','old_string','new_string','find','replace','edits'}<=set(fields) or 'write-only locals' not in edit or 'lua_warnings' not in edit['description'] or 'redundant Lua guards' not in edit['description']:
