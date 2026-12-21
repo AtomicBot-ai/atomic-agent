@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "./api";
-import type { AgentStatus, Approval, ReasoningLevel, SessionRow } from "./api";
-import { applyEvent, itemsFromSession, sessionTitle, type ChatEvent, type Item } from "./model";
+import type { AgentStatus, Approval, CodingMode, ReasoningLevel, SessionRow } from "./api";
+import { applyEvent, displayedRequest, itemsFromSession, sessionTitle, type ChatEvent, type Item } from "./model";
 import { Sidebar } from "./components/Sidebar";
 import { MessageView } from "./components/Message";
 import { Composer } from "./components/Composer";
@@ -56,6 +56,8 @@ export default function App() {
   /** The reasoning levels the active model takes (from the agent), and each chat's pick. */
   const [levels, setLevelsAvailable] = useState<ReasoningLevel[]>([]);
   const [chatLevels, setChatLevels] = useState<Record<string, ReasoningLevel>>(rememberedLevels);
+  /** Each chat's coding mode, as the agent holds it ("new" for a chat not started yet). */
+  const [modes, setModes] = useState<Record<string, CodingMode>>({});
   const ready = status?.state === "ready";
 
   const refreshSessions = useCallback(() => {
@@ -110,6 +112,10 @@ export default function App() {
     setProjectPage(null);
     setSettings(false);
     setError(null);
+    api.getCodingMode(id).then((r) => {
+      const m = r.mode === "plan" || r.mode === "auto" ? r.mode : "default";
+      setModes((x) => ({ ...x, [id]: m }));
+    }).catch(() => {});
     if (running[id]) return; // a live turn's items are newer than the store
     api.loadSession(id)
       .then((turns) => setItems((all) => ({ ...all, [id]: itemsFromSession(turns) })))
@@ -124,7 +130,8 @@ export default function App() {
     if (!current) setCurrent(sid);
     turnSession.current.set(turnId, sid);
     const projectOfTurn = current ? projects.chats[current] ?? null : draftProject;
-    guarded.current.set(turnId, { turnId, sessionId: sid, project: projectOfTurn ?? "local" });
+    const mode = modes[current ?? "new"] ?? "default";
+    guarded.current.set(turnId, { turnId, sessionId: sid, project: projectOfTurn ?? "local", local: mode !== "plan" });
     const level = chatLevels[current ?? "new"] ?? "auto";
     setRunning((r) => ({ ...r, [sid]: turnId }));
     setItems((all) => ({ ...all, [sid]: [...(all[sid] ?? []), { kind: "user", id: `u-${turnId}`, text }] }));
@@ -133,7 +140,12 @@ export default function App() {
       // continuation with the Guard's notes for a cont.
       const ctx = await api.turnContext(turnId, current, joining);
       const session = current && continuation(text) ? { turns: await api.loadSession(current).catch(() => []) } : null;
-      const built = buildTurn(text, ctx, current, session);
+      const built = buildTurn(text, ctx, current, session, mode === "plan");
+      // A new chat takes the mode picked before its first message.
+      if (!current && mode !== "default") {
+        await api.setCodingMode(sid, mode);
+        setModes((x) => ({ ...x, [sid]: mode, new: "default" }));
+      }
       setTurnInfo((m) => ({ ...m, [sid]: { ...built, at: Date.now() } }));
       await api.sendChat(turnId, sid, built.text, joining, levels.includes(level) ? level : "auto");
       if (!current && level !== "auto") pickLevel(sid, level);
@@ -143,7 +155,25 @@ export default function App() {
       setRunning((r) => { const n = { ...r }; delete n[sid]; return n; });
       setError(String(e));
     }
-  }, [current, draftProject, projects, chatLevels, levels]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current, draftProject, projects, chatLevels, levels, modes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Take back the last question and its answer, then ask it again (desktop "Regenerate"). */
+  const regenerate = useCallback(async () => {
+    if (!current || running[current]) return;
+    setError(null);
+    try {
+      const r = await api.rollbackLastTurn(current);
+      const turns = await api.loadSession(current);
+      setItems((all) => ({ ...all, [current]: itemsFromSession(turns) }));
+      if (r.text) await send(displayedRequest(r.text));
+    } catch (e) { setError(`Could not regenerate: ${e}`); }
+  }, [current, running, send]);
+
+  const pickMode = (m: CodingMode) => {
+    const key = current ?? "new";
+    setModes((x) => ({ ...x, [key]: m }));
+    if (current) api.setCodingMode(current, m).catch((e) => setError(`Could not change the mode: ${e}`));
+  };
 
   /** A note in a live turn, from this app (the Guard). */
   const note = (turnId: string, text: string) => {
@@ -209,6 +239,7 @@ export default function App() {
   const elsewhere = approvals.length - mine.length;
   const page = !settings && projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
   const chatView = !page && !settings;
+  const lastAnswer = (() => { for (let i = shown.length - 1; i >= 0; i--) { if (shown[i].kind === "user") return -1; if (shown[i].kind === "assistant") return i; } return -1; })();
   const level = chatLevels[current ?? "new"] ?? "auto";
   const row = current ? allSessions.find((s) => s.id === current) : undefined;
   const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export", title?: string) => {
@@ -307,7 +338,10 @@ export default function App() {
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
                   </div>
                 )}
-                {shown.map((it, i) => <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1} />)}
+                {shown.map((it, i) => (
+                  <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1}
+                    onRegenerate={!busy && it.kind === "assistant" && !it.note && i === lastAnswer ? () => void regenerate() : undefined} />
+                ))}
                 {busy && shown.at(-1)?.kind === "user" && <div className="fw-pulse h-2 w-2 rounded-full bg-accent" aria-label="Working" />}
                 {mine.map((a) => <ApprovalCard key={a.approvalId} a={a} onAnswer={(d) => answer(a, d)} />)}
                 {elsewhere > 0 && <div className="text-[13px] text-warn">{elsewhere} approval{elsewhere === 1 ? "" : "s"} waiting in another chat.</div>}
@@ -324,7 +358,8 @@ export default function App() {
               )}
               <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
                 levels={levels} level={level} onLevel={(l) => pickLevel(current ?? "new", l)}
-                hint={(t) => (!busy && chatProject && continuation(t) ? `Development continuation in ${chatProject.name}` : null)} />
+                projectId={chatProject?.id ?? null} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode}
+                hint={(t) => (!busy && chatProject && continuation(t) && (modes[current ?? "new"] ?? "default") !== "plan" ? `Development continuation in ${chatProject.name}` : null)} />
             </div>
           </>
         )}

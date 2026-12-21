@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.5.0)
+# Forgeworks AI Next (frontend 0.6.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -115,9 +115,33 @@ Factorio panels, so `cont` runs can move here:
   MCP restart, enable and disable, model switch, and chat rename, archive and
   trash (`call_allowed` in `src-tauri/src/lib.rs`).
 
-Not yet here: attaching files to a message, editing project sources and
-lessons, the source editor with checkpoint restore, managed llama.cpp
-start and stop, and plan mode.
+0.6.0 brings files, sources, plan mode and regenerate:
+- Attach files with the paperclip or by dropping them on the window. They
+  are copied into `inbox/desktop/<day>/<HHMMSS>-<name>` with Forgeworks AI's
+  names, types and limits (`src-tauri/src/attachments.rs`, expectations taken
+  from `desktop/main/attachments.ts`), and the message carries the same
+  `[attachments]` block (`src/attachments.ts`, tested against the desktop's
+  functions), so the agent reads them and a later `cont` finds them.
+- In a project with "Unpack attached ZIPs" on, an attached ZIP is unpacked
+  into a new `Imported-XXXXXX` folder, its text files are linked as sources,
+  and the message names the folder ("Editable project subfolders"), as
+  Forgeworks AI does.
+- The Sources tab edits the sources record Forgeworks AI uses
+  (`src-tauri/src/sources.rs`, the desktop's checks): use in chats, unpack
+  ZIPs, checkpoints, notes, link files from the project folder, pin, remove,
+  and lessons (add, edit, turn on or off, delete).
+- Edit a linked file in place. Each save keeps the earlier text as a
+  checkpoint; earlier versions can be viewed and restored. Forgeworks AI's
+  editor sees the same checkpoints.
+- Ask / Plan / Auto beside the message box, per chat, as the agent's coding
+  mode. Plan turns, as on the desktop, carry no development continuation and
+  the Guard keeps no records for them.
+- Regenerate under the last answer takes back the question and its answer
+  and asks again.
+
+Not yet here: starting and stopping a managed llama.cpp model, adding cloud
+providers and API keys, browser sign-in for MCP servers, rewind to an
+earlier point, and earlier answer versions.
 
 ## How it runs beside Forgeworks AI
 
@@ -168,5 +192,5 @@ messages are also written to `LOGFILE.last.json`, to check what a turn sent. Poi
 
 ## Next
 
-0.6.0 files and sources · 0.7.0 models and plan mode · 0.8.0 rewind, regenerate and versions ·
+0.7.0 models and providers · 0.8.0 rewind and versions ·
 0.9.0 polish · 1.0.0 daily-use Linux desktop.

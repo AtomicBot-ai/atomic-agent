@@ -22,6 +22,7 @@ import type { Item, Step } from "../model";
 import { failures, isZip, toolName } from "../model";
 import { saveZip, verifyZip, type Delivery } from "../api";
 import { formatBytes } from "../projects";
+import { splitAttachments } from "../attachments";
 import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -186,21 +187,36 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   );
 }
 
-export function MessageView({ item, live, sessionId }: { item: Item; live: boolean; sessionId: string | null }) {
+export function MessageView({ item, live, sessionId, onRegenerate }: { item: Item; live: boolean; sessionId: string | null; onRegenerate?: () => void }) {
   switch (item.kind) {
-    case "user":
+    case "user": {
+      const { caption, files } = splitAttachments(item.text);
       return (
-        <div className="flex flex-col items-end">
-          <div className="max-w-[85%] rounded-2xl bg-accent-strong px-4 py-2.5 whitespace-pre-wrap text-[15px] text-white">{item.text}</div>
+        <div className="flex flex-col items-end gap-1.5">
+          {caption && <div className="max-w-[85%] rounded-2xl bg-accent-strong px-4 py-2.5 whitespace-pre-wrap text-[15px] text-white">{caption}</div>}
+          {files.length > 0 && (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+              {files.map((f) => (
+                <span key={f.path} title={f.path} className="flex items-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1 text-xs text-muted">
+                  <IconFile className="h-3.5 w-3.5 text-accent" />{f.name}<span className="text-dim">{f.size}</span>
+                </span>
+              ))}
+            </div>
+          )}
           {item.steered && <span className="mt-1 text-[11px] text-dim">steered into the running turn</span>}
         </div>
       );
+    }
     case "assistant":
       return (
         <div className={item.note ? "text-muted" : ""}>
           {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
           {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
+          {onRegenerate && (
+            <button onClick={onRegenerate} title="Take back this answer and ask the same question again"
+              className="mt-2 rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">Regenerate</button>
+          )}
         </div>
       );
     case "activity":

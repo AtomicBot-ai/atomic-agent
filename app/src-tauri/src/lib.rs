@@ -5,8 +5,10 @@
 //! commands below and receives `agent-status`, `chat` and `approval` events.
 
 mod agent;
+mod attachments;
 mod development;
 mod projects;
+mod sources;
 mod zipcheck;
 
 use agent::{Agent, Paths};
@@ -207,7 +209,8 @@ fn call_allowed(method: &str, path: &str) -> bool {
         ("POST", ["api", "mcp", "servers", _, op]) => matches!(*op, "restart" | "enable" | "disable"),
         ("POST", ["api", "local-model", "recheck"]) | ("POST", ["api", "llm", "active"]) => true,
         ("PATCH", ["api", "sessions", _]) => true,
-        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed"),
+        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed" | "rollback-last-turn"),
+        ("POST", ["api", "coding-mode"]) => true,
         _ => false,
     }
 }
@@ -266,6 +269,85 @@ async fn export_chat(session_id: String, handle: AppHandle, app: State<'_, App>)
         .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { "A file with that name already exists. Choose a new name.".to_string() } else { e.to_string() })?;
     f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
     Ok(Some(dest.to_string_lossy().into_owned()))
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AttachResult {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<attachments::Saved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn attach_paths(paths: Vec<std::path::PathBuf>) -> Vec<AttachResult> {
+    let state = match state_dir() { Ok(s) => s, Err(e) => return vec![AttachResult { name: String::new(), saved: None, error: Some(e) }] };
+    paths.into_iter().take(20).map(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match attachments::save(&state, &p) {
+            Ok(s) => AttachResult { name, saved: Some(s), error: None },
+            Err(e) => AttachResult { name, saved: None, error: Some(e) },
+        }
+    }).collect()
+}
+
+/// Pick files to attach; each is copied into the inbox as Forgeworks AI does.
+#[tauri::command]
+async fn attach_pick(handle: AppHandle) -> Result<Vec<AttachResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = handle.dialog().file().set_title("Attach files").blocking_pick_files().unwrap_or_default();
+    let paths: Vec<_> = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
+    Ok(tauri::async_runtime::spawn_blocking(move || attach_paths(paths)).await.map_err(|e| e.to_string())?)
+}
+
+/// An attached ZIP in a project chat: unpack it into the project when its sources have "extract" on.
+#[tauri::command]
+async fn attach_develop(project_id: String, path: String) -> Result<Option<sources::Imported>, String> {
+    let state = state_dir()?;
+    let p = find_project(&state, &project_id)?;
+    let inbox = std::fs::canonicalize(attachments::inbox_dir(&state)).map_err(|e| e.to_string())?;
+    let file = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+    if !file.starts_with(&inbox) || !path.to_ascii_lowercase().ends_with(".zip") { return Err("Only an attached ZIP can be unpacked.".into()); }
+    tauri::async_runtime::spawn_blocking(move || sources::import_attached_zip(&state, &p, &file)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn attach_discard(path: String) -> Result<bool, String> {
+    Ok(attachments::discard(&state_dir()?, std::path::Path::new(&path)))
+}
+
+/// A project's sources record as stored (linked text empty), for editing.
+#[tauri::command]
+fn sources_get(project_id: String) -> Result<Value, String> {
+    let state = state_dir()?;
+    Ok(sources::stored(&state, &find_project(&state, &project_id)?))
+}
+
+#[tauri::command]
+fn sources_save(project_id: String, data: Value) -> Result<Value, String> {
+    let state = state_dir()?;
+    sources::save(&state, &find_project(&state, &project_id)?, &data)
+}
+
+/// Pick files inside the project folder to link as sources.
+#[tauri::command]
+async fn sources_link(project_id: String, handle: AppHandle) -> Result<Vec<Value>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let state = state_dir()?;
+    let p = find_project(&state, &project_id)?;
+    let picked = handle.dialog().file().set_title("Link project files").set_directory(&p.folder).blocking_pick_files().unwrap_or_default();
+    let paths: Vec<_> = picked.into_iter().filter_map(|x| x.into_path().ok()).collect();
+    if paths.is_empty() { return Ok(vec![]); }
+    tauri::async_runtime::spawn_blocking(move || sources::link_files(&p, &paths)).await.map_err(|e| e.to_string())?
+}
+
+/// The source editor: open, read a checkpoint, or save (a checkpoint of the old text first).
+#[tauri::command]
+fn source_edit(project_id: String, name: String, revision: Option<String>, text: Option<String>, checkpoint: Option<String>) -> Result<sources::EditState, String> {
+    let state = state_dir()?;
+    let p = find_project(&state, &project_id)?;
+    sources::edit_linked(&state, &p, &name, revision.as_deref(), text.as_deref(), checkpoint.as_deref())
 }
 
 /// Close the window even though a turn is running (after the person confirmed).
@@ -604,7 +686,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
-            verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now])
+            verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
@@ -615,6 +698,12 @@ pub fn run() {
                     api.prevent_close();
                     let _ = handle.emit("close-requested", ());
                 }
+            }
+            // Files dropped on the window are attached like picked ones.
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }), .. } = &event {
+                let paths = paths.clone();
+                let h = handle.clone();
+                tauri::async_runtime::spawn_blocking(move || { let _ = h.emit("attach-dropped", attach_paths(paths)); });
             }
             if let tauri::RunEvent::Exit = event {
                 let app = handle.state::<App>();
@@ -631,7 +720,7 @@ mod tests {
     #[test]
     fn only_settings_and_chat_management_writes_are_allowed() {
         for (m, p) in [("PATCH", "/api/config"), ("POST", "/api/mcp/servers/local-bridge/restart"), ("POST", "/api/mcp/servers/x/disable"),
-            ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed")] {
+            ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed"), ("POST", "/api/sessions/abc/rollback-last-turn"), ("POST", "/api/coding-mode")] {
             assert!(call_allowed(m, p), "{m} {p}");
         }
         for (m, p) in [("PUT", "/api/config"), ("DELETE", "/api/sessions/abc"), ("POST", "/api/mcp/servers/x/auth/start"), ("POST", "/api/secrets/x"),

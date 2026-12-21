@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import type { SessionRow } from "../api";
 import { sessionTitle } from "../model";
-import { chatsFor, formatAgo, formatBytes, groupSources, nameInGroup, type ChatSort, type Project, type Projects, type SourceGroup, type Sources } from "../projects";
-import { IconChevron, IconFile, IconPlus, IconSearch, IconX } from "../icons";
+import { chatsFor, formatAgo, type ChatSort, type Project, type Projects } from "../projects";
+import { IconPlus, IconSearch, IconX } from "../icons";
 import { Select } from "./Select";
 import { FactorioPanel } from "./DevPanel";
+import { SourcesTab } from "./SourcesTab";
 
 type Tab = "chats" | "sources" | "factorio" | "instructions";
 const TABS: { id: Tab; label: string }[] = [
@@ -101,73 +102,6 @@ function ChatsTab({ project, projects, sessions, onOpenChat }: { project: Projec
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-function SourcesTab({ project }: { project: Project }) {
-  const [data, setData] = useState<Sources | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<Set<string>>(new Set());
-  const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
-  useEffect(() => { api.projectSources(project.id).then(setData).catch((e) => setError(String(e))); }, [project.id]);
-  const groups = useMemo(() => (data ? groupSources(data.files) : []), [data]);
-  if (error) return <p className="text-sm text-danger">{error}</p>;
-  if (!data) return <p className="text-sm text-dim">Loading sources…</p>;
-  const show = (name: string) => api.sourceText(project.id, name).then((text) => setPreview({ name, text })).catch((e) => setError(String(e)));
-  return (
-    <div>
-      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted">
-        <span>{data.files.length} {data.files.length === 1 ? "file" : "files"}</span>
-        <span>{data.automatic ? "Used automatically in chats" : "Not used automatically"}</span>
-        {data.lessons > 0 && <span>{data.lessons} saved {data.lessons === 1 ? "lesson" : "lessons"}</span>}
-      </div>
-      {data.notes.trim() && <p className="mt-3 rounded-lg border border-line bg-panel px-3 py-2 text-sm whitespace-pre-wrap">{data.notes}</p>}
-      {groups.length === 0 && <p className="mt-6 text-center text-sm text-dim">No sources saved for this project. Sources are added in Forgeworks AI for now.</p>}
-      <div className="mt-4 flex flex-col gap-2">
-        {groups.map((g) => (
-          <Group key={g.key} group={g} expanded={open.has(g.key)} onShow={show}
-            onToggle={() => setOpen((s) => { const n = new Set(s); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n; })} />
-        ))}
-      </div>
-      {preview && (
-        <Dialog title={preview.name} wide onClose={() => setPreview(null)}>
-          <pre className="max-h-[65vh] overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted">{preview.text || "(empty)"}</pre>
-        </Dialog>
-      )}
-    </div>
-  );
-}
-
-function Group({ group, expanded, onToggle, onShow }: { group: SourceGroup; expanded: boolean; onToggle: () => void; onShow: (name: string) => void }) {
-  const missing = group.files.filter((f) => f.unavailable).length;
-  return (
-    <div className="rounded-xl border border-line">
-      <button onClick={onToggle} aria-expanded={expanded} className="flex w-full items-center gap-2 px-4 py-3 text-left hover:bg-panel">
-        <IconChevron className={`h-4 w-4 text-muted transition-transform ${expanded ? "rotate-90" : ""}`} />
-        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${group.kind === "zip" ? "bg-accent-soft text-accent" : "bg-raised text-muted"}`}>
-          {group.kind === "zip" ? "ZIP" : group.kind === "folder" ? "Folder" : "Files"}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-sm">{group.label}</span>
-        {missing > 0 && <span className="text-xs text-warn">{missing} missing</span>}
-        <span className="shrink-0 text-xs text-dim">{group.files.length} · {formatBytes(group.bytes)}</span>
-      </button>
-      {expanded && (
-        <ul className="max-h-80 overflow-y-auto border-t border-line py-1">
-          {group.files.map((f) => (
-            <li key={f.name}>
-              <button onClick={() => onShow(f.name)} disabled={f.unavailable} title={f.name}
-                className="flex w-full items-center gap-2 px-4 py-1.5 text-left text-[13px] hover:bg-panel disabled:cursor-default disabled:opacity-60">
-                <IconFile className="h-3.5 w-3.5 shrink-0 text-dim" />
-                <span className="min-w-0 flex-1 truncate font-mono">{nameInGroup(f, group)}</span>
-                {f.pinned && <span className="text-[11px] text-accent">pinned</span>}
-                {f.linked && <span className="text-[11px] text-muted">{f.unavailable ? "missing" : "linked"}</span>}
-                <span className="w-16 shrink-0 text-right text-[11px] text-dim">{f.unavailable ? "" : formatBytes(f.bytes)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

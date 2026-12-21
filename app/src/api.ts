@@ -88,6 +88,31 @@ export const guardRecord = (project: string, tool: string, status: string) => in
 export const guardMemo = (project: string, sessionId: string, m: { factorio: boolean; calls: number; failures: number }) =>
   invoke<boolean>("guard_memo", { project, sessionId, ...m });
 
+import type { SavedAttachment } from "./attachments";
+export interface AttachResult { name: string; saved?: SavedAttachment; error?: string }
+export const attachPick = () => invoke<AttachResult[]>("attach_pick");
+export const attachDevelop = (projectId: string, path: string) => invoke<{ directory: string; added: number } | null>("attach_develop", { projectId, path });
+export const attachDiscard = (path: string) => invoke<boolean>("attach_discard", { path });
+export const onAttachDropped = (cb: (r: AttachResult[]) => void): Promise<UnlistenFn> => listen<AttachResult[]>("attach-dropped", (e) => cb(e.payload));
+
+export type CodingMode = "default" | "plan" | "auto";
+export const getCodingMode = (sessionId: string) =>
+  invoke<{ mode: string }>("api_get", { path: `/api/coding-mode?sessionId=${encodeURIComponent(sessionId)}` });
+export const setCodingMode = (sessionId: string, mode: CodingMode) => call("POST", "/api/coding-mode", { mode, sessionId });
+export const rollbackLastTurn = (sessionId: string) => call<{ text?: string }>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/rollback-last-turn`, {});
+
+export interface StoredSources {
+  notes: string; automatic: boolean; extract?: boolean; checkpoint?: boolean;
+  files: Array<{ name: string; text: string; linked?: boolean; pinned?: boolean }>;
+  lessons?: Array<{ kind: "observation" | "fix" | "avoid" | "convention"; text: string; enabled: boolean }>;
+}
+export const sourcesGet = (projectId: string) => invoke<StoredSources>("sources_get", { projectId });
+export const sourcesSave = (projectId: string, data: StoredSources) => invoke<StoredSources>("sources_save", { projectId, data });
+export const sourcesLink = (projectId: string) => invoke<StoredSources["files"]>("sources_link", { projectId });
+export interface EditState { text: string; revision: string; history: Array<{ id: string; name: string; after: string; time: number }>; prior: string | null }
+export const sourceEdit = (projectId: string, name: string, opts: { revision?: string; text?: string; checkpoint?: string } = {}) =>
+  invoke<EditState>("source_edit", { projectId, name, revision: opts.revision ?? null, text: opts.text ?? null, checkpoint: opts.checkpoint ?? null });
+
 export const quitNow = () => invoke<void>("quit_now");
 export const onCloseRequested = (cb: () => void): Promise<UnlistenFn> => listen("close-requested", () => cb());
 

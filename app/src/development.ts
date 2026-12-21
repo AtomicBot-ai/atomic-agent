@@ -64,15 +64,16 @@ export function projectReference(ctx: TurnContext, query: string, included: stri
  * for a new chat; `session` is the stored chat (for the prior bundle), only
  * needed when the message is a continuation.
  */
-export function buildTurn(raw: string, ctx: TurnContext, sessionId: string | null, session: unknown): BuiltTurn {
+export function buildTurn(raw: string, ctx: TurnContext, sessionId: string | null, session: unknown, plan = false): BuiltTurn {
   const resume = continuation(raw);
-  const previous = resume && sessionId && !raw.includes("\n\n[attachments]\n") ? priorBundle(session, ctx.inbox) : "";
+  // Plan mode, as on the desktop: no development continuation and no Guard notes.
+  const previous = resume && sessionId && !raw.includes("\n\n[attachments]\n") && !plan ? priorBundle(session, ctx.inbox) : "";
   const sourceNames: string[] = [];
   const reference = projectReference(ctx, resume?.query ?? raw, sourceNames);
-  const development = !!resume && !!(ctx.project || previous || /\.zip \(application\/zip,/i.test(raw));
+  const development = !!resume && !plan && !!(ctx.project || previous || /\.zip \(application\/zip,/i.test(raw));
   const original = ctx.project && ctx.project.instructions.trim() ? { name: ctx.project.name, text: ctx.project.instructions } : null;
   const fallback = development ? developmentInstructions(original, ctx.project?.name || "Development").fallback : "";
-  const recovery = resume && sessionId ? ctx.guardMemo : "";
+  const recovery = resume && sessionId && !plan ? ctx.guardMemo : "";
   const history = development ? ctx.guardHistory : "";
   const include = !!reference && !!ctx.project;
   const prefix = fallback + history + recovery + (development ? previous : "") + (include ? reference + "\n\nUser request:\n" : "");

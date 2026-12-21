@@ -97,8 +97,8 @@ fn checkpoint_id(name: &str) -> bool {
         && b[14..].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c) || *c == b'-')
 }
 
-/// Names of linked files changed in the project editor, newest first (up to 40 checkpoints).
-pub fn recent_edits(state: &Path, p: &Project) -> Vec<String> {
+/// Editor checkpoints, newest first (up to 40): (id, file name, sha256 after).
+pub fn recent_edit_rows(state: &Path, p: &Project) -> Vec<(String, String, String)> {
     let dir = checkpoints_dir(state, p);
     let Ok(entries) = fs::read_dir(&dir) else { return vec![] };
     let mut ids: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| checkpoint_id(n)).collect();
@@ -106,9 +106,19 @@ pub fn recent_edits(state: &Path, p: &Project) -> Vec<String> {
     ids.reverse();
     ids.into_iter().take(40).filter_map(|id| {
         let info: Value = serde_json::from_str(&fs::read_to_string(dir.join(&id).join("info.json")).ok()?).ok()?;
-        Some(match &info["name"] { Value::String(s) => s.clone(), other => other.to_string() })
+        let name = match &info["name"] { Value::String(s) => s.clone(), other => other.to_string() };
+        let after = match &info["after"] { Value::String(s) => s.clone(), other => other.to_string() };
+        Some((id, name, after))
     }).collect()
 }
+
+/// Names of linked files changed in the project editor, newest first.
+pub fn recent_edits(state: &Path, p: &Project) -> Vec<String> {
+    recent_edit_rows(state, p).into_iter().map(|r| r.1).collect()
+}
+
+pub fn checkpoints_dir_pub(state: &Path, p: &Project) -> PathBuf { checkpoints_dir(state, p) }
+pub fn uuid_pub() -> String { uuid() }
 
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;

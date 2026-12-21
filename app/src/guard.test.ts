@@ -44,6 +44,13 @@ describe("Guard parity with guard.cjs", () => {
 });
 
 describe("guardStep", () => {
+  it("in plan mode keeps no records and does not steer, but still stops", () => {
+    const rec: GuardTurn = { turnId: "t", sessionId: "s", project: "p1", local: false };
+    const kinds = SEQUENCES["the same failing test over and over"].flatMap(([k, p]) => guardStep(rec, k, p)).map((a) => a.kind);
+    expect(kinds.filter((k) => k === "record" || k === "steer" || k === "memo")).toEqual([]);
+    expect(kinds).toContain("cancel");
+  });
+
   it("records results, steers once, then warns and stops a cycle", () => {
     const rec: GuardTurn = { turnId: "t", sessionId: "s", project: "p1" };
     const actions = SEQUENCES["the same failing test over and over"].flatMap(([k, p]) => guardStep(rec, k, p));
