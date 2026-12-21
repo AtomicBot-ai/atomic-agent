@@ -9,6 +9,14 @@ use std::path::{Path, PathBuf};
 const MAX_IMAGE: u64 = 24 * 1024 * 1024;
 const MAX_LISTED: usize = 4000;
 
+/// A PNG's bits per channel (IHDR), or 0 when it is not a PNG.
+pub fn png_depth(path: &Path) -> u8 {
+    let mut head = [0u8; 26];
+    let Ok(mut f) = fs::File::open(path) else { return 0 };
+    if f.read_exact(&mut head).is_err() || head[..8] != [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] || &head[12..16] != b"IHDR" { return 0; }
+    head[24]
+}
+
 /// Width and height from a PNG's IHDR, or a JPEG's first SOF marker.
 pub fn image_size(path: &Path) -> Option<(u32, u32)> {
     let mut f = fs::File::open(path).ok()?;
@@ -65,7 +73,7 @@ pub fn base64(data: &[u8]) -> String {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Image { pub path: String, pub url: String, pub width: u32, pub height: u32, pub bytes: u64 }
+pub struct Image { pub path: String, pub url: String, pub width: u32, pub height: u32, pub bytes: u64, pub depth: u8 }
 
 /// The image at `path` (absolute, or relative to the first root) as a data URL, when it is
 /// a regular image file inside one of `roots`, reached without links, up to 24 MiB.
@@ -81,12 +89,12 @@ pub fn load(path: &str, roots: &[PathBuf]) -> Result<Image, String> {
     if !meta.is_file() || meta.len() > MAX_IMAGE { return Err("Images up to 24 MiB only.".into()); }
     let bytes = fs::read(&real).map_err(|e| e.to_string())?;
     let (width, height) = image_size(&real).unwrap_or((0, 0));
-    Ok(Image { path: real.to_string_lossy().into_owned(), url: format!("data:{kind};base64,{}", base64(&bytes)), width, height, bytes: meta.len() })
+    Ok(Image { path: real.to_string_lossy().into_owned(), url: format!("data:{kind};base64,{}", base64(&bytes)), width, height, bytes: meta.len(), depth: png_depth(&real) })
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Listed { pub path: String, pub rel: String, pub width: u32, pub height: u32, pub bytes: u64 }
+pub struct Listed { pub path: String, pub rel: String, pub width: u32, pub height: u32, pub bytes: u64, pub depth: u8 }
 
 /// PNGs under any `graphics/` folder below `folder` (mods and kits), at most 4000.
 pub fn list(folder: &Path) -> Vec<Listed> {
@@ -108,7 +116,7 @@ pub fn list(folder: &Path) -> Vec<Listed> {
                 let (width, height) = image_size(&p).unwrap_or((0, 0));
                 let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
                 let rel = p.strip_prefix(&root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-                out.push(Listed { path: p.to_string_lossy().into_owned(), rel, width, height, bytes });
+                out.push(Listed { path: p.to_string_lossy().into_owned(), rel, width, height, bytes, depth: png_depth(&p) });
                 if out.len() >= MAX_LISTED { break; }
             }
         }
@@ -148,7 +156,7 @@ mod tests {
         assert_eq!(image_size(&g.join("a.png")), Some((120, 64)));
         let img = load("mod_1.0.0/graphics/icons/a.png", &[d.clone()]).unwrap();
         assert!(img.url.starts_with("data:image/png;base64,"));
-        assert_eq!((img.width, img.height), (120, 64));
+        assert_eq!((img.width, img.height, img.depth), (120, 64, 8));
         assert!(load("/etc/hostname", &[d.clone()]).is_err());
         assert!(load("mod_1.0.0/control.lua", &[d.clone()]).is_err());
         let l = list(&d);

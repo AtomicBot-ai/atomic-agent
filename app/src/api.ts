@@ -270,8 +270,8 @@ export const listCommands = (sessionId: string | null) =>
 export const renderCommand = (name: string, args: string, sessionId: string | null) =>
   call<{ text: string; modelRefused?: string }>("POST", "/api/commands/render", { name, args, ...(sessionId ? { sessionId } : {}) });
 
-export interface ImageData { path: string; url: string; width: number; height: number; bytes: number }
+export interface ImageData { path: string; url: string; width: number; height: number; bytes: number; depth: number }
 /** An image from the chat's or project's folders, as a data URL. */
 export const imageLoad = (path: string, sessionId: string | null, projectId: string | null) => invoke<ImageData>("image_load", { path, sessionId, projectId });
-export interface GfxFile { path: string; rel: string; width: number; height: number; bytes: number }
+export interface GfxFile { path: string; rel: string; width: number; height: number; bytes: number; depth: number }
 export const graphicsList = (projectId: string) => invoke<GfxFile[]>("graphics_list", { projectId });

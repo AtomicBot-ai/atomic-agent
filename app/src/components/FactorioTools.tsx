@@ -425,9 +425,9 @@ export function GraphicsSection({ projectId, className, heading }: { projectId: 
     try { setFiles(await api.graphicsList(projectId)); } catch (e) { setError(errText(e)); }
     setLoading(false);
   };
-  const rows = useMemo(() => (files ?? []).map((f) => ({ ...f, issues: graphicsIssues(f.rel, f.width, f.height, f.bytes) }))
+  const rows = useMemo(() => (files ?? []).map((f) => ({ ...f, issues: graphicsIssues(f.rel, f.width, f.height, f.bytes, f.depth) }))
     .filter((f) => (!onlyIssues || f.issues.some((i) => i.level === "warn")) && (!filter || f.rel.toLowerCase().includes(filter.toLowerCase()))), [files, onlyIssues, filter]);
-  const warned = (files ?? []).filter((f) => graphicsIssues(f.rel, f.width, f.height, f.bytes).some((i) => i.level === "warn")).length;
+  const warned = (files ?? []).filter((f) => graphicsIssues(f.rel, f.width, f.height, f.bytes, f.depth).some((i) => i.level === "warn")).length;
   return (
     <section className={className}>
       <div className="mb-2 flex items-center gap-2">

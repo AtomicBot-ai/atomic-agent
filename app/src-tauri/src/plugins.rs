@@ -72,10 +72,13 @@ const BUNDLED: &[(&str, &[u8])] = &[
     ("skills/forgeworks-continuation/SKILL.md", include_bytes!("../../plugins/forgeworks-factorio/skills/forgeworks-continuation/SKILL.md")),
     ("skills/factorio-release/SKILL.md", include_bytes!("../../plugins/forgeworks-factorio/skills/factorio-release/SKILL.md")),
     ("skills/factorio-graphics/SKILL.md", include_bytes!("../../plugins/forgeworks-factorio/skills/factorio-graphics/SKILL.md")),
+    ("skills/factorio-graphics/references/render-pipeline.md", include_bytes!("../../plugins/forgeworks-factorio/skills/factorio-graphics/references/render-pipeline.md")),
+    ("skills/factorio-graphics/scripts/factorio-post.sh", include_bytes!("../../plugins/forgeworks-factorio/skills/factorio-graphics/scripts/factorio-post.sh")),
     ("commands/cont.md", include_bytes!("../../plugins/forgeworks-factorio/commands/cont.md")),
     ("commands/review.md", include_bytes!("../../plugins/forgeworks-factorio/commands/review.md")),
     ("commands/release.md", include_bytes!("../../plugins/forgeworks-factorio/commands/release.md")),
     ("commands/sprite.md", include_bytes!("../../plugins/forgeworks-factorio/commands/sprite.md")),
+    ("commands/icon.md", include_bytes!("../../plugins/forgeworks-factorio/commands/icon.md")),
     ("commands/changelog.md", include_bytes!("../../plugins/forgeworks-factorio/commands/changelog.md")),
     ("commands/fix-test.md", include_bytes!("../../plugins/forgeworks-factorio/commands/fix-test.md")),
 ];
@@ -96,6 +99,10 @@ pub fn write_bundled(state: &Path) -> Result<PathBuf, String> {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         fs::write(&p, bytes).map_err(|e| e.to_string())?;
+        if rel.ends_with(".sh") {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
     }
     Ok(root)
 }

@@ -3,7 +3,7 @@
 Skills, slash commands and the Local Bridge MCP server for Factorio 2.1 mod work.
 
 - Skills: `factorio-2-1-modding`, `forgeworks-continuation`, `factorio-release`, `factorio-graphics`.
-- Commands: `/cont`, `/review`, `/release`, `/sprite`, `/changelog`, `/fix-test` (as `/forgeworks-factorio:<name>` when the short name is taken).
+- Commands: `/cont`, `/review`, `/release`, `/sprite`, `/icon`, `/changelog`, `/fix-test` (as `/forgeworks-factorio:<name>` when the short name is taken).
 - MCP: `local-bridge` at `http://127.0.0.1:8001/mcp` (streamable HTTP, no auth).
 
 ## Forgeworks AI Next
@@ -21,3 +21,9 @@ then Plugins → Add → Upload plugin archive → `forgeworks-factorio-<version
 ## factorio_render
 
 `skills/factorio-graphics/SKILL.md` defines the tool's input and output. The bridge provides the tool; the app previews what it writes.
+
+## Credits
+
+The render pipeline in `skills/factorio-graphics/references/render-pipeline.md` and `scripts/factorio-post.sh`
+follows Malcolm Riley's unused-renders tutorial wiki (https://github.com/malcolmriley/unused-renders/wiki;
+text CC-0, images and .blend files CC-BY-4.0).

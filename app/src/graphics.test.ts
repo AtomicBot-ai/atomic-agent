@@ -15,6 +15,7 @@ describe("graphics", () => {
     expect(graphicsIssues("m/graphics/icons/a.png", 100, 64, 1000)[0].level).toBe("warn");
     expect(graphicsIssues("m/graphics/entity/hr-a.png", 512, 512, 1000)[0].text).toMatch(/hr_version/);
     expect(graphicsIssues("m/graphics/entity/a.png", 9000, 512, 1000)[0].text).toMatch(/8192/);
+    expect(graphicsIssues("m/graphics/entity/a.png", 512, 512, 1000, 16)[0].text).toMatch(/16-bit/);
   });
   it("grid guesses", () => {
     expect(guessGrid(1024, 1024)).toEqual({ cols: 8, rows: 8 });

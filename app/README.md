@@ -300,6 +300,15 @@ not "failed".
   when the turn ends. Selecting text in an answer offers Quote. A project's
   Starters tab sets the buttons a new chat in it shows (with a mode).
 
+0.13.1: the Forgeworks Factorio plugin 0.2.0 adds the Factorio-style render
+pipeline from Malcolm Riley's unused-renders wiki (orthographic Blender
+camera, Cycles ~256 samples, transparent film, 1024 px renders, HDRI + edge
+detection + ambient occlusion, command-line rendering, ImageMagick trim/fit/
+centre, 8-bit output, optipng) as a reference and as
+`scripts/factorio-post.sh` (icon + mipmap strip, frames to sheet, slim, gray;
+a skill script, so it runs only after "Allow code"), a fuller factorio_render
+contract, and /icon. The Graphics checks also flag 16-bit PNGs.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

@@ -14,7 +14,7 @@ export function mipLevels(w: number, h: number): number {
 export interface GfxIssue { level: "warn" | "info"; text: string }
 
 /** What looks off for a 2.x mod image, judged from its path and size. */
-export function graphicsIssues(rel: string, w: number, h: number, bytes: number): GfxIssue[] {
+export function graphicsIssues(rel: string, w: number, h: number, bytes: number, depth = 8): GfxIssue[] {
   const out: GfxIssue[] = [];
   const name = rel.split("/").pop() ?? rel;
   const lower = rel.toLowerCase();
@@ -28,6 +28,7 @@ export function graphicsIssues(rel: string, w: number, h: number, bytes: number)
     else if (w !== h && !mips) out.push({ level: "warn", text: `${w}×${h} is neither a square icon nor a mipmap strip (64, 96, 112 or 120 wide for 64 high).` });
     else if (mips > 1 && h !== 64) out.push({ level: "info", text: `Mipmap strip with a ${h} px top level; 2.x icons are 64 px.` });
   }
+  if (depth > 8) out.push({ level: "warn", text: `${depth}-bit channels; Factorio's sprites are 8-bit. Reduce it (factorio-post.sh slim, or magick in.png PNG32:out.png): about a third of the size, no visible change.` });
   if (bytes > 12 * 1024 * 1024) out.push({ level: "info", text: `${(bytes / 1048576).toFixed(1)} MiB: large files slow loading; check the compression.` });
   return out;
 }

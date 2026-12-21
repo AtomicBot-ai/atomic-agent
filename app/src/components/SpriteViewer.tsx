@@ -24,7 +24,7 @@ export function SpriteViewer({ img }: { img: Img }) {
   const [fps, setFps] = useState(30);
   const [scale, setScale] = useState(0.5);
   const [shift, setShift] = useState<[number, number]>([0, 0]);
-  const issues = graphicsIssues(rel, img.width, img.height, img.bytes);
+  const issues = graphicsIssues(rel, img.width, img.height, img.bytes, img.depth);
   const frames = Math.max(1, cols * rows);
   const fw = Math.floor(img.width / Math.max(1, cols)), fh = Math.floor(img.height / Math.max(1, rows));
   const source = useRef<HTMLImageElement | null>(null);
@@ -78,7 +78,7 @@ export function SpriteViewer({ img }: { img: Img }) {
         {mips > 1 && <button className={tab(mode === "mips")} onClick={() => setMode("mips")}>Mipmaps ({mips})</button>}
         <button className={tab(mode === "frames")} onClick={() => setMode("frames")}>Frames</button>
         <button className={tab(mode === "grid")} onClick={() => setMode("grid")}>Tile grid</button>
-        <span className="ml-auto font-mono text-[11px] text-dim">{img.width}×{img.height} · {formatBytes(img.bytes)}</span>
+        <span className="ml-auto font-mono text-[11px] text-dim">{img.width}×{img.height}{img.depth ? ` · ${img.depth}-bit` : ""} · {formatBytes(img.bytes)}</span>
         <select aria-label="Zoom" value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="rounded-md border border-line bg-ink px-1 py-0.5 text-xs">
           {[0.25, 0.5, 1, 2, 4, 8].map((z) => <option key={z} value={z}>{z * 100}%</option>)}
         </select>

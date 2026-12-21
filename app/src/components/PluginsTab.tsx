@@ -118,7 +118,7 @@ export function PluginsTab({ onError }: { onError: (e: string | null) => void })
           <span className="flex h-8 w-8 items-center justify-center rounded-md bg-accent-strong text-sm font-bold text-ink">F</span>
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium">Forgeworks Factorio <span className="font-normal text-dim">{bundled}</span></div>
-            <div className="text-xs text-muted">Factorio 2.1 modding skills, the report layout, STABLE release and sprite skills, /cont /review /release /sprite /changelog /fix-test, and the Local Bridge.</div>
+            <div className="text-xs text-muted">Factorio 2.1 modding skills, the report layout, STABLE release and sprite skills, /cont /review /release /sprite /icon /changelog /fix-test, the render pipeline and post-processing script, and the Local Bridge.</div>
           </div>
           {ours && !newer(bundled, ours.version) ? <span className="text-xs text-accent">Installed</span> : (
             <button className={btn} disabled={!!busy} onClick={() => setInstall({ source: "bundled", label: `Forgeworks Factorio ${bundled}`, acceptCode: false, acknowledgeRisk: false, force: !!ours })}>
