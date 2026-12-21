@@ -187,6 +187,53 @@ pub fn guard_memo(state: &Path, project: &str, session: &str) -> String {
     format!("Previous local turn encountered repetition. Verify current state before continuing. {GUARD_GUIDANCE}{}\n", if factorio { " Read campaign at most once this turn." } else { "" })
 }
 
+fn write_atomic(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    let tmp = PathBuf::from(format!("{}.{}", file.display(), uuid()));
+    let done = write_new(&tmp, bytes).and_then(|_| fs::rename(&tmp, file));
+    if done.is_err() { let _ = fs::remove_file(&tmp); }
+    done
+}
+
+/// Record one tool outcome in the project's Guard record, as `guard.cjs`
+/// `history(root, project, event)` does. Returns whether the file was written.
+pub fn guard_record(state: &Path, project: &str, tool: &str, status: &str) -> bool {
+    if project.is_empty() || project == "local" { return false; }
+    let folder = state.join("guard6");
+    let file = folder.join(format!("{}.json", sha256_hex(&serde_json::to_string(project).unwrap_or_default())));
+    let old: Value = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let now = now_ms() as u64;
+    let mut data = serde_json::Map::new();
+    for k in GUARD_CATEGORIES {
+        let Some(row) = old.get(k) else { continue };
+        let (Some(at), Some(st)) = (row.get("at").and_then(Value::as_u64), row.get("status").and_then(Value::as_str)) else { continue };
+        if at <= now && (now - at) < DAY_MS as u64 && at < (1u64 << 53) && (st == "returned" || st == "error") {
+            data.insert(k.to_string(), json!({ "at": at, "status": st }));
+        }
+    }
+    let key = tool.rsplit('.').next().unwrap_or(tool);
+    if !GUARD_CATEGORIES.contains(&key) { return false; }
+    let status = match status {
+        "error" | "failed" | "denied" | "blocked" => "error",
+        "ok" | "success" | "completed" => "returned",
+        _ => return false,
+    };
+    if let Some(prev) = data.get(key) {
+        if prev["status"] == status && now - prev["at"].as_u64().unwrap_or(0) < 60_000 { return false; }
+    }
+    data.insert(key.to_string(), json!({ "at": now, "status": status }));
+    write_atomic(&folder, &file, Value::Object(data).to_string().as_bytes()).is_ok()
+}
+
+/// Save the stop memo for this chat, as `guard.cjs` `memo(root, project, sid, save)` does.
+pub fn guard_save_memo(state: &Path, project: &str, session: &str, factorio: bool, calls: u64, failures: u64) -> bool {
+    if project.is_empty() || session.is_empty() { return false; }
+    let folder = state.join("guard2");
+    let file = folder.join(format!("{}.json", json_digest(&[project, session])));
+    let body = json!({ "at": now_ms() as u64, "factorio": factorio, "calls": calls, "failures": failures });
+    write_atomic(&folder, &file, body.to_string().as_bytes()).is_ok()
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KitMod { pub folder: String, pub name: String, pub version: String, pub factorio_version: String }
@@ -415,6 +462,21 @@ mod tests {
     }
 
     #[test]
+    fn guard_writes_are_read_back_as_the_desktop_reads_them() {
+        let state = temp("guardw");
+        assert!(guard_record(&state, "pabc", "mcp.local.factorio_lua_tests", "error"));
+        assert!(!guard_record(&state, "pabc", "mcp.local.factorio_lua_tests", "error"), "same status within a minute");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert!(guard_record(&state, "pabc", "factorio_mod_build", "ok"));
+        assert!(!guard_record(&state, "pabc", "os.fs.read", "ok"), "not a Guard category");
+        assert!(!guard_record(&state, "pabc", "edit", "running"));
+        assert!(!guard_record(&state, "local", "edit", "ok"));
+        assert_eq!(guard_history(&state, "pabc"), "Recent project tool activity (transport only, verify actual evidence): factorio_mod_build returned, factorio_lua_tests error. Avoid unchanged retries. Checkpoints alone do not advance implementation.\n");
+        assert!(guard_save_memo(&state, "pabc", "s1", true, 30, 9));
+        assert!(guard_memo(&state, "pabc", "s1").ends_with("Read campaign at most once this turn.\n"));
+    }
+
+    #[test]
     fn bridge_mode_follows_the_instructions_line_then_the_name() {
         let f = Path::new("/x");
         assert_eq!(bridge_mode(&project(f, "Orbital", "Target 2.1\nForgeworks bridge: smoke-base\n")), ("smoke-base".into(), true));
@@ -452,4 +514,15 @@ mod tests {
         assert_eq!((all.kits.len(), all.builds.len(), all.bridge.as_str()), (2, 2, "auto"));
         assert_eq!(builds_root(&kit_dir), Some(ws.join("Factorio-Mods/Builds")));
     }
+}
+
+/// `FW_GUARD_OUT=<dir> cargo test guard_files_for_the_desktop -- --ignored` writes
+/// Guard files for desktop/main/guard.cjs to read back (a manual parity check).
+#[cfg(test)]
+#[test]
+#[ignore]
+fn guard_files_for_the_desktop() {
+    let dir = PathBuf::from(std::env::var("FW_GUARD_OUT").expect("FW_GUARD_OUT"));
+    assert!(guard_record(&dir, "pabc", "mcp.local.factorio_regression", "failed"));
+    assert!(guard_save_memo(&dir, "pabc", "s9", false, 12, 3));
 }

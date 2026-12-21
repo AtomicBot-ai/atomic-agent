@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { IconSend, IconStop } from "../icons";
+import type { ReasoningLevel } from "../api";
+
+const LEVEL_LABEL: Record<ReasoningLevel, string> = { auto: "Auto", low: "Low", medium: "Medium", high: "High" };
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop, hint }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel }: {
   busy: boolean;
+  /** Reasoning levels the active model takes; the switch shows only when there is a choice. */
+  levels?: ReasoningLevel[];
+  level?: ReasoningLevel;
+  onLevel?: (l: ReasoningLevel) => void;
   /** A short line about how this draft will be sent, or null. */
   hint?: (text: string) => string | null;
   disabled: boolean;
@@ -39,6 +46,16 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint }: {
             : <span className="text-[11px] text-dim">{busy ? "Enter steers the running turn" : "Enter to send · Shift+Enter for a new line"}</span>;
         })()}
         <div className="flex items-center gap-2">
+          {levels.length > 1 && onLevel && (
+            <div role="radiogroup" aria-label="Reasoning effort" title="Reasoning effort for this chat" className="flex rounded-full border border-line p-0.5">
+              {levels.map((l) => (
+                <button key={l} role="radio" aria-checked={level === l} disabled={busy} onClick={() => onLevel(l)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] ${level === l ? "bg-raised text-text" : "text-dim hover:text-muted"} disabled:opacity-60`}>
+                  {LEVEL_LABEL[l]}
+                </button>
+              ))}
+            </div>
+          )}
           {busy && text.trim() && (
             <button className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:text-text" onClick={submit}>Steer</button>
           )}

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { SessionRow } from "../api";
 import { sessionTitle } from "../model";
 import { chatCount, chatsFor, type Projects } from "../projects";
-import { IconChevron, IconPlus, IconSearch, IconSidebar } from "../icons";
+import { IconChevron, IconPlug, IconPlus, IconSearch, IconSidebar } from "../icons";
 
 function group(ts: number, now: number): string {
   const day = 86_400_000;
@@ -14,8 +14,13 @@ function group(ts: number, now: number): string {
   return "Older";
 }
 
-export function Sidebar({ sessions, projects, currentChat, currentProject, running, onSelect, onOpenProject, onNew, onNewProject, onCollapse }: {
+export function Sidebar({ sessions, trash, projects, currentChat, currentProject, running, settingsOpen, onSelect, onOpenProject, onNew, onNewProject, onCollapse, onRestore, onSettings }: {
   sessions: SessionRow[];
+  /** Chats in the trash, which can be put back. */
+  trash: SessionRow[];
+  settingsOpen: boolean;
+  onRestore: (id: string) => void;
+  onSettings: () => void;
   projects: Projects;
   currentChat: string | null;
   currentProject: string | null;
@@ -28,7 +33,10 @@ export function Sidebar({ sessions, projects, currentChat, currentProject, runni
 }) {
   const [query, setQuery] = useState("");
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const q = query.trim().toLowerCase();
+  const archived = useMemo(() => sessions.filter((s) => s.archived && (!q || sessionTitle(s).toLowerCase().includes(q))).sort((a, b) => b.updatedAt - a.updatedAt), [sessions, q]);
   const shownProjects = useMemo(
     () => projects.projects.filter((p) => !q || p.name.toLowerCase().includes(q) || chatsFor(sessions, projects, p.id, q).length > 0),
     [projects, sessions, q],
@@ -106,7 +114,40 @@ export function Sidebar({ sessions, projects, currentChat, currentProject, runni
             })}
           </div>
         ))}
+        {archived.length > 0 && (
+          <div className="mb-2">
+            <button onClick={() => setArchivedOpen(!archivedOpen)} aria-expanded={archivedOpen}
+              className="flex w-full items-center gap-1 px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase hover:text-muted">
+              <IconChevron className={`h-3 w-3 transition-transform ${archivedOpen ? "rotate-90" : ""}`} /> Archived <span className="ml-1 normal-case">{archived.length}</span>
+            </button>
+            {archivedOpen && archived.map((s) => (
+              <button key={s.id} onClick={() => onSelect(s.id)} title={sessionTitle(s)}
+                className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-sm ${s.id === currentChat ? "bg-raised text-text" : "text-muted hover:bg-raised"}`}>
+                <span className="truncate">{sessionTitle(s)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {trash.length > 0 && (
+          <div className="mb-2">
+            <button onClick={() => setTrashOpen(!trashOpen)} aria-expanded={trashOpen}
+              className="flex w-full items-center gap-1 px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase hover:text-muted">
+              <IconChevron className={`h-3 w-3 transition-transform ${trashOpen ? "rotate-90" : ""}`} /> Trash <span className="ml-1 normal-case">{trash.length}</span>
+            </button>
+            {trashOpen && trash.map((s) => (
+              <div key={s.id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-dim">
+                <span className="min-w-0 flex-1 truncate" title={sessionTitle(s)}>{sessionTitle(s)}</span>
+                <button onClick={() => onRestore(s.id)} className="shrink-0 rounded px-1.5 text-[11px] text-muted hover:bg-raised hover:text-text">Restore</button>
+              </div>
+            ))}
+          </div>
+        )}
       </nav>
+      <div className="border-t border-line p-2">
+        <button onClick={onSettings} className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${settingsOpen ? "bg-raised text-text" : "text-muted hover:bg-raised hover:text-text"}`}>
+          <IconPlug className="h-4.5 w-4.5" /> Connections
+        </button>
+      </div>
     </aside>
   );
 }

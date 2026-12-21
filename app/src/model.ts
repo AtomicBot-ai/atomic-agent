@@ -154,7 +154,7 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
     case "progress_note":
       if (!d.text) return items;
       endStream();
-      out.push({ kind: "notice", id: `${ev.turnId}-n${out.length}`, text: d.text, tone: "info" });
+      out.push({ kind: "notice", id: `${ev.turnId}-n${out.length}`, text: d.text, tone: d.guard ? "warn" : "info" });
       return out;
     case "provider_waiting":
       if (last?.kind === "notice" && last.id.endsWith("-wait")) return items;

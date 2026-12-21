@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "./api";
-import type { AgentStatus, Approval, SessionRow } from "./api";
+import type { AgentStatus, Approval, ReasoningLevel, SessionRow } from "./api";
 import { applyEvent, itemsFromSession, sessionTitle, type ChatEvent, type Item } from "./model";
 import { Sidebar } from "./components/Sidebar";
 import { MessageView } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ApprovalCard, StatusScreen } from "./components/Cards";
-import { NewProjectDialog, ProjectPage } from "./components/ProjectPage";
+import { Dialog, NewProjectDialog, ProjectPage } from "./components/ProjectPage";
+import { Connections } from "./components/Connections";
+import { ChatMenu } from "./components/ChatMenu";
+import { guardStep, type GuardTurn } from "./guard";
 import { Select } from "./components/Select";
 import type { Projects } from "./projects";
 import { IconArrowDown, IconPanel, IconSidebar } from "./icons";
@@ -17,10 +20,16 @@ type PanelTab = "development" | "factorio";
 function remembered(): PanelTab | null {
   try { const v = localStorage.getItem("fw-panel"); return v === "development" || v === "factorio" ? v : null; } catch { return null; }
 }
+/** Each chat's reasoning level (a per-viewer convenience; Auto when unknown). */
+function rememberedLevels(): Record<string, ReasoningLevel> {
+  try { const v = JSON.parse(localStorage.getItem("fw-reasoning") || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
+}
 
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
-  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [allSessions, setSessions] = useState<SessionRow[]>([]);
+  const sessions = allSessions.filter((s) => !s.trashed);
+  const trash = allSessions.filter((s) => s.trashed);
   const [current, setCurrent] = useState<string | null>(null);
   const [items, setItems] = useState<Record<string, Item[]>>({});
   /** sessionId → running turnId. */
@@ -40,6 +49,13 @@ export default function App() {
   /** What the last turn sent from this app carried, per chat. */
   const [turnInfo, setTurnInfo] = useState<Record<string, TurnInfo>>({});
   const turnSession = useRef(new Map<string, string>());
+  /** Live turns the Guard watches, by turn id. */
+  const guarded = useRef(new Map<string, GuardTurn>());
+  const [settings, setSettings] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  /** The reasoning levels the active model takes (from the agent), and each chat's pick. */
+  const [levels, setLevelsAvailable] = useState<ReasoningLevel[]>([]);
+  const [chatLevels, setChatLevels] = useState<Record<string, ReasoningLevel>>(rememberedLevels);
   const ready = status?.state === "ready";
 
   const refreshSessions = useCallback(() => {
@@ -55,8 +71,11 @@ export default function App() {
         const sid = turnSession.current.get(ev.turnId);
         if (!sid) return;
         setItems((all) => ({ ...all, [sid]: applyEvent(all[sid] ?? [], ev) }));
+        const watched = guarded.current.get(ev.turnId);
+        if (watched) runGuard(watched, ev);
         if (ev.event === "done" || ev.event === "aborted") {
           turnSession.current.delete(ev.turnId);
+          guarded.current.delete(ev.turnId);
           setRunning((r) => { if (r[sid] !== ev.turnId) return r; const n = { ...r }; delete n[sid]; return n; });
           setApprovals((list) => list.filter((a) => a.sessionId !== sid));
           refreshSessions();
@@ -67,11 +86,16 @@ export default function App() {
         setApprovals((list) => (list.some((a) => a.approvalId === data.approvalId) ? list : [...list, data as Approval]));
       }),
     ];
+    offs.push(api.onCloseRequested(() => setConfirmClose(true)));
     api.agentStatus().then((s) => s && setStatus(s));
     return () => { offs.forEach((p) => p.then((off) => off())); };
   }, [refreshSessions]);
 
   useEffect(() => { if (ready) refreshSessions(); }, [ready, refreshSessions]);
+  useEffect(() => {
+    if (!ready) return;
+    api.capabilities().then((c) => setLevelsAvailable(c.reasoning?.levels?.length ? c.reasoning.levels : [])).catch(() => setLevelsAvailable([]));
+  }, [ready, settings]);
 
   // Keep the model indicator current: llama.cpp may be started or stopped while the app is open.
   useEffect(() => {
@@ -84,6 +108,7 @@ export default function App() {
   const open = useCallback((id: string) => {
     setCurrent(id);
     setProjectPage(null);
+    setSettings(false);
     setError(null);
     if (running[id]) return; // a live turn's items are newer than the store
     api.loadSession(id)
@@ -98,6 +123,9 @@ export default function App() {
     const joining = current ? null : draftProject;
     if (!current) setCurrent(sid);
     turnSession.current.set(turnId, sid);
+    const projectOfTurn = current ? projects.chats[current] ?? null : draftProject;
+    guarded.current.set(turnId, { turnId, sessionId: sid, project: projectOfTurn ?? "local" });
+    const level = chatLevels[current ?? "new"] ?? "auto";
     setRunning((r) => ({ ...r, [sid]: turnId }));
     setItems((all) => ({ ...all, [sid]: [...(all[sid] ?? []), { kind: "user", id: `u-${turnId}`, text }] }));
     try {
@@ -107,14 +135,42 @@ export default function App() {
       const session = current && continuation(text) ? { turns: await api.loadSession(current).catch(() => []) } : null;
       const built = buildTurn(text, ctx, current, session);
       setTurnInfo((m) => ({ ...m, [sid]: { ...built, at: Date.now() } }));
-      await api.sendChat(turnId, sid, built.text, joining);
+      await api.sendChat(turnId, sid, built.text, joining, levels.includes(level) ? level : "auto");
+      if (!current && level !== "auto") pickLevel(sid, level);
       if (joining) { setDraftProject(null); setProjects((p) => ({ ...p, chats: { ...p.chats, [sid]: joining } })); }
     } catch (e) {
       turnSession.current.delete(turnId);
       setRunning((r) => { const n = { ...r }; delete n[sid]; return n; });
       setError(String(e));
     }
-  }, [current, draftProject]);
+  }, [current, draftProject, projects, chatLevels, levels]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** A note in a live turn, from this app (the Guard). */
+  const note = (turnId: string, text: string) => {
+    const sid = turnSession.current.get(turnId);
+    if (sid) setItems((all) => ({ ...all, [sid]: applyEvent(all[sid] ?? [], { turnId, event: "progress_note", data: { text, guard: true } }) }));
+  };
+  // The Guard, as Forgeworks AI runs it: record outcomes, steer once, warn, then stop a repeating turn.
+  function runGuard(rec: GuardTurn, ev: ChatEvent) {
+    for (const a of guardStep(rec, ev.event, ev.data)) {
+      if (a.kind === "record") void api.guardRecord(rec.project, a.tool, a.status).catch(() => {});
+      else if (a.kind === "note") note(rec.turnId, a.text);
+      else if (a.kind === "steer") {
+        api.steer(rec.sessionId, a.text)
+          .then((r) => note(rec.turnId, r?.steered ? "Recovery guidance queued." : "Recovery guidance was not accepted."))
+          .catch(() => note(rec.turnId, "Could not queue guidance. Loop protection remains active."));
+      } else if (a.kind === "memo") void api.guardMemo(rec.project, rec.sessionId, a).catch(() => {});
+      else if (a.kind === "cancel") {
+        api.cancelChat(rec.turnId).then((ok) => { if (!ok) note(rec.turnId, "Stop could not be confirmed. Use the square Stop button."); })
+          .catch(() => note(rec.turnId, "Stop could not be confirmed. Use the square Stop button."));
+      }
+    }
+  }
+  const pickLevel = (chat: string, level: ReasoningLevel) => setChatLevels((m) => {
+    const next = { ...m, [chat]: level };
+    try { localStorage.setItem("fw-reasoning", JSON.stringify(next)); } catch { /* convenience only */ }
+    return next;
+  });
 
   const steer = useCallback(async (text: string) => {
     if (!current) return;
@@ -151,9 +207,23 @@ export default function App() {
   const llama = status.state === "ready" ? status.llama : null;
   const mine = approvals.filter((a) => !current || a.sessionId === current);
   const elsewhere = approvals.length - mine.length;
-  const page = projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
+  const page = !settings && projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
+  const chatView = !page && !settings;
+  const level = chatLevels[current ?? "new"] ?? "auto";
+  const row = current ? allSessions.find((s) => s.id === current) : undefined;
+  const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export", title?: string) => {
+    if (!current) return;
+    setError(null);
+    try {
+      if (what === "rename" && title) await api.renameChat(current, title);
+      if (what === "archive" || what === "unarchive") await api.archiveChat(current, what === "archive");
+      if (what === "trash") { await api.trashChat(current, true); newChat(null); }
+      if (what === "export") await api.exportChat(current);
+      refreshSessions();
+    } catch (e) { setError(String(e)); }
+  };
   const chatProject = projects.projects.find((p) => p.id === (current ? projects.chats[current] : draftProject)) ?? null;
-  const newChat = (projectId: string | null) => { setCurrent(null); setDraftProject(projectId); setProjectPage(null); setError(null); };
+  const newChat = (projectId: string | null) => { setCurrent(null); setDraftProject(projectId); setProjectPage(null); setSettings(false); setError(null); };
   const move = (projectId: string) => {
     if (!current) return;
     const target = projectId || null;
@@ -165,9 +235,11 @@ export default function App() {
   return (
     <div className="flex h-full bg-ink">
       {sidebar && (
-        <Sidebar sessions={sessions} projects={projects} currentChat={page ? null : current} currentProject={page?.id ?? null}
-          running={new Set(Object.keys(running))}
-          onSelect={open} onOpenProject={(id) => { setProjectPage(id); setError(null); }}
+        <Sidebar sessions={sessions} trash={trash} projects={projects} currentChat={chatView ? current : null} currentProject={page?.id ?? null}
+          running={new Set(Object.keys(running))} settingsOpen={settings}
+          onSelect={open} onOpenProject={(id) => { setProjectPage(id); setSettings(false); setError(null); }}
+          onRestore={(id) => { api.trashChat(id, false).then(refreshSessions).catch((e) => setError(String(e))); }}
+          onSettings={() => { setSettings(true); setError(null); }}
           onNew={() => newChat(null)} onNewProject={() => setNewProject(true)} onCollapse={() => setSidebar(false)} />
       )}
       <main className="flex min-w-0 flex-1 flex-col">
@@ -177,7 +249,7 @@ export default function App() {
               <IconSidebar className="h-5 w-5" />
             </button>
           )}
-          {page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
+          {settings ? <h1 className="truncate text-sm font-medium">Connections</h1> : page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
             <div className="flex min-w-0 items-center gap-1.5 text-sm">
               {chatProject && (
                 <>
@@ -186,10 +258,11 @@ export default function App() {
                 </>
               )}
               <h1 className="truncate font-medium">{title}</h1>
+              {row?.archived && <span className="shrink-0 rounded-full bg-raised px-2 text-[11px] text-dim">archived</span>}
             </div>
           )}
           <div className="ml-auto flex items-center gap-3">
-            {!page && current && !busy && (
+            {chatView && current && !busy && (
               <Select label="Move chat to a project" value={projects.chats[current] ?? ""} onChange={move} className="w-44 text-xs">
                 <option value="">No project</option>
                 {projects.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -199,7 +272,10 @@ export default function App() {
               <span className={`h-2 w-2 rounded-full ${llama?.reachable ? "bg-accent" : "bg-warn"}`} />
               {llama?.reachable ? "Local model ready" : "Local model not reachable"}
             </span>
-            {!page && (
+            {chatView && current && !busy && (
+              <ChatMenu title={title} archived={!!row?.archived} onAction={(a, t) => void manage(a, t)} />
+            )}
+            {chatView && (
               <button aria-label={panel ? "Hide development panel" : "Show development panel"} title={panel ? "Hide development panel" : "Development and Factorio"}
                 aria-pressed={!!panel} onClick={() => setPanel(panel ? null : "development")}
                 className={`rounded-lg p-1.5 hover:bg-raised hover:text-text ${panel ? "text-accent" : "text-muted"}`}>
@@ -209,7 +285,12 @@ export default function App() {
           </div>
         </header>
 
-        {page ? (
+        {settings ? (
+          <div className="flex-1 overflow-y-auto">
+            <Connections busy={Object.keys(running).length > 0} onError={setError} />
+            {error && <div className="mx-auto mb-6 max-w-3xl px-6"><div className="rounded-lg border border-danger/40 bg-[#1a0d0d] px-3 py-2 text-[13px] text-danger">{error}</div></div>}
+          </div>
+        ) : page ? (
           <div className="flex-1 overflow-y-auto">
             <ProjectPage project={page} projects={projects} sessions={sessions}
               onOpenChat={open} onNewChat={() => newChat(page.id)}
@@ -242,12 +323,13 @@ export default function App() {
                 </button>
               )}
               <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
+                levels={levels} level={level} onLevel={(l) => pickLevel(current ?? "new", l)}
                 hint={(t) => (!busy && chatProject && continuation(t) ? `Development continuation in ${chatProject.name}` : null)} />
             </div>
           </>
         )}
       </main>
-      {panel && !page && (
+      {panel && chatView && (
         <aside className="flex w-[360px] shrink-0 flex-col border-l border-line bg-ink" aria-label="Development panel">
           <div className="flex h-12 shrink-0 items-end gap-1 border-b border-line px-3" role="tablist">
             {(["development", "factorio"] as const).map((t) => (
@@ -263,6 +345,15 @@ export default function App() {
               : <FactorioPanel project={chatProject} items={shown} onChanged={refreshSessions} />}
           </div>
         </aside>
+      )}
+      {confirmClose && (
+        <Dialog title="A reply is still being written" onClose={() => setConfirmClose(false)}>
+          <p className="text-sm text-muted">Closing stops the agent and the running turn. What it has done so far stays in the chat.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button className="rounded-lg border border-line px-3.5 py-2 text-sm text-muted hover:text-text" onClick={() => setConfirmClose(false)}>Keep working</button>
+            <button className="rounded-lg border border-danger px-3.5 py-2 text-sm text-danger hover:bg-danger/10" onClick={() => void api.quitNow()}>Stop and close</button>
+          </div>
+        </Dialog>
       )}
       {newProject && (
         <NewProjectDialog onClose={() => setNewProject(false)}

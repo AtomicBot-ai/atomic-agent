@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useState } from "react";
+import * as api from "../api";
+import type { AgentConfig, McpServerConfig, McpStatus } from "../api";
+import { describeTransport, isBridge, parsePastedServer } from "../connections";
+import { IconCheck, IconX } from "../icons";
+import { Dialog } from "./ProjectPage";
+
+const card = "rounded-xl border border-line bg-panel/60 p-4";
+const btn = "rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50";
+const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+
+function Dot({ ok, warn }: { ok: boolean; warn?: boolean }) {
+  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${ok ? "bg-accent" : warn ? "bg-warn" : "bg-danger"}`} />;
+}
+
+function StatusLine({ s }: { s: McpStatus | null | undefined }) {
+  if (s === undefined) return null;
+  if (s === null) return <span className="text-xs text-warn">Not connected yet</span>;
+  const up = s.state === "up";
+  return (
+    <span className={`text-xs ${up ? "text-accent" : s.state === "needs_auth" ? "text-warn" : "text-danger"}`}>
+      {up ? `Connected · ${s.toolCount ?? 0} tools` : s.state === "needs_auth" ? "Sign-in needed (use Forgeworks AI for browser sign-in)" : `${s.state}${s.lastError ? ` · ${s.lastError}` : ""}`}
+    </span>
+  );
+}
+
+/** MCP servers, the Local Bridge and models, in the agent's own config (shared with Forgeworks AI). */
+export function Connections({ busy, onError }: { busy: boolean; onError: (e: string | null) => void }) {
+  const [cfg, setCfg] = useState<{ path: string; config: AgentConfig } | null>(null);
+  const [status, setStatus] = useState<Record<string, McpStatus | null>>({});
+  const [working, setWorking] = useState<string | null>(null);
+  const [bridge, setBridge] = useState<{ service: string | null; port: boolean; url: string } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [paste, setPaste] = useState("");
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<McpServerConfig | null>(null);
+  const [url, setUrl] = useState("");
+  const [llama, setLlama] = useState<{ url?: string; reachable?: boolean } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const c = await api.getConfig();
+      setCfg(c);
+      setUrl(c.config.localModels?.url ?? "");
+    } catch (e) { onError(errText(e)); }
+    api.bridgeStatus().then(setBridge).catch(() => setBridge(null));
+    api.health().then((h) => setLlama(h.llama ?? null)).catch(() => setLlama(null));
+  }, [onError]);
+  useEffect(() => { void load(); }, [load]);
+
+  const servers = cfg?.config.mcp?.servers ?? [];
+  const act = async (name: string, op: "restart" | "enable" | "disable") => {
+    setWorking(name); onError(null);
+    try {
+      const r = await api.mcpServer(name, op);
+      setStatus((m) => ({ ...m, [name]: r.server }));
+      if (op !== "restart") await load();
+    } catch (e) { onError(errText(e)); }
+    setWorking(null);
+  };
+  const save = async (next: McpServerConfig[]) => {
+    await api.patchConfig({ mcp: { ...(cfg?.config.mcp ?? {}), servers: next } });
+    await load();
+  };
+  const add = async () => {
+    const parsed = parsePastedServer(paste);
+    if (typeof parsed === "string") { setPasteError(parsed); return; }
+    if (servers.some((s) => s.name === parsed.name)) { setPasteError(`A server named ${parsed.name} already exists.`); return; }
+    if (isBridge(parsed) && servers.some(isBridge)) { setPasteError("The Local Bridge is already listed under another name."); return; }
+    try {
+      await save([...servers, parsed]);
+      setAdding(false); setPaste(""); setPasteError(null);
+      await act(parsed.name, "restart");
+    } catch (e) { setPasteError(errText(e)); }
+  };
+  const remove = async (s: McpServerConfig) => {
+    setRemoving(null); setWorking(s.name);
+    try {
+      if (s.enabled !== false) await api.mcpServer(s.name, "disable").catch(() => null);
+      const fresh = (await api.getConfig()).config.mcp?.servers ?? [];
+      await save(fresh.filter((x) => x.name !== s.name));
+      setStatus((m) => { const n = { ...m }; delete n[s.name]; return n; });
+    } catch (e) { onError(errText(e)); }
+    setWorking(null);
+  };
+  const saveUrl = async () => {
+    onError(null);
+    try {
+      await api.patchConfig({ localModels: { url: url.trim() } });
+      await api.recheckLocalModel().catch(() => null);
+      await load();
+    } catch (e) { onError(errText(e)); }
+  };
+  const useProvider = async (id: string) => {
+    onError(null);
+    try { await api.setActiveModel(id); await load(); } catch (e) { onError(errText(e)); }
+  };
+
+  const bridgeServer = servers.find(isBridge);
+  // The agent's built-in local provider is "local-llama"; it is the default when none is set.
+  const providers = (cfg?.config.llm?.providers ?? []).filter((p) => p.id !== "local-llama");
+  const active = cfg?.config.llm?.activeTextProvider ?? "local-llama";
+
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-8">
+      <div>
+        <h1 className="text-2xl font-semibold">Connections</h1>
+        <p className="mt-1 text-sm text-muted">The agent's MCP servers and models. Saved in the same settings file Forgeworks AI uses{cfg ? <>: <span className="font-mono text-xs">{cfg.path}</span></> : null}.</p>
+      </div>
+
+      <section className={card}>
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-[15px] font-medium">Local Bridge</h2>
+          <button className={btn} onClick={() => void load()}>Check again</button>
+          {bridgeServer && <button className={btn} disabled={working === bridgeServer.name || busy} onClick={() => void act(bridgeServer.name, "restart")}>Reconnect</button>}
+        </div>
+        <ul className="mt-3 flex flex-col gap-1.5 text-[13px]">
+          <li className="flex items-center gap-2"><Dot ok={bridge?.service === "active"} warn={!bridge?.service || bridge.service === "unknown"} />Service forgeworks-grok-mcp: {bridge?.service ?? "could not ask systemd"}</li>
+          <li className="flex items-center gap-2"><Dot ok={!!bridge?.port} />{bridge?.port ? "Answering on 127.0.0.1:8001" : "Nothing answering on 127.0.0.1:8001"}</li>
+          <li className="flex items-center gap-2"><Dot ok={!!bridgeServer} warn />
+            {bridgeServer ? <>Listed as MCP server <span className="font-mono">{bridgeServer.name}</span>{bridgeServer.enabled === false ? " (disabled)" : ""}</> : "Not in the agent's MCP servers"}
+          </li>
+          {bridgeServer && status[bridgeServer.name] !== undefined && <li className="pl-4"><StatusLine s={status[bridgeServer.name]} /></li>}
+        </ul>
+        {!bridgeServer && (
+          <button className={`${btn} mt-3`} onClick={() => { setPaste('{"mcpServers":{"local-bridge":{"url":"http://127.0.0.1:8001/mcp"}}}'); setPasteError(null); setAdding(true); }}>
+            Add the Local Bridge…
+          </button>
+        )}
+        <p className="mt-3 text-[11px] text-dim">After the bridge restarts or its Factorio tools change, press Reconnect so the agent reads the new tool list.</p>
+      </section>
+
+      <section className={card}>
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-[15px] font-medium">MCP servers</h2>
+          <button className={btn} onClick={() => { setPaste(""); setPasteError(null); setAdding(true); }}>Add server…</button>
+        </div>
+        {!cfg ? <p className="mt-3 text-sm text-dim">Loading…</p> : servers.length === 0 ? <p className="mt-3 text-sm text-dim">No MCP servers. Add one to give the agent more tools.</p> : (
+          <ul className="mt-3 flex flex-col divide-y divide-line">
+            {servers.map((s) => (
+              <li key={s.name} className="flex items-center gap-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="font-medium">{s.name}</span>
+                    {s.enabled === false && <span className="rounded-full bg-raised px-2 text-[11px] text-dim">disabled</span>}
+                    {isBridge(s) && <span className="rounded-full bg-accent-strong/30 px-2 text-[11px] text-accent">Local Bridge</span>}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-dim" title={describeTransport(s)}>{describeTransport(s)}</div>
+                  <StatusLine s={status[s.name]} />
+                </div>
+                <button className={btn} disabled={working === s.name || s.enabled === false} onClick={() => void act(s.name, "restart")}>{working === s.name ? "…" : "Reconnect"}</button>
+                <button className={btn} disabled={working === s.name} onClick={() => void act(s.name, s.enabled === false ? "enable" : "disable")}>{s.enabled === false ? "Enable" : "Disable"}</button>
+                <button className={`${btn} hover:border-danger hover:text-danger`} disabled={working === s.name} onClick={() => setRemoving(s)}>Remove</button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-2 text-[11px] text-dim">Reconnect checks a server and shows how many tools it gives. Servers that sign in through a browser still need Forgeworks AI for the sign-in.</p>
+      </section>
+
+      <section className={card}>
+        <h2 className="text-[15px] font-medium">Models</h2>
+        <label className="mt-3 flex flex-col gap-1.5 text-sm">
+          <span className="text-muted">Local llama.cpp server</span>
+          <div className="flex gap-2">
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:9931"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" />
+            <button className={btn} disabled={!url.trim() || url.trim() === (cfg?.config.localModels?.url ?? "")} onClick={() => void saveUrl()}>Save</button>
+            <button className={btn} onClick={() => void api.recheckLocalModel().catch(() => null).then(load)}>Check</button>
+          </div>
+        </label>
+        <p className="mt-1.5 flex items-center gap-2 text-xs text-muted"><Dot ok={!!llama?.reachable} warn />{llama?.reachable ? `Reachable at ${llama.url}` : "Not reachable"}</p>
+
+        {providers.length > 0 && (
+          <div className="mt-4">
+            <div className="text-sm text-muted">Model the agent uses</div>
+            <ul className="mt-2 flex flex-col gap-1.5">
+              <li>
+                <button onClick={() => void useProvider("local-llama")} className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${active === "local-llama" ? "border-accent" : "border-line hover:border-[#333]"}`}>
+                  {active === "local-llama" ? <IconCheck className="h-4 w-4 text-accent" /> : <span className="w-4" />} Local model (llama.cpp)
+                </button>
+              </li>
+              {providers.map((p) => (
+                <li key={p.id}>
+                  <button onClick={() => void useProvider(p.id)} className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${active === p.id ? "border-accent" : "border-line hover:border-[#333]"}`}>
+                    {active === p.id ? <IconCheck className="h-4 w-4 text-accent" /> : <span className="w-4" />}
+                    <span className="flex-1">{p.id}</span>
+                    <span className="truncate font-mono text-[11px] text-dim">{p.defaultChatModel ?? ""}{p.baseUrl ? ` · ${p.baseUrl}` : ""}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[11px] text-dim">Add providers and API keys in Forgeworks AI for now.</p>
+          </div>
+        )}
+      </section>
+
+      {adding && (
+        <Dialog title="Add an MCP server" onClose={() => setAdding(false)} wide>
+          <p className="text-sm text-muted">Paste the server's JSON, as its README gives it for Claude Desktop or Cursor:</p>
+          <textarea value={paste} onChange={(e) => { setPaste(e.target.value); setPasteError(null); }} rows={9} spellCheck={false}
+            placeholder={'{\n  "mcpServers": {\n    "my-server": { "command": "npx", "args": ["-y", "some-mcp-package"] }\n  }\n}'}
+            className="mt-3 w-full rounded-xl border border-line bg-ink p-3 font-mono text-[12px] outline-none focus:border-[#333]" />
+          {pasteError && <p className="mt-2 flex items-center gap-1.5 text-xs text-danger"><IconX className="h-3.5 w-3.5" />{pasteError}</p>}
+          <div className="mt-4 flex justify-end gap-2">
+            <button className={btn} onClick={() => setAdding(false)}>Cancel</button>
+            <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80] disabled:bg-raised disabled:text-dim" disabled={!paste.trim()} onClick={() => void add()}>Add and connect</button>
+          </div>
+        </Dialog>
+      )}
+      {removing && (
+        <Dialog title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
+          <p className="text-sm text-muted">The agent stops using its tools. Forgeworks AI will not list it either. You can add it again later.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button className={btn} onClick={() => setRemoving(null)}>Cancel</button>
+            <button className="rounded-lg border border-danger px-4 py-2 text-sm text-danger hover:bg-danger/10" onClick={() => void remove(removing)}>Remove</button>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}

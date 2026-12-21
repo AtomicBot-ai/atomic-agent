@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.4.0)
+# Forgeworks AI Next (frontend 0.5.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -86,10 +86,38 @@ Factorio panels, so `cont` runs can move here:
   folder as its root, so builds of a kit-level project are not refused as
   outside the chat's folder.
 
-Not yet here: the Guard's own watching during a turn (repetition warnings,
-steering and the stop memo it writes) and its recovery prompts. This app
-reads the Guard's records but does not yet write them; that is 0.5.0. Until
-then a long unattended `cont` run is safer in Forgeworks AI.
+0.5.0 adds the Guard, connections, reasoning effort and chat management:
+- The Guard watches every turn as Forgeworks AI does: it records Factorio and
+  edit tool outcomes for the project (`guard6`), steers once with the
+  recovery guidance when calls repeat, warns, and stops a cycle that goes on,
+  saving the stop memo for the chat (`guard2`) that the next `cont` reads.
+  `src/guard-desktop.ts` is copied from `desktop/main/guard.cjs` and
+  `src/guard.test.ts` runs both on the same tool events; the files Rust
+  writes are read back by `guard.cjs` (`cargo test guard_files_for_the_desktop
+  -- --ignored` with `FW_GUARD_OUT` set). Long unattended `cont` runs no
+  longer need Forgeworks AI.
+- Connections (bottom of the sidebar), in the agent's own settings file:
+  - Local Bridge: its user service, whether 127.0.0.1:8001 answers, whether
+    it is one of the agent's MCP servers, and Reconnect after it changes;
+  - MCP servers: add by pasting the JSON a server's README gives (read as
+    the agent's own add box reads it, tested against it), reconnect with
+    status and tool count, enable, disable, remove;
+  - models: the local llama.cpp address with a reachability check, and which
+    configured provider the agent uses. Providers, API keys and browser
+    sign-ins are still added in Forgeworks AI.
+- Reasoning effort beside the message box (Auto, Low, Medium, High), per
+  chat, shown when the active model takes it; sent as the desktop sends it.
+- Chat menu: rename, archive, export as Markdown, move to trash. Archived
+  chats and the trash (with Restore) are at the foot of the sidebar.
+- A desktop notification when a reply finishes while the window is in the
+  background, and a question before closing while a turn is running.
+- The agent only accepts these calls from the window: settings writes,
+  MCP restart, enable and disable, model switch, and chat rename, archive and
+  trash (`call_allowed` in `src-tauri/src/lib.rs`).
+
+Not yet here: attaching files to a message, editing project sources and
+lessons, the source editor with checkpoint restore, managed llama.cpp
+start and stop, and plan mode.
 
 ## How it runs beside Forgeworks AI
 
@@ -134,9 +162,11 @@ UI tests: it streams a sample report, answers "tools please" with a failing
 read and a command that needs approval, and holds "slow please" for 60 s so
 Stop and steering can be tried. With `FAKE_ZIP_DIR` set to a chat's folder,
 "zip please" writes a good ZIP and a corrupt one there and replies with both
-(plus `older-build.zip` if present) attached. Each streamed request's
+(plus `older-build.zip` if present) attached, and "loop please" repeats one
+failing read on every step, for the Guard. Each streamed request's
 messages are also written to `LOGFILE.last.json`, to check what a turn sent. Point a test data folder's `llm` config at it.
 
 ## Next
 
-0.5.0 Guard integration and recovery · 1.0.0 daily-use Linux desktop.
+0.6.0 files and sources · 0.7.0 models and plan mode · 0.8.0 rewind, regenerate and versions ·
+0.9.0 polish · 1.0.0 daily-use Linux desktop.

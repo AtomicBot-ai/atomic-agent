@@ -198,6 +198,82 @@ async fn api_get(path: String, app: State<'_, App>) -> Result<Value, String> {
     Ok(body)
 }
 
+/// The writes the window may ask the agent for, beside chat, steer and approvals.
+fn call_allowed(method: &str, path: &str) -> bool {
+    if path.contains("..") || path.contains('?') { return false; }
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match (method, parts.as_slice()) {
+        ("PATCH", ["api", "config"]) => true,
+        ("POST", ["api", "mcp", "servers", _, op]) => matches!(*op, "restart" | "enable" | "disable"),
+        ("POST", ["api", "local-model", "recheck"]) | ("POST", ["api", "llm", "active"]) => true,
+        ("PATCH", ["api", "sessions", _]) => true,
+        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed"),
+        _ => false,
+    }
+}
+
+/// A settings or chat-management call to the agent (see `call_allowed`).
+#[tauri::command]
+async fn api_call(method: String, path: String, body: Value, app: State<'_, App>) -> Result<Value, String> {
+    if !call_allowed(&method, &path) { return Err("call not allowed".into()); }
+    let (base, key) = app.conn()?;
+    let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let res = client().request(m, format!("{base}{path}")).bearer_auth(key).json(&body).timeout(Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
+    let status = res.status();
+    let value: Value = res.json().await.unwrap_or(Value::Null);
+    if status.is_success() { Ok(value) } else {
+        Err(value.pointer("/error/message").and_then(Value::as_str).map(str::to_string).unwrap_or(format!("HTTP {status}")))
+    }
+}
+
+/// Record a tool outcome in the project's Guard record (`guard6`), as the desktop does.
+#[tauri::command]
+fn guard_record(project: String, tool: String, status: String) -> Result<bool, String> {
+    Ok(development::guard_record(&state_dir()?, &project, &tool, &status))
+}
+
+/// Save this chat's stop memo (`guard2`) after the Guard stopped a turn.
+#[tauri::command]
+fn guard_memo(project: String, session_id: String, factorio: bool, calls: u64, failures: u64) -> Result<bool, String> {
+    Ok(development::guard_save_memo(&state_dir()?, &project, &session_id, factorio, calls, failures))
+}
+
+/// The Local Bridge: its user service and whether its MCP port answers.
+#[tauri::command]
+async fn bridge_status() -> Value {
+    let service = tokio::process::Command::new("systemctl").args(["--user", "is-active", "forgeworks-grok-mcp.service"])
+        .output().await.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
+    let port = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect("127.0.0.1:8001")).await.map(|r| r.is_ok()).unwrap_or(false);
+    json!({ "service": service, "port": port, "url": "http://127.0.0.1:8001/mcp" })
+}
+
+/// Export a chat as Markdown to a file the person picks (a new file only).
+#[tauri::command]
+async fn export_chat(session_id: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (base, key) = app.conn()?;
+    let file: Value = client().get(format!("{base}/api/sessions/{}/export?format=markdown", urlencode(&session_id))).bearer_auth(key)
+        .timeout(Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let content = file.get("content").and_then(Value::as_str).ok_or("The agent sent no export.")?.to_string();
+    if file.get("encoding").and_then(Value::as_str) != Some("utf8") { return Err("Unexpected export format.".into()); }
+    let name = file.get("filename").and_then(Value::as_str).unwrap_or("chat.md").replace(['/', '\\'], "-");
+    let mut dialog = handle.dialog().file().set_title("Export chat").set_file_name(&name).add_filter("Markdown", &["md"]);
+    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    let Some(dest) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&dest)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { "A file with that name already exists. Choose a new name.".to_string() } else { e.to_string() })?;
+    f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Some(dest.to_string_lossy().into_owned()))
+}
+
+/// Close the window even though a turn is running (after the person confirmed).
+#[tauri::command]
+fn quit_now(handle: AppHandle) {
+    handle.exit(0);
+}
+
 async fn post(app: &App, path: &str, body: Value) -> Result<Value, String> {
     let (base, key) = app.conn()?;
     let res = client().post(format!("{base}{path}")).bearer_auth(key).json(&body).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
@@ -313,7 +389,7 @@ fn turn_project(session: &str, new_project: Option<&str>) -> Result<(Value, Opti
 }
 
 #[tauri::command]
-async fn chat_send(turn_id: String, session_id: String, text: String, project_id: Option<String>, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+async fn chat_send(turn_id: String, session_id: String, text: String, project_id: Option<String>, reasoning: Option<String>, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
     let (base, key) = app.conn()?;
     let (project_fields, folder) = turn_project(&session_id, project_id.as_deref())?;
     let app = app.inner().clone();
@@ -330,8 +406,13 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
         map.extend(extra.clone());
         if let Some(dir) = folder { map.insert("working_dir".into(), Value::String(dir)); }
     }
+    // The composer's level, as the desktop sends it; Auto sends nothing.
+    if let Some(level) = reasoning.filter(|l| matches!(l.as_str(), "low" | "medium" | "high")) {
+        body["reasoning_effort"] = Value::String(level);
+    }
     let task_app = app.clone();
     let task_turn = turn_id.clone();
+    let notify_handle = handle.clone();
     let task = tauri::async_runtime::spawn(async move {
         let res = client().post(format!("{base}/v1/chat/completions")).bearer_auth(&key)
             .header("x-atomic-extensions", "1").json(&body).send().await;
@@ -361,6 +442,7 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
         task_app.0.lock().unwrap().turns.remove(&task_turn);
         finish_turn(&task_app, &task_turn);
         emit("done", Value::Null);
+        notify_done(&notify_handle);
     });
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let mut inner = app.0.lock().unwrap();
@@ -446,6 +528,15 @@ fn turn_context(turn_id: String, session_id: Option<String>, project_id: Option<
     }))
 }
 
+/// A turn finished while the window was in the background: say so on the desktop.
+fn notify_done(handle: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let focused = handle.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(true);
+    if !focused {
+        let _ = handle.notification().builder().title("Forgeworks AI Next").body("A reply is ready.").show();
+    }
+}
+
 /// A turn ended (done or stopped): keep checkpoints of linked sources it changed.
 fn finish_turn(app: &App, turn_id: &str) {
     let Some((p, before)) = app.0.lock().unwrap().before.remove(turn_id) else { return };
@@ -503,6 +594,7 @@ pub fn run() {
     let app = App::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(app.clone())
         .setup(move |a| {
             let handle = a.handle().clone();
@@ -512,10 +604,18 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
-            verify_build, turn_context, factorio_panel])
+            verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
+            // Closing while a turn runs asks first: the window shows the question and calls quit_now.
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+                let busy = !handle.state::<App>().0.lock().unwrap().turns.is_empty();
+                if busy {
+                    api.prevent_close();
+                    let _ = handle.emit("close-requested", ());
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 let app = handle.state::<App>();
                 let mut inner = app.0.lock().unwrap();
@@ -527,6 +627,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_settings_and_chat_management_writes_are_allowed() {
+        for (m, p) in [("PATCH", "/api/config"), ("POST", "/api/mcp/servers/local-bridge/restart"), ("POST", "/api/mcp/servers/x/disable"),
+            ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed")] {
+            assert!(call_allowed(m, p), "{m} {p}");
+        }
+        for (m, p) in [("PUT", "/api/config"), ("DELETE", "/api/sessions/abc"), ("POST", "/api/mcp/servers/x/auth/start"), ("POST", "/api/secrets/x"),
+            ("PATCH", "/api/sessions/abc/../../config"), ("POST", "/api/sessions/abc/rewind"), ("POST", "/v1/chat/completions"), ("PATCH", "/api/config?x=1")] {
+            assert!(!call_allowed(m, p), "{m} {p}");
+        }
+    }
 
     #[test]
     fn sse_frames_split_across_chunks() {
