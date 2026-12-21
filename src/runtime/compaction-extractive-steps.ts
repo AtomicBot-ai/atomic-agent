@@ -91,10 +91,71 @@ function outcome(call: ToolCall, result: ToolResult | undefined): { text: string
   return { text: `error${first ? `: ${first}` : ""}`, error: first || "failed" };
 }
 
+/** Arguments that carry written content rather than identify the call. */
+const CONTENT_ARGS = new Set(["content", "contents", "text", "body", "data", "patch", "oldString", "newString",
+  "old_string", "new_string", "replacement", "code", "script", "source", "input", "prompt", "messages"]);
+const ARG_GIST_MAX_CHARS = 120;
+const RESULT_GIST_MAX_CHARS = 160;
+/**
+ * Top-level result fields worth keeping, in this order, when a non-`os.*`
+ * tool (an MCP server, say) answers with JSON. Without them every such step
+ * read "tool path → ok" after compaction, so the model could not tell what
+ * had already run or what it found and repeated the calls.
+ */
+const RESULT_KEYS = ["ok", "status", "validation_error", "unchanged_repeat", "passed", "failed", "total", "executed",
+  "selection", "rerouted_test", "diagnostic", "error", "next"];
+
+/**
+ * The arguments that tell one call of a non-`os.*` tool from another
+ * (`tests=[test_a.lua] module=data start_line=240`), besides `skip`. Written
+ * content and long values are left out; arrays keep three short items.
+ */
+export function argGist(args: Record<string, unknown>, skip: ReadonlySet<string>): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (skip.has(key) || CONTENT_ARGS.has(key)) continue;
+    let shown: string | undefined;
+    if (typeof value === "number" || typeof value === "boolean") shown = String(value);
+    else if (typeof value === "string" && value.trim() && value.length <= 60 && !value.includes("\n")) shown = value.trim();
+    else if (Array.isArray(value) && value.length && value.every((item) => typeof item === "string" || typeof item === "number")) {
+      const items = value.slice(0, 3).map((item) => short(String(item), 40));
+      shown = `[${items.join(",")}${value.length > 3 ? `,+${value.length - 3}` : ""}]`;
+    }
+    if (shown !== undefined) parts.push(`${key}=${shown}`);
+  }
+  return short(parts.join(" "), ARG_GIST_MAX_CHARS);
+}
+
+/**
+ * Key fields of a JSON tool result (`ok=false validation_error=true
+ * diagnostic=...`), read from its text so a truncated summary still
+ * yields them. Empty when the result is not JSON or names none.
+ */
+export function resultGist(summary: string): { text: string; failed: boolean } {
+  const head = summary.slice(0, ERROR_SCAN_CHARS);
+  if (!/^\s*[{[]/.test(head)) return { text: "", failed: false };
+  const found: string[] = [];
+  let failed = false;
+  for (const key of RESULT_KEYS) {
+    const match = new RegExp(`^ {0,2}"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.){0,200}"|-?\\d+(?:\\.\\d+)?|true|false|null|\\[[^\\]]{0,240}\\])`, "m").exec(head);
+    if (!match) continue;
+    let value = match[1]!;
+    if (value.startsWith("\"")) { try { value = JSON.parse(value) as string; } catch { /* keep the raw text */ } }
+    else if (value.startsWith("[")) { try { value = JSON.stringify(JSON.parse(value)); } catch { /* keep the raw text */ } }
+    if ((key === "ok" && value === "false") || (key === "validation_error" && value === "true")
+      || (key === "status" && /^(fail|failed|error|blocked)$/i.test(value))) failed = true;
+    if (value === "null") continue;
+    found.push(`${key}=${short(value.replace(/\s+/g, " "), 60)}`);
+  }
+  return { text: short(found.join(" "), RESULT_GIST_MAX_CHARS), failed };
+}
+
 /**
  * One line for a tool step: what it did, to what, and how it ended. Only
  * arguments that name a target are kept (paths, URLs, queries, commands);
- * written content and result bodies are not.
+ * written content and result bodies are not. Other tools (MCP servers and
+ * the like) also keep a short gist of their identifying arguments and of
+ * their JSON result's key fields.
  */
 export function describeToolStep(call: ToolCall, result: ToolResult | undefined): ToolStepFacts {
   const facts: ToolStepFacts = { line: "", changed: [], read: [], urls: [] };
@@ -105,6 +166,8 @@ export function describeToolStep(call: ToolCall, result: ToolResult | undefined)
   const url = stringArg(args, "url");
   let target: string;
   let verb: string;
+  let extra = "";
+  let gist: { text: string; failed: boolean } | undefined;
   if (call.tool === "os.shell.run") {
     const argv = Array.isArray(args.args) ? args.args.filter((a): a is string => typeof a === "string") : [];
     verb = "ran";
@@ -134,9 +197,17 @@ export function describeToolStep(call: ToolCall, result: ToolResult | undefined)
     const query = stringArg(args, "query", "q", "name", "title", "id", "cmd");
     target = path ?? (query ? `"${short(query, 80)}"` : "");
     if (path && call.tool.startsWith("os.fs.")) facts.read.push(path);
+    if (!call.tool.startsWith("os.")) {
+      const used = path ? ["path", "filePath", "file", "dir", "directory"] : query ? ["query", "q", "name", "title", "id", "cmd"] : [];
+      extra = argGist(args, new Set(used));
+      gist = result?.status === "ok" ? resultGist(result.summary) : undefined;
+    }
   }
   const ending = outcome(call, result);
-  facts.line = `${verb}${target ? ` ${short(target, TARGET_MAX_CHARS)}` : ""} → ${ending.text}`;
-  if (ending.error) facts.error = `${call.tool}${target ? ` ${short(target, 80)}` : ""}: ${ending.error}`;
+  // A JSON answer that reports its own failure (`"ok": false`) is a failed step for the reader.
+  if (gist?.failed) ending.error = short(gist.text, ERROR_MAX_CHARS) || "returned a failure";
+  const text = gist?.text ? `${gist.failed ? "returned" : ending.text}: ${gist.text}` : ending.text;
+  facts.line = `${verb}${target ? ` ${short(target, TARGET_MAX_CHARS)}` : ""}${extra ? ` (${extra})` : ""} → ${text}`;
+  if (ending.error) facts.error = `${call.tool}${target ? ` ${short(target, 80)}` : ""}${extra ? ` (${short(extra, 80)})` : ""}: ${ending.error}`;
   return facts;
 }

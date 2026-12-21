@@ -107,6 +107,28 @@ describe("tool step lines", () => {
     expect(describeToolStep({ tool: "os.fs.move", args: { paths: ["/a.zip", "/b.zip"], destination: "/Archives" } }, ok("os.fs.move"))).toMatchObject({ line: "moved 2 items → ok", changed: ["/Archives/", "/Archives/"] });
     expect(describeToolStep({ tool: "os.fs.move", args: { src: "/a.txt", dest: "/b.txt" } }, ok("os.fs.move"))).toMatchObject({ line: "moved /a.txt → /b.txt → ok", changed: ["/b.txt"] });
   });
+
+  it("keeps an MCP call's identifying arguments and its JSON result's key fields", () => {
+    const mod = "Factorio-Mods/Tests/kit/modsrc/foi_0.15.0";
+    const json = (value: unknown) => JSON.stringify(value, null, 2);
+    const call = { tool: "mcp.local.factorio_lua_tests", args: { path: mod, tests: ["test_recovery49.lua", "test_recovery50.lua"] } };
+    const passed = describeToolStep(call, ok(call.tool, json({ ok: true, passed: 2, failed: 0, selection: ["test_recovery49.lua", "test_recovery50.lua"], log: "LONG BODY ".repeat(200) })));
+    expect(passed.line).toBe(`mcp.local.factorio_lua_tests ${mod} (tests=[test_recovery49.lua,test_recovery50.lua]) → ok: ok=true passed=2 failed=0 selection=["test_recovery49.lua","test_recovery50.lua"]`);
+    expect(passed.error).toBeUndefined();
+    expect(passed.line).not.toContain("LONG BODY");
+    // A JSON answer that reports its own failure lands in the errors, with the arguments that tell it apart.
+    const regression = { tool: "mcp.local.factorio_regression", args: { path: mod, module: "scripts/x", function: "f", cases: [{ args: [], expected: 1 }] } };
+    const refused = describeToolStep(regression, ok(regression.tool, json({ ok: false, validation_error: true, executed: false, diagnostic: "path must be the mod folder" })));
+    expect(refused.line).toBe(`mcp.local.factorio_regression ${mod} (module=scripts/x function=f) → returned: ok=false validation_error=true executed=false diagnostic=path must be the mod folder`);
+    expect(refused.error).toContain("(module=scripts/x function=f): ok=false");
+    // Written content stays out; a plain-text or truncated answer still reads.
+    const write = describeToolStep({ tool: "mcp.local.workspace_write", args: { path: "/a.lua", content: "SECRET", expected_sha256: "ab" } }, ok("mcp.local.workspace_write", "written"));
+    expect(write.line).toBe("mcp.local.workspace_write /a.lua (expected_sha256=ab) → ok");
+    const cut = describeToolStep(call, ok(call.tool, `{\n  "passed": 53,\n  "failed": 0,\n  "log": "${"x".repeat(9_000)}`));
+    expect(cut.line).toContain("→ ok: passed=53 failed=0");
+    // Built-in tools keep their lines unchanged.
+    expect(describeToolStep({ tool: "os.fs.read", args: { path: "/a.ts", offset: 5 } }, ok("os.fs.read", json({ ok: false }))).line).toBe("read /a.ts → ok");
+  });
 });
 
 describe("compaction method choice", () => {
