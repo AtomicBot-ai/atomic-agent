@@ -59,7 +59,10 @@ In a saved local project chat, attach the working ZIP and handoff and put
 can reuse the latest ZIP bundle from the same session. Plan mode and existing
 permission settings still apply.
 
-The assistant is asked to return Package, Changes, Fresh tests and Blockers.
+The assistant is asked for a short report: a bold title line, then Summary,
+Changes, Tests (a Check and Result table) and Still open. Paths and hashes
+stay on the ZIP card. Older chats with Package, Changes, Fresh tests and
+Blockers still fold as before.
 Use Save ZIP to choose a new filename. The desktop checks the archive and
 compares the saved copy's SHA-256. These checks cannot establish whether
 the model ran the reported tests or whether the contents work in game.

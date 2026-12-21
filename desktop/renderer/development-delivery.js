@@ -1,28 +1,34 @@
 // Agent prose and locally checked archives are independent. Never infer a
 // successful build, test or native acceptance from the assistant's wording.
 const DevelopmentDelivery=(()=>{
+  const LABELS=[['summary','changes','tests','still open'],['package','changes','fresh tests','blockers']];
+  const HEADS=[...new Set(LABELS.flat())];
   // Some providers stream a provisional report followed by the revised reply.
   // Keep both accessible when they differ. Never fold arbitrary Markdown.
   function report(item,text,render){
     if(!(item.development||item.replyFiles?.some(p=>/\.zip$/i.test(p)))||typeof text!=='string')
       return render(text);
     const heads=[];
-    let fence=false;
+    let fence=false,titleLine=null;
     for(const match of text.matchAll(/^.*$/gm)){
       const line=match[0].trim();
       if(/^(?:```|~~~)/.test(line))fence=!fence;
       if(fence)continue;
-      // A streamed final answer can start directly after the last blocker.
-      const joined=/(?:\*\*Package:?\*\*|#{1,6}\s+Package:?)$/i.exec(match[0]);
-      if(joined&&joined.index>0&&match[0].slice(0,joined.index).trim()&&heads.at(-1)?.[0]==='blockers'){
-        heads.push(['package',match.index+joined.index]);
+      // A streamed final answer can start directly after the last section.
+      const joined=/(?:\*\*(?:Package|Summary):?\*\*|#{1,6}\s+(?:Package|Summary):?|(?<=[.!?])(?:Package|Summary):?)$/i.exec(match[0]);
+      if(joined&&joined.index>0&&match[0].slice(0,joined.index).trim()&&['blockers','still open'].includes(heads.at(-1)?.[0])){
+        heads.push([heads.at(-1)[0]==='blockers'?'package':'summary',match.index+joined.index]);
         continue;
       }
       const title=line.replace(/^#{1,6}\s+/,'').replace(/\*\*/g,'').replace(/:$/,'').trim().toLowerCase();
-      if(['package','changes','fresh tests','blockers'].includes(title))heads.push([title,match.index]);
+      // A report opens with a bold title line just above Summary; it belongs to that report.
+      if(title==='summary'&&titleLine!==null)heads.push([title,titleLine]);
+      else if(HEADS.includes(title))heads.push([title,match.index]);
+      if(line)titleLine=/^\*\*[^*].*\*\*$/.test(line)&&!HEADS.includes(title)?match.index:null;
     }
-    const labels=['package','changes','fresh tests','blockers'];
-    if(heads.length<8||heads.length%4||heads.some(([h],i)=>h!==labels[i%4]))return render(text);
+    // Current reports use Summary, Changes, Tests, Still open; saved chats may hold the older set.
+    const labels=LABELS.find(set=>heads[0]?.[0]===set[0]);
+    if(!labels||heads.length<8||heads.length%4||heads.some(([h],i)=>h!==labels[i%4]))return render(text);
     const last=text.slice(heads.at(-4)[1]).trim();
     const previous=new Set();
     for(let i=0;i<heads.length-4;i+=4){
@@ -30,7 +36,9 @@ const DevelopmentDelivery=(()=>{
       if(earlier!==last)previous.add(earlier);
     }
     const before=text.slice(0,heads[0][1]).trim();
-    return render([before,last].filter(Boolean).join('\n\n'))+
+    const stale=/^(?:no new zip|no zip|packaging deferred)/i.test(before);
+    if(stale)previous.add(before);
+    return render([stale?'':before,last].filter(Boolean).join('\n\n'))+
       [...previous].map(first=>'<details><summary>Earlier report from this reply</summary>'+render(first)+'</details>').join('');
   }
   function restore(log){
@@ -60,7 +68,7 @@ const DevelopmentDelivery=(()=>{
         '<details><summary>SHA-256</summary><code>'+escape(file.sha256)+'</code></details></div>';
     }).join('');
     if(item.delivery.some(f=>f.sha256))return rows;
-    return rows+'<div class="fw-download"><strong>No verified ZIP delivered</strong><p>Check the blockers below before continuing.</p>'+
+    return rows+'<div class="fw-download"><strong>No verified ZIP delivered</strong><p>Check what is still open below before continuing.</p>'+
       '<button type="button" class="btn btn-s sm" data-fw-implement>Implement and package…</button></div>';
   }
   async function finish(item,id){
@@ -78,7 +86,7 @@ const DevelopmentDelivery=(()=>{
       if(!e||S.busy||S.pending||e.value.trim()||S.draft?.trim()){
         toast('Keep your draft','Clear the composer or finish the current turn first.','bad');return;
       }
-      e.value=S.draft='Use this chat’s latest working copy. Implement the next permitted change, run fresh tests and attach the verified development ZIP. Report actual changes, fresh test results and blockers.\ncont';
+      e.value=S.draft='Use this chat’s latest working copy. Implement the next permitted change, run fresh tests and attach the verified development ZIP. Report actual changes, fresh test results and what is still open.\ncont';
       e.dispatchEvent(new Event('input',{bubbles:true}));e.focus();return;
     }
     button.disabled=true;

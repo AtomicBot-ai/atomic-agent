@@ -37,7 +37,8 @@ test('delivery instructions preserve project rules and respect agent length limi
     const original={name:'Mods',text:'x'.repeat(n)};
     const {instructions,fallback}=developmentInstructions(original,'Mods');
     assert.ok(instructions.text.startsWith(original.text)&&instructions.text.length<=16000);
-    for(const word of ['Package','Changes','Fresh tests','Blockers','attachments'])assert.ok((instructions.text+fallback).includes(word));
+    for(const word of ['### Summary','### Changes','### Tests','### Still open','Check and Result','Native gameplay','attachments'])assert.ok((instructions.text+fallback).includes(word));
+    assert.ok(!fallback.includes('Fresh tests'));
   }
 });
 test('verified save is bound to the returned ZIP, detects mutation and never overwrites',async t=>{
@@ -84,7 +85,7 @@ test('Factorio build request survives project instruction clipping',()=>{
   const run=developmentInstructions(original,original.name);
   assert.equal(run.instructions,original);
   assert.match(run.fallback,/factorio_mod_build/);
-  assert.match(run.fallback,/Fresh tests/);
+  assert.match(run.fallback,/Still open/);
   assert.doesNotMatch(developmentInstructions(null,'Other').fallback,/factorio_mod_build/);
 });
 
@@ -105,6 +106,21 @@ test('two development reports show the latest and keep differing evidence access
   assert.ok(output.startsWith(revised+'<details>'));
   assert.ok(output.includes(report+'</details>'));
   assert.equal(ui.report({},report+'\n'+report,String),report+'\n'+report);
+});
+test('current Summary/Changes/Tests/Still open reports fold like the older ones',()=>{
+  const item={development:true};
+  const report='**Orbital Industry 0.15.0: preclaim capture refusal**\n### Summary\nNew ZIP built.\n### Changes\n- A\n### Tests\n| Check | Result |\n|---|---|\n| Host suite | Pass 56/56 |\n### Still open\n- Native gameplay';
+  assert.equal(ui.report(item,report+'\n'+report,String),report);
+  const draft=report.replace('New ZIP built.','No new ZIP yet.').replace('**Orbital Industry 0.15.0: preclaim capture refusal**\n','');
+  const out=ui.report(item,draft+'\n'+draft.replace('No new ZIP yet.','New ZIP built.'),String);
+  assert.ok(out.includes('<details>'));
+  assert.ok(out.startsWith('### Summary\nNew ZIP built.'));
+  // A Still open section followed directly by a fresh Summary still splits.
+  const joined=draft+' Done.### Summary\nNew ZIP built.\n### Changes\n- A\n### Tests\n| Check | Result |\n### Still open\n- None';
+  assert.ok(ui.report(item,joined,String).startsWith('### Summary\nNew ZIP built.'));
+  // Mixed sets are not folded.
+  const mixed=report.replace('### Tests','### Fresh tests');
+  assert.equal(ui.report(item,mixed+'\n'+mixed,String),mixed+'\n'+mixed);
 });
 test('a joined Package heading supersedes an obsolete no-ZIP draft without losing it',()=>{
   const item={development:true};
