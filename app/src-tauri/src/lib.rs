@@ -5,6 +5,7 @@
 //! commands below and receives `agent-status`, `chat` and `approval` events.
 
 mod agent;
+mod projects;
 
 use agent::{Agent, Paths};
 use futures_util::StreamExt;
@@ -221,19 +222,106 @@ fn urlencode(s: &str) -> String {
 
 /// Send one user message and stream the turn back as `chat` events:
 /// `{turnId, event, data}` for every agent frame, then `done`, `aborted` or `error`.
+/// The data folder, for the project commands. Refused while the desktop has it open.
+fn state_dir() -> Result<std::path::PathBuf, String> {
+    let paths = Paths::from_env();
+    if agent::desktop_running(&paths).is_some() {
+        return Err("Forgeworks AI is open; quit it before changing projects here.".into());
+    }
+    Ok(paths.state_dir)
+}
+
+fn find_project(state: &std::path::Path, id: &str) -> Result<projects::Project, String> {
+    projects::read(state).projects.into_iter().find(|p| p.id == id).ok_or_else(|| "No such project.".into())
+}
+
 #[tauri::command]
-async fn chat_send(turn_id: String, session_id: String, text: String, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+fn projects_list() -> Result<projects::Projects, String> {
+    Ok(projects::read(&state_dir()?))
+}
+
+#[tauri::command]
+fn project_save(input: projects::ProjectInput) -> Result<projects::Project, String> {
+    let state = state_dir()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+    let (data, project) = projects::save(&projects::read(&state), &input, now)?;
+    projects::write(&state, &data)?;
+    Ok(project)
+}
+
+#[tauri::command]
+fn project_delete(id: String) -> Result<(), String> {
+    let state = state_dir()?;
+    projects::write(&state, &projects::delete(&projects::read(&state), &id)?).map(|_| ())
+}
+
+#[tauri::command]
+fn chat_assign(session_id: String, project_id: Option<String>) -> Result<(), String> {
+    let state = state_dir()?;
+    projects::write(&state, &projects::assign(&projects::read(&state), &session_id, project_id.as_deref())?).map(|_| ())
+}
+
+#[tauri::command]
+fn project_sources(id: String) -> Result<projects::Sources, String> {
+    let state = state_dir()?;
+    Ok(projects::sources(&state, &find_project(&state, &id)?))
+}
+
+#[tauri::command]
+fn project_source_text(id: String, name: String) -> Result<String, String> {
+    let state = state_dir()?;
+    projects::source_text(&state, &find_project(&state, &id)?, &name)
+}
+
+#[tauri::command]
+fn project_objectives(id: String) -> Result<Vec<projects::Objectives>, String> {
+    let state = state_dir()?;
+    Ok(projects::objectives(&find_project(&state, &id)?))
+}
+
+#[tauri::command]
+fn folder_exists(path: String) -> bool {
+    path.starts_with('/') && std::path::Path::new(&path).is_dir()
+}
+
+/// What a turn takes from its chat's project: the agent's `project_instructions`
+/// / `project_name` (null clears them for a chat in no project) and the folder.
+/// A chat not stored in a project yet joins `new_project` before its first turn.
+fn turn_project(session: &str, new_project: Option<&str>) -> Result<(Value, Option<String>), String> {
+    let state = state_dir()?;
+    let mut data = projects::read(&state);
+    if !data.chats.contains_key(session) {
+        if let Some(pid) = new_project.filter(|p| !p.is_empty()) {
+            data = projects::write(&state, &projects::assign(&data, session, Some(pid))?)?;
+        }
+    }
+    let project = data.chats.get(session).and_then(|pid| data.projects.iter().find(|p| &p.id == pid));
+    let fields = match project {
+        Some(p) if !p.instructions.trim().is_empty() => json!({ "project_instructions": p.instructions, "project_name": p.name }),
+        _ => json!({ "project_instructions": null }),
+    };
+    let folder = project.map(|p| p.folder.clone()).filter(|f| std::path::Path::new(f).is_dir());
+    Ok((fields, folder))
+}
+
+#[tauri::command]
+async fn chat_send(turn_id: String, session_id: String, text: String, project_id: Option<String>, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
     let (base, key) = app.conn()?;
+    let (project_fields, folder) = turn_project(&session_id, project_id.as_deref())?;
     let app = app.inner().clone();
     let emit = {
         let handle = handle.clone();
         let turn_id = turn_id.clone();
         move |event: &str, data: Value| { let _ = handle.emit("chat", json!({ "turnId": turn_id, "event": event, "data": data })); }
     };
-    let body = json!({
+    let mut body = json!({
         "model": "atomic-agent", "stream": true, "session_id": session_id,
         "messages": [{ "role": "user", "content": text }],
     });
+    if let (Some(map), Some(extra)) = (body.as_object_mut(), project_fields.as_object()) {
+        map.extend(extra.clone());
+        if let Some(dir) = folder { map.insert("working_dir".into(), Value::String(dir)); }
+    }
     let task_app = app.clone();
     let task_turn = turn_id.clone();
     let task = tauri::async_runtime::spawn(async move {
@@ -302,7 +390,8 @@ pub fn run() {
             tauri::async_runtime::spawn(async move { boot(handle, app).await });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id])
+        .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
+            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

@@ -1,6 +1,6 @@
 [package]
 name = "forgeworks-app"
-version = "0.1.0"
+version = "0.2.0"
 description = "Forgeworks AI frontend over the existing Forgeworks agent"
 edition = "2021"
 rust-version = "1.80"
@@ -20,4 +20,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 getrandom = "0.2"
+sha2 = "0.10"
 libc = "0.2"

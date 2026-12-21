@@ -31,6 +31,8 @@ export interface SessionTurn {
   doneLine?: string;
   attachments?: string[];
   progressNote?: boolean;
+  /** The agent's own "stopped by the user" marker: text meant for the model, not for people. */
+  stopped?: boolean;
 }
 
 /** Shown request text: the desktop's injected Forgeworks prefixes are not what the person typed. */
@@ -80,6 +82,7 @@ export function itemsFromSession(turns: SessionTurn[]): Item[] {
     activity = null;
     for (const s of pending.splice(0)) if (s.status === "running") s.status = "ok";
     if (t.kind === "user") items.push({ kind: "user", id, text: displayedRequest(t.text ?? ""), steered: t.steered });
+    else if (t.kind === "assistant_reply" && t.stopped) items.push({ kind: "notice", id, text: "Stopped.", tone: "warn" });
     else if (t.kind === "assistant_reply" && (t.text || t.attachments?.length)) {
       items.push({ kind: "assistant", id, text: t.text ?? "", attachments: t.attachments, note: !!t.progressNote });
     }

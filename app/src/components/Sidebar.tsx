@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import type { SessionRow } from "../api";
 import { sessionTitle } from "../model";
-import { IconPlus, IconSearch, IconSidebar } from "../icons";
+import { chatCount, chatsFor, type Projects } from "../projects";
+import { IconChevron, IconPlus, IconSearch, IconSidebar } from "../icons";
 
 function group(ts: number, now: number): string {
   const day = 86_400_000;
@@ -13,27 +14,36 @@ function group(ts: number, now: number): string {
   return "Older";
 }
 
-export function Sidebar({ sessions, current, running, onSelect, onNew, onCollapse }: {
+export function Sidebar({ sessions, projects, currentChat, currentProject, running, onSelect, onOpenProject, onNew, onNewProject, onCollapse }: {
   sessions: SessionRow[];
-  current: string | null;
+  projects: Projects;
+  currentChat: string | null;
+  currentProject: string | null;
   running: Set<string>;
   onSelect: (id: string) => void;
+  onOpenProject: (id: string) => void;
   onNew: () => void;
+  onNewProject: () => void;
   onCollapse: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const q = query.trim().toLowerCase();
+  const shownProjects = useMemo(
+    () => projects.projects.filter((p) => !q || p.name.toLowerCase().includes(q) || chatsFor(sessions, projects, p.id, q).length > 0),
+    [projects, sessions, q],
+  );
+  // A search also finds chats inside projects; otherwise the list holds chats in no project.
   const groups = useMemo(() => {
     const now = Date.now();
-    const q = query.trim().toLowerCase();
+    const rows = q ? sessions.filter((s) => !s.archived && sessionTitle(s).toLowerCase().includes(q)) : chatsFor(sessions, projects, null);
     const out = new Map<string, SessionRow[]>();
-    for (const s of sessions) {
-      if (s.archived) continue;
-      if (q && !sessionTitle(s).toLowerCase().includes(q)) continue;
+    for (const s of rows.sort((a, b) => b.updatedAt - a.updatedAt)) {
       const g = group(s.updatedAt, now);
       out.set(g, [...(out.get(g) ?? []), s]);
     }
     return [...out.entries()];
-  }, [sessions, query]);
+  }, [sessions, projects, q]);
 
   return (
     <aside className="flex h-full w-[272px] shrink-0 flex-col border-r border-line bg-panel">
@@ -52,22 +62,48 @@ export function Sidebar({ sessions, current, running, onSelect, onNew, onCollaps
         </button>
         <label className="mt-1 flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-muted focus-within:bg-raised">
           <IconSearch className="h-4.5 w-4.5" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats"
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats and projects"
             className="w-full bg-transparent text-text placeholder:text-muted outline-none" />
         </label>
       </div>
       <nav className="mt-2 flex-1 overflow-y-auto px-2 pb-4">
-        {groups.length === 0 && <p className="px-2.5 py-2 text-sm text-dim">{query ? "No matching chats" : "No chats yet"}</p>}
+        <div className="mb-3">
+          <div className="flex items-center pr-1">
+            <button onClick={() => setProjectsOpen(!projectsOpen)} aria-expanded={projectsOpen}
+              className="flex flex-1 items-center gap-1 px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase hover:text-muted">
+              <IconChevron className={`h-3 w-3 transition-transform ${projectsOpen ? "rotate-90" : ""}`} /> Projects
+            </button>
+            <button aria-label="New project" title="New project" onClick={onNewProject} className="mt-1 rounded p-1 text-dim hover:bg-raised hover:text-text">
+              <IconPlus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {projectsOpen && shownProjects.map((p) => (
+            <button key={p.id} onClick={() => onOpenProject(p.id)} title={p.folder}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm ${p.id === currentProject ? "bg-raised text-text" : "text-[#cfcfcf] hover:bg-raised"}`}>
+              <span className="h-2 w-2 shrink-0 rounded-sm bg-accent-strong" />
+              <span className="truncate">{p.name}</span>
+              <span className="ml-auto shrink-0 text-[11px] text-dim">{chatCount(projects, p.id) || ""}</span>
+            </button>
+          ))}
+          {projectsOpen && shownProjects.length === 0 && (
+            <p className="px-2.5 py-1 text-[13px] text-dim">{q ? "No matching projects" : "No projects yet"}</p>
+          )}
+        </div>
+        {groups.length === 0 && <p className="px-2.5 py-2 text-sm text-dim">{q ? "No matching chats" : "No chats outside projects"}</p>}
         {groups.map(([name, rows]) => (
           <div key={name} className="mb-3">
             <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase">{name}</div>
-            {rows.map((s) => (
-              <button key={s.id} onClick={() => onSelect(s.id)} title={sessionTitle(s)}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm ${s.id === current ? "bg-raised text-text" : "text-[#cfcfcf] hover:bg-raised"}`}>
-                <span className="truncate">{sessionTitle(s)}</span>
-                {running.has(s.id) && <span className="fw-pulse ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" />}
-              </button>
-            ))}
+            {rows.map((s) => {
+              const inProject = projects.projects.find((p) => p.id === projects.chats[s.id]);
+              return (
+                <button key={s.id} onClick={() => onSelect(s.id)} title={sessionTitle(s)}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm ${s.id === currentChat ? "bg-raised text-text" : "text-[#cfcfcf] hover:bg-raised"}`}>
+                  <span className="truncate">{sessionTitle(s)}</span>
+                  {q && inProject && <span className="ml-auto shrink-0 truncate text-[11px] text-dim">{inProject.name}</span>}
+                  {running.has(s.id) && <span className="fw-pulse ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" />}
+                </button>
+              );
+            })}
           </div>
         ))}
       </nav>

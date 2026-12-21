@@ -25,6 +25,8 @@ describe("stored sessions", () => {
       { kind: "assistant_reply", text: "Hello" },
     ]);
     expect(items.map((i) => i.kind)).toEqual(["user", "assistant"]);
+    expect(itemsFromSession([{ kind: "user", text: "hi" }, { kind: "assistant_reply", text: "(stopped by the user before…)", stopped: true }]).at(-1))
+      .toMatchObject({ kind: "notice", text: "Stopped." });
     expect(applyEvent([], { turnId: "T", event: "tool_progress", data: { tool: "reply", call_id: "1" } })).toEqual([]);
     expect(sessionTitle({ id: "x", title: "**Orbital Industry 0.15.0:** fix" })).toBe("Orbital Industry 0.15.0: fix");
     expect(sessionTitle({ id: "x", title: "  " })).toBe("Untitled chat");

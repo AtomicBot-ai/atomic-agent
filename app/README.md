@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.1.0)
+# Forgeworks AI Next (frontend 0.2.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -9,6 +9,28 @@ Markdown with tables and highlighted code, collapsible tool activity with
 failure counts, reply attachments, approvals (allow once, allow a command in
 this chat, deny), Stop, steering a running turn, and auto-scroll that pauses
 when you scroll up.
+
+0.2.0 adds projects, read from and written to the same files Forgeworks AI
+uses, so both apps show the same projects:
+- `projects.json` (projects, instructions, which chat is in which project):
+  create, rename, change folder, edit instructions, delete (chats stay), move a
+  chat into or out of a project. Writes go through a temp file, mode 0600.
+- A project page with Chats (search, sort by recent, oldest or name), Sources,
+  Objectives and Instructions tabs.
+- Sources (`project-sources/<sha256(id)>.json`) are shown read-only: each
+  imported ZIP is one expandable group, linked files are grouped by folder and
+  flagged when missing, and any file opens in a preview. Adding sources stays in
+  Forgeworks AI for now.
+- Objectives are the bridge's `factorio_checkpoint` records
+  (`Factorio-Mods/Tests/Objective-<sha256(path)>.json`) for kits inside the
+  project folder, read-only.
+- A turn in a project chat sends the project's instructions and works in its
+  folder, as Forgeworks AI does. A new chat started from a project joins it with
+  its first message.
+
+Not yet here: the Forgeworks development continuation (the Factorio routing
+prefix, source excerpts and lessons that Forgeworks AI adds to a `cont`
+message). Keep using Forgeworks AI for `cont` runs until that lands.
 
 ## How it runs beside Forgeworks AI
 

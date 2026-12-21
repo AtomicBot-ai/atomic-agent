@@ -18,7 +18,9 @@
   --font-mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
 }
 
+html { color-scheme: dark; }
 html, body, #root { height: 100%; }
+option { background: #0b0b0b; color: #e8e8e8; }
 body { margin: 0; background: var(--color-ink); color: var(--color-text); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--color-accent-soft); }
 * { scrollbar-width: thin; scrollbar-color: #2a2a2a transparent; }

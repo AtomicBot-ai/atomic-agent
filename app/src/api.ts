@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ChatEvent, SessionTurn } from "./model";
+import type { ObjectiveRecord, Project, Projects, Sources } from "./projects";
 
 export type AgentStatus =
   | { state: "starting"; step: string }
@@ -43,8 +44,19 @@ export async function loadSession(id: string): Promise<SessionTurn[]> {
   return res.turns ?? [];
 }
 
-export const sendChat = (turnId: string, sessionId: string, text: string) =>
-  invoke<void>("chat_send", { turnId, sessionId, text });
+/** Send a message; `projectId` puts a new chat in that project before its first turn. */
+export const sendChat = (turnId: string, sessionId: string, text: string, projectId?: string | null) =>
+  invoke<void>("chat_send", { turnId, sessionId, text, projectId: projectId ?? null });
+
+export const listProjects = () => invoke<Projects>("projects_list");
+export const saveProject = (input: { id?: string; name?: string; folder?: string; instructions?: string }) =>
+  invoke<Project>("project_save", { input });
+export const deleteProject = (id: string) => invoke<void>("project_delete", { id });
+export const assignChat = (sessionId: string, projectId: string | null) => invoke<void>("chat_assign", { sessionId, projectId });
+export const projectSources = (id: string) => invoke<Sources>("project_sources", { id });
+export const sourceText = (id: string, name: string) => invoke<string>("project_source_text", { id, name });
+export const projectObjectives = (id: string) => invoke<ObjectiveRecord[]>("project_objectives", { id });
+export const folderExists = (path: string) => invoke<boolean>("folder_exists", { path });
 export const cancelChat = (turnId: string) => invoke<boolean>("chat_cancel", { turnId });
 export const steer = (sessionId: string, text: string) => invoke<{ steered?: boolean }>("steer", { sessionId, text });
 export const resolveApproval = (approvalId: string, decision: "allow-once" | "allow-in-chat" | "deny") =>
