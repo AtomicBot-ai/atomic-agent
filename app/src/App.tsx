@@ -4,6 +4,7 @@ import type { AgentStatus, Approval, CodingMode, ReasoningLevel, SessionRow } fr
 import { applyEvent, displayedRequest, itemsFromSession, sessionTitle, type ChatEvent, type Item } from "./model";
 import { Sidebar } from "./components/Sidebar";
 import { MessageView } from "./components/Message";
+import { ResumeCard } from "./components/ResumeCard";
 import { Composer } from "./components/Composer";
 import { ApprovalCard, StatusScreen } from "./components/Cards";
 import { Dialog, NewProjectDialog, ProjectPage } from "./components/ProjectPage";
@@ -18,7 +19,7 @@ import { DevelopmentTab, FactorioPanel, type TurnInfo } from "./components/DevPa
 import { buildTurn, continuation } from "./development";
 import { appendMentionBlock } from "./mentions";
 import * as prefs from "./prefs";
-import { acceptanceBlock } from "./factorio";
+import { acceptanceBlock, checkpointBlock } from "./factorio";
 import { FindBar } from "./components/FindBar";
 import { SettingsPage, type SettingsSection } from "./components/SettingsPage";
 import { PluginDirectory } from "./components/PluginDirectory";
@@ -262,9 +263,10 @@ export default function App() {
       const built = isPrivate
         ? { ...buildTurn(text, { ...ctx, project: null, knowledge: null, guardHistory: "", guardMemo: "" }, null, null, true), prefix: "", development: false, resume: false }
         : buildTurn(text, ctx, current, session, mode === "plan");
-      // Opt-in per project: development turns carry the native acceptance list you keep in the Factorio panel.
-      if (built.development && projectOfTurn && !isPrivate && prefs.sendAcceptance(projectOfTurn)) {
-        const block = acceptanceBlock(await api.acceptanceGet(projectOfTurn).catch(() => []));
+      // Development turns carry the saved bridge checkpoint (on by default) and, opt-in per project, the native acceptance list.
+      if (built.development && projectOfTurn && !isPrivate && (prefs.sendCheckpoint(projectOfTurn) || prefs.sendAcceptance(projectOfTurn))) {
+        const block = (prefs.sendCheckpoint(projectOfTurn) ? checkpointBlock(await api.projectObjectives(projectOfTurn).catch(() => [])) : "")
+          + (prefs.sendAcceptance(projectOfTurn) ? acceptanceBlock(await api.acceptanceGet(projectOfTurn).catch(() => [])) : "");
         // Before the "User request:" line the prefix ends with, so the request stays last.
         const marker = "\n\nUser request:\n";
         if (block) built.prefix = built.prefix.endsWith(marker) ? built.prefix.slice(0, -marker.length) + "\n\n" + block.trimEnd() + marker : built.prefix + block;
@@ -558,6 +560,7 @@ export default function App() {
                   <div className="mt-[18vh] text-center">
                     <h2 className="text-2xl font-semibold">{chatProject ? `New chat in ${chatProject.name}` : "What are we building?"}</h2>
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
+                    {!current && chatProject && <ResumeCard projectId={chatProject.id} onResume={() => void send("cont")} />}
                     {!current && chatProject && (
                       <div className="mx-auto mt-6 flex max-w-xl flex-wrap justify-center gap-2">
                         {prefs.starters(chatProject.id).map((st) => (

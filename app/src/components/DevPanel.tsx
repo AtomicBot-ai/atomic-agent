@@ -5,6 +5,7 @@ import { BRIDGE_MODES, buildTurn, withBridgeMode, type BridgeMode, type BuiltTur
 import type { Item } from "../model";
 import { formatAgo, formatBytes, type ObjectiveRecord, type Project } from "../projects";
 import { IconCheck } from "../icons";
+import * as prefs from "../prefs";
 import { Select } from "./Select";
 import { ZipCard } from "./Message";
 import { AcceptanceSection, ChangelogSection, CompareView, GraphicsSection, HealthSection, TestHistorySection } from "./FactorioTools";
@@ -227,6 +228,7 @@ export function FactorioPanel({ project, items, onChanged, wide, chatTitle, onOp
 
       <section className={section}>
         <h3 className={heading}>Objectives</h3>
+        <CheckpointToggle projectId={project.id} />
         {objectives.length === 0 ? <p className="text-[13px] text-dim">None saved. The agent saves them with factorio_checkpoint.</p> : (
           <div className="flex flex-col gap-3">
             {objectives.map((r) => (
@@ -248,5 +250,18 @@ export function FactorioPanel({ project, items, onChanged, wide, chatTitle, onOp
       {error && data && <p className="text-xs text-danger">{error}</p>}
       <button onClick={load} className="self-start px-1 text-xs text-muted hover:text-text lg:col-span-2">Refresh</button>
     </div>
+  );
+}
+
+/** Whether `cont` turns carry the newest saved checkpoint (on by default). */
+function CheckpointToggle({ projectId }: { projectId: string }) {
+  const [on, setOn] = useState(() => prefs.sendCheckpoint(projectId));
+  useEffect(() => { setOn(prefs.sendCheckpoint(projectId)); }, [projectId]);
+  return (
+    <label className="mb-2 flex cursor-pointer items-center gap-2 text-xs text-muted" title="A new or compacted chat then resumes from the saved objectives instead of starting over">
+      <input type="checkbox" className="accent-[#22c55e]" checked={on}
+        onChange={(e) => { prefs.setSendCheckpoint(projectId, e.target.checked); setOn(e.target.checked); }} />
+      Resume from the saved checkpoint in development turns (cont)
+    </label>
   );
 }

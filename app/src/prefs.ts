@@ -66,6 +66,10 @@ export function remember(text: string): void {
 export function sendAcceptance(projectId: string): boolean { return read<boolean>(`fw.accept.send.${projectId}`, false); }
 export function setSendAcceptance(projectId: string, on: boolean): void { write(`fw.accept.send.${projectId}`, on); }
 
+/** Whether development turns in a project carry its saved bridge checkpoint (on unless turned off). */
+export function sendCheckpoint(projectId: string): boolean { return read<boolean>(`fw.checkpoint.send.${projectId}`, true); }
+export function setSendCheckpoint(projectId: string, on: boolean): void { write(`fw.checkpoint.send.${projectId}`, on); }
+
 /** Starters for a new chat in a project: a name and the first message (mode optional). */
 export type Starter = { name: string; text: string; mode?: "default" | "plan" | "auto" };
 export const DEFAULT_STARTERS: Starter[] = [

@@ -345,6 +345,13 @@ badges) that opens to the full list; while a tool runs, only it shows
 underneath ("Reading README…", with a timer after 3 s); between steps a
 "Thinking" line shows that the model is choosing the next step.
 
+0.16.0: checkpoint auto-resume. Development turns (cont) carry the project's
+newest saved bridge checkpoint (factorio_checkpoint objectives) with its
+revision, so a new or compacted chat continues from the last agreed state and
+can update it with the right expected_sha256. A new chat in a project with a
+checkpoint shows a Resume card (objectives, age, one click to cont). Turn it
+off per project in the Factorio panel under Objectives.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

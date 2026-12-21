@@ -106,3 +106,19 @@ describe("changelog helper", () => {
     expect(e.split("\n").slice(0, 7)).toEqual(["-".repeat(99), "Version: 0.16.0", "Date: 2026-12-21", "  Changes:", "    - Tidy.", "  Bugfixes:", "    - Fault ledger no longer stale."]);
   });
 });
+
+import { checkpointBlock } from "./factorio";
+describe("checkpointBlock", () => {
+  it("lists the newest saved objectives with their revision", () => {
+    const now = 1_000_000_000;
+    const b = checkpointBlock([
+      { project: "Factorio-Mods/Tests/kit", objectives: ["Fix custody test", "Rebuild"], updatedAt: now - 5 * 60000, sha256: "a".repeat(64) },
+      { project: "Factorio-Mods/Tests/empty", objectives: [], updatedAt: now, sha256: "b".repeat(64) },
+    ], now);
+    expect(b).toContain("Factorio-Mods/Tests/kit (revision " + "a".repeat(64) + ", saved 5 min ago):");
+    expect(b).toContain("- Fix custody test");
+    expect(b).toContain("expected_sha256");
+    expect(b).not.toContain("empty");
+    expect(checkpointBlock([])).toBe("");
+  });
+});

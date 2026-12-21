@@ -316,6 +316,8 @@ pub struct Objectives {
     pub project: String,
     pub objectives: Vec<String>,
     pub updated_at: u64,
+    /// SHA-256 of the record file: the bridge's checkpoint revision (`expected_sha256` for an update).
+    pub sha256: String,
 }
 
 /// The bridge workspace holding this folder: the nearest ancestor (or itself) with `Factorio-Mods/Tests`.
@@ -339,14 +341,15 @@ pub fn objectives(p: &Project) -> Vec<Objectives> {
         if !(name.starts_with("Objective-") && name.ends_with(".json")) { continue; }
         let Ok(meta) = e.metadata() else { continue };
         if meta.len() > 1024 * 1024 { continue; }
-        let Ok(v) = serde_json::from_str::<Value>(&fs::read_to_string(e.path()).unwrap_or_default()) else { continue };
+        let raw = fs::read_to_string(e.path()).unwrap_or_default();
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
         let Some(project) = v.get("project").and_then(Value::as_str) else { continue };
         // The record names its file: a copied or renamed file is not trusted.
         if name != format!("Objective-{}.json", sha256_hex(project)) { continue; }
         if !ws.join(project).starts_with(folder) { continue; }
         let objectives = v["objectives"].as_array().map(|l| l.iter().filter_map(|o| o.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let updated_at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-        out.push(Objectives { project: project.into(), objectives, updated_at });
+        out.push(Objectives { project: project.into(), objectives, updated_at, sha256: sha256_hex(&raw) });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     out
@@ -362,6 +365,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn objectives_carry_the_bridge_revision() {
+        let dir = temp("objrev");
+        let tests = dir.join("Factorio-Mods/Tests");
+        fs::create_dir_all(tests.join("kit")).unwrap();
+        let body = r#"{"project": "Factorio-Mods/Tests/kit", "objectives": ["a", "b"]}"#;
+        fs::write(tests.join(format!("Objective-{}.json", sha256_hex("Factorio-Mods/Tests/kit"))), body).unwrap();
+        let p = Project { id: "p".into(), name: "x".into(), folder: tests.join("kit").to_string_lossy().into_owned(), instructions: String::new(), created_at: 0.0 };
+        let got = objectives(&p);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].objectives, vec!["a", "b"]);
+        assert_eq!(got[0].sha256, sha256_hex(body));
     }
 
     #[test]

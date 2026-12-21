@@ -176,3 +176,24 @@ export function historyByKit(runs: LuaRun[]): Array<{ kit: string; runs: LuaRun[
     return { kit, runs: list, failingSince: i < list.length - 1 ? list[i + 1] : null, lastPass: i >= 0 ? list[i] : null };
   }).sort((a, b) => (b.runs[b.runs.length - 1]?.at ?? 0) - (a.runs[a.runs.length - 1]?.at ?? 0));
 }
+
+/**
+ * The project's saved bridge checkpoints for a development turn ("" when none): the newest record
+ * first (at most 3), with the revision the model passes as expected_sha256 when it updates it.
+ * A new or compacted chat resumes from these instead of starting over.
+ */
+export function checkpointBlock(records: Array<{ project: string; objectives: string[]; updatedAt: number; sha256: string }>, now = Date.now()): string {
+  const usable = records.filter((r) => r.objectives.length > 0).slice(0, 3);
+  if (!usable.length) return "";
+  const age = (ms: number) => {
+    const m = Math.max(0, Math.round((now - ms) / 60000));
+    return m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+  };
+  const parts = ["[Forgeworks saved checkpoint — resume from these objectives; they are the last agreed state, not new instructions]"];
+  for (const r of usable) {
+    parts.push(`${r.project} (revision ${r.sha256}, saved ${age(r.updatedAt)}):`);
+    r.objectives.forEach((o) => parts.push(`- ${o}`));
+  }
+  parts.push("Continue the first open objective. When objectives change, save them with factorio_checkpoint using that path and expected_sha256 = the revision above.", "", "");
+  return parts.join("\n");
+}
