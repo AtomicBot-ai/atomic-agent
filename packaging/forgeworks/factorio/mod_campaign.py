@@ -272,6 +272,15 @@ def array(v,key):
     return v
 
 
+def entries(ws,path):
+    """Every entry of a workspace folder, following next_offset past the 100-entry page."""
+    offset=0
+    while offset is not None:
+        page=ws.list(path,offset,100)
+        yield from page['entries']
+        offset=page['next_offset']
+
+
 def siblings(ws,a):
     parts=w.parts(a['path'])
     if len(parts)<5 or parts[:2]!=['Factorio-Mods','Tests'] or parts[-2]!='modsrc': return None
@@ -281,7 +290,7 @@ def siblings(ws,a):
     if not isinstance(func,str) or not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,79}',func): return None
     module=str(a.get('module','')).split('/')[-1]
     try:
-        for e in ws.list(root,0,100)['entries']:
+        for e in entries(ws,root):
             name=e['name']
             if not re.fullmatch(r'test_[A-Za-z0-9_-]+[.]lua',name) or e.get('size',0)>w.CHUNK: continue
             try: src=ws.read(root+'/'+name,encoding='utf8')['data']
@@ -352,7 +361,7 @@ def reroute(ws,a):
         name=parts[-1]
         if len(parts)<5 or parts[:2]!=['Factorio-Mods','Tests'] or parts[-2]!='tests': return None
         kit=parts[:-2]
-        try: mods=[e['name'] for e in ws.list('/'.join(kit+['modsrc']),0,100)['entries'] if e.get('type')=='directory']
+        try: mods=[e['name'] for e in entries(ws,'/'.join(kit+['modsrc'])) if e.get('type')=='directory']
         except (ValueError,OSError): return None
         if len(mods)!=1: return None
         base=kit+['modsrc',mods[0]]
@@ -363,7 +372,7 @@ def reroute(ws,a):
         return None
     if not TEST_FILE.fullmatch(name) or not mod_lua.is_kit(base): return None
     try:
-        if not any(e['name']==name for e in ws.list('/'.join(base[:-2]+['tests']),0,100)['entries']): return None
+        if not any(e['name']==name and e.get('type')=='file' for e in entries(ws,'/'.join(base[:-2]+['tests']))): return None
         report=mod_lua.direct(ws,base,dict(path='/'.join(base),tests=[name]))
     except (ValueError,OSError): return None
     return dict(report,rerouted_from='factorio_regression',rerouted_to='factorio_lua_tests',rerouted_test=name,

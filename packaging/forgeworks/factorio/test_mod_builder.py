@@ -853,6 +853,12 @@ return seen"""
                 self.assertEqual(report['selection'],[name])
                 self.assertEqual(report['passed'],1)
             self.assertEqual(execute.call_count,2)
+            tests=core.parent.parent/'tests'
+            for i in range(110): (tests/f'test_aaa_{i:03}.lua').write_text('assert(true)')
+            late='test_zzz_after_first_page.lua'
+            (tests/late).write_text('assert(true)')
+            report=self.workflow('factorio_regression',dict(base,path=self.path,module='tests/'+late[:-4]))['structuredContent']
+            self.assertEqual(report['rerouted_test'],late)
             execute.reset_mock()
             missing=dict(base,path=self.path,module='tests/test_not_there')
             result=self.workflow('factorio_regression',missing)['structuredContent']
