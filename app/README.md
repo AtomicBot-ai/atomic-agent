@@ -309,6 +309,12 @@ centre, 8-bit output, optipng) as a reference and as
 a skill script, so it runs only after "Allow code"), a fuller factorio_render
 contract, and /icon. The Graphics checks also flag 16-bit PNGs.
 
+0.13.2: "Effort: Auto" is a button: it explains that the agent offers Low /
+Medium / High only for a model that thinks (a cloud reasoning model, or a
+local thinking family such as Qwen3, DeepSeek-R1, GPT-OSS or QwQ with
+thinking not off), sets the local thinking switch (Auto / On / Off,
+`localModels.thinking`, restarting the agent) and checks again.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

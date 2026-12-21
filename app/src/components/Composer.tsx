@@ -5,6 +5,7 @@ import type { AttachResult, CodingMode, ReasoningLevel } from "../api";
 import { composeMessage, type SavedAttachment } from "../attachments";
 import { mentionAt } from "../mentions";
 import * as prefs from "../prefs";
+import { EffortHelp } from "./EffortHelp";
 
 interface Chip { id: string; name: string; status: "saving" | "ready" | "error"; saved?: SavedAttachment; error?: string; devFolder?: string; note?: string }
 const MODE_LABEL: Record<CodingMode, string> = { default: "Ask", plan: "Plan", auto: "Auto" };
@@ -17,8 +18,10 @@ const MODE_TITLE: Record<CodingMode, string> = {
 const LEVEL_LABEL: Record<ReasoningLevel, string> = { auto: "Auto", low: "Low", medium: "Medium", high: "High" };
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill, sessionId, isPrivate = false, insert, onQueue, queued = [], onUnqueue }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill, sessionId, isPrivate = false, insert, onQueue, queued = [], onUnqueue, onRecheckLevels }: {
   busy: boolean;
+  /** Ask the agent again which effort levels the model takes; resolves to how many. */
+  onRecheckLevels?: () => Promise<number>;
   /** Text added at the start of the box (a quote); a new `n` adds it again. */
   insert?: { text: string; n: number };
   /** While a turn runs: keep a message to send when it ends. */
@@ -322,12 +325,7 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
               ))}
             </div>
           )}
-          {levels.length <= 1 && onLevel && (
-            <span className="rounded-full border border-line px-2.5 py-1 text-[11px] whitespace-nowrap text-dim"
-              title="Low / Medium / High show when the active model takes an effort level: a cloud reasoning model, or a local model that thinks before answering. This model doesn't, or the local model isn't reachable yet, so it runs on Auto.">
-              Effort: Auto
-            </span>
-          )}
+          {levels.length <= 1 && onLevel && onRecheckLevels && <EffortHelp onRecheck={onRecheckLevels} />}
           {levels.length > 1 && onLevel && (
             <div role="radiogroup" aria-label="Reasoning effort" title="Reasoning effort for this chat" className="flex rounded-full border border-line p-0.5">
               {levels.map((l) => (

@@ -167,9 +167,15 @@ export default function App() {
       }
     }).catch(() => {});
   }, [ready]);
+  const recheckLevels = useCallback(async () => {
+    const c = await api.capabilities();
+    const l = c.reasoning?.levels?.length ? c.reasoning.levels : [];
+    setLevelsAvailable(l);
+    return l.length;
+  }, []);
   useEffect(() => {
     if (!ready) return;
-    api.capabilities().then((c) => setLevelsAvailable(c.reasoning?.levels?.length ? c.reasoning.levels : [])).catch(() => setLevelsAvailable([]));
+    recheckLevels().catch(() => setLevelsAvailable([]));
   }, [ready, settings, JSON.stringify(status && "llama" in status ? status.llama : null)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep the model indicator current: llama.cpp may be started or stopped while the app is open.
@@ -584,7 +590,7 @@ export default function App() {
                   <IconArrowDown className="h-4 w-4" />
                 </button>
               )}
-              <Composer busy={busy} disabled={!ready} onSend={send} insert={insert}
+              <Composer busy={busy} disabled={!ready} onSend={send} insert={insert} onRecheckLevels={recheckLevels}
                 queued={current ? queued[current] ?? [] : []}
                 onQueue={current ? (t) => setQueued((q) => ({ ...q, [current]: [...(q[current] ?? []), t] })) : undefined}
                 onUnqueue={(i) => current && setQueued((q) => ({ ...q, [current]: (q[current] ?? []).filter((_, j) => j !== i) }))} onSteer={steer} onStop={stop}
