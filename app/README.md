@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.3.0)
+# Forgeworks AI Next (frontend 0.4.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -51,9 +51,45 @@ uses, so both apps show the same projects:
 The check proves the package is intact and from this run. It is not a test
 result: native and gameplay acceptance still come only from Factorio itself.
 
-Not yet here: the Forgeworks development continuation (the Factorio routing
-prefix, source excerpts and lessons that Forgeworks AI adds to a `cont`
-message). Keep using Forgeworks AI for `cont` runs until that lands.
+0.4.0 brings the Forgeworks development continuation and the development and
+Factorio panels, so `cont` runs can move here:
+- A message sent in a project chat carries what Forgeworks AI adds:
+  - excerpts from the project's sources (when automatic), with the project's
+    lessons and notes, and recent editor changes for a continuation;
+  - for a continuation (last line `cont`, `continue`, `resume`, `go`,
+    `max batch`, or `cont <task>`, not marked read-only or plan only): the
+    development instructions and report layout, the
+    `[Forgeworks local Factorio <mode>]` route and Factorio 2.1 bridge
+    guidance when the project uses the bridge, the Guard's recent tool record
+    for the project, its stop memo for this chat, and earlier ZIP inputs from
+    this chat.
+  The text is the desktop's own: `src/development-desktop.ts` is copied from
+  `desktop/main` and `src/development.test.ts` runs both on the same inputs
+  (including the desktop reading the same project folder) and requires the
+  same output. File access is in Rust (`src-tauri/src/development.rs`).
+- When a continuation's sources have checkpoints on, a linked file the turn
+  changed gets a checkpoint in `project-checkpoints`, as the desktop writes it,
+  so Forgeworks AI's editor can show and restore the earlier text.
+- The composer says when a draft will go as a development continuation.
+- The Development panel (button at the right of the header) shows what the
+  last message from this app carried, and previews what `cont` would carry now
+  without sending anything, including the exact text added.
+- The Factorio panel, also a tab on the project page, shows:
+  - the bridge route, saved as the `Forgeworks bridge: <mode>` line the
+    desktop reads (or taken from the project name, as the desktop does);
+  - the test kits under `Factorio-Mods/Tests` for the project's folder, with
+    mod versions, Lua test counts and source records;
+  - the bridge's builds of those mods in `Factorio-Mods/Builds`, each with
+    the 0.3.0 check and Save ZIP;
+  - the checkpoint objectives, and this chat's Factorio tool calls.
+- A ZIP a reply attaches from `Factorio-Mods/Builds` is checked with that
+  folder as its root, so builds of a kit-level project are not refused as
+  outside the chat's folder.
+
+Not yet here: the Guard's own watching during a turn (repetition warnings,
+steering and the stop memo it writes) and its recovery prompts. This app
+reads the Guard's records but does not yet write them; that is 0.5.0. Until
+then a long unattended `cont` run is safer in Forgeworks AI.
 
 ## How it runs beside Forgeworks AI
 
@@ -98,9 +134,9 @@ UI tests: it streams a sample report, answers "tools please" with a failing
 read and a command that needs approval, and holds "slow please" for 60 s so
 Stop and steering can be tried. With `FAKE_ZIP_DIR` set to a chat's folder,
 "zip please" writes a good ZIP and a corrupt one there and replies with both
-(plus `older-build.zip` if present) attached. Point a test data folder's `llm` config at it.
+(plus `older-build.zip` if present) attached. Each streamed request's
+messages are also written to `LOGFILE.last.json`, to check what a turn sent. Point a test data folder's `llm` config at it.
 
 ## Next
 
-0.4.0 development and Factorio panels (with the `cont` continuation) ·
 0.5.0 Guard integration and recovery · 1.0.0 daily-use Linux desktop.

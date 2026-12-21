@@ -5,6 +5,7 @@
 //! commands below and receives `agent-status`, `chat` and `approval` events.
 
 mod agent;
+mod development;
 mod projects;
 mod zipcheck;
 
@@ -37,6 +38,8 @@ struct Inner {
     started: HashMap<String, u128>,
     /// Archives that passed the checks, by the token the window holds for Save.
     verified: HashMap<String, zipcheck::Verified>,
+    /// Linked source text as a turn began, checkpointed when it ends if the turn changed it.
+    before: HashMap<String, (projects::Project, Vec<(String, String)>)>,
 }
 
 #[derive(Clone, Default)]
@@ -356,6 +359,7 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
             }
         }
         task_app.0.lock().unwrap().turns.remove(&task_turn);
+        finish_turn(&task_app, &task_turn);
         emit("done", Value::Null);
     });
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -381,15 +385,78 @@ async fn verify_zip(session_id: String, path: String, turn_id: Option<String>, a
     let (base, key) = app.conn()?;
     let session: Value = client().get(format!("{base}/api/sessions/{}", urlencode(&session_id))).bearer_auth(key)
         .timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
-    let root = session.get("workingDir").and_then(Value::as_str).ok_or("This chat has no working folder.")?.to_string();
+    let folder = std::path::PathBuf::from(session.get("workingDir").and_then(Value::as_str).ok_or("This chat has no working folder.")?);
+    // The bridge's factorio_mod_build saves under <workspace>/Factorio-Mods/Builds, which may sit
+    // outside a kit-level project folder: that folder is the root for its builds.
+    let root = development::builds_root(&folder).filter(|b| std::path::Path::new(&path).starts_with(b)).unwrap_or(folder);
     let started = turn_id.and_then(|t| app.0.lock().unwrap().started.get(&t).copied()).unwrap_or(0);
-    let file = tauri::async_runtime::spawn_blocking(move || zipcheck::verify(std::path::Path::new(&root), std::path::Path::new(&path), started))
+    checked(app.inner(), root, path, started).await
+}
+
+async fn checked(app: &App, root: std::path::PathBuf, path: String, started: u128) -> Result<Delivery, String> {
+    let file = tauri::async_runtime::spawn_blocking(move || zipcheck::verify(&root, std::path::Path::new(&path), started))
         .await.map_err(|e| e.to_string())??;
     let token = new_id();
     let mut inner = app.0.lock().unwrap();
     if inner.verified.len() >= 100 { inner.verified.clear(); }
     inner.verified.insert(token.clone(), file.clone());
     Ok(Delivery { token, file })
+}
+
+/// Check a build listed in the Factorio panel; its root is the bridge's Builds folder.
+#[tauri::command]
+async fn verify_build(project_id: String, path: String, app: State<'_, App>) -> Result<Delivery, String> {
+    let state = state_dir()?;
+    let p = find_project(&state, &project_id)?;
+    let root = development::builds_root(std::path::Path::new(&p.folder)).ok_or("This project has no bridge builds folder.")?;
+    checked(app.inner(), root, path, 0).await
+}
+
+/// What a turn in this chat would carry: the project, its sources for this
+/// turn, recent editor changes and the Guard's notes. The window decides from
+/// the message whether it is a development continuation.
+#[tauri::command]
+fn turn_context(turn_id: String, session_id: Option<String>, project_id: Option<String>, app: State<'_, App>) -> Result<Value, String> {
+    let state = state_dir()?;
+    let data = projects::read(&state);
+    let sid = session_id.unwrap_or_default();
+    let pid = data.chats.get(&sid).cloned().or(project_id.filter(|p| !p.is_empty()));
+    let project = pid.and_then(|id| data.projects.into_iter().find(|p| p.id == id));
+    let guard_project = project.as_ref().map(|p| p.id.clone()).unwrap_or_else(|| "local".into());
+    let knowledge = project.as_ref().filter(|p| std::path::Path::new(&p.folder).is_dir()).and_then(|p| development::turn_knowledge(&state, p));
+    let edits = project.as_ref().map(|p| development::recent_edits(&state, p)).unwrap_or_default();
+    if let (Some(p), Some(k)) = (&project, &knowledge) {
+        // An empty turn id is a preview (the Development panel): nothing to checkpoint.
+        if !turn_id.is_empty() && k["automatic"] == json!(true) && k["checkpoint"] == json!(true) {
+            let before: Vec<(String, String)> = k["files"].as_array().map(|l| l.iter()
+                .filter(|f| f["linked"] == json!(true) && f.get("unavailable").is_none())
+                .filter_map(|f| Some((f["name"].as_str()?.to_string(), f["text"].as_str()?.to_string()))).collect()).unwrap_or_default();
+            let mut inner = app.0.lock().unwrap();
+            if inner.before.len() >= 20 { inner.before.clear(); }
+            if !before.is_empty() { inner.before.insert(turn_id, (p.clone(), before)); }
+        }
+    }
+    Ok(json!({
+        "project": project.as_ref().map(|p| json!({ "id": p.id, "name": p.name, "folder": p.folder, "instructions": p.instructions })),
+        "knowledge": knowledge,
+        "edits": edits,
+        "guardHistory": development::guard_history(&state, &guard_project),
+        "guardMemo": if sid.is_empty() { String::new() } else { development::guard_memo(&state, &guard_project, &sid) },
+        "inbox": state.join("inbox").join("desktop"),
+    }))
+}
+
+/// A turn ended (done or stopped): keep checkpoints of linked sources it changed.
+fn finish_turn(app: &App, turn_id: &str) {
+    let Some((p, before)) = app.0.lock().unwrap().before.remove(turn_id) else { return };
+    let Ok(state) = state_dir() else { return };
+    tauri::async_runtime::spawn_blocking(move || { development::checkpoint_changes(&state, &p, &before); });
+}
+
+#[tauri::command]
+fn factorio_panel(project_id: String) -> Result<development::Panel, String> {
+    let state = state_dir()?;
+    Ok(development::panel(&find_project(&state, &project_id)?))
 }
 
 /// Save a verified ZIP: the person picks a new file name; the copy must hash the same.
@@ -417,6 +484,7 @@ async fn chat_cancel(turn_id: String, handle: AppHandle, app: State<'_, App>) ->
         let _ = post(app.inner(), &format!("/v1/chat/completions/{}/cancel", urlencode(&cid)), json!({})).await;
     }
     task.abort();
+    finish_turn(app.inner(), &turn_id);
     let _ = handle.emit("chat", json!({ "turnId": turn_id, "event": "aborted", "data": null }));
     Ok(true)
 }
@@ -443,7 +511,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
-            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip])
+            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
+            verify_build, turn_context, factorio_panel])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

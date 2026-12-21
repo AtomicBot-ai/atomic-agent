@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { IconSend, IconStop } from "../icons";
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint }: {
   busy: boolean;
+  /** A short line about how this draft will be sent, or null. */
+  hint?: (text: string) => string | null;
   disabled: boolean;
   onSend: (text: string) => void;
   onSteer: (text: string) => void;
@@ -31,7 +33,11 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop }: {
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} />
       <div className="mt-2 flex items-center justify-between">
-        <span className="text-[11px] text-dim">{busy ? "Enter steers the running turn" : "Enter to send · Shift+Enter for a new line"}</span>
+        {(() => {
+          const h = hint?.(text.trim());
+          return h ? <span className="flex items-center gap-1.5 text-[11px] text-accent"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{h}</span>
+            : <span className="text-[11px] text-dim">{busy ? "Enter steers the running turn" : "Enter to send · Shift+Enter for a new line"}</span>;
+        })()}
         <div className="flex items-center gap-2">
           {busy && text.trim() && (
             <button className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:text-text" onClick={submit}>Steer</button>

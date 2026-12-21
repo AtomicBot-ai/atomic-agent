@@ -2,14 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import type { SessionRow } from "../api";
 import { sessionTitle } from "../model";
-import { chatsFor, formatAgo, formatBytes, groupSources, nameInGroup, type ChatSort, type ObjectiveRecord, type Project, type Projects, type SourceGroup, type Sources } from "../projects";
+import { chatsFor, formatAgo, formatBytes, groupSources, nameInGroup, type ChatSort, type Project, type Projects, type SourceGroup, type Sources } from "../projects";
 import { IconChevron, IconFile, IconPlus, IconSearch, IconX } from "../icons";
 import { Select } from "./Select";
+import { FactorioPanel } from "./DevPanel";
 
-type Tab = "chats" | "sources" | "objectives" | "instructions";
+type Tab = "chats" | "sources" | "factorio" | "instructions";
 const TABS: { id: Tab; label: string }[] = [
   { id: "chats", label: "Chats" }, { id: "sources", label: "Sources" },
-  { id: "objectives", label: "Objectives" }, { id: "instructions", label: "Instructions" },
+  { id: "factorio", label: "Factorio" }, { id: "instructions", label: "Instructions" },
 ];
 
 export function ProjectPage({ project, projects, sessions, onOpenChat, onNewChat, onChanged, onDeleted }: {
@@ -50,7 +51,7 @@ export function ProjectPage({ project, projects, sessions, onOpenChat, onNewChat
       <div className="py-5">
         {tab === "chats" && <ChatsTab project={project} projects={projects} sessions={sessions} onOpenChat={onOpenChat} />}
         {tab === "sources" && <SourcesTab project={project} />}
-        {tab === "objectives" && <ObjectivesTab project={project} />}
+        {tab === "factorio" && <FactorioPanel project={project} onChanged={onChanged} wide />}
         {tab === "instructions" && (
           <SettingsTab project={project} onSaved={onChanged} onError={setError}
             onDelete={() => setConfirmDelete(true)} />
@@ -167,33 +168,6 @@ function Group({ group, expanded, onToggle, onShow }: { group: SourceGroup; expa
           ))}
         </ul>
       )}
-    </div>
-  );
-}
-
-function ObjectivesTab({ project }: { project: Project }) {
-  const [rows, setRows] = useState<ObjectiveRecord[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { api.projectObjectives(project.id).then(setRows).catch((e) => setError(String(e))); }, [project.id]);
-  if (error) return <p className="text-sm text-danger">{error}</p>;
-  if (!rows) return <p className="text-sm text-dim">Loading objectives…</p>;
-  if (rows.length === 0) {
-    return <p className="text-center text-sm text-dim">No saved objectives under this folder. The agent saves them with factorio_checkpoint while it works on a Factorio project.</p>;
-  }
-  return (
-    <div className="flex flex-col gap-3">
-      {rows.map((r) => (
-        <section key={r.project} className="rounded-xl border border-line p-4">
-          <div className="flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 truncate font-mono text-[13px] text-muted" title={r.project}>{r.project}</h3>
-            <span className="shrink-0 text-xs text-dim">updated {formatAgo(r.updatedAt)}</span>
-          </div>
-          <ol className="mt-3 flex list-decimal flex-col gap-1.5 pl-5 text-sm">
-            {r.objectives.map((o, i) => <li key={i}>{o}</li>)}
-          </ol>
-        </section>
-      ))}
-      <p className="text-xs text-dim">Read from the bridge's checkpoint records. The agent updates them; edit them through a chat.</p>
     </div>
   );
 }

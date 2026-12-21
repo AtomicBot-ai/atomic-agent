@@ -11,3 +11,4 @@ export const IconX = ({ className }: P) => (<svg viewBox="0 0 24 24" className={
 export const IconFile = ({ className }: P) => (<svg viewBox="0 0 24 24" className={className} {...s}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg>);
 export const IconArrowDown = ({ className }: P) => (<svg viewBox="0 0 24 24" className={className} {...s}><path d="M12 5v14M6 13l6 6 6-6" /></svg>);
 export const IconSearch = ({ className }: P) => (<svg viewBox="0 0 24 24" className={className} {...s}><circle cx="11" cy="11" r="6.5" /><path d="M20 20l-4-4" /></svg>);
+export const IconPanel = ({ className }: P) => (<svg viewBox="0 0 24 24" className={className} {...s}><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /><path d="M17.5 9h1M17.5 12h1" /></svg>);

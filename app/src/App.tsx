@@ -9,7 +9,14 @@ import { ApprovalCard, StatusScreen } from "./components/Cards";
 import { NewProjectDialog, ProjectPage } from "./components/ProjectPage";
 import { Select } from "./components/Select";
 import type { Projects } from "./projects";
-import { IconArrowDown, IconSidebar } from "./icons";
+import { IconArrowDown, IconPanel, IconSidebar } from "./icons";
+import { DevelopmentTab, FactorioPanel, type TurnInfo } from "./components/DevPanel";
+import { buildTurn, continuation } from "./development";
+
+type PanelTab = "development" | "factorio";
+function remembered(): PanelTab | null {
+  try { const v = localStorage.getItem("fw-panel"); return v === "development" || v === "factorio" ? v : null; } catch { return null; }
+}
 
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -27,6 +34,11 @@ export default function App() {
   /** The project a new chat (current === null) will join on its first message. */
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
+  /** The right-hand panel, or null when closed. */
+  const [panel, setPanelState] = useState<PanelTab | null>(remembered);
+  const setPanel = (p: PanelTab | null) => { setPanelState(p); try { localStorage.setItem("fw-panel", p ?? ""); } catch { /* per-viewer convenience only */ } };
+  /** What the last turn sent from this app carried, per chat. */
+  const [turnInfo, setTurnInfo] = useState<Record<string, TurnInfo>>({});
   const turnSession = useRef(new Map<string, string>());
   const ready = status?.state === "ready";
 
@@ -89,7 +101,13 @@ export default function App() {
     setRunning((r) => ({ ...r, [sid]: turnId }));
     setItems((all) => ({ ...all, [sid]: [...(all[sid] ?? []), { kind: "user", id: `u-${turnId}`, text }] }));
     try {
-      await api.sendChat(turnId, sid, text, joining);
+      // As Forgeworks AI does: excerpts for project chats, and the development
+      // continuation with the Guard's notes for a cont.
+      const ctx = await api.turnContext(turnId, current, joining);
+      const session = current && continuation(text) ? { turns: await api.loadSession(current).catch(() => []) } : null;
+      const built = buildTurn(text, ctx, current, session);
+      setTurnInfo((m) => ({ ...m, [sid]: { ...built, at: Date.now() } }));
+      await api.sendChat(turnId, sid, built.text, joining);
       if (joining) { setDraftProject(null); setProjects((p) => ({ ...p, chats: { ...p.chats, [sid]: joining } })); }
     } catch (e) {
       turnSession.current.delete(turnId);
@@ -177,10 +195,17 @@ export default function App() {
                 {projects.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
             )}
-            <span className="flex items-center gap-1.5 text-xs text-muted" title={llama?.url ?? ""}>
+            <span className="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-muted" title={llama?.url ?? ""}>
               <span className={`h-2 w-2 rounded-full ${llama?.reachable ? "bg-accent" : "bg-warn"}`} />
               {llama?.reachable ? "Local model ready" : "Local model not reachable"}
             </span>
+            {!page && (
+              <button aria-label={panel ? "Hide development panel" : "Show development panel"} title={panel ? "Hide development panel" : "Development and Factorio"}
+                aria-pressed={!!panel} onClick={() => setPanel(panel ? null : "development")}
+                className={`rounded-lg p-1.5 hover:bg-raised hover:text-text ${panel ? "text-accent" : "text-muted"}`}>
+                <IconPanel className="h-5 w-5" />
+              </button>
+            )}
           </div>
         </header>
 
@@ -216,11 +241,29 @@ export default function App() {
                   <IconArrowDown className="h-4 w-4" />
                 </button>
               )}
-              <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop} />
+              <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
+                hint={(t) => (!busy && chatProject && continuation(t) ? `Development continuation in ${chatProject.name}` : null)} />
             </div>
           </>
         )}
       </main>
+      {panel && !page && (
+        <aside className="flex w-[360px] shrink-0 flex-col border-l border-line bg-ink" aria-label="Development panel">
+          <div className="flex h-12 shrink-0 items-end gap-1 border-b border-line px-3" role="tablist">
+            {(["development", "factorio"] as const).map((t) => (
+              <button key={t} role="tab" aria-selected={panel === t} onClick={() => setPanel(t)}
+                className={`-mb-px border-b-2 px-3 pb-2.5 text-sm ${panel === t ? "border-accent text-text" : "border-transparent text-muted hover:text-text"}`}>
+                {t === "development" ? "Development" : "Factorio"}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1 overflow-y-auto p-3">
+            {panel === "development"
+              ? <DevelopmentTab sessionId={current} project={chatProject} last={current ? turnInfo[current] : undefined} />
+              : <FactorioPanel project={chatProject} items={shown} onChanged={refreshSessions} />}
+          </div>
+        </aside>
+      )}
       {newProject && (
         <NewProjectDialog onClose={() => setNewProject(false)}
           onCreated={(p) => { setNewProject(false); setProjects((d) => ({ ...d, projects: [p, ...d.projects] })); setProjectPage(p.id); }} />

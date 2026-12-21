@@ -61,13 +61,19 @@ type ZipState =
 const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Check failed.");
 
 /** A delivered ZIP. Live replies are checked straight away against this run; stored ones on request. */
-export function ZipCard({ file, sessionId, turnId }: { file: string; sessionId: string | null; turnId?: string }) {
+export function ZipCard({ file, sessionId, turnId, verify }: {
+  file: string;
+  sessionId: string | null;
+  turnId?: string;
+  /** Another way to check it (a build listed in the Factorio panel). */
+  verify?: () => Promise<Delivery>;
+}) {
   const [st, setSt] = useState<ZipState>(turnId ? { s: "checking" } : { s: "idle" });
   const name = file.split("/").pop() || file;
   const check = async (withTurn: boolean) => {
-    if (!sessionId) { setSt({ s: "error", message: "This chat has no folder yet." }); return; }
+    if (!verify && !sessionId) { setSt({ s: "error", message: "This chat has no folder yet." }); return; }
     setSt({ s: "checking" });
-    try { setSt({ s: "ok", d: await verifyZip(sessionId, file, withTurn ? turnId : null) }); }
+    try { setSt({ s: "ok", d: await (verify ? verify() : verifyZip(sessionId!, file, withTurn ? turnId : null)) }); }
     catch (e) { setSt({ s: "error", message: errText(e) }); }
   };
   useEffect(() => { if (turnId) void check(true); }, [file, sessionId, turnId]); // eslint-disable-line react-hooks/exhaustive-deps

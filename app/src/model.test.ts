@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { applyEvent, displayedRequest, failures, itemsFromSession, sessionTitle, type Item } from "./model";
 
+describe("displayedRequest", () => {
+  it("shows only what was typed under a development continuation and the Guard's notes", async () => {
+    const { buildTurn } = await import("./development");
+    const ctx = { project: { id: "p1", name: "Orbital Industry", folder: "/k", instructions: "" }, knowledge: null, edits: [],
+      guardHistory: "Recent project tool activity (transport only, verify actual evidence): edit returned. Avoid unchanged retries. Checkpoints alone do not advance implementation.\n",
+      guardMemo: "Previous local turn encountered repetition. Verify current state before continuing.\n", inbox: "/i" };
+    const session = { turns: [{ kind: "user", text: "x\n\n[attachments]\n- /i/2026-12-21/101010-a.zip (application/zip, 1.0 KB)" }] };
+    for (const [text, sid] of [["cont", "s1"], ["cont fix capture", null], ["go", "s1"]] as const) {
+      const built = buildTurn(text, ctx, sid, session);
+      expect(built.prefix.length).toBeGreaterThan(0);
+      expect(displayedRequest(built.text)).toBe(text);
+    }
+    expect(displayedRequest(buildTurn("cont", { ...ctx, project: null }, "s1", null).text)).toBe("cont");
+  });
+});
+
 describe("stored sessions", () => {
   it("groups tool calls into one activity block between messages", () => {
     const items = itemsFromSession([

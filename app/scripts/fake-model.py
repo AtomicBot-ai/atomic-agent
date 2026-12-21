@@ -16,7 +16,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length", 0)); req = json.loads(self.rfile.read(n) or b"{}")
         tools = [t.get("function", {}).get("name") for t in (req.get("tools") or [])]
-        open(sys.argv[2], "a").write(json.dumps({"tools": tools, "stream": req.get("stream"), "last": (req.get("messages") or [{}])[-1].get("role"), "tail": json.dumps((req.get("messages") or [{}])[-1].get("content"))[-300:]}) + "\n")
+        open(sys.argv[2], "a").write(json.dumps({"tools": tools, "stream": req.get("stream"), "last": (req.get("messages") or [{}])[-1].get("role"), "tail": json.dumps((req.get("messages") or [{}])[-1].get("content"))[-300:], "head": next((json.dumps(m.get("content"))[:400] for m in reversed(req.get("messages") or []) if m.get("role") == "user"), "")}) + "\n")
+        if req.get("stream"):
+            json.dump(req.get("messages"), open(sys.argv[2] + ".last.json", "w"))
         if req.get("stream") and "slow please" in json.dumps(req.get("messages")):
             time.sleep(60)
         if not req.get("stream"):

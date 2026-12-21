@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ChatEvent, SessionTurn } from "./model";
 import type { ObjectiveRecord, Project, Projects, Sources } from "./projects";
+import type { TurnContext } from "./development";
 
 export type AgentStatus =
   | { state: "starting"; step: string }
@@ -76,6 +77,19 @@ export const verifyZip = (sessionId: string, path: string, turnId?: string | nul
   invoke<Delivery>("verify_zip", { sessionId, path, turnId: turnId ?? null });
 /** Save a copy of a checked ZIP; resolves to the saved path, or null if the dialog was cancelled. */
 export const saveZip = (token: string) => invoke<string | null>("save_zip", { token });
+
+/** A build in the bridge's Builds folder, checked with that folder as its root. */
+export const verifyBuild = (projectId: string, path: string) => invoke<Delivery>("verify_build", { projectId, path });
+
+/** What a turn in this chat carries; an empty `turnId` is a preview. */
+export const turnContext = (turnId: string, sessionId: string | null, projectId: string | null) =>
+  invoke<TurnContext>("turn_context", { turnId, sessionId, projectId });
+
+export interface KitMod { folder: string; name: string; version: string; factorioVersion: string }
+export interface Kit { name: string; path: string; mods: KitMod[]; tests: number; sourceRecord: boolean; updatedAt: number }
+export interface Build { name: string; path: string; bytes: number; updatedAt: number }
+export interface FactorioPanel { workspace: string | null; bridge: string; bridgeExplicit: boolean; kits: Kit[]; builds: Build[] }
+export const factorioPanel = (projectId: string) => invoke<FactorioPanel>("factorio_panel", { projectId });
 
 export const onStatus = (cb: (s: AgentStatus) => void): Promise<UnlistenFn> => listen<AgentStatus>("agent-status", (e) => cb(e.payload));
 export const onChat = (cb: (e: ChatEvent) => void): Promise<UnlistenFn> => listen<ChatEvent>("chat", (e) => cb(e.payload));

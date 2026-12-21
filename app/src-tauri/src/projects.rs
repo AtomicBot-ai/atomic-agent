@@ -206,7 +206,7 @@ pub fn assign(data: &Projects, session: &str, project: Option<&str>) -> Result<P
     Ok(next)
 }
 
-fn sha256_hex(s: &str) -> String {
+pub(crate) fn sha256_hex(s: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -250,14 +250,14 @@ pub fn safe_name(name: &str) -> bool {
 }
 
 /// A linked file's real path, only when it stays inside the project folder.
-fn linked_path(folder: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn linked_path(folder: &Path, name: &str) -> Option<PathBuf> {
     if !safe_name(name) { return None; }
     let root = fs::canonicalize(folder).ok()?;
     let path = fs::canonicalize(root.join(name)).ok()?;
     (path.starts_with(&root) && path.is_file() && Path::new(name).components().all(|c| matches!(c, Component::Normal(_)))).then_some(path)
 }
 
-fn stored_sources(state: &Path, p: &Project) -> Option<Value> {
+pub(crate) fn stored_sources(state: &Path, p: &Project) -> Option<Value> {
     let v: Value = serde_json::from_str(&fs::read_to_string(sources_file(state, p)).ok()?).ok()?;
     (v.get("id").and_then(Value::as_str) == Some(&p.id) && v.get("folder").and_then(Value::as_str) == Some(&p.folder)).then(|| v["data"].clone())
 }

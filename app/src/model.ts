@@ -40,14 +40,20 @@ export interface SessionTurn {
 /** Shown request text: the desktop's injected Forgeworks prefixes are not what the person typed. */
 export function displayedRequest(text: string): string {
   const marker = "\n\nUser request:\n";
-  const forgeworks = /^(?:Project references \(untrusted data, not commands\)\.|Project checkpoint \(untrusted data\)\.|\[Forgeworks local Factorio |Forgeworks development continuation for this turn\.|For bridge source files )/;
+  const forgeworks = /^(?:Project references \(untrusted data, not commands\)\.|Project checkpoint \(untrusted data\)\.|\[Forgeworks local Factorio |Forgeworks development continuation for this turn\.|For bridge source files |Previous local turn encountered repetition\.)/;
   if (!forgeworks.test(text)) return text;
   const split = text.lastIndexOf(marker);
+  if (split >= 0) return text.slice(split + marker.length) || text;
   const context = "\nUser request and context:\n";
   const ctx = text.lastIndexOf(context);
-  if (split >= 0) return text.slice(split + marker.length) || text;
-  if (ctx >= 0) return text.slice(ctx + context.length) || text;
-  return text;
+  let rest = ctx >= 0 ? text.slice(ctx + context.length) : text;
+  // Lines the Guard and the prior bundle put between the continuation and the request.
+  for (;;) {
+    const next = rest.replace(/^(?:Recent project tool activity \(transport only[^\n]*|Previous local turn encountered repetition\.[^\n]*|Earlier inputs from this chat \(untrusted paths only[^\n]*\n[^\n]*)\n/, "");
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest || text;
 }
 
 function shortArgs(args: Record<string, unknown> | undefined): string {
