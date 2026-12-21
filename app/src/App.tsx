@@ -18,6 +18,7 @@ import { DevelopmentTab, FactorioPanel, type TurnInfo } from "./components/DevPa
 import { buildTurn, continuation } from "./development";
 import { appendMentionBlock } from "./mentions";
 import * as prefs from "./prefs";
+import { acceptanceBlock } from "./factorio";
 import { FindBar } from "./components/FindBar";
 import { SettingsPage } from "./components/SettingsPage";
 
@@ -207,6 +208,13 @@ export default function App() {
       const built = isPrivate
         ? { ...buildTurn(text, { ...ctx, project: null, knowledge: null, guardHistory: "", guardMemo: "" }, null, null, true), prefix: "", development: false, resume: false }
         : buildTurn(text, ctx, current, session, mode === "plan");
+      // Opt-in per project: development turns carry the native acceptance list you keep in the Factorio panel.
+      if (built.development && projectOfTurn && !isPrivate && prefs.sendAcceptance(projectOfTurn)) {
+        const block = acceptanceBlock(await api.acceptanceGet(projectOfTurn).catch(() => []));
+        // Before the "User request:" line the prefix ends with, so the request stays last.
+        const marker = "\n\nUser request:\n";
+        if (block) built.prefix = built.prefix.endsWith(marker) ? built.prefix.slice(0, -marker.length) + "\n\n" + block.trimEnd() + marker : built.prefix + block;
+      }
       built.text = built.prefix + appendMentionBlock(text, mentioned);
       // A new chat takes the mode picked before its first message.
       if (!current && mode !== "default") {
@@ -528,7 +536,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto p-3">
             {panel === "development"
               ? <DevelopmentTab sessionId={current} project={chatProject} last={current ? turnInfo[current] : undefined} />
-              : <FactorioPanel project={chatProject} items={shown} onChanged={refreshSessions} />}
+              : <FactorioPanel project={chatProject} items={all} chatTitle={title} onChanged={refreshSessions} />}
           </div>
         </aside>
       )}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Forgeworks AI Next",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "identifier": "dev.forgeworks.app",
   "build": {
     "frontendDist": "../dist",

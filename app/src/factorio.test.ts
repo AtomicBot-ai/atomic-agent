@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptanceCandidates, bridgeHealth, stillOpen } from "./factorio";
+import { acceptanceBlock, acceptanceCandidates, bridgeHealth, failureReport, stillOpen } from "./factorio";
 import type { Item } from "./model";
 
 const answer = `### Tests
@@ -33,5 +33,39 @@ describe("factorio helpers", () => {
     const lua = h.find((x) => x.tool === "factorio_lua_tests")!;
     expect([lua.failed, lua.skipped]).toEqual([0, 1]);
     expect(h.some((x) => x.tool === "fs.read" || x.tool === "read")).toBe(false);
+  });
+});
+
+describe("failure report", () => {
+  it("lists failed bridge calls with args and cleaned output", () => {
+    const items: Item[] = [{ kind: "activity", id: "a", steps: [
+      { id: "1", tool: "b.factorio_find", line: "", status: "error", durationMs: 100, args: '{"pattern":"x"}',
+        summary: "<<<UNTRUSTED EXTERNAL CONTENT ab12>>>\nfactorio_find requires ['path'].\n<<<END UNTRUSTED EXTERNAL CONTENT ab12>>>" },
+      { id: "2", tool: "b.factorio_lua_tests", line: "", status: "error", summary: "Skipped a duplicate Lua request." },
+      { id: "3", tool: "b.factorio_edit", line: "", status: "ok" },
+    ] }];
+    const r = failureReport(items, "Cybersyn 2");
+    expect(r).toContain("# Bridge failures: Cybersyn 2");
+    expect(r).toContain("1 failed call");
+    expect(r).toContain('{"pattern":"x"}');
+    expect(r).toContain("factorio_find requires ['path'].");
+    expect(r).not.toContain("UNTRUSTED");
+    expect(r).not.toContain("lua_tests");
+    expect(failureReport([], "x")).toBe("");
+  });
+});
+
+describe("acceptance block", () => {
+  it("writes each check with its status", () => {
+    const b = acceptanceBlock([
+      { id: "a", text: "cs2 smoke", status: "pass", note: "", version: "0.15.0", updatedAt: 1 },
+      { id: "b", text: "LTN up/down", status: "fail", note: "train stuck", version: "0.15.0", updatedAt: 1 },
+      { id: "c", text: "preclaim", status: "pending", note: "", version: "0.14.0", updatedAt: 1 },
+    ]);
+    expect(b).toContain("- PASSED (0.15.0): cs2 smoke");
+    expect(b).toContain("- FAILED (0.15.0): LTN up/down — train stuck");
+    expect(b).toContain("- PENDING: preclaim");
+    expect(b.endsWith("\n\n")).toBe(true);
+    expect(acceptanceBlock([])).toBe("");
   });
 });

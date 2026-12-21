@@ -248,6 +248,50 @@ pub fn compare(older: &Path, newer: &Path) -> Result<Diff, String> {
     Ok(d)
 }
 
+/// Write `dest` as a copy of `src` without its dev/test entries (compressed data copied as is),
+/// then read every entry of the copy back against its CRC. Returns the removed entry names.
+/// Refused when a remaining Lua file requires a test module, since the copy would not load.
+pub fn strip(src: &Path, dest: &Path) -> Result<Vec<String>, String> {
+    if !dest.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".zip")) {
+        return Err("Choose a ZIP file name.".into());
+    }
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(dest)) {
+        if a == b { return Err("Choose a different file than the build itself.".into()); }
+    }
+    let (list, mut archive) = entries(src)?;
+    for e in list.iter().filter(|e| e.name.ends_with(".lua") && !dev_payload(&e.name)).take(MAX_LUA_SCANNED) {
+        if let Some(code) = text(&mut archive, &e.name) {
+            if let Some(m) = requires_tests(&code) { return Err(format!("{} requires {m}; fix that before making a STABLE copy.", e.name)); }
+        }
+    }
+    let dir = dest.parent().ok_or("Bad destination.")?;
+    let tmp = dir.join(format!(".{}.part", dest.file_name().unwrap().to_string_lossy()));
+    let mut removed = vec![];
+    let result = (|| -> Result<(), String> {
+        let mut w = zip::ZipWriter::new(File::create(&tmp).map_err(|e| format!("Could not write there: {e}"))?);
+        for i in 0..archive.len() {
+            let e = archive.by_index_raw(i).map_err(|_| "Unreadable ZIP entry.".to_string())?;
+            let name = e.name().map_err(|_| "Unreadable entry name.".to_string())?.into_owned();
+            if !name.ends_with('/') && dev_payload(&name) { removed.push(name); continue; }
+            w.raw_copy_file(e).map_err(|e| e.to_string())?;
+        }
+        w.finish().map_err(|e| e.to_string())?;
+        // Read the copy back: every entry must decompress to its CRC.
+        let mut check = zip::ZipArchive::new(File::open(&tmp).map_err(|e| e.to_string())?).map_err(|_| "The copy is not a readable ZIP.".to_string())?;
+        let mut buf = vec![0u8; 64 * 1024];
+        for i in 0..check.len() {
+            let mut e = check.by_index(i).map_err(|_| "The copy has a damaged entry.".to_string())?;
+            let want = e.crc32();
+            let mut h = crc32fast::Hasher::new();
+            loop { let n = e.read(&mut buf).map_err(|_| "The copy failed its CRC check.".to_string())?; if n == 0 { break; } h.update(&buf[..n]); }
+            if h.finalize() != want { return Err("The copy failed its CRC check.".into()); }
+        }
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result.map(|_| removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +372,23 @@ mod tests {
         assert!(dev_payload("m_1.0.0/control.lua.bak"));
         assert!(!dev_payload("m_1.0.0/scripts/attestation.lua"));
         assert!(!dev_payload("m_1.0.0/graphics/test-pattern.png"));
+    }
+
+    #[test]
+    fn strip_makes_a_clean_copy() {
+        let d = dir();
+        let cl = changelog();
+        let src = make(&d, "foi_0.15.0.zip", &[("foi_0.15.0/info.json", INFO), ("foi_0.15.0/control.lua", "require('scripts.ltn')\n"), ("foi_0.15.0/scripts/ltn.lua", "return {}"),
+            ("foi_0.15.0/tests/run.lua", "x"), ("foi_0.15.0/scripts/test_a.lua", "y"), ("foi_0.15.0/changelog.txt", &cl)]);
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        let dest = d.join("out/foi_0.15.0.zip");
+        let removed = strip(&src, &dest).unwrap();
+        assert_eq!(removed.len(), 2);
+        let r = inspect(&dest).unwrap();
+        assert_eq!(r.checks.iter().find(|c| c.id == "dev").unwrap().level, "pass");
+        assert!(strip(&src, &src).is_err());
+        let bad = make(&d, "foi_0.15.1.zip", &[("foi_0.15.1/control.lua", "require('tests.x')"), ("foi_0.15.1/tests/x.lua", "")]);
+        assert!(strip(&bad, &d.join("out/foi_0.15.1.zip")).unwrap_err().contains("requires tests.x"));
     }
 
     #[test]

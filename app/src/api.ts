@@ -231,3 +231,7 @@ export const updateCheck = () => invoke<UpdateInfo>("update_check");
 export const openUrl = (url: string) => invoke<void>("open_url", { url });
 /** Show a bridge build's folder in the file manager. */
 export const revealBuild = (projectId: string, path: string) => invoke<void>("reveal_build", { projectId, path });
+
+export interface StableCopy { path: string; removed: string[]; release: Release }
+/** Save a copy of a checked ZIP without dev/test files (null when the dialog was cancelled). */
+export const releaseStable = (token: string) => invoke<StableCopy | null>("release_stable", { token });

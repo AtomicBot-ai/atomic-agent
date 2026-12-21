@@ -693,6 +693,24 @@ async fn release_check(token: String, app: State<'_, App>) -> Result<release::Re
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Save a STABLE copy of a checked ZIP without its dev/test files; returns the new file's release check.
+/// Null when the dialog was cancelled.
+#[tauri::command]
+async fn release_stable(token: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<Value>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    use tauri::Manager;
+    let file = checked_file(app.inner(), &token)?;
+    let mut dialog = handle.dialog().file().set_title("Save STABLE copy").set_file_name(&file.name).add_filter("ZIP archive", &["zip"]);
+    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    let Some(dest) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        if file_sha256(&file.path)? != file.sha256 { return Err("The ZIP changed since it was checked. Check it again.".to_string()); }
+        let removed = release::strip(std::path::Path::new(&file.path), &dest)?;
+        let check = release::inspect(&dest)?;
+        Ok(Some(json!({ "path": dest.to_string_lossy(), "removed": removed, "release": check })))
+    }).await.map_err(|e| e.to_string())?
+}
+
 /// What changed between two checked ZIPs.
 #[tauri::command]
 async fn build_compare(older: String, newer: String, app: State<'_, App>) -> Result<release::Diff, String> {
@@ -901,7 +919,7 @@ pub fn run() {
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
             attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
-            release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build])
+            release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

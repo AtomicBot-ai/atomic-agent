@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import type { AcceptanceItem, AcceptanceStatus, BuildDiff, Release } from "../api";
-import { acceptanceCandidates, bridgeHealth, stillOpen } from "../factorio";
+import * as prefs from "../prefs";
+import { acceptanceCandidates, bridgeHealth, failureReport, stillOpen } from "../factorio";
 import type { Item } from "../model";
 import { formatAgo, formatBytes } from "../projects";
 import { IconCheck, IconX } from "../icons";
@@ -25,6 +26,12 @@ const VERDICT: Record<Release["verdict"], { text: string; cls: string }> = {
 export function ReleaseView({ token }: { token: string }) {
   const [r, setR] = useState<Release | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stable, setStable] = useState<{ busy?: boolean; done?: api.StableCopy; error?: string }>({});
+  const makeStable = async () => {
+    setStable({ busy: true });
+    try { const done = await api.releaseStable(token); setStable(done ? { done } : {}); }
+    catch (e) { setStable({ error: errText(e) }); }
+  };
   useEffect(() => { setR(null); setError(null); api.releaseCheck(token).then(setR).catch((e) => setError(errText(e))); }, [token]);
   if (error) return <p className="text-xs text-danger">{error}</p>;
   if (!r) return <p className="text-xs text-dim">Checking for release…</p>;
@@ -52,6 +59,26 @@ export function ReleaseView({ token }: { token: string }) {
           </li>
         ))}
       </ul>
+      {(() => {
+        const dev = r.checks.find((c) => c.id === "dev");
+        const req = r.checks.find((c) => c.id === "require");
+        if (dev?.level !== "fail") return null;
+        return (
+          <div className="mt-2 border-t border-line pt-2">
+            {req?.level === "fail" ? <p className="text-[11px] text-warn">Fix the test requires first: a copy without the test files would not load.</p> : (
+              <button className={btn} disabled={stable.busy} onClick={() => void makeStable()}
+                title="Save a new ZIP without the dev and test files; this build stays as it is">{stable.busy ? "Writing…" : "Make STABLE copy…"}</button>
+            )}
+            {stable.error && <p className="mt-1 text-xs text-danger">{stable.error}</p>}
+            {stable.done && (
+              <div className="mt-1.5 text-xs">
+                <p className="text-accent">Saved to <span className="font-mono break-all">{stable.done.path}</span> without {stable.done.removed.length} {stable.done.removed.length === 1 ? "file" : "files"}; every entry read back against its CRC.</p>
+                <p className="mt-0.5 text-muted">The copy: {VERDICT[stable.done.release.verdict].text.toLowerCase()}{stable.done.release.checks.filter((c) => c.level !== "pass").map((c) => ` · ${c.label}: ${c.detail}`).join("")}</p>
+              </div>
+            )}
+          </div>
+        );
+      })()}
       <p className="mt-2 text-[11px] text-dim">Reads the ZIP only. It says nothing about native gameplay.</p>
     </div>
   );
@@ -116,6 +143,8 @@ export function AcceptanceSection({ projectId, items, version, className, headin
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [hideDone, setHideDone] = useState(false);
+  const [send, setSend] = useState(() => prefs.sendAcceptance(projectId));
+  useEffect(() => { setSend(prefs.sendAcceptance(projectId)); }, [projectId]);
   useEffect(() => { setList(null); api.acceptanceGet(projectId).then(setList).catch((e) => setError(errText(e))); }, [projectId]);
   const save = useCallback((next: AcceptanceItem[]) => {
     setList(next);
@@ -187,6 +216,10 @@ export function AcceptanceSection({ projectId, items, version, className, headin
               className="min-w-0 flex-1 rounded-lg border border-line bg-ink px-2.5 py-1 text-xs outline-none focus:border-[#333]" />
             <button type="submit" className={btn} disabled={!draft.trim()}>Add</button>
           </form>
+          <label className="mt-2.5 flex items-start gap-2 text-[11px] text-muted" title="Off by default; Forgeworks AI does not send this">
+            <input type="checkbox" className="mt-0.5 accent-[#22c55e]" checked={send} onChange={(e) => { setSend(e.target.checked); prefs.setSendAcceptance(projectId, e.target.checked); }} />
+            <span>Send this list with development turns (cont) from this app, so reports show what you actually passed in game.</span>
+          </label>
           {error && <p className="mt-1 text-xs text-danger">{error}</p>}
         </>
       )}
@@ -195,11 +228,21 @@ export function AcceptanceSection({ projectId, items, version, className, headin
 }
 
 /** Calls, failures and times per bridge tool in this chat, with anything that looks wrong first. */
-export function HealthSection({ items, className, heading }: { items: Item[]; className: string; heading: string }) {
+export function HealthSection({ items, title, className, heading }: { items: Item[]; title: string; className: string; heading: string }) {
   const rows = useMemo(() => bridgeHealth(items), [items]);
+  const [copied, setCopied] = useState(false);
+  const anyFailed = rows.some((r) => r.failed > 0);
   return (
     <section className={className}>
-      <h3 className={heading}>Bridge tools in this chat</h3>
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className={`${heading} mb-0 flex-1`}>Bridge tools in this chat</h3>
+        {anyFailed && (
+          <button className="text-[11px] text-muted hover:text-text" title="Copy every failed bridge call with its arguments and output, as Markdown"
+            onClick={() => { void navigator.clipboard?.writeText(failureReport(items, title)); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+            {copied ? "Copied" : "Copy failure report"}
+          </button>
+        )}
+      </div>
       {rows.length === 0 ? <p className="text-[13px] text-dim">No bridge calls yet.</p> : (
         <table className="w-full text-xs">
           <thead><tr className="text-left text-[10px] tracking-wide text-dim uppercase">

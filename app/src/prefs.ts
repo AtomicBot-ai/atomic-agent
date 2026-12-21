@@ -61,3 +61,7 @@ export function sent(): string[] { return read<string[]>("fw.sent", []); }
 export function remember(text: string): void {
   write("fw.sent", [text, ...sent().filter((x) => x !== text)].slice(0, 50));
 }
+
+/** Whether development turns in a project carry its native acceptance list (off unless turned on). */
+export function sendAcceptance(projectId: string): boolean { return read<boolean>(`fw.accept.send.${projectId}`, false); }
+export function setSendAcceptance(projectId: string, on: boolean): void { write(`fw.accept.send.${projectId}`, on); }

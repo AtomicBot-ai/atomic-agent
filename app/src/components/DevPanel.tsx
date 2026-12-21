@@ -109,7 +109,7 @@ const modeText = (mode: string) => mode === "off"
   : `Development turns are tagged [Forgeworks local Factorio ${mode}] and carry the Factorio 2.1 bridge guidance.`;
 
 /** Kits, builds, objectives and the bridge route for a project; with `items`, this chat's Factorio calls too. */
-export function FactorioPanel({ project, items, onChanged, wide }: { project: Project | null; items?: Item[]; onChanged: () => void; wide?: boolean }) {
+export function FactorioPanel({ project, items, onChanged, wide, chatTitle }: { project: Project | null; items?: Item[]; onChanged: () => void; wide?: boolean; chatTitle?: string }) {
   const [data, setData] = useState<PanelData | null>(null);
   const [objectives, setObjectives] = useState<ObjectiveRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -239,7 +239,7 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
         )}
       </section>
 
-      {items && <HealthSection items={items} className={section} heading={heading} />}
+      {items && <HealthSection items={items} title={chatTitle ?? "this chat"} className={section} heading={heading} />}
       {error && data && <p className="text-xs text-danger">{error}</p>}
       <button onClick={load} className="self-start px-1 text-xs text-muted hover:text-text lg:col-span-2">Refresh</button>
     </div>

@@ -1,5 +1,6 @@
+import type { AcceptanceItem } from "./api";
 import type { Item, Step } from "./model";
-import { skippedStep, toolName } from "./model";
+import { cleanSummary, skippedStep, toolName } from "./model";
 
 /** Bullet points under an answer's "Still open" heading (one per open item). */
 export function stillOpen(markdown: string): string[] {
@@ -49,4 +50,36 @@ export function bridgeHealth(items: Item[]): ToolHealth[] {
     out.push({ tool, calls: steps.length, failed, skipped, avgMs: timed.length ? timed.reduce((a, b) => a + b, 0) / timed.length : 0, maxMs, flag });
   }
   return out.sort((a, b) => Number(!!b.flag) - Number(!!a.flag) || b.failed - a.failed || b.calls - a.calls);
+}
+
+/** Markdown of every failed bridge call in a chat (Guard skips left out), for debugging the bridge. */
+export function failureReport(items: Item[], title: string): string {
+  const failed: Step[] = [];
+  for (const it of items) if (it.kind === "activity") for (const s of it.steps) {
+    const t = toolName(s.tool);
+    if ((t.startsWith("factorio_") || t.startsWith("workspace_")) && s.status === "error" && !skippedStep(s)) failed.push(s);
+  }
+  if (!failed.length) return "";
+  const fence = (text: string) => { const f = text.includes("```") ? "~~~~" : "```"; return `${f}\n${text}\n${f}`; };
+  const parts = [`# Bridge failures: ${title}`, "", `${failed.length} failed ${failed.length === 1 ? "call" : "calls"} (Guard skips not counted).`];
+  failed.forEach((s, i) => {
+    parts.push("", `## ${i + 1}. ${toolName(s.tool)}${s.durationMs != null ? ` · ${(s.durationMs / 1000).toFixed(1)}s` : ""}`);
+    if (s.args) parts.push("", "Arguments:", "", fence(s.args));
+    parts.push("", "Result:", "", fence(cleanSummary(s.summary ?? "") || "(no output)"));
+  });
+  return parts.join("\n") + "\n";
+}
+
+/** The project's native acceptance list as a block for a development turn ("" when empty). */
+export function acceptanceBlock(list: AcceptanceItem[]): string {
+  if (!list.length) return "";
+  const word: Record<string, string> = { pending: "PENDING", pass: "PASSED", fail: "FAILED", skip: "NOT NEEDED" };
+  const lines = list.map((x) => `- ${word[x.status] ?? "PENDING"}${x.version && x.status !== "pending" ? ` (${x.version})` : ""}: ${x.text}${x.status === "fail" && x.note ? ` — ${x.note}` : ""}`);
+  return [
+    "[Forgeworks native acceptance — set by the user after testing in game; host tests never change these]",
+    ...lines,
+    "Report these as they stand. Never mark a native check passed yourself.",
+    "",
+    "",
+  ].join("\n");
 }

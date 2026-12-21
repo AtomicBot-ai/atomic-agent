@@ -53,11 +53,12 @@ function CodeBlock({ children }: { children?: React.ReactNode }) {
   );
 }
 
-function CopyText({ text }: { text: string }) {
+function CopyText({ text, floating }: { text: string; floating?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
     <button onClick={() => { void navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}
-      className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">{copied ? "Copied" : "Copy"}</button>
+      className={floating ? "absolute top-2 right-2 rounded-md border border-line bg-panel px-2 py-0.5 text-[11px] text-muted opacity-0 group-hover/out:opacity-100 hover:text-text"
+        : "rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text"}>{copied ? "Copied" : "Copy"}</button>
   );
 }
 
@@ -196,7 +197,12 @@ function StepRow({ step, count = 1, onToggleGroup, nested = false }: { step: Ste
         <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{nested || !server ? toolName(step.tool) : server}<StepTime step={step} /></span>
       </button>
       {open && summary && (
-        <pre className="mb-2 ml-6 max-h-72 overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted">{summary}</pre>
+        <div className="group/out relative mb-2 ml-6">
+          <pre className="max-h-72 overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted select-text">
+            {step.args && <span className="mb-2 block text-dim">{step.args}</span>}{summary}
+          </pre>
+          <CopyText text={`${toolName(step.tool)}${step.args ? `\n${step.args}` : ""}\n\n${summary}`} floating />
+        </div>
       )}
     </li>
   );

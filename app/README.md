@@ -233,6 +233,22 @@ not "failed".
 - Settings → Connections: Check for updates (GitHub releases tagged
   next-vX.Y.Z).
 
+0.11.0:
+- Make STABLE copy (in the release check, when dev or test files are in
+  the ZIP): saves a new ZIP without them, compressed data copied as is,
+  every entry read back against its CRC, and the copy checked again. The
+  build itself is not touched. Refused while Lua still requires a test
+  module, since the copy would not load.
+- Copy failure report (Bridge tools in this chat): every failed bridge call
+  with its arguments and output as Markdown, Guard skips left out, for
+  working on the bridge. Opened tool output shows the arguments and has a
+  Copy button.
+- Native acceptance → "Send this list with development turns": off unless
+  turned on per project. A cont from this app then carries the list
+  (PASSED with version, FAILED with note, PENDING) before "User request:",
+  so reports stop copying PENDING forward. Forgeworks AI does not send it.
+- Factorio panel tools see the whole chat, not only the last 80 items.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

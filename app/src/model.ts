@@ -13,6 +13,8 @@ export interface Step {
   durationMs?: number;
   /** When a live call began (ms), for its running timer. */
   startedAt?: number;
+  /** The call's arguments as JSON (clipped), for failure reports. */
+  args?: string;
 }
 
 export type Item =
@@ -82,7 +84,8 @@ export function itemsFromSession(turns: SessionTurn[]): Item[] {
     if ((t.kind === "assistant_tool_call" || t.kind === "tool_result") && hiddenTool(t.tool)) return;
     if (t.kind === "assistant_tool_call") {
       if (!activity) { activity = { kind: "activity", id, steps: [] }; items.push(activity); }
-      const step: Step = { id, tool: t.tool ?? "tool", line: t.doneLine || `${toolName(t.tool ?? "tool")}${shortArgs(t.args)}`, status: "running" };
+      const step: Step = { id, tool: t.tool ?? "tool", line: t.doneLine || `${toolName(t.tool ?? "tool")}${shortArgs(t.args)}`, status: "running",
+        args: t.args ? JSON.stringify(t.args).slice(0, 4000) : undefined };
       activity.steps.push(step);
       pending.push(step);
       return;
@@ -133,7 +136,8 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
     case "tool_progress": {
       if (hiddenTool(d.tool)) return items;
       endStream();
-      const step: Step = { id: d.call_id ?? `${ev.turnId}-t${out.length}`, tool: d.tool ?? "tool", line: d.line || toolName(d.tool ?? "tool"), status: "running", startedAt: Date.now() };
+      const step: Step = { id: d.call_id ?? `${ev.turnId}-t${out.length}`, tool: d.tool ?? "tool", line: d.line || toolName(d.tool ?? "tool"), status: "running", startedAt: Date.now(),
+        args: typeof d.label === "string" ? d.label.slice(0, 4000) : undefined };
       const l = out[out.length - 1];
       if (l?.kind === "activity") out[out.length - 1] = { ...l, steps: [...l.steps, step] };
       else out.push({ kind: "activity", id: `${ev.turnId}-act${out.length}`, steps: [step] });
