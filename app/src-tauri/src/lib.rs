@@ -4,11 +4,13 @@
 //! agent's key never reaches the web view. The window talks to it through the
 //! commands below and receives `agent-status`, `chat` and `approval` events.
 
+mod acceptance;
 mod agent;
 mod attachments;
 mod development;
 mod mentions;
 mod projects;
+mod release;
 mod sources;
 mod zipcheck;
 
@@ -661,6 +663,108 @@ async fn checked(app: &App, root: std::path::PathBuf, path: String, started: u12
     Ok(Delivery { token, file })
 }
 
+/// SHA-256 of a file, to make sure a checked ZIP is still the same bytes.
+fn file_sha256(path: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|_| "The ZIP is no longer there.".to_string())?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn checked_file(app: &App, token: &str) -> Result<zipcheck::Verified, String> {
+    app.0.lock().unwrap().verified.get(token).cloned().ok_or_else(|| "This check has expired. Check the ZIP again.".into())
+}
+
+/// Release check of a ZIP that passed the integrity check (named by its token).
+#[tauri::command]
+async fn release_check(token: String, app: State<'_, App>) -> Result<release::Release, String> {
+    let file = checked_file(app.inner(), &token)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = release::inspect(std::path::Path::new(&file.path))?;
+        if file_sha256(&file.path)? != file.sha256 { return Err("The ZIP changed since it was checked. Check it again.".to_string()); }
+        Ok(r)
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// What changed between two checked ZIPs.
+#[tauri::command]
+async fn build_compare(older: String, newer: String, app: State<'_, App>) -> Result<release::Diff, String> {
+    let (a, b) = (checked_file(app.inner(), &older)?, checked_file(app.inner(), &newer)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        let d = release::compare(std::path::Path::new(&a.path), std::path::Path::new(&b.path))?;
+        if file_sha256(&a.path)? != a.sha256 || file_sha256(&b.path)? != b.sha256 { return Err("A ZIP changed since it was checked. Check it again.".to_string()); }
+        Ok(d)
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// The project's native acceptance list (kept by this app, not the agent).
+#[tauri::command]
+fn acceptance_get(project_id: String) -> Result<Vec<acceptance::Item>, String> {
+    acceptance::read(&Paths::from_env().state_dir, &project_id)
+}
+
+#[tauri::command]
+fn acceptance_save(project_id: String, items: Vec<acceptance::Item>) -> Result<Vec<acceptance::Item>, String> {
+    acceptance::write(&Paths::from_env().state_dir, &project_id, items)
+}
+
+/// The newest release of this app on GitHub, if it is newer than this one.
+#[tauri::command]
+async fn update_check(handle: AppHandle) -> Result<Value, String> {
+    let current = handle.package_info().version.to_string();
+    let list: Value = client().get("https://api.github.com/repos/szentigrad3/forgeworks-ai/releases?per_page=30")
+        .header("User-Agent", "forgeworks-ai-next").header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(15)).send().await.map_err(|e| format!("Could not reach GitHub: {e}"))?
+        .error_for_status().map_err(|e| format!("GitHub said: {e}"))?.json().await.map_err(|e| e.to_string())?;
+    let newest = list.as_array().into_iter().flatten()
+        .filter(|r| r["draft"] != json!(true))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            let v = tag.strip_prefix("next-v").or_else(|| tag.strip_prefix("forgeworks-next-v"))?;
+            Some((v.to_string(), r.clone()))
+        })
+        .max_by(|a, b| version_key(&a.0).cmp(&version_key(&b.0)));
+    Ok(match newest {
+        Some((v, r)) if version_key(&v) > version_key(&current) => json!({ "current": current, "latest": v, "url": r["html_url"], "notes": r["body"].as_str().unwrap_or("").chars().take(4000).collect::<String>() }),
+        _ => json!({ "current": current, "latest": null }),
+    })
+}
+
+fn xdg_open(target: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open").arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("Could not open it: {e}"))
+}
+
+/// Only the repository's GitHub pages; anything else is refused.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/szentigrad3/forgeworks-ai/") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Only this app's GitHub pages open from here.".into());
+    }
+    xdg_open(&url)
+}
+
+/// Open the folder holding a build, when it sits in the project's bridge Builds folder.
+#[tauri::command]
+fn reveal_build(project_id: String, path: String) -> Result<(), String> {
+    let state = Paths::from_env().state_dir;
+    let p = find_project(&state, &project_id)?;
+    let root = development::builds_root(std::path::Path::new(&p.folder)).ok_or("This project has no bridge builds folder.")?;
+    let root = std::fs::canonicalize(root).map_err(|_| "The builds folder is not there.".to_string())?;
+    let real = std::fs::canonicalize(&path).map_err(|_| "The build is no longer there.".to_string())?;
+    let dir = real.parent().filter(|d| d.starts_with(&root)).ok_or("That file is not a build of this project.")?;
+    xdg_open(&dir.to_string_lossy())
+}
+
+fn version_key(v: &str) -> Vec<u64> { v.split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() }
+
 /// Check a build listed in the Factorio panel; its root is the bridge's Builds folder.
 #[tauri::command]
 async fn verify_build(project_id: String, path: String, app: State<'_, App>) -> Result<Delivery, String> {
@@ -796,7 +900,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
-            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read])
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
+            release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

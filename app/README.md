@@ -212,6 +212,27 @@ of one tool and repeated identical failures fold into one row with ×N
 tool output, and calls the Guard skipped as repeats count as "skipped",
 not "failed".
 
+0.10.0 adds release and acceptance tools to the Factorio panel:
+- Release check on any checked ZIP (reply cards and Bridge builds): one mod
+  folder, file name matches info.json's name_version, factorio_version 2.1,
+  no dev or test payload (tests/, test_*.lua, editor files, backups), no Lua
+  that requires a test module, a changelog entry for the version in
+  Factorio's layout, thumbnail and locale. It reads the ZIP only and is
+  re-hashed against the checked copy; it says nothing about gameplay.
+- Bridge builds: "Changes since previous" compares a build with the older
+  build of the same mod (added, changed, removed files, size, test files
+  touched); "Folder" opens the build's folder.
+- Native acceptance per project: checks you tick yourself after testing in
+  game (pending, passed with the build's version, failed with a note, not
+  needed). Items from the last answer's "Still open → Native acceptance: …"
+  are offered with one click. Kept by this app in
+  <data>/forgeworks-next/acceptance/; the agent never ticks them.
+- "Bridge tools in this chat": calls, failures, Guard skips and the slowest
+  time per bridge tool, with tools that failed after a long wait, fail
+  often or run slow listed first.
+- Settings → Connections: Check for updates (GitHub releases tagged
+  next-vX.Y.Z).
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

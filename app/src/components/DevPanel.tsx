@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import type { FactorioPanel as PanelData } from "../api";
 import { BRIDGE_MODES, buildTurn, withBridgeMode, type BridgeMode, type BuiltTurn } from "../development";
-import { toolName, type Item, type Step } from "../model";
+import type { Item } from "../model";
 import { formatAgo, formatBytes, type ObjectiveRecord, type Project } from "../projects";
-import { IconCheck, IconX } from "../icons";
+import { IconCheck } from "../icons";
 import { Select } from "./Select";
 import { ZipCard } from "./Message";
+import { AcceptanceSection, CompareView, HealthSection } from "./FactorioTools";
+import type { BuildDiff } from "../api";
 
 export type TurnInfo = BuiltTurn & { at: number };
 
@@ -112,6 +114,15 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
   const [objectives, setObjectives] = useState<ObjectiveRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [allBuilds, setAllBuilds] = useState(false);
+  const [diff, setDiff] = useState<{ at: string; d?: BuildDiff; error?: string } | null>(null);
+  const compare = async (newer: string, older: string) => {
+    if (!project) return;
+    setDiff({ at: newer });
+    try {
+      const [a, b] = await Promise.all([api.verifyBuild(project.id, older), api.verifyBuild(project.id, newer)]);
+      setDiff({ at: newer, d: await api.buildCompare(a.token, b.token) });
+    } catch (e) { setDiff({ at: newer, error: String(e) }); }
+  };
   const load = useCallback(() => {
     if (!project) return;
     setError(null);
@@ -120,8 +131,6 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
   }, [project?.id, project?.instructions]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setData(null); setAllBuilds(false); load(); }, [load]);
 
-  const calls: Step[] = (items ?? []).flatMap((it) => (it.kind === "activity" ? it.steps : []))
-    .filter((s) => toolName(s.tool).startsWith("factorio_")).slice(-12).reverse();
 
   if (!project) {
     return <p className="px-1 text-[13px] text-dim">This chat is not in a project. Kits, builds and the bridge route come from a project; move the chat into one from the header.</p>;
@@ -145,6 +154,9 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
         <p className="mt-2 text-xs text-muted">{data ? modeText(mode) : "…"}</p>
         <p className="mt-1 text-[11px] text-dim">Saved as a “Forgeworks bridge:” line in the project instructions, which Forgeworks AI reads too.</p>
       </section>
+
+      <AcceptanceSection projectId={project.id} items={items} className={section} heading={heading}
+        version={data?.builds[0] ? /_(\d+\.\d+\.\d+)\.zip$/i.exec(data.builds[0].name)?.[1] ?? null : null} />
 
       <section className={section}>
         <h3 className={heading}>Test kits</h3>
@@ -178,12 +190,27 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
           : data.builds.length === 0 ? <p className="text-[13px] text-dim">No builds of this project's mods in Factorio-Mods/Builds yet.</p>
           : (
             <div className="flex flex-col gap-2">
-              {builds.map((b) => (
-                <div key={b.path}>
-                  <div className="mb-1 px-1 text-[11px] text-dim">{formatAgo(b.updatedAt)} · {formatBytes(b.bytes)}</div>
-                  <ZipCard file={b.path} sessionId={null} verify={() => api.verifyBuild(project.id, b.path)} />
-                </div>
-              ))}
+              {builds.map((b) => {
+                // The next older build of the same mod, to compare with.
+                const mod = b.name.replace(/_\d+\.\d+\.\d+\.zip$/i, "");
+                const older = data.builds.find((o) => o.updatedAt < b.updatedAt && o.name.replace(/_\d+\.\d+\.\d+\.zip$/i, "") === mod);
+                return (
+                  <div key={b.path}>
+                    <div className="mb-1 flex items-center gap-2 px-1 text-[11px] text-dim">
+                      <span className="flex-1">{formatAgo(b.updatedAt)} · {formatBytes(b.bytes)}</span>
+                      <button className="text-muted hover:text-text" title="Open the folder with this build" onClick={() => api.revealBuild(project.id, b.path).catch((e) => setError(String(e)))}>Folder</button>
+                      {older && <button className="text-muted hover:text-text" title={`Compare with ${older.name} (${formatAgo(older.updatedAt)})`}
+                        onClick={() => diff?.at === b.path ? setDiff(null) : void compare(b.path, older.path)}>{diff?.at === b.path ? "Hide changes" : "Changes since previous"}</button>}
+                    </div>
+                    <ZipCard file={b.path} sessionId={null} verify={() => api.verifyBuild(project.id, b.path)} />
+                    {diff?.at === b.path && (
+                      <div className="mt-1.5">
+                        {diff.d ? <CompareView diff={diff.d} /> : diff.error ? <p className="text-xs text-danger">{diff.error}</p> : <p className="text-xs text-dim">Checking both builds…</p>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {data.builds.length > 4 && (
                 <button onClick={() => setAllBuilds(!allBuilds)} className="self-start text-xs text-muted hover:text-text">
                   {allBuilds ? "Show fewer" : `Show all ${data.builds.length}`}
@@ -212,27 +239,7 @@ export function FactorioPanel({ project, items, onChanged, wide }: { project: Pr
         )}
       </section>
 
-      {items && (
-        <section className={section}>
-          <h3 className={heading}>Factorio calls in this chat</h3>
-          {calls.length === 0 ? <p className="text-[13px] text-dim">None yet.</p> : (
-            <ul className="flex flex-col gap-1">
-              {calls.map((s) => (
-                <li key={s.id} className="flex items-center gap-2 text-[13px]">
-                  <span className="flex w-4 justify-center">
-                    {s.status === "running" ? <span className="fw-pulse inline-block h-2 w-2 rounded-full bg-accent" />
-                      : s.status === "error" ? <IconX className="h-3.5 w-3.5 text-danger" />
-                      : s.status === "stopped" ? <span className="inline-block h-2 w-2 rounded-[2px] bg-dim" />
-                      : <IconCheck className="h-3.5 w-3.5 text-accent" />}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted" title={s.line}>{toolName(s.tool)}</span>
-                  {s.durationMs != null && <span className="shrink-0 font-mono text-[11px] text-dim">{(s.durationMs / 1000).toFixed(1)}s</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+      {items && <HealthSection items={items} className={section} heading={heading} />}
       {error && data && <p className="text-xs text-danger">{error}</p>}
       <button onClick={load} className="self-start px-1 text-xs text-muted hover:text-text lg:col-span-2">Refresh</button>
     </div>

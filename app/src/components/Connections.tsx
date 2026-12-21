@@ -280,8 +280,9 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
 
       <p className="px-1 text-[11px] leading-relaxed text-dim">
         Forgeworks AI Next {info?.version ?? ""} · chats and settings in <span className="font-mono">{info?.stateDir}</span> (shared with Forgeworks AI) ·
-        this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D development panel, Ctrl+, settings, Esc stops a running reply.
+        this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+F find in chat, Ctrl+= / Ctrl+- text size, Ctrl+Shift+D development panel, Ctrl+, settings, Esc stops a running reply.
       </p>
+      <UpdateLine />
 
       {draft && (
         <Dialog title="Add a model provider" onClose={() => setDraft(null)}>
@@ -368,6 +369,23 @@ function ProviderRows({ providers, active, onRemoved, onError }: {
       {providers.map((p) => p.id === active ? null : confirm === p.id
         ? <span key={p.id}><button className="text-danger hover:underline" onClick={() => void remove(p.id)}>remove {p.id}?</button> <button className="hover:underline" onClick={() => setConfirm(null)}>keep</button></span>
         : <button key={p.id} className="hover:text-danger" onClick={() => setConfirm(p.id)}>{p.id}</button>)}
+    </div>
+  );
+}
+
+/** Looks for a newer Forgeworks AI Next on the repository's GitHub releases (tags next-vX.Y.Z). */
+function UpdateLine() {
+  const [st, setSt] = useState<{ s: "idle" | "checking" } | { s: "done"; info: api.UpdateInfo } | { s: "error"; message: string }>({ s: "idle" });
+  const run = () => { setSt({ s: "checking" }); api.updateCheck().then((info) => setSt({ s: "done", info })).catch((e) => setSt({ s: "error", message: String(e) })); };
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-dim">
+      <button onClick={run} disabled={st.s === "checking"} className="rounded-lg border border-line px-2.5 py-1 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50">
+        {st.s === "checking" ? "Checking…" : "Check for updates"}
+      </button>
+      {st.s === "error" && <span className="text-danger">{st.message}</span>}
+      {st.s === "done" && (st.info.latest
+        ? <span className="text-accent">Version {st.info.latest} is out (you have {st.info.current}). <button className="underline" onClick={() => st.info.url && void api.openUrl(st.info.url)}>Open the release</button>, download the AppImage and run install.sh again; your chats and settings stay.</span>
+        : <span>No newer release published than {st.info.current}. Builds sent here directly don't show up until they're published as a GitHub release tagged next-v{"{"}version{"}"}.</span>)}
     </div>
   );
 }

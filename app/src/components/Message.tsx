@@ -24,6 +24,7 @@ import { saveZip, verifyZip, type Delivery } from "../api";
 import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
 import { splitMentions } from "../mentions";
+import { ReleaseView } from "./FactorioTools";
 import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -94,6 +95,7 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
   verify?: () => Promise<Delivery>;
 }) {
   const [st, setSt] = useState<ZipState>(turnId ? { s: "checking" } : { s: "idle" });
+  const [release, setRelease] = useState(false);
   const name = file.split("/").pop() || file;
   const check = async (withTurn: boolean) => {
     if (!verify && !sessionId) { setSt({ s: "error", message: "This chat has no folder yet." }); return; }
@@ -128,8 +130,10 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
         </div>
         {st.s === "idle" && <button className={btn} onClick={() => void check(false)}>Check and save…</button>}
         {st.s === "error" && <button className={btn} onClick={() => void check(Boolean(turnId))}>Check again</button>}
+        {st.s === "ok" && <button className={btn} onClick={() => setRelease(!release)} title="Check this ZIP for a STABLE upload: dev files, names, Factorio 2.1, changelog">{release ? "Hide release check" : "Release check"}</button>}
         {st.s === "ok" && <button className={btn} disabled={st.saving} onClick={() => void save()}>{st.saving ? "Saving…" : st.saved ? "Save another copy…" : "Save ZIP…"}</button>}
       </div>
+      {st.s === "ok" && release && <div className="mt-2 ml-8"><ReleaseView token={st.d.token} /></div>}
       {st.s === "ok" && (
         <div className="mt-2 ml-8 space-y-1 text-xs">
           {st.saved && <div className="text-accent">Saved to <span className="font-mono">{st.saved}</span></div>}

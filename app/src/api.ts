@@ -209,3 +209,25 @@ export const onStatus = (cb: (s: AgentStatus) => void): Promise<UnlistenFn> => l
 export const onChat = (cb: (e: ChatEvent) => void): Promise<UnlistenFn> => listen<ChatEvent>("chat", (e) => cb(e.payload));
 export const onApproval = (cb: (e: { event: string; data: any }) => void): Promise<UnlistenFn> =>
   listen<{ event: string; data: any }>("approval", (e) => cb(e.payload));
+
+export interface ReleaseCheck { id: string; label: string; level: "pass" | "warn" | "fail"; detail: string; files: string[] }
+export interface Release { name: string | null; version: string | null; factorioVersion: string | null; title: string | null; checks: ReleaseCheck[]; verdict: "ready" | "warnings" | "blocked" }
+/** STABLE readiness of a ZIP that passed the integrity check. */
+export const releaseCheck = (token: string) => invoke<Release>("release_check", { token });
+
+export interface DiffEntry { name: string; before: number; after: number }
+export interface BuildDiff { older: string; newer: string; added: DiffEntry[]; removed: DiffEntry[]; changed: DiffEntry[]; unchanged: number; bytesBefore: number; bytesAfter: number }
+export const buildCompare = (older: string, newer: string) => invoke<BuildDiff>("build_compare", { older, newer });
+
+export type AcceptanceStatus = "pending" | "pass" | "fail" | "skip";
+export interface AcceptanceItem { id: string; text: string; status: AcceptanceStatus; note: string; version: string; updatedAt: number }
+export const acceptanceGet = (projectId: string) => invoke<AcceptanceItem[]>("acceptance_get", { projectId });
+export const acceptanceSave = (projectId: string, items: AcceptanceItem[]) => invoke<AcceptanceItem[]>("acceptance_save", { projectId, items });
+
+export interface UpdateInfo { current: string; latest: string | null; url?: string; notes?: string }
+export const updateCheck = () => invoke<UpdateInfo>("update_check");
+
+/** Open an https link in the system browser (GitHub release pages only). */
+export const openUrl = (url: string) => invoke<void>("open_url", { url });
+/** Show a bridge build's folder in the file manager. */
+export const revealBuild = (projectId: string, path: string) => invoke<void>("reveal_build", { projectId, path });
