@@ -838,6 +838,25 @@ return seen"""
         self.assertFalse(rejected['ok'])
         self.assertFalse(rejected['executed'])
 
+    def test_regression_maps_script_path_to_mod_folder(self):
+        import mod_lua
+        (self.src/'scripts').mkdir()
+        (self.src/'scripts/calc.lua').write_text('return {f=function() return 1 end}')
+        base=dict(function='f',cases=[dict(args=[],expected=1)])
+        with patch.object(mod_lua,'run',return_value=dict(ok=True,passed=1)) as run:
+            for module in ('data','scripts/calc'):
+                args=dict(base,path=self.path+'/scripts/calc.lua',module=module)
+                result=self.workflow('factorio_regression',args)['structuredContent']
+                self.assertEqual(result['normalized_to'],dict(path=self.path,module='scripts/calc'))
+                self.assertEqual(result['normalized_from']['path'],self.path+'/scripts/calc.lua')
+                self.assertEqual(run.call_args.args[1]['path'],self.path)
+                self.assertIn('scripts/calc',(self.root/result['test']).read_text())
+            run.reset_mock()
+            for path in ('Factorio-Mods/elsewhere/x.lua',self.path+'/scripts/missing_dir/../calc.txt'):
+                result=self.workflow('factorio_regression',dict(base,path=path,module='data'))
+                self.assertNotIn('normalized_to',result.get('structuredContent') or {})
+            run.assert_not_called()
+
     def test_regression_reroutes_existing_kit_test(self):
         import mod_lua
         core=self.recovery_fixture()

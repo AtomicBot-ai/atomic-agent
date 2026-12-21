@@ -379,7 +379,38 @@ def reroute(ws,a):
                 notice='Target was an existing Lua test, so it ran through factorio_lua_tests. No assertions were generated. Host Lua only, native NOT RUN.')
 
 
+def script_target(ws,a):
+    """Map a script file path to its mod folder and module, e.g.
+    .../<mod>/scripts/x.lua -> path .../<mod>, module scripts/x.
+
+    The mod folder is the nearest parent holding info.json. Test files and anything
+    under a tests folder are left alone for reroute(). Returns None if nothing maps.
+    """
+    path=a.get('path')
+    if not isinstance(path,str) or not path.endswith('.lua'): return None
+    try: parts=w.parts(path)
+    except ValueError: return None
+    if len(parts)<3 or parts[-1].startswith('test_'): return None
+    for k in range(len(parts)-1,1,-1):
+        try: ws.stat_file('/'.join(parts[:k]+['info.json']))
+        except (ValueError,OSError): continue
+        rel=parts[k:]
+        if 'tests' in rel[:-1]: return None
+        module='/'.join(rel)[:-4]
+        return dict(a,path='/'.join(parts[:k]),module=module),dict(path=path,module=a.get('module'))
+    return None
+
+
 def regression(ws,a):
+    mapped=script_target(ws,a)
+    if mapped is None: return check_regression(ws,a)
+    a,original=mapped
+    result=check_regression(ws,a)
+    return dict(result,normalized_from=original,normalized_to=dict(path=a['path'],module=a['module']),
+                notice='path named a script file, so it was mapped to its mod folder and module.')
+
+
+def check_regression(ws,a):
     import mod_lua
     leaf=str(a.get('path','')).rsplit('/',1)[-1]
     if leaf.endswith('.lua') or str(a.get('module','')).rsplit('/',1)[-1].startswith('test_'):
