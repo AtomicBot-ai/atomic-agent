@@ -401,13 +401,46 @@ def script_target(ws,a):
     return None
 
 
+# Descriptive case keys a model often adds; they never change what is asserted.
+CASE_LABELS = frozenset({'name','description','label','id','comment','note','case','title'})
+
+
+def tidy_request(a):
+    """Remove harmless request noise that used to cost a refused call each time.
+
+    module: a trailing .lua, a leading ./ or the mod folder path itself.
+    cases: descriptive labels such as name or description. Any other extra key
+    still fails, so a misnamed expectation is never silently ignored.
+    Returns the request and a list of what changed.
+    """
+    changes=[]
+    module=a.get('module')
+    if isinstance(module,str):
+        tidy=module.strip()
+        path=a.get('path')
+        if isinstance(path,str) and tidy.startswith(path.rstrip('/')+'/'): tidy=tidy[len(path.rstrip('/'))+1:]
+        if tidy.startswith('./'): tidy=tidy[2:]
+        if tidy.endswith('.lua'): tidy=tidy[:-4]
+        if tidy!=module: changes.append('module '+module[:120]+' -> '+tidy[:120]); a=dict(a,module=tidy)
+    cases=a.get('cases')
+    if isinstance(cases,list) and all(isinstance(c,dict) for c in cases):
+        dropped=sorted({k for c in cases for k in c if k in CASE_LABELS})
+        if dropped:
+            a=dict(a,cases=[{k:v for k,v in c.items() if k not in CASE_LABELS} for c in cases])
+            changes.append('ignored case labels '+','.join(dropped))
+    return a,changes
+
+
 def regression(ws,a):
+    a,tidied=tidy_request(a)
     mapped=script_target(ws,a)
-    if mapped is None: return check_regression(ws,a)
-    a,original=mapped
-    result=check_regression(ws,a)
-    return dict(result,normalized_from=original,normalized_to=dict(path=a['path'],module=a['module']),
-                notice='path named a script file, so it was mapped to its mod folder and module.')
+    if mapped is None:
+        result=check_regression(ws,a)
+    else:
+        a,original=mapped
+        result=dict(check_regression(ws,a),normalized_from=original,normalized_to=dict(path=a['path'],module=a['module']),
+                    notice='path named a script file, so it was mapped to its mod folder and module.')
+    return dict(result,request_tidied=tidied) if tidied and isinstance(result,dict) else result
 
 
 def check_regression(ws,a):

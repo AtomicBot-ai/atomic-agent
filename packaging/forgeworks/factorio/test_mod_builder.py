@@ -856,6 +856,38 @@ return seen"""
         edit=dict(path=self.path+'/data.lua',expected_sha256='0'*64,oldString='a',newString='b')
         for _ in range(2): self.assertNotIn('UNCHANGED',self.workflow('factorio_edit',edit)['content'][0]['text'])
 
+    def test_edit_kit_test_outside_mod_folder(self):
+        core=self.recovery_fixture()
+        tests=core.parent.parent/'tests'
+        (tests/'test_recovery38_x.lua').write_text('assert(1 == 1)\n')
+        path=str((tests/'test_recovery38_x.lua').relative_to(self.root))
+        args=dict(path=path,expected_sha256=self.ws.stat_file(path)['sha256'],oldString='1 == 1',newString='2 == 2')
+        result=self.workflow('factorio_edit',args)
+        self.assertNotIn('isError',result,result)
+        self.assertEqual(result['structuredContent']['source'],self.path)
+        self.assertEqual((tests/'test_recovery38_x.lua').read_text(),'assert(2 == 2)\n')
+        (self.root/'Factorio-Mods/loose').mkdir()
+        (self.root/'Factorio-Mods/loose/x.lua').write_text('local a = 1')
+        loose=dict(path='Factorio-Mods/loose/x.lua',expected_sha256=self.ws.stat_file('Factorio-Mods/loose/x.lua')['sha256'],oldString='1',newString='2')
+        self.assertTrue(self.workflow('factorio_edit',loose)['isError'])
+
+    def test_regression_tidies_module_and_case_labels(self):
+        import mod_lua
+        self.lua.write_text('return {f=function(t) return t.n end}')
+        with patch.object(mod_lua,'run',return_value=dict(ok=True,passed=1)) as run:
+            for module in ('data.lua','./data',self.path+'/data.lua'):
+                case=dict(name='table fixture',description='CS2 row',args=[{'n':3}],expected=3)
+                result=self.workflow('factorio_regression',dict(path=self.path,module=module,function='f',cases=[case]))['structuredContent']
+                self.assertTrue(result['ok'],result)
+                self.assertTrue(result['request_tidied'])
+                self.assertIn('require("data")',(self.root/result['test']).read_text())
+            run.reset_mock()
+            bad=dict(args=[],expected=1,returns=1)
+            result=self.workflow('factorio_regression',dict(path=self.path,module='data',function='f',cases=[bad]))['structuredContent']
+            self.assertTrue(result['validation_error'])
+            self.assertIn('extra fields',result['diagnostic'])
+            run.assert_not_called()
+
     def test_regression_maps_script_path_to_mod_folder(self):
         import mod_lua
         (self.src/'scripts').mkdir()

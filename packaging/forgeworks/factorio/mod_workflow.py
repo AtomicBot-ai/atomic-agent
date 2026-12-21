@@ -86,6 +86,24 @@ def find(ws,a):
     return dict(path=a['path'],total=len(entries),entries=entries[offset:offset+100],
                 next_offset=offset+100 if len(entries)>offset+100 else None)
 
+def kit_test_source(ws,root,mid,p):
+    """A Lua or JSON file under Factorio-Mods/Tests/<kit>/tests belongs to that kit's tests.
+
+    Host tests and fixtures live beside modsrc, outside any info.json folder, so the
+    owning source is the kit's single mod under modsrc when there is one, else the
+    tests folder itself. Anything else is not editable here.
+    """
+    if len(p)<5 or p[:2]!=['Factorio-Mods','Tests'] or p[3]!='tests' or Path(p[-1]).suffix not in ('.lua','.json'):
+        return None
+    kit=p[:3]
+    try:
+        with ws.directory(root,mid,kit+['modsrc']) as d:
+            mods=[e.name for e in os.scandir(d) if e.is_dir(follow_symlinks=False)]
+    except (FileNotFoundError,NotADirectoryError):
+        mods=[]
+    return '/'.join(kit+['modsrc',mods[0]]) if len(mods)==1 else '/'.join(kit+['tests'])
+
+
 def edit(ws,p,a):
     ws.writable()
     edits=a.get('edits',[a])
@@ -118,13 +136,17 @@ def edit(ws,p,a):
         if updated==data or len(updated)>4*1024**2:
             raise ValueError('Unchanged or oversized result. Nothing written.')
         if p[-1].endswith('.json'): json.loads(updated,object_pairs_hook=ft.unique_metadata)
+        source=None
         for n in range(len(p)-1,1,-1):
             try:
                 with ws.directory(root,mid,p[:n]) as folder:
                     os.close(ws.file_fd(folder,mid,'info.json'))
+                source='/'.join(p[:n])
                 break
             except FileNotFoundError: continue
-        else: raise ValueError('No enclosing mod directory')
+        else:
+            source=kit_test_source(ws,root,mid,p)
+            if source is None: raise ValueError('No enclosing mod directory. Kit tests are editable under Factorio-Mods/Tests/<kit>/tests.')
     if p[-1].endswith('.lua') and redundant_guards(text,updated.decode()):
         raise ValueError('No functional change. Redundant Lua guards return the same literal without any observable action. File unchanged. Add a test that fails before the fix and implement the missing behavior, or choose another permitted task. Do not retry through another writer.')
     warnings=[]
@@ -146,7 +168,7 @@ def edit(ws,p,a):
     result['replacement_count']=len(edits)
     if kind!='content changed':
         result['guidance']='No implementation demonstrated. Continue with a permitted functional change before packaging a development update.'
-    return dict(result,source='/'.join(p[:n]))
+    return dict(result,source=source)
 
 def extract(ws,p,a):
     ws.writable()
