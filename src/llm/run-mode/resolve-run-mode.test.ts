@@ -378,6 +378,14 @@ describe("fusion escalation target (ATO-942)", () => {
     expect(pinnedSame.escalation).toBeNull();
   });
 
+  it("passes the user's trigger settings without enabling automatic advice", () => {
+    const escalationTriggers = {
+      readOnlySteps: 0, sameResultSteps: 4, firstAnswerCut: false, maxAutoAdvice: 2, sameTestFailures: 3,
+    };
+    const mode = resolveRunMode(llm("openrouter", { mode: "fusion", fusion: { escalationTriggers } }));
+    expect(mode.escalation).toMatchObject({ auto: false, triggers: escalationTriggers });
+  });
+
   it("honours a pinned provider, the advisor switch, the replace flag and the cap", () => {
     const rm = resolveRunMode(
       llm("openrouter", {

@@ -22,7 +22,25 @@ Worker spend is priced per completion with the prompt-cache discount (`estimateU
 
 [critical-path.ts](critical-path.ts) closes every result with the fan-out's critical path (ATO-1586), as Kimi reports it: the longest chain through the contract's `requires → provides` dependencies, each task weighted by its working time (duration minus queue wait); the sum of all tasks' working time; and on a local leg the idle slot time (slots in use × wall time, minus the local tasks' work). "Critical path 14m (tasks a → c → f), total work 31m, idle local slot 6m." Also in `details.criticalPath`. Report only; tasks carried over by a resume are left out.
 
-[escalation.ts](escalation.ts) escalates a stuck worker (ATO-942): with `escalation: "advisor"`, the first stall or cut first answer asks `ResolvedRunMode.escalation` (a configured provider other than the worker leg) for a hint at most `ADVISOR_MAX_OUTPUT_TOKENS` long, refused when its worst case is over `escalationMaxUsd`, and steers the worker with it. A later stall re-runs the task on that model only with `escalationReplace`. `FusionLiveWorkers` exposes the person's stop / escalate / steer per running worker (ATO-66, ATO-568), keyed by parent session and task id; a person's note rides the shared steering inbox under the worker's ephemeral session id and is read at its next step boundary. `src/http/route-fusion-workers.ts` puts the same three calls on HTTP for the desktop. Escalation spend is added to the turn's cap and reported per row and per fan-out.
+The optional `llm.runMode.fusion.escalationTriggers` object tunes automatic advice. Each rule works independently. A zero numeric threshold disables its rule. Existing configurations retain the following defaults.
+
+| Field | Default | Condition |
+| --- | --- | --- |
+| `readOnlySteps` | 6 | Consecutive completed steps with no successful non-read tool (1–1000). |
+| `sameResultSteps` | 3 | Consecutive identical step outcome fingerprints (2–1000). |
+| `noSuccessSteps` | 0 | Tool-bearing steps in a row without an OK result (1–1000). |
+| `noSuccessMs` | 0 | Milliseconds since first service or the latest successful step, checked after a failed tool step (1000–86400000). |
+| `sameTestFailures` | 0 | Completed failures of the same verification command or recognized shell test (1–1000). |
+| `firstAnswerCut` | true | The first answer reaches the output cap calculated from the time budget. |
+| `maxAutoAdvice` | 1 | Automatic advice attempt limit per worker (1 or 2). Two enables progressive hand-back. |
+
+A successful read resets both no-success counters. Steps without tools leave the failure count unchanged and skip the elapsed time check. Queue time is excluded. The no-success threshold is checked at step boundaries. The hard worker deadline, early hand-back thresholds and orchestrator review limits keep their own rules.
+
+`sameTestFailures` uses the resolved working directory, command and argument list (including test selectors), plus assertions for `verify.run` command checks. It counts completed runs and ignores timeouts, detached jobs, cancelled runs and checks that never started. A pass of that command resets its count. A new advice window clears the counts. Shell detection covers direct calls to runners such as unittest, pytest, Vitest and npm test, with simple inline commands supported. Results with different error output can count toward the same test.
+
+With `maxAutoAdvice: 2` and `escalation: "advisor"`, the worker may receive two hints. The second request includes the previous delivered hint and recent tool results. Each attempt starts a fresh observation window when it ends. Simultaneous thresholds trigger one request. Manual advice uses the same two-attempt allowance, and a failed advice request consumes an attempt. After two attempts, a fresh stall hands the task back as `needs_orchestrator` with the worker's findings. In this mode the hand-back takes precedence over `escalationReplace`. Leaving `maxAutoAdvice` unset or setting it to `1` preserves the original automatic advice and replacement policy.
+
+[escalation.ts](escalation.ts) asks `ResolvedRunMode.escalation` (a configured provider other than the worker leg) for a hint at most `ADVISOR_MAX_OUTPUT_TOKENS` long. It refuses a call when its worst case is over `escalationMaxUsd` and steers the worker with the hint it receives. `FusionLiveWorkers` exposes the person's stop / escalate / steer per running worker (ATO-66, ATO-568), keyed by parent session and task id. A person's note goes to the worker's steering inbox and is read at its next step boundary. `src/http/route-fusion-workers.ts` puts the same three calls on HTTP for the desktop. Escalation spend is added to the turn's cap and reported per row and per fan-out.
 
 [contract-example.ts](contract-example.ts) runs a provide's optional `example` (ATO-1362): `{ call, expect, page? }` becomes one more `verify.run` spec after the declared `checks` (a page probe for browser code, else `node` loading `in`), attributed to the provide's task, so a result that does not match what the contract declared fails that task at acceptance. No example, no extra run; one with nowhere to run is a contract warning.
 

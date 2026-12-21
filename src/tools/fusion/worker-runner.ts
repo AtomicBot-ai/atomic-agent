@@ -1,3 +1,4 @@
+import type { FusionEscalationTriggers } from "../../config/llm-run-mode-config.js";
 import type { AgentLoopEvent } from "../../agent/agent-contract.js";
 import { FUSION_WORKER_DEFAULT_DEPTH } from "../../session/fusion-worker-session.js";
 import type { DelegateTask } from "./delegate-args.js";
@@ -50,6 +51,7 @@ import {
 } from "./local-leg-health.js";
 import { hasSplitProposal, splitSteer } from "./task-tree.js";
 import { WrittenFilesTracker } from "./worker-files-written.js";
+import { WorkerTestFailures } from "./worker-test-failures.js";
 import { passWorkerTaintToParent } from "./worker-taint.js";
 import { estimatedOutputTokens } from "./worker-fit.js";
 import {
@@ -410,18 +412,22 @@ export interface WorkerStepOutcome {
  */
 export function detectStall(
   steps: readonly WorkerStepOutcome[],
+  {
+    sameResultSteps = HAND_BACK_SAME_RESULT_STEPS,
+    readOnlySteps = HAND_BACK_READ_ONLY_STEPS,
+  }: FusionEscalationTriggers = {},
 ): string | undefined {
   const reasons: string[] = [];
-  if (steps.length >= HAND_BACK_SAME_RESULT_STEPS) {
-    const tail = steps.slice(-HAND_BACK_SAME_RESULT_STEPS);
+  if (sameResultSteps > 0 && steps.length >= sameResultSteps) {
+    const tail = steps.slice(-sameResultSteps);
     if (tail.every((s) => s.fingerprint === tail[0]!.fingerprint)) {
-      reasons.push(`same result ${HAND_BACK_SAME_RESULT_STEPS}×`);
+      reasons.push(`same result ${sameResultSteps}×`);
     }
   }
-  if (steps.length >= HAND_BACK_READ_ONLY_STEPS) {
-    const tail = steps.slice(-HAND_BACK_READ_ONLY_STEPS);
+  if (readOnlySteps > 0 && steps.length >= readOnlySteps) {
+    const tail = steps.slice(-readOnlySteps);
     if (tail.every((s) => !s.busy)) {
-      reasons.push(`read-only for ${HAND_BACK_READ_ONLY_STEPS} steps`);
+      reasons.push(`read-only for ${readOnlySteps} steps`);
     }
   }
   return reasons.length === 0 ? undefined : reasons.join(" / ");
@@ -1034,6 +1040,7 @@ async function runOneTask(
   // Why the step half fired, when it did; carried onto the note so the
   // orchestrator re-briefs against the cause, not just the count.
   let stall: string | undefined;
+  let advisorHandBackReason: string | undefined;
   // The task tree (ATO-940): the step at which this worker was steered
   // toward a split proposal, once. It then has `SPLIT_GRACE_STEPS` steps
   // to reply with one before the hand-back fires as it always did.
@@ -1110,6 +1117,43 @@ async function runOneTask(
   let replaceRequested = false;
   const escalationNotes: string[] = [];
   const target = options.escalation?.target;
+  const triggers = target?.triggers;
+  const sameTestFailures = triggers?.sameTestFailures ?? 0;
+  const testFailures = target?.auto === true && sameTestFailures > 0
+    ? new WorkerTestFailures(sameTestFailures, session.workingDir)
+    : undefined;
+  const maxAutoAdvice = triggers?.maxAutoAdvice ?? 1;
+  const progressiveAdvice = maxAutoAdvice === 2;
+  const adviceLifetime = new AbortController();
+  let previousHint: string | undefined;
+  let latestCommandResult: string | undefined;
+  let latestToolFailure: string | undefined;
+  let stepHasSuccess = false;
+  let unsuccessfulSteps = 0;
+  let lastSuccessAt: number | undefined;
+
+  // Separate from the hand-back rule. A successful read counts here.
+  // Only test elapsed time at a failed tool step, never on a timer
+  // while a slow model is still streaming or waiting for a slot.
+  const advisorStall = (): string | undefined => {
+    const repeated = detectStall(steps, triggers);
+    if (stepHasSuccess) {
+      unsuccessfulSteps = 0;
+      lastSuccessAt = Date.now();
+    } else if (currentFingerprints.length > 0) {
+      unsuccessfulSteps += 1;
+      const count = triggers?.noSuccessSteps ?? 0;
+      const ms = triggers?.noSuccessMs ?? 0;
+      if (count > 0 && unsuccessfulSteps >= count) {
+        return `no successful tool in ${unsuccessfulSteps} tool steps`;
+      }
+      const since = lastSuccessAt ?? servedAt;
+      if (ms > 0 && since !== null && Date.now() - since >= ms) {
+        return `no successful tool for at least ${ms} ms`;
+      }
+    }
+    return repeated;
+  };
   const targetLabel = target?.model ?? target?.providerId ?? "";
   const announceEscalation = (summary: string, costUsd?: number): void => {
     deps.emitEvent(options.parentSessionId, {
@@ -1123,10 +1167,21 @@ async function runOneTask(
       ...(costUsd === undefined ? {} : { costUsd }),
     });
   };
+  const resetAdvisorStall = (): void => {
+    steps.length = 0;
+    unsuccessfulSteps = 0;
+    lastSuccessAt = Date.now();
+    testFailures?.reset();
+  };
   const escalate = async (trigger: EscalationTrigger): Promise<string> => {
     if (target === undefined || deps.escalationComplete === undefined) {
       return "not escalated: no configured model other than the worker leg";
     }
+    const signal = AbortSignal.any([
+      adviceLifetime.signal, options.signal, timeLimit, stopByPerson.signal, handBack.signal,
+      replaceAbort.signal,
+    ]);
+    if (signal.aborted) return "not escalated: the worker's turn has ended";
     if (escalating) return "not escalated: an escalation is already running";
     if (escalations >= MAX_ESCALATIONS_PER_WORKER) {
       return `not escalated: this worker was already escalated ${escalations} times`;
@@ -1135,7 +1190,8 @@ async function runOneTask(
     if (capped !== undefined) return `not escalated: ${capped}`;
     escalating = true;
     escalations += 1;
-    announceEscalation(`asking ${targetLabel} for advice (${describeTrigger(trigger)})`);
+    const attempt = progressiveAdvice ? ` [advice ${escalations}/${maxAutoAdvice}]` : "";
+    announceEscalation(`asking ${targetLabel} for advice (${describeTrigger(trigger)})${attempt}`);
     const outcome = await requestAdvice({
       target,
       pricing: options.escalation?.pricing,
@@ -1143,11 +1199,14 @@ async function runOneTask(
         brief,
         trigger,
         findings: collector.findings(),
+        ...(progressiveAdvice && previousHint !== undefined ? { previousHint } : {}),
       }),
       complete: deps.escalationComplete,
-      signal: AbortSignal.any([options.signal, stopByPerson.signal]),
+      signal,
     });
     escalating = false;
+    // Steps completed while the advisor was answering could not act on its hint.
+    if (progressiveAdvice && !signal.aborted) resetAdvisorStall();
     if (outcome.costUsd !== null && outcome.costUsd > 0) {
       options.onEscalationSpend?.(task.id, outcome.costUsd);
     }
@@ -1161,36 +1220,47 @@ async function runOneTask(
       announceUsage(0, true);
     }
     if (!outcome.ok) {
-      const line = `escalation to ${targetLabel} not used (${describeTrigger(trigger)}): ${outcome.reason}`;
+      const line = `escalation to ${targetLabel} not used (${describeTrigger(trigger)}): ${outcome.reason}${attempt}`;
       escalationNotes.push(line);
       announceEscalation(line, outcome.costUsd ?? undefined);
       return line;
     }
     const steered =
-      deps.steerWorker?.(session.id, formatAdvisorSteer(targetLabel, outcome.hint)) ??
-      false;
-    const line = `escalated to ${targetLabel} as advisor (${describeTrigger(trigger)}): ${formatCost(outcome.costUsd)}${steered ? "" : " — the worker's turn had ended, so the hint was not used"}`;
+      !signal.aborted &&
+      (deps.steerWorker?.(session.id, formatAdvisorSteer(targetLabel, outcome.hint)) ?? false);
+    if (steered) previousHint = outcome.hint;
+    const usage = !progressiveAdvice || outcome.usage === undefined
+      ? ""
+      : `, ${outcome.usage.promptTokens} input / ${outcome.usage.completionTokens} output tokens`;
+    const line = `escalated to ${targetLabel} as advisor (${describeTrigger(trigger)}): ${formatCost(outcome.costUsd)}${attempt}${usage}${steered ? "" : " — the hint was not queued"}`;
     escalationNotes.push(line);
     announceEscalation(line, outcome.costUsd ?? undefined);
     return line;
   };
   /**
-   * An automatic trigger: the first one asks the advisor, a later one
-   * (after a hint did not help) re-runs the task on the stronger model
-   * when the operator turned that on and the model is priced.
+   * Legacy mode asks once and can replace the worker on a later stall.
+   * Progressive mode hands back after two advice attempts and a fresh stall.
    */
   const autoEscalate = (trigger: EscalationTrigger): void => {
-    if (target === undefined || !target.auto || replaceRequested) return;
-    if (escalations === 0) {
+    if (target === undefined || !target.auto || replaceRequested || escalating) return;
+    if (options.signal.aborted || stopByPerson.signal.aborted || timeLimit.aborted || handBack.signal.aborted) return;
+    if (escalations < maxAutoAdvice) {
       // The stall that triggered it is spent: the hint gets fresh steps
       // before the stall half of the hand-back may fire.
-      steps.length = 0;
+      resetAdvisorStall();
       void escalate(trigger);
+      return;
+    }
+    if (progressiveAdvice) {
+      if (trigger.kind === "stall") {
+        advisorHandBackReason = `handed back after ${escalations} advice attempts: ${describeTrigger(trigger)}`;
+        announceEscalation(advisorHandBackReason);
+        handBack.abort(new FusionWorkerStopError("hand-back", advisorHandBackReason));
+      }
       return;
     }
     if (
       target.replace &&
-      !escalating &&
       options.escalation?.pricing !== undefined &&
       options.shouldStart?.() === undefined
     ) {
@@ -1297,13 +1367,17 @@ async function runOneTask(
             fingerprint: currentFingerprints.join("\n"),
             busy: currentBusy,
           });
-          currentFingerprints = [];
-          currentBusy = false;
           stepsFinished += 1;
           liveSteps = stepsFinished;
           announceUsage(0, true);
-          const stalled = detectStall(steps);
-          if (stalled !== undefined) {
+          const stalled = [
+            target?.auto ? advisorStall() : undefined,
+            testFailures?.finishStep(),
+          ].filter((reason) => reason !== undefined).join(" / ");
+          currentFingerprints = [];
+          currentBusy = false;
+          stepHasSuccess = false;
+          if (stalled) {
             autoEscalate({ kind: "stall", detail: stalled });
           }
           maybeHandBack();
@@ -1318,6 +1392,7 @@ async function runOneTask(
           announceStart();
           announceTool(event.event.call.tool);
           filesWritten.observeParsed(event.event.call, event.event.batchIndex);
+          testFailures?.observeParsed(event.event.batchIndex, event.event.call);
           try {
             options.onWorkerTool?.(task.id, event.event.call.tool);
           } catch {
@@ -1364,10 +1439,12 @@ async function runOneTask(
           ) {
             firstCutTokens = spent;
             askForSplit("answer-cut");
-            autoEscalate({
-              kind: "first-answer-cut",
-              detail: `${spent} tokens against a time-fitted cap of ${timeFittedCap}`,
-            });
+            if (triggers?.firstAnswerCut !== false) {
+              autoEscalate({
+                kind: "first-answer-cut",
+                detail: `${spent} tokens against a time-fitted cap of ${timeFittedCap}`,
+              });
+            }
           }
         }
         if (
@@ -1375,6 +1452,15 @@ async function runOneTask(
           event.event.type === "tool_call_executed"
         ) {
           const result = event.event.result;
+          testFailures?.observeExecuted(event.event.batchIndex, result);
+          if (progressiveAdvice) {
+            if (result.tool === "verify.run" || result.tool === "os.shell.run") {
+              latestCommandResult = `${result.tool} ${result.status}: ${result.summary.slice(0, 400)}`;
+            }
+            if (result.status === "error") {
+              latestToolFailure = `${result.tool}: ${result.summary.slice(0, 400)}`;
+            }
+          }
           if (result.status === "ok" && WRITE_TOOLS.has(result.tool)) {
             wroteSomething = true;
           }
@@ -1382,8 +1468,9 @@ async function runOneTask(
             announceUsage(0, true);
           }
           currentFingerprints.push(fingerprintToolOutcome(result.tool, result));
-          if (result.status === "ok" && !READ_ONLY_TOOLS.has(result.tool)) {
-            currentBusy = true;
+          if (result.status === "ok") {
+            stepHasSuccess = true;
+            if (!READ_ONLY_TOOLS.has(result.tool)) currentBusy = true;
           }
         }
         markNoteRead(session.id, event);
@@ -1437,6 +1524,7 @@ async function runOneTask(
     });
   } finally {
     settled = true;
+    adviceLifetime.abort();
     unregisterLive?.();
     clearTimeout(queueTimer);
     if (wallTimer !== undefined) clearTimeout(wallTimer);
@@ -1745,7 +1833,7 @@ async function runOneTask(
   }
 
   // A hand-back is neither a cancellation nor a failure: the worker was
-  // stopped by its own half-way rule and reports what it found, as a
+  // stopped by a hand-back rule and reports what it found, as a
   // task the orchestrator must re-brief.
   if (stoppedByHandBack) {
     const { error: _dropped, ...rest } = result;
@@ -1753,13 +1841,24 @@ async function runOneTask(
     // finished steps otherwise. Both count completed steps — the rule
     // only fires at a step boundary, so nothing was cut short.
     const completed = result.stepCount > 0 ? result.stepCount : stepsFinished;
-    const summary = formatEarlyHandBack({
-      stepsTaken: completed,
-      stepBudget: stepBudget.value,
-      elapsedMs: result.durationMs,
-      timeoutMs,
-      findings: collector.findings(),
-    });
+    const changedPaths = filesWritten.diffstats.slice(0, 8).map((stat) => stat.path);
+    const summary = advisorHandBackReason === undefined
+      ? formatEarlyHandBack({
+        stepsTaken: completed,
+        stepBudget: stepBudget.value,
+        elapsedMs: result.durationMs,
+        timeoutMs,
+        findings: collector.findings(),
+      })
+      : [
+        `${advisorHandBackReason} (${completed} of ${stepBudget.value} steps).`,
+        `Files tracked by successful write tools: ${filesWritten.count}.`,
+        ...(changedPaths.length > 0 ? [`Recorded changes: ${changedPaths.join(", ")}`] : []),
+        ...(latestCommandResult === undefined ? [] : [`Last command or check: ${latestCommandResult}`]),
+        ...(latestToolFailure === undefined ? [] : [`Last tool failure: ${latestToolFailure}`]),
+        `What the worker found: ${collector.findings()}`,
+        "Next: inspect the saved changes and the last failing result before re-briefing.",
+      ].join("\n");
     result = {
       ...rest,
       status: "needs_orchestrator",
@@ -1767,7 +1866,8 @@ async function runOneTask(
       stepCount: completed,
       notes: [
         ...(result.notes ?? []),
-        `handed back early: declared files but wrote none by half the budget (${completed} steps completed, none a successful write)${stall === undefined ? "" : ` (stalled: ${stall})`} — re-brief with a narrower task or the exact content to write`,
+        advisorHandBackReason ??
+          `handed back early: declared files but wrote none by half the budget (${completed} steps completed, none a successful write)${stall === undefined ? "" : ` (stalled: ${stall})`} — re-brief with a narrower task or the exact content to write`,
       ],
     };
   }

@@ -57,6 +57,7 @@ export function renderAdvisorPrompt(input: {
   brief: string;
   trigger: EscalationTrigger;
   findings: string;
+  previousHint?: string;
 }): string {
   const brief =
     input.brief.length > ADVISOR_BRIEF_CHARS
@@ -71,6 +72,12 @@ export function renderAdvisorPrompt(input: {
     "",
     "## Why it looks stuck",
     describeTrigger(input.trigger),
+    ...(input.previousHint === undefined ? [] : [
+      "",
+      "## Advice already sent to the worker",
+      input.previousHint.slice(0, ADVISOR_BRIEF_CHARS),
+      "Use the latest tool results below to assess what the worker tried since that advice. Give one concrete next action and how to verify it. If the results do not show whether the earlier advice was tried, say so.",
+    ]),
     "",
     "## What it has done so far",
     input.findings,

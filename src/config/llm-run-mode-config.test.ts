@@ -349,6 +349,32 @@ describe("workerReasoning / workerMaxOutputTokens (F20)", () => {
   });
 });
 
+describe("fusion advisor triggers", () => {
+  const parse = (escalationTriggers: unknown) =>
+    parseLlmRunModeConfig({ fusion: { escalationTriggers } }, providers, "llm.runMode")
+      .fusion?.escalationTriggers;
+
+  it("preserves absent settings and explicit opt-outs", () => {
+    expect(parse(undefined)).toBeUndefined();
+    const settings = { readOnlySteps: 12, sameResultSteps: 0, noSuccessSteps: 4,
+      noSuccessMs: 900_000, firstAnswerCut: false, maxAutoAdvice: 2, sameTestFailures: 3 };
+    expect(parse(settings)).toEqual(settings);
+    expect(parse({ maxAutoAdvice: 1 })).toEqual({ maxAutoAdvice: 1 });
+    expect(parse({ sameTestFailures: 0 })).toEqual({ sameTestFailures: 0 });
+  });
+
+  it("rejects malformed or out-of-range triggers", () => {
+    for (const bad of [false, null, [], { readOnlySteps: -1 }, { sameResultSteps: 1 },
+      { readOnlySteps: 1001 }, { noSuccessSteps: 1.5 }, { noSuccessMs: 999 },
+      { noSuccessMs: 86_400_001 }, { firstAnswerCut: "false" },
+      { maxAutoAdvice: 0 }, { maxAutoAdvice: 3 }, { maxAutoAdvice: 1.5 },
+      { maxAutoAdvice: "2" }, { maxAutoAdvice: null }, { sameTestFailures: -1 },
+      { sameTestFailures: 1001 }, { sameTestFailures: 1.5 }, { sameTestFailures: "3" }]) {
+      expect(() => parse(bad)).toThrow(/llm.runMode.fusion.escalationTriggers/);
+    }
+  });
+});
+
 describe("reviewStallSteps (F41)", () => {
   const providers = [
     { id: "openrouter", kind: "openrouter" },

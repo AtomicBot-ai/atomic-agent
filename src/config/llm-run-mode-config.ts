@@ -26,6 +26,23 @@ export const FUSION_WORKER_REASONING_LEVELS: readonly FusionWorkerReasoning[] = 
 /** Upper bound on `workerMaxOutputTokens`; anything larger is a typo. */
 export const FUSION_WORKER_MAX_OUTPUT_TOKENS_MAX = 1_000_000;
 
+export type FusionEscalationTriggers = {
+  /** Steps without a successful non-read tool. Default 6, 0 disables. */
+  readOnlySteps?: number;
+  /** Identical consecutive step outcomes. Default 3, 0 disables. */
+  sameResultSteps?: number;
+  /** Consecutive tool steps without any success. Default 0 (off). */
+  noSuccessSteps?: number;
+  /** Elapsed ms without a successful tool step. Default 0 (off). */
+  noSuccessMs?: number;
+  /** Failed runs of the same test since its last pass. Default 0 (off). */
+  sameTestFailures?: number;
+  /** Ask when the first reply hits its time-fitted token cap. Default true. */
+  firstAnswerCut?: boolean;
+  /** Automatic advice limit. Two enables hand-back on the next stall. Default one. */
+  maxAutoAdvice?: number;
+};
+
 export type UserLlmFusionConfig = {
   /**
    * The orchestrator leg. Must name a configured provider whose kind is
@@ -129,13 +146,15 @@ export type UserLlmFusionConfig = {
   maxTasksPerTurn?: number;
   /**
    * Automatic escalation of a stuck worker (ATO-942). `"advisor"`: when a
-   * worker stalls (same result 3x, read-only for 6 steps) or its first
+   * worker stalls (by default, same result 3x or read-only for 6 steps) or its first
    * answer is cut by its time limit, the escalation model reads a
    * compressed trace of that node and sends the worker a short hint; the
    * worker carries on. At most one automatic escalation per worker.
    * Default `"off"`: nothing is escalated unless the person asks for it.
    */
   escalation?: FusionEscalationMode;
+  /** Optional automatic advisor triggers. Manual escalation and hand-back keep their own rules. */
+  escalationTriggers?: FusionEscalationTriggers;
   /**
    * Behind a flag, default `false`: a worker that stays stuck after its
    * advisor hint is stopped and its task re-run on the escalation model
@@ -579,6 +598,11 @@ function parseFusion(
     }
     out.escalation = obj.escalation as FusionEscalationMode;
   }
+  if (obj.escalationTriggers !== undefined) {
+    out.escalationTriggers = parseEscalationTriggers(
+      obj.escalationTriggers, `${field}.escalationTriggers`,
+    );
+  }
   if (obj.escalationReplace !== undefined) {
     if (typeof obj.escalationReplace !== "boolean") {
       throw new ConfigValidationError(
@@ -740,6 +764,31 @@ function parseRoleModels(raw: unknown, field: string): FusionRoleModelPins {
       continue;
     }
     out[key as FusionRole] = parseOptionalLabel(value, `${field}.${key}`);
+  }
+  return out;
+}
+
+function parseEscalationTriggers(raw: unknown, field: string): FusionEscalationTriggers {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ConfigValidationError(field, "expected object");
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: FusionEscalationTriggers = {};
+  for (const key of ["readOnlySteps", "sameResultSteps", "noSuccessSteps", "noSuccessMs", "sameTestFailures"] as const) {
+    const value = obj[key];
+    if (value === undefined) continue;
+    const min = key === "sameResultSteps" ? 2 : key === "noSuccessMs" ? 1_000 : 1;
+    const max = key === "noSuccessMs" ? 86_400_000 : 1_000;
+    out[key] = value === 0 ? 0 : parseBoundedInt(value, `${field}.${key}`, min, max);
+  }
+  if (obj.firstAnswerCut !== undefined) {
+    if (typeof obj.firstAnswerCut !== "boolean") {
+      throw new ConfigValidationError(`${field}.firstAnswerCut`, "expected boolean");
+    }
+    out.firstAnswerCut = obj.firstAnswerCut;
+  }
+  if (obj.maxAutoAdvice !== undefined) {
+    out.maxAutoAdvice = parseBoundedInt(obj.maxAutoAdvice, `${field}.maxAutoAdvice`, 1, 2);
   }
   return out;
 }

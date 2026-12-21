@@ -1,4 +1,5 @@
 import type {
+  FusionEscalationTriggers,
   FusionRole,
   FusionWorkerReasoning,
   RunModeName,
@@ -157,6 +158,7 @@ export type FusionEscalationTarget = {
   turnModel?: string;
   /** Automatic advisor escalation on stuck triggers. */
   auto: boolean;
+  triggers?: FusionEscalationTriggers;
   /** The replacement path (`escalationReplace`). */
   replace: boolean;
   maxUsd: number;
@@ -484,6 +486,7 @@ export function resolveRunMode(
           model: escalationModel,
           ...(escalationTurnModel === undefined ? {} : { turnModel: escalationTurnModel }),
           auto: fusion?.escalation === "advisor",
+          ...(fusion?.escalationTriggers === undefined ? {} : { triggers: fusion.escalationTriggers }),
           replace: fusion?.escalationReplace === true,
           maxUsd: fusion?.escalationMaxUsd ?? DEFAULT_FUSION_ESCALATION_MAX_USD,
         };

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RunTurnResult } from "../../agent/agent-loop.js";
 import type { AgentLoopEvent } from "../../agent/agent-contract.js";
 import type { SessionState } from "../../session/session-state.js";
@@ -90,18 +90,317 @@ function harness(
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-describe("advisor escalation of a stuck worker (ATO-942)", () => {
-  it("asks the escalation model once on a stall and steers the worker with its hint", async () => {
+describe("configurable automatic advisor triggers", () => {
+  const disabled = { sameResultSteps: 0, readOnlySteps: 0 };
+  const run = (h: ReturnType<typeof harness>, triggers: FusionEscalationTarget["triggers"]) =>
+    runWorkerTasks(h.deps, {
+      ...BASE,
+      tasks: TASK,
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, triggers }, pricing: PRICING },
+    });
+
+  it.each([6, 12, 0])("uses the read-only threshold %i independently of repeats", async (limit) => {
     const h = harness(async (_s, options) => {
-      for (let i = 0; i < 6; i += 1) sameStep(options.eventHook, i);
+      for (let i = 1; i <= 14; i += 1) {
+        sameStep(options.eventHook, i);
+        expect(h.calls).toHaveLength(limit && i >= limit ? 1 : 0);
+      }
       await flush();
+      return done();
+    });
+    await run(h, { sameResultSteps: 0, ...(limit === 6 ? {} : { readOnlySteps: limit }) });
+  });
+
+  it("keeps the original hand-back rule with automatic stall triggers disabled", async () => {
+    const h = harness(async (_s, options) => {
+      for (let i = 0; i < 4; i += 1) sameStep(options.eventHook, i);
+      expect(options.signal?.aborted).toBe(true);
+      return { ...done(), reason: "cancelled", stepCount: 4 };
+    });
+    const [row] = await runWorkerTasks(h.deps, {
+      ...BASE, workerMaxSteps: 8, tasks: [{ ...TASK[0]!, files: ["a.txt"] }],
+      signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, triggers: disabled }, pricing: PRICING },
+    });
+    expect(h.calls).toHaveLength(0);
+    expect(row!.status).toBe("needs_orchestrator");
+  });
+
+  it("does not ask for late advice when a failed tool returns after cancellation", async () => {
+    const controller = new AbortController();
+    const h = harness(async (_s, { eventHook }) => {
+      controller.abort();
+      sameStep(eventHook, 1);
+      return { ...done(), reason: "cancelled", stepCount: 1 };
+    });
+    await runWorkerTasks(h.deps, {
+      ...BASE, tasks: TASK, signal: controller.signal,
+      escalation: { target: { ...TARGET, triggers: { noSuccessSteps: 1 } }, pricing: PRICING },
+    });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("waits for the configured number of identical outcomes", async () => {
+    const h = harness(async (_s, options) => {
+      for (let i = 0; i < 4; i += 1) sameStep(options.eventHook, i);
+      expect(h.calls).toHaveLength(0);
+      sameStep(options.eventHook, 4);
+      await flush();
+      return done();
+    });
+    const [row] = await run(h, { readOnlySteps: 0, sameResultSteps: 5 });
+    expect(row!.notes?.join(" ")).toContain("same result 5×");
+  });
+
+  it("resets the failure streak on a successful read, even in a mixed step", async () => {
+    const h = harness(async (_s, { eventHook }) => {
+      sameStep(eventHook, 1);
+      eventHook?.({ type: "llm_event", event: { type: "tool_call_executed",
+        result: { tool: "os.fs.read", status: "ok", summary: "abc", details: {} } } } as never);
+      sameStep(eventHook, 2);
+      sameStep(eventHook, 3);
+      expect(h.calls).toHaveLength(0);
+      sameStep(eventHook, 4);
+      await flush();
+      return done();
+    });
+    const [row] = await run(h, { ...disabled, noSuccessSteps: 2 });
+    expect(row!.notes?.join(" ")).toContain("no successful tool in 2 tool steps");
+  });
+
+  it("excludes queue time and checks elapsed time only after an unsuccessful tool step", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      const h = harness(async (_s, { eventHook }) => {
+        clock.mockReturnValue(100_000);
+        sameStep(eventHook, 1);
+        clock.mockReturnValue(104_999);
+        sameStep(eventHook, 2);
+        clock.mockReturnValue(105_000);
+        expect(h.calls).toHaveLength(0);
+        sameStep(eventHook, 3);
+        await flush();
+        return done();
+      });
+      const [row] = await run(h, { ...disabled, noSuccessMs: 5_000 });
+      expect(row!.notes?.join(" ")).toContain("no successful tool for at least 5000 ms");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([true, false])("allows first-answer-cut advice to be switched off (%s)", async (enabled) => {
+    const h = harness(async (_s, options) => {
+      expect(options.maxOutputTokens).toBeGreaterThan(0);
+      options.eventHook?.({ type: "llm_event", event: { type: "llm_completed",
+        completion: { timing: { predictedTokens: options.maxOutputTokens } } } } as never);
+      await flush();
+      return done();
+    });
+    await runWorkerTasks(h.deps, {
+      ...BASE, localTokensPerSecond: 1, workerMaxOutputTokens: 32_000,
+      tasks: TASK, signal: new AbortController().signal,
+      escalation: { target: { ...TARGET, triggers: enabled ? {} : { firstAnswerCut: false } } },
+    });
+    expect(h.calls).toHaveLength(enabled ? 1 : 0);
+  });
+});
+
+describe("progressive advisor escalation", () => {
+  const target: FusionEscalationTarget = {
+    ...TARGET,
+    triggers: { maxAutoAdvice: 2, readOnlySteps: 3, sameResultSteps: 3 },
+  };
+  const opts = () => ({
+    ...BASE,
+    tasks: TASK,
+    signal: new AbortController().signal,
+    escalation: { target, pricing: PRICING },
+  });
+
+  it("asks on three failures of the same verification with different errors and shares the existing limit", async () => {
+    const h = harness(async (_s, { eventHook, signal }) => {
+      for (let i = 1; i <= 9; i += 1) {
+        eventHook?.({
+          type: "llm_event",
+          event: {
+            type: "tool_call_parsed",
+            batchIndex: 0,
+            call: {
+              tool: "verify.run",
+              args: { kind: "command", cmd: "python", args: ["-m", "unittest", "tests.test_ir"], cwd: "cad" },
+            },
+          },
+        } as never);
+        eventHook?.({
+          type: "llm_event",
+          event: {
+            type: "tool_call_executed",
+            batchIndex: 0,
+            result: {
+              tool: "verify.run", status: "error", summary: `assertion failure at check ${i}`,
+              details: { exitCode: 0, timedOut: false, checks: [{ ok: false }] },
+            },
+          },
+        } as never);
+        eventHook?.({ type: "step_finished", stepIndex: i, summary: "", durationMs: 1 });
+        await flush();
+        expect(h.calls).toHaveLength(Math.min(2, Math.floor(i / 3)));
+        expect(signal?.aborted).toBe(i === 9);
+      }
+      return { ...done(), reason: "cancelled", stepCount: 9 };
+    });
+    const [row] = await runWorkerTasks(h.deps, {
+      ...opts(),
+      escalation: {
+        target: {
+          ...target,
+          triggers: { maxAutoAdvice: 2, readOnlySteps: 0, sameResultSteps: 0, sameTestFailures: 3 },
+        },
+        pricing: PRICING,
+      },
+    });
+    expect(row).toMatchObject({ status: "needs_orchestrator", stepCount: 9 });
+    expect(row!.reply).toContain("same test failed 3 or more times");
+    expect(h.steers).toHaveLength(2);
+  });
+
+  it("gives two hints on distinct stalls and hands the third back with findings", async () => {
+    const prompts: string[] = [];
+    const providers: string[] = [];
+    const complete: EscalationComplete = async ({ prompt }) => {
+      prompts.push(prompt);
+      return {
+        content: prompts.length === 1 ? "Write the missing module." : "Check the path from the repo root.",
+        usage: { promptTokens: 1_000, completionTokens: 200, totalTokens: 1_200 },
+      };
+    };
+    const h = harness(async (_s, options) => {
+      providers.push(options.providerId ?? "");
+      options.eventHook?.({
+        type: "llm_event",
+        event: {
+          type: "tool_call_executed",
+          result: { tool: "verify.run", status: "ok", summary: "focused check passed", details: {} },
+        },
+      } as never);
+      options.eventHook?.({ type: "step_finished", stepIndex: 0, summary: "", durationMs: 1 });
+      for (let i = 0; i < 9; i += 1) {
+        sameStep(options.eventHook, i + 1);
+        await flush();
+        expect(prompts).toHaveLength(Math.min(2, Math.floor((i + 1) / 3)));
+        expect(options.signal?.aborted).toBe(i === 8);
+      }
+      return { ...done(), reason: "cancelled", stepCount: 10 };
+    }, { escalationComplete: complete });
+    const options = opts();
+    const [row] = await runWorkerTasks(h.deps, {
+      ...options,
+      escalation: { ...options.escalation, target: { ...target, replace: true } },
+    });
+    expect(providers).toEqual(["local"]);
+    expect(prompts[0]).not.toContain("Advice already sent");
+    expect(prompts[1]).toContain("Write the missing module.");
+    expect(prompts[1]).toContain("not found: a.txt");
+    expect(h.steers).toHaveLength(2);
+    expect(row).toMatchObject({ status: "needs_orchestrator", stepCount: 10 });
+    expect(row!.reply).toContain("handed back after 2 advice attempts");
+    expect(row!.reply).toContain("stalled: same result 3× / read-only for 3 steps");
+    expect(row!.reply).toContain("not found: a.txt");
+    expect(row!.reply).toContain("Last command or check: verify.run ok: focused check passed");
+    expect(row!.notes?.join("\n")).toContain("[advice 2/2], 1000 input / 200 output tokens");
+  });
+
+  it("starts a fresh observation window after a slow hint", async () => {
+    let release!: () => void;
+    let calls = 0;
+    const complete: EscalationComplete = async () => {
+      calls += 1;
+      if (calls === 1) await new Promise<void>((resolve) => { release = resolve; });
+      return { content: "Try a different approach." };
+    };
+    const h = harness(async (_s, options) => {
+      for (let i = 0; i < 9; i += 1) sameStep(options.eventHook, i);
+      expect(calls).toBe(1);
+      release();
+      await flush();
+      sameStep(options.eventHook, 9);
+      sameStep(options.eventHook, 10);
+      expect(calls).toBe(1);
+      sameStep(options.eventHook, 11);
+      await flush();
+      expect(calls).toBe(2);
+      expect(options.signal?.aborted).toBe(false);
+      return done();
+    }, { escalationComplete: complete });
+    await runWorkerTasks(h.deps, opts());
+    expect(h.steers).toHaveLength(2);
+  });
+
+  it("counts a manual advice attempt toward the same two-attempt limit", async () => {
+    const live = new FusionLiveWorkers();
+    const h = harness(async (_s, options) => {
+      await live.escalate("s-parent", "t0");
+      for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      expect(await live.escalate("s-parent", "t0")).toContain("already escalated 2 times");
+      for (let i = 3; i < 6; i += 1) sameStep(options.eventHook, i);
+      expect(options.signal?.aborted).toBe(true);
+      return { ...done(), reason: "cancelled", stepCount: 6 };
+    }, { liveWorkers: live });
+    const [row] = await runWorkerTasks(h.deps, opts());
+    expect(h.calls).toHaveLength(2);
+    expect(row!.status).toBe("needs_orchestrator");
+  });
+
+  it("cancels a pending advisor call at the original worker deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let adviceSignal: AbortSignal | undefined;
+      const complete: EscalationComplete = async ({ signal }) => {
+        adviceSignal = signal;
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+        return { content: "Late advice" };
+      };
+      const h = harness(async (_s, options) => {
+        for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+        await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve()));
+        sameStep(options.eventHook, 3);
+        return { ...done(), reason: "cancelled" };
+      }, { escalationComplete: complete });
+      const pending = runWorkerTasks(h.deps, { ...opts(), workerTimeoutMs: 60_000 });
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(adviceSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const [row] = await pending;
+      expect(adviceSignal?.aborted).toBe(true);
+      expect(h.steers).toHaveLength(0);
+      expect(row!.status).toBe("timeout");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("advisor escalation of a stuck worker (ATO-942)", () => {
+  it.each([undefined, 1])("asks once with maxAutoAdvice=%s and leaves the worker running", async (limit) => {
+    const h = harness(async (_s, options) => {
+      for (let i = 0; i < 3; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      for (let i = 3; i < 9; i += 1) sameStep(options.eventHook, i);
+      await flush();
+      expect(options.signal?.aborted).toBe(false);
       return done();
     });
     const [row] = await runWorkerTasks(h.deps, {
       ...BASE,
       tasks: TASK,
       signal: new AbortController().signal,
-      escalation: { target: TARGET, pricing: PRICING },
+      escalation: {
+        target: { ...TARGET, ...(limit === undefined ? {} : { triggers: { maxAutoAdvice: limit } }) },
+        pricing: PRICING,
+      },
     });
     expect(h.calls).toEqual(["cloud"]);
     expect(h.steers[0]).toMatch(/Advice from a stronger model \(big\)/);

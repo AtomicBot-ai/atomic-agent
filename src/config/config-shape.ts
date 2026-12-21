@@ -111,6 +111,7 @@ export const FIXED_CONFIG_BRANCHES: ReadonlySet<string> = new Set([
   "llm.fallback",
   "llm.runMode",
   "llm.runMode.fusion",
+  "llm.runMode.fusion.escalationTriggers",
 ]);
 
 export const DICTIONARY_CONFIG_BRANCHES: ReadonlySet<string> = new Set([
@@ -176,6 +177,7 @@ const LLM_FUSION_KEYS: Record<keyof UserLlmFusionConfig, true> = {
   maxRoundsPerTurn: true,
   maxTasksPerTurn: true,
   escalation: true,
+  escalationTriggers: true,
   escalationReplace: true,
   escalationProvider: true,
   escalationMaxUsd: true,
@@ -209,6 +211,9 @@ const KNOWN_KEYS_OUTSIDE_DEFAULTS: Readonly<Record<string, readonly string[]>> =
   "llm.fallback": Object.keys(LLM_FALLBACK_KEYS),
   "llm.runMode": Object.keys(LLM_RUN_MODE_KEYS),
   "llm.runMode.fusion": Object.keys(LLM_FUSION_KEYS),
+  "llm.runMode.fusion.escalationTriggers": [
+    "readOnlySteps", "sameResultSteps", "noSuccessSteps", "noSuccessMs", "sameTestFailures", "firstAnswerCut", "maxAutoAdvice",
+  ],
   // Optional, absent from the defaults: known so a write that drops them
   // clears them (ATO-2106 modelsDirOverride, ATO-1106 loraAdapters,
   // ATO-2483 shareNetwork and sharePort).
