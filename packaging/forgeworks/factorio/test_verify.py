@@ -12,6 +12,12 @@ class Verification(unittest.TestCase):
         cls.response=json.loads(Path(sys.argv[1]).read_text())
         cls.catalog={t['name']:t for t in cls.response['result']['tools']}
 
+    def test_old_regression_description(self):
+        tools=copy.deepcopy(self.catalog)
+        tools["factorio_regression"]["description"]="old"
+        with self.assertRaisesRegex(ValueError,"paginated sibling rerouting"):
+            verify.validate_catalog(tools,[])
+
     def test_missing_capability(self):
         for field in ('write-only locals','lua_warnings','redundant Lua guards'):
             tools=copy.deepcopy(self.catalog)

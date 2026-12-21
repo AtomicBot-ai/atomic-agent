@@ -113,6 +113,7 @@ class Build(unittest.TestCase):
         self.lua.write_text('local ore = 1')
         self.ws=w.Workspace(t.name,w.containing_mount(t.name),True)
         self.enterContext(patch.object(w,'ws',return_value=self.ws))
+        bridge.mod_builder._seen.clear()
     def call(self,mode='build',**kwargs):
         args={'path':self.path,**kwargs}
         return self.dispatch(args,mode)
@@ -837,6 +838,23 @@ return seen"""
         rejected=self.workflow('factorio_regression',dict(args,module='../outside'))['structuredContent']
         self.assertFalse(rejected['ok'])
         self.assertFalse(rejected['executed'])
+
+    def test_unchanged_repeat_is_flagged_in_the_result(self):
+        args=dict(path=self.path,pattern='*.lua')
+        first=self.workflow('factorio_find',args)['structuredContent']
+        self.assertNotIn('unchanged_repeat',first)
+        second=self.workflow('factorio_find',args)
+        self.assertTrue(second['structuredContent']['unchanged_repeat'])
+        self.assertIn('UNCHANGED REPEAT',second['content'][0]['text'])
+        third=self.workflow('factorio_find',args)
+        self.assertEqual(second['content'],third['content'])
+        (self.src/'extra.lua').write_text('return 1')
+        self.assertNotIn('unchanged_repeat',self.workflow('factorio_find',args)['structuredContent'])
+        bad=dict(path='Elsewhere/x')
+        self.assertNotIn('UNCHANGED',self.workflow('factorio_find',dict(bad,pattern='x'))['content'][0]['text'])
+        self.assertIn('already rejected',self.workflow('factorio_find',dict(bad,pattern='x'))['content'][0]['text'])
+        edit=dict(path=self.path+'/data.lua',expected_sha256='0'*64,oldString='a',newString='b')
+        for _ in range(2): self.assertNotIn('UNCHANGED',self.workflow('factorio_edit',edit)['content'][0]['text'])
 
     def test_regression_maps_script_path_to_mod_folder(self):
         import mod_lua

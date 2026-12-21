@@ -58,6 +58,7 @@ def validate_catalog(catalog,baseline):
     if 'plan' not in catalog['factorio_aio_inspect']['inputSchema']['properties']:
         raise ValueError('AIO plan inspection unavailable')
     if "project" not in catalog["factorio_aio_inspect"]["inputSchema"]["properties"]: raise ValueError("Missing project AIO discovery")
+    if 'paginated sibling rerouting' not in catalog['factorio_regression']['description']: raise ValueError('Missing paginated sibling rerouting on port 8001')
     case=catalog['factorio_regression']['inputSchema']['properties']['cases']['items']['properties']
     for item in (case['args']['items'],case['expected']):
         if not {'null','object','array'}.issubset(item.get('type',[])):
@@ -72,9 +73,9 @@ def validate_catalog(catalog,baseline):
     for feature in ('write-only locals','lua_warnings','redundant Lua guards'):
         if feature not in description:
             raise ValueError('Missing factorio_edit feature in description: '+feature)
-    if 'Forgeworks Guard 7.' not in catalog['factorio_mod_build']['description']:
-        raise ValueError('Older overlay active on port 8001. Expected Forgeworks Guard 7.')
-    print('Forgeworks Guard 7 active on the checked catalog. Factorio target 2.1.')
+    if 'Forgeworks Guard 8 TEST.' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Older overlay active on port 8001. Expected Forgeworks Guard 8 TEST.')
+    print('Forgeworks Guard 8 TEST active on the checked catalog. Factorio target 2.1.')
     print('Verified local MCP tools:',len(names))
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[2]=='--staged':

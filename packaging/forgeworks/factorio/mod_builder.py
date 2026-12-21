@@ -10,7 +10,7 @@ SPECS = {
     'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. All modsrc kits run sibling Lua tests against the exact ZIP with optional pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
-HELP = ('Forgeworks Guard 7. Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
+HELP = ('Forgeworks Guard 8 TEST. Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
         'Example: '+EXAMPLE+'. Do not pass output paths, filenames or options.')
 TOOLS = [dict(name=k, description=v+' '+HELP,
               inputSchema=w.schema({'path':dict(w.PATH,description=HELP)},['path']),
@@ -227,10 +227,53 @@ def handle(name,a):
         result['absolute_path'] = str(Path(ws.root)/path)
         return result
 
+# Read-only tools whose identical repeats are flagged in the result itself, so the
+# model sees it where it is looking instead of in a steering message.
+REPEAT_TOOLS = frozenset({'factorio_mod_check','factorio_find','factorio_dependencies','factorio_lua_tests',
+                          'factorio_regression','factorio_aio_inspect','factorio_campaign','factorio_release_review',
+                          'workspace_source','forgeworks_reference'})
+REPEAT_WINDOW = 1800
+REPEAT_LIMIT = 256
+# Constant text: no counters or times, so a desktop guard hashing results still sees the repeat.
+REPEAT_NOTICE = ('UNCHANGED REPEAT: an earlier call with identical arguments returned this same result in this '
+                 'session window. The files have not changed it. Do not call it again with the same arguments. '
+                 'Use this result and take a different pending step, or report confirmed changes, tests and the blocker.')
+_seen = {}
+
+
+def _fingerprint(value):
+    def strip(v):
+        if isinstance(v,dict):
+            return {k:strip(x) for k,x in v.items() if not re.search(r'(seconds|elapsed|duration|_ms|^at$|timestamp)',str(k))}
+        if isinstance(v,list): return [strip(x) for x in v]
+        return v
+    return w.digest(json.dumps(strip(value),sort_keys=True,default=str).encode())
+
+
+def repeated(name,args,outcome):
+    """True when the same read-only call returned the same outcome within the window."""
+    if name not in REPEAT_TOOLS: return False
+    try: key=w.digest(json.dumps([name,args],sort_keys=True,default=str).encode())
+    except (TypeError,ValueError): return False
+    now=time.monotonic()
+    for k in [k for k,(_,at) in _seen.items() if now-at>REPEAT_WINDOW]: del _seen[k]
+    digest=_fingerprint(outcome)
+    previous=_seen.pop(key,None)
+    _seen[key]=(digest,now)
+    while len(_seen)>REPEAT_LIMIT: del _seen[next(iter(_seen))]
+    return previous is not None and previous[0]==digest
+
+
 def call(name,args):
     """Return repairable MCP errors to the model without replaying writes."""
     try:
         result=workflow.run(name,args) if name in workflow.BY_NAME else handle(name,args)
     except (ValueError, FileNotFoundError, NotADirectoryError, zipfile.BadZipFile, KeyError) as exc:
-        return {'isError':True,'content':[{'type':'text','text':str(exc)[:700]}]}
+        text=str(exc)[:700]
+        if repeated(name,args,{'error':text}):
+            text=REPEAT_NOTICE+' This identical request was already rejected; change the arguments.\n'+text
+        return {'isError':True,'content':[{'type':'text','text':text}]}
+    if repeated(name,args,result) and isinstance(result,dict):
+        result=dict(unchanged_repeat=True,notice=REPEAT_NOTICE,**{k:v for k,v in result.items() if k not in ('unchanged_repeat','notice')},
+                    **({'tool_notice':result['notice']} if 'notice' in result else {}))
     return {'structuredContent':result,'content':[{'type':'text','text':json.dumps(result,indent=2)}]}
