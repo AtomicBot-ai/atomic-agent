@@ -89,12 +89,12 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
   const btn = "shrink-0 rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50";
   return (
     <div className={`rounded-xl border bg-panel px-4 py-3 ${st.s === "error" ? "border-[#5a2323]" : "border-line"}`} data-zip={st.s}>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {st.s === "ok" ? <IconCheck className="h-5 w-5 shrink-0 text-accent" />
           : st.s === "error" ? <IconX className="h-5 w-5 shrink-0 text-danger" />
           : <IconFile className="h-5 w-5 shrink-0 text-accent" />}
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{name}</div>
+        <div className="min-w-[180px] flex-1">
+          <div className="text-sm font-medium break-all">{name}</div>
           <div className="truncate text-xs text-dim">
             {st.s === "checking" ? "Checking ZIP…"
               : st.s === "ok" ? `${st.d.count} ${st.d.count === 1 ? "file" : "files"} · ${formatBytes(st.d.bytes)} · CRC checked`

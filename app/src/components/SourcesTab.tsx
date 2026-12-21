@@ -4,6 +4,7 @@ import type { EditState, StoredSources } from "../api";
 import { formatAgo, formatBytes, groupSources, nameInGroup, type Project, type SourceGroup, type Sources } from "../projects";
 import { IconChevron, IconFile, IconPlus, IconX } from "../icons";
 import { Dialog } from "./ProjectPage";
+import { Select } from "./Select";
 
 type Lesson = NonNullable<StoredSources["lessons"]>[number];
 const KINDS: Lesson["kind"][] = ["convention", "fix", "avoid", "observation"];
@@ -125,10 +126,9 @@ export function SourcesTab({ project }: { project: Project }) {
             <li key={i} className="flex items-start gap-2">
               <input type="checkbox" checked={l.enabled} aria-label="Use this lesson" className="mt-2.5 accent-[#22c55e]"
                 onChange={(e) => setLessons(lessons.map((x, j) => (j === i ? { ...x, enabled: e.target.checked } : x)))} />
-              <select value={l.kind} aria-label="Kind" onChange={(e) => setLessons(lessons.map((x, j) => (j === i ? { ...x, kind: e.target.value as Lesson["kind"] } : x)))}
-                className="mt-0.5 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs text-text [color-scheme:dark]">
+              <Select label="Lesson kind" value={l.kind} onChange={(v) => setLessons(lessons.map((x, j) => (j === i ? { ...x, kind: v as Lesson["kind"] } : x)))} className="mt-0.5 w-32 text-xs">
                 {KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-              </select>
+              </Select>
               <textarea value={l.text} rows={2} maxLength={1200} onChange={(e) => setLessons(lessons.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))}
                 className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[13px] outline-none focus:border-[#333]" />
               <button aria-label="Delete lesson" className="mt-1.5 rounded p-1 text-dim hover:text-danger" onClick={() => setLessons(lessons.filter((_, j) => j !== i))}><IconX className="h-3.5 w-3.5" /></button>

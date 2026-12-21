@@ -5,6 +5,7 @@ import { describeTransport, isBridge, parsePastedServer } from "../connections";
 import { PROVIDER_KINDS, parseModelsList, providerEntry, secretNameFor, type LocalModel, type ProviderDraft } from "../models";
 import { IconCheck, IconX } from "../icons";
 import { Dialog } from "./ProjectPage";
+import { Select } from "./Select";
 
 const card = "rounded-xl border border-line bg-panel/60 p-4";
 const btn = "rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50";
@@ -43,6 +44,8 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
   const [local, setLocal] = useState<{ models: LocalModel[]; status: string } | null>(null);
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const [localOut, setLocalOut] = useState<string | null>(null);
+  const [info, setInfo] = useState<{ version: string; stateDir: string; appDir: string } | null>(null);
+  useEffect(() => { api.appInfo().then(setInfo).catch(() => {}); }, []);
 
   const load = useCallback(async () => {
     try {
@@ -275,14 +278,19 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
         <p className="mt-2 text-[11px] text-dim">Downloads run in the background; Refresh shows when one is done. Use picks the model the managed server loads on its next Start.</p>
       </section>
 
+      <p className="px-1 text-[11px] leading-relaxed text-dim">
+        Forgeworks AI Next {info?.version ?? ""} · chats and settings in <span className="font-mono">{info?.stateDir}</span> (shared with Forgeworks AI) ·
+        this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D development panel, Ctrl+, connections, Esc stops a running reply.
+      </p>
+
       {draft && (
         <Dialog title="Add a model provider" onClose={() => setDraft(null)}>
           <div className="flex flex-col gap-3 text-sm">
-            <label className="flex flex-col gap-1"><span className="text-muted">Type</span>
-              <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })} className="rounded-lg border border-line bg-panel px-3 py-2 [color-scheme:dark]">
+            <div className="flex flex-col gap-1"><span className="text-muted">Type</span>
+              <Select label="Provider type" value={draft.kind} onChange={(v) => setDraft({ ...draft, kind: v })} className="w-full">
                 {PROVIDER_KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
-              </select>
-            </label>
+              </Select>
+            </div>
             <label className="flex flex-col gap-1"><span className="text-muted">Name</span>
               <input value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} placeholder="my-cloud" className="rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" /></label>
             {PROVIDER_KINDS.find((k) => k.kind === draft.kind)?.needsUrl && (

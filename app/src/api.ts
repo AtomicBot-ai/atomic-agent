@@ -136,6 +136,9 @@ export const switchVersion = (id: string, q: VersionedQuestion, ref: string) =>
 export const previousReplies = (id: string) => invoke<{ previous: Array<{ index: number; text: string; at: number }> }>("api_get", { path: `${sid(id)}/previous-replies` }).then((r) => r.previous ?? []);
 export const restorePreviousReply = (id: string, index?: number) => call("POST", `${sid(id)}/restore-previous-reply`, index === undefined ? {} : { index });
 
+export const liveTurns = () => invoke<Record<string, string>>("live_turns");
+export const appInfo = () => invoke<{ version: string; stateDir: string; appDir: string; agentOverride: string | null }>("app_info");
+
 export const quitNow = () => invoke<void>("quit_now");
 export const onCloseRequested = (cb: () => void): Promise<UnlistenFn> => listen("close-requested", () => cb());
 

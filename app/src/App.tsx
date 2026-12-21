@@ -109,6 +109,22 @@ export default function App() {
   }, [refreshSessions]);
 
   useEffect(() => { if (ready) refreshSessions(); }, [ready, refreshSessions]);
+  // A reloaded window: follow turns the app is still running.
+  useEffect(() => {
+    if (!ready) return;
+    api.liveTurns().then((live) => {
+      const entries = Object.entries(live);
+      if (!entries.length) return;
+      for (const [turnId, sid] of entries) {
+        turnSession.current.set(turnId, sid);
+        guarded.current.set(turnId, { turnId, sessionId: sid, project: "local", local: true });
+      }
+      setRunning((r) => ({ ...r, ...Object.fromEntries(entries.map(([t, s]) => [s, t])) }));
+      for (const [, sid] of entries) {
+        api.loadSession(sid).then((turns) => setItems((all) => (all[sid] ? all : { ...all, [sid]: itemsFromSession(turns) }))).catch(() => {});
+      }
+    }).catch(() => {});
+  }, [ready]);
   useEffect(() => {
     if (!ready) return;
     api.capabilities().then((c) => setLevelsAvailable(c.reasoning?.levels?.length ? c.reasoning.levels : [])).catch(() => setLevelsAvailable([]));
@@ -145,11 +161,11 @@ export default function App() {
     }).catch(() => {});
     setVersions([]); setPrevious([]); setDialog(null);
     loadExtras(id);
-    if (running[id]) return; // a live turn's items are newer than the store
+    if (running[id] && items[id]) return; // a live turn's items are newer than the store
     api.loadSession(id)
       .then((turns) => setItems((all) => ({ ...all, [id]: itemsFromSession(turns) })))
       .catch((e) => setError(String(e)));
-  }, [running, loadExtras]);
+  }, [running, loadExtras, items]);
 
   const send = useCallback(async (text: string) => {
     setError(null);
@@ -207,7 +223,7 @@ export default function App() {
     if (exact) return exact;
     const same = points.filter((p) => displayedRequest(p.text) === text);
     // The same question can be asked twice ("cont"): take the one at the same place among equals.
-    const asked = shown.flatMap((it) => (it.kind === "user" && !it.steered ? [it.text] : []));
+    const asked = all.flatMap((it) => (it.kind === "user" && !it.steered ? [it.text] : []));
     const before = asked.slice(0, k).filter((t) => t === text).length;
     const p = same[Math.min(before, same.length - 1)];
     if (!p) throw new Error("That message can no longer be reached here (it may be inside a compacted part of the chat).");
@@ -279,10 +295,31 @@ export default function App() {
     api.resolveApproval(a.approvalId, d).catch((e) => setError(`Could not answer the approval: ${e}`));
   }, []);
 
+  // Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D panel, Ctrl+, connections, Esc stops a running turn.
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e: KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); setCurrent(null); setDraftProject(null); setProjectPage(null); setSettings(false); }
+    else if (mod && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSidebar(true); setTimeout(() => (document.querySelector('input[placeholder="Search chats and projects"]') as HTMLInputElement | null)?.focus(), 0); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === "d") { e.preventDefault(); setPanel(panel ? null : "development"); }
+    else if (mod && e.key === ",") { e.preventDefault(); setSettings(true); }
+    else if (e.key === "Escape" && !dialog && !confirmClose && current && running[current] && !document.querySelector('[role="dialog"]')) { stop(); }
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
+
   // Follow new output unless the reader has scrolled up.
   const scroller = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
-  const shown = (current && items[current]) || [];
+  const all = (current && items[current]) || [];
+  /** Long chats draw their last messages first; the rest on request. */
+  const [fullChat, setFullChat] = useState<string | null>(null);
+  const LIMIT = 80;
+  const hidden = current && fullChat !== current ? Math.max(0, all.length - LIMIT) : 0;
+  const shown = hidden ? all.slice(hidden) : all;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick) el.scrollTop = el.scrollHeight;
@@ -355,7 +392,7 @@ export default function App() {
           )}
           <div className="ml-auto flex items-center gap-3">
             {chatView && current && !busy && (
-              <Select label="Move chat to a project" value={projects.chats[current] ?? ""} onChange={move} className="w-44 text-xs">
+              <Select label="Move chat to a project" value={projects.chats[current] ?? ""} onChange={move} className={`${panel ? "w-32" : "w-44"} shrink-0 text-xs`}>
                 <option value="">No project</option>
                 {projects.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
@@ -393,6 +430,11 @@ export default function App() {
             <div ref={scroller} className="relative flex-1 overflow-y-auto"
               onScroll={(e) => { const el = e.currentTarget; setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }}>
               <div className="mx-auto flex max-w-3xl flex-col gap-5 px-5 py-8">
+                {hidden > 0 && (
+                  <button onClick={() => setFullChat(current)} className="self-center rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:text-text">
+                    Show {hidden} earlier {hidden === 1 ? "item" : "items"}
+                  </button>
+                )}
                 {shown.length === 0 && (
                   <div className="mt-[18vh] text-center">
                     <h2 className="text-2xl font-semibold">{chatProject ? `New chat in ${chatProject.name}` : "What are we building?"}</h2>
@@ -402,7 +444,7 @@ export default function App() {
                 {shown.map((it, i) => {
                   let tools: React.ReactNode = null;
                   if (!busy && current && it.kind === "user" && !it.steered) {
-                    const k = shown.slice(0, i).filter((x) => x.kind === "user" && !x.steered).length;
+                    const k = all.slice(0, hidden + i).filter((x) => x.kind === "user" && !x.steered).length;
                     const q = versions.find((v) => v.priorQuestions === k);
                     tools = <UserTools versions={q?.versions.length ?? 0} onVersions={() => q && setDialog({ kind: "versions", question: q })}
                       onEdit={() => void userAction("edit", it.text, k)} onRewind={() => void userAction("rewind", it.text, k)} onFork={() => void userAction("fork", it.text, k)} />;

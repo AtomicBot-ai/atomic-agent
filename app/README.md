@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.7.0)
+# Forgeworks AI Next (frontend 0.8.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -161,8 +161,32 @@ Factorio panels, so `cont` runs can move here:
   saving a secret-shaped key; `models` runs only list, status, use, start,
   stop, downloads and a background download.
 
-Not yet here: the desktop's remote agent and messaging channels, and an
-installer.
+0.8.0 is polish and the installer:
+- Dropdowns are drawn by the app (dark, keyboard-friendly) instead of the
+  system's light list.
+- Long chats draw their last 80 items; "Show N earlier items" brings the
+  rest. Edit, rewind and versions still find the right question.
+- Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D development
+  panel, Ctrl+, connections, Esc stops a running reply.
+- The window remembers its size and place. A reloaded window picks up
+  replies the app is still running.
+- Build cards wrap in the narrow panel; the header makes room when the
+  panel is open. Connections ends with the version, the shared data folder
+  and the shortcuts.
+- `packaging/install.sh` installs for the current user beside Forgeworks AI:
+  `~/.local/opt/forgeworks-ai-next`, the `forgeworks-ai-next` command and a
+  menu entry; `install.sh uninstall` removes it and keeps all data. Without
+  FUSE the launcher runs the AppImage unpacked.
+
+Not here, on purpose: the desktop's remote agent and messaging channels.
+
+## Install
+
+From the release folder holding `Forgeworks-AI-Next-<version>-x86_64.AppImage`,
+`install.sh` and `forgeworks-ai-next.png`:
+
+    ./install.sh             # install or update
+    ./install.sh uninstall   # remove the app, keep chats and settings
 
 ## How it runs beside Forgeworks AI
 
@@ -213,4 +237,5 @@ messages are also written to `LOGFILE.last.json`, to check what a turn sent. Poi
 
 ## Next
 
-0.8.0 polish and long-chat performance · 1.0.0 installer and daily-use Linux desktop.
+1.0.0 once it has run as the daily app on the real machine (Local Bridge,
+llama.cpp, Factorio kits) and what that turns up is fixed.

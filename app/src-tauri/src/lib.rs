@@ -40,6 +40,8 @@ struct Inner {
     started: HashMap<String, u128>,
     /// Archives that passed the checks, by the token the window holds for Save.
     verified: HashMap<String, zipcheck::Verified>,
+    /// Which chat each running turn belongs to, so a reloaded window can follow it again.
+    turn_sessions: HashMap<String, String>,
     /// Linked source text as a turn began, checkpointed when it ends if the turn changed it.
     before: HashMap<String, (projects::Project, Vec<(String, String)>)>,
 }
@@ -564,7 +566,7 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
                 emit(&name, data);
             }
         }
-        task_app.0.lock().unwrap().turns.remove(&task_turn);
+        { let mut i = task_app.0.lock().unwrap(); i.turns.remove(&task_turn); i.turn_sessions.remove(&task_turn); }
         finish_turn(&task_app, &task_turn);
         emit("done", Value::Null);
         notify_done(&notify_handle);
@@ -573,6 +575,7 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
     let mut inner = app.0.lock().unwrap();
     inner.started.insert(turn_id.clone(), now);
     if inner.started.len() > 200 { if let Some(k) = inner.started.keys().next().cloned() { inner.started.remove(&k); } }
+    inner.turn_sessions.insert(turn_id.clone(), session_id.clone());
     inner.turns.insert(turn_id, (None, task));
     Ok(())
 }
@@ -694,7 +697,7 @@ async fn save_zip(token: String, handle: AppHandle, app: State<'_, App>) -> Resu
 /// Stop a turn: ask the agent to end it by completion id, then drop the stream.
 #[tauri::command]
 async fn chat_cancel(turn_id: String, handle: AppHandle, app: State<'_, App>) -> Result<bool, String> {
-    let entry = app.0.lock().unwrap().turns.remove(&turn_id);
+    let entry = { let mut i = app.0.lock().unwrap(); i.turn_sessions.remove(&turn_id); i.turns.remove(&turn_id) };
     let Some((cid, task)) = entry else { return Ok(false) };
     if let Some(cid) = cid {
         let _ = post(app.inner(), &format!("/v1/chat/completions/{}/cancel", urlencode(&cid)), json!({})).await;
@@ -703,6 +706,20 @@ async fn chat_cancel(turn_id: String, handle: AppHandle, app: State<'_, App>) ->
     finish_turn(app.inner(), &turn_id);
     let _ = handle.emit("chat", json!({ "turnId": turn_id, "event": "aborted", "data": null }));
     Ok(true)
+}
+
+/// This app's version and where it keeps things, for the About line.
+#[tauri::command]
+fn app_info(handle: AppHandle) -> Value {
+    let paths = Paths::from_env();
+    json!({ "version": handle.package_info().version.to_string(), "stateDir": paths.state_dir, "appDir": paths.app_dir,
+            "agentOverride": paths.agent_override })
+}
+
+/// Turns still running (a reloaded window picks them up again): turn id → chat id.
+#[tauri::command]
+fn live_turns(app: State<'_, App>) -> HashMap<String, String> {
+    app.0.lock().unwrap().turn_sessions.clone()
 }
 
 #[tauri::command]
@@ -720,6 +737,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(app.clone())
         .setup(move |a| {
             let handle = a.handle().clone();
@@ -730,7 +748,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
-            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli])
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
