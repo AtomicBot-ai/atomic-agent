@@ -1,0 +1,33 @@
+{
+  "name": "forgeworks-app",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Forgeworks AI frontend: a Tauri shell over the existing Forgeworks agent, llama.cpp and Local Bridge.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "highlight.js": "11.13.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "7.0.2",
+    "remark-gfm": "4.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/cli": "2.13.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "^3.2.4"
+  }
+}

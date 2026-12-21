@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+/* Forgeworks: true black with green accents. */
+@theme {
+  --color-ink: #000000;
+  --color-panel: #0b0b0b;
+  --color-raised: #141414;
+  --color-line: #222222;
+  --color-text: #e8e8e8;
+  --color-muted: #9a9a9a;
+  --color-dim: #6b6b6b;
+  --color-accent: #22c55e;
+  --color-accent-strong: #16a34a;
+  --color-accent-soft: #0f2a1a;
+  --color-danger: #f87171;
+  --color-warn: #fbbf24;
+  --font-sans: "Inter", "Cantarell", "Noto Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
+}
+
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--color-ink); color: var(--color-text); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+::selection { background: var(--color-accent-soft); }
+* { scrollbar-width: thin; scrollbar-color: #2a2a2a transparent; }
+@layer base {
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+}
+
+/* Rendered Markdown in replies. */
+.prose-fw { line-height: 1.65; font-size: 15px; overflow-wrap: anywhere; }
+.prose-fw > :first-child { margin-top: 0; }
+.prose-fw > :last-child { margin-bottom: 0; }
+.prose-fw p, .prose-fw ul, .prose-fw ol, .prose-fw pre, .prose-fw table, .prose-fw blockquote { margin: 0.75em 0; }
+.prose-fw h1, .prose-fw h2, .prose-fw h3 { font-weight: 650; line-height: 1.3; margin: 1.2em 0 0.5em; }
+.prose-fw h1 { font-size: 1.35em; } .prose-fw h2 { font-size: 1.2em; } .prose-fw h3 { font-size: 1.05em; }
+.prose-fw ul { list-style: disc; padding-left: 1.4em; } .prose-fw ol { list-style: decimal; padding-left: 1.4em; }
+.prose-fw li { margin: 0.25em 0; }
+.prose-fw a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
+.prose-fw strong { font-weight: 650; color: #fff; }
+.prose-fw blockquote { border-left: 3px solid var(--color-line); padding-left: 0.9em; color: var(--color-muted); }
+.prose-fw :not(pre) > code { font-family: var(--font-mono); font-size: 0.86em; background: var(--color-raised); border: 1px solid var(--color-line); border-radius: 5px; padding: 0.1em 0.35em; }
+.prose-fw pre { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 10px; padding: 0.9em 1em; overflow-x: auto; font-size: 13px; }
+.prose-fw pre code { font-family: var(--font-mono); }
+.prose-fw table { border-collapse: collapse; width: 100%; font-size: 14px; display: block; overflow-x: auto; }
+.prose-fw th, .prose-fw td { border-bottom: 1px solid var(--color-line); padding: 0.5em 0.8em; text-align: left; vertical-align: top; }
+.prose-fw th { color: var(--color-muted); font-weight: 600; }
+.prose-fw tr:last-child td { border-bottom: none; }
+.prose-fw hr { border: none; border-top: 1px solid var(--color-line); margin: 1.2em 0; }
+
+/* highlight.js, a dark palette that fits the theme. */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #c792ea; }
+.hljs-string, .hljs-attr, .hljs-template-tag { color: #a5e075; }
+.hljs-number, .hljs-literal { color: #f7a76c; }
+.hljs-comment, .hljs-quote { color: #6b7280; font-style: italic; }
+.hljs-title, .hljs-function .hljs-title, .hljs-section { color: #82aaff; }
+.hljs-variable, .hljs-params { color: #e8e8e8; }
+.hljs-type, .hljs-class .hljs-title { color: #ffcb6b; }
+
+@keyframes fw-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+.fw-pulse { animation: fw-pulse 1.2s ease-in-out infinite; }

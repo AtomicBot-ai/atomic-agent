@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window: core APIs and the app's own agent commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

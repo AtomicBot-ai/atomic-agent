@@ -1,0 +1,353 @@
+//! Forgeworks AI frontend: Tauri shell over the existing Forgeworks agent.
+//!
+//! The Rust side owns the agent process and every HTTP call to it, so the
+//! agent's key never reaches the web view. The window talks to it through the
+//! commands below and receives `agent-status`, `chat` and `approval` events.
+
+mod agent;
+
+use agent::{Agent, Paths};
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Status {
+    Starting { step: String },
+    Ready { port: u16, llama: Value },
+    DesktopOpen { pid: i32 },
+    Error { message: String },
+}
+
+#[derive(Default)]
+struct Inner {
+    agent: Option<Agent>,
+    status: Option<Status>,
+    /// Running turns: their completion id (for the agent's cancel route) and stream task.
+    turns: HashMap<String, (Option<String>, tauri::async_runtime::JoinHandle<()>)>,
+    events: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+#[derive(Clone, Default)]
+struct App(Arc<Mutex<Inner>>);
+
+impl App {
+    fn conn(&self) -> Result<(String, String), String> {
+        let inner = self.0.lock().unwrap();
+        match &inner.agent {
+            Some(a) => Ok((a.base(), a.key.clone())),
+            None => Err("The agent is not running.".into()),
+        }
+    }
+    fn set_status(&self, handle: &AppHandle, status: Status) {
+        self.0.lock().unwrap().status = Some(status.clone());
+        let _ = handle.emit("agent-status", status);
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().expect("http client")
+}
+
+async fn wait_healthy(base: &str, key: &str) -> Result<Value, String> {
+    let c = client();
+    for _ in 0..240 {
+        if let Ok(res) = c.get(format!("{base}/health")).bearer_auth(key).timeout(Duration::from_secs(5)).send().await {
+            if res.status().is_success() {
+                return res.json::<Value>().await.map_err(|e| e.to_string());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err("The agent did not answer within two minutes.".into())
+}
+
+/// Start (or restart) the agent unless the desktop has the data folder open.
+async fn boot(handle: AppHandle, app: App) {
+    let paths = Paths::from_env();
+    if let Some(pid) = agent::desktop_running(&paths) {
+        app.set_status(&handle, Status::DesktopOpen { pid });
+        return;
+    }
+    app.set_status(&handle, Status::Starting { step: "Preparing the agent".into() });
+    let started = tauri::async_runtime::spawn_blocking({
+        let paths = paths.clone();
+        move || {
+            agent::reap_orphan(&paths);
+            let bin = agent::agent_binary(&paths)?;
+            let log = paths.app_dir.join("agent.log");
+            let _ = std::fs::create_dir_all(&paths.app_dir);
+            Agent::start(&paths, &bin, Some(log))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    let agent = match started {
+        Ok(a) => a,
+        Err(message) => return app.set_status(&handle, Status::Error { message }),
+    };
+    let (base, key, port) = (agent.base(), agent.key.clone(), agent.port);
+    if let Some(mut old) = app.0.lock().unwrap().agent.replace(agent) {
+        old.stop();
+    }
+    app.set_status(&handle, Status::Starting { step: "Waiting for the agent".into() });
+    match wait_healthy(&base, &key).await {
+        Ok(health) => {
+            let llama = health.get("llama").cloned().unwrap_or(Value::Null);
+            app.set_status(&handle, Status::Ready { port, llama });
+            watch_events(handle.clone(), app.clone(), base, key);
+        }
+        Err(message) => app.set_status(&handle, Status::Error { message }),
+    }
+}
+
+/// One SSE frame: `event:` name (default "message") and its `data:` lines.
+#[derive(Default)]
+struct Frame {
+    event: Option<String>,
+    data: String,
+}
+
+/// Feed raw bytes; returns complete frames, keeping a partial one buffered.
+fn sse_frames(buf: &mut String, chunk: &str) -> Vec<Frame> {
+    buf.push_str(&chunk.replace("\r\n", "\n"));
+    let mut out = Vec::new();
+    while let Some(end) = buf.find("\n\n") {
+        let block: String = buf.drain(..end + 2).collect();
+        let mut f = Frame::default();
+        for line in block.lines() {
+            if let Some(v) = line.strip_prefix("event:") {
+                f.event = Some(v.trim().to_string());
+            } else if let Some(v) = line.strip_prefix("data:") {
+                if !f.data.is_empty() {
+                    f.data.push('\n');
+                }
+                f.data.push_str(v.strip_prefix(' ').unwrap_or(v));
+            }
+        }
+        if !f.data.is_empty() {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Approval requests (and their replay on connect), forwarded to the window.
+fn watch_events(handle: AppHandle, app: App, base: String, key: String) {
+    let task = tauri::async_runtime::spawn(async move {
+        let c = client();
+        loop {
+            if let Ok(res) = c.get(format!("{base}/api/events")).bearer_auth(&key).send().await {
+                let mut stream = res.bytes_stream();
+                let mut buf = String::new();
+                while let Some(Ok(bytes)) = stream.next().await {
+                    for f in sse_frames(&mut buf, &String::from_utf8_lossy(&bytes)) {
+                        let data: Value = serde_json::from_str(&f.data).unwrap_or(Value::Null);
+                        let _ = handle.emit("approval", json!({ "event": f.event.unwrap_or_default(), "data": data }));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    if let Some(old) = app.0.lock().unwrap().events.replace(task) {
+        old.abort();
+    }
+}
+
+#[tauri::command]
+fn agent_status(app: State<App>) -> Option<Status> {
+    app.0.lock().unwrap().status.clone()
+}
+
+#[tauri::command]
+async fn agent_restart(handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+    let app = app.inner().clone();
+    boot(handle, app).await;
+    Ok(())
+}
+
+/// Read-only API calls the window may make.
+#[tauri::command]
+async fn api_get(path: String, app: State<'_, App>) -> Result<Value, String> {
+    if !(path.starts_with("/api/") || path == "/health" || path.starts_with("/health?")) || path.contains("..") {
+        return Err("path not allowed".into());
+    }
+    let (base, key) = app.conn()?;
+    let res = client().get(format!("{base}{path}")).bearer_auth(key).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(body.pointer("/error/message").and_then(Value::as_str).map(str::to_string).unwrap_or(format!("HTTP {status}")));
+    }
+    Ok(body)
+}
+
+async fn post(app: &App, path: &str, body: Value) -> Result<Value, String> {
+    let (base, key) = app.conn()?;
+    let res = client().post(format!("{base}{path}")).bearer_auth(key).json(&body).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
+    let status = res.status();
+    let value: Value = res.json().await.unwrap_or(Value::Null);
+    if status.is_success() { Ok(value) } else {
+        Err(value.pointer("/error/message").and_then(Value::as_str).map(str::to_string).unwrap_or(format!("HTTP {status}")))
+    }
+}
+
+#[tauri::command]
+async fn steer(session_id: String, text: String, app: State<'_, App>) -> Result<Value, String> {
+    post(app.inner(), &format!("/api/sessions/{}/steer", urlencode(&session_id)), json!({ "text": text })).await
+}
+
+#[tauri::command]
+async fn resolve_approval(approval_id: String, decision: String, app: State<'_, App>) -> Result<Value, String> {
+    if !["allow-once", "allow-in-chat", "deny"].contains(&decision.as_str()) {
+        return Err("unknown decision".into());
+    }
+    post(app.inner(), "/api/approval/resolve", json!({ "approvalId": approval_id, "decision": decision })).await
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+
+/// Send one user message and stream the turn back as `chat` events:
+/// `{turnId, event, data}` for every agent frame, then `done`, `aborted` or `error`.
+#[tauri::command]
+async fn chat_send(turn_id: String, session_id: String, text: String, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+    let (base, key) = app.conn()?;
+    let app = app.inner().clone();
+    let emit = {
+        let handle = handle.clone();
+        let turn_id = turn_id.clone();
+        move |event: &str, data: Value| { let _ = handle.emit("chat", json!({ "turnId": turn_id, "event": event, "data": data })); }
+    };
+    let body = json!({
+        "model": "atomic-agent", "stream": true, "session_id": session_id,
+        "messages": [{ "role": "user", "content": text }],
+    });
+    let task_app = app.clone();
+    let task_turn = turn_id.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        let res = client().post(format!("{base}/v1/chat/completions")).bearer_auth(&key)
+            .header("x-atomic-extensions", "1").json(&body).send().await;
+        let res = match res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => { emit("error", json!({ "error": format!("HTTP {}", r.status()), "transport": true })); return; }
+            Err(e) => { emit("error", json!({ "error": e.to_string(), "transport": true })); return; }
+        };
+        if let Some(cid) = res.headers().get("x-atomic-completion-id").and_then(|v| v.to_str().ok()) {
+            if let Some(entry) = task_app.0.lock().unwrap().turns.get_mut(&task_turn) { entry.0 = Some(cid.to_string()); }
+        }
+        let mut stream = res.bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            let bytes = match chunk { Ok(b) => b, Err(e) => { emit("error", json!({ "error": e.to_string(), "transport": true })); break; } };
+            for f in sse_frames(&mut buf, &String::from_utf8_lossy(&bytes)) {
+                if f.data == "[DONE]" { continue; }
+                let data: Value = serde_json::from_str(&f.data).unwrap_or(Value::Null);
+                let name = match f.event.as_deref() {
+                    Some(n) if n != "message" => n.to_string(),
+                    _ if data.get("object").and_then(Value::as_str) == Some("atomic.steer_applied") => "steer_applied".into(),
+                    _ => "delta".into(),
+                };
+                emit(&name, data);
+            }
+        }
+        task_app.0.lock().unwrap().turns.remove(&task_turn);
+        emit("done", Value::Null);
+    });
+    app.0.lock().unwrap().turns.insert(turn_id, (None, task));
+    Ok(())
+}
+
+/// Stop a turn: ask the agent to end it by completion id, then drop the stream.
+#[tauri::command]
+async fn chat_cancel(turn_id: String, handle: AppHandle, app: State<'_, App>) -> Result<bool, String> {
+    let entry = app.0.lock().unwrap().turns.remove(&turn_id);
+    let Some((cid, task)) = entry else { return Ok(false) };
+    if let Some(cid) = cid {
+        let _ = post(app.inner(), &format!("/v1/chat/completions/{}/cancel", urlencode(&cid)), json!({})).await;
+    }
+    task.abort();
+    let _ = handle.emit("chat", json!({ "turnId": turn_id, "event": "aborted", "data": null }));
+    Ok(true)
+}
+
+#[tauri::command]
+fn new_id() -> String {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).expect("system random source");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+pub fn run() {
+    let app = App::default();
+    tauri::Builder::default()
+        .manage(app.clone())
+        .setup(move |a| {
+            let handle = a.handle().clone();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { boot(handle, app).await });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id])
+        .build(tauri::generate_context!())
+        .expect("error while building Forgeworks AI")
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let app = handle.state::<App>();
+                let mut inner = app.0.lock().unwrap();
+                if let Some(mut a) = inner.agent.take() { a.stop(); }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_frames_split_across_chunks() {
+        let mut buf = String::new();
+        assert!(sse_frames(&mut buf, "event: session_id\ndata: {\"a\"").is_empty());
+        let frames = sse_frames(&mut buf, ":1}\n\ndata: [DONE]\n\n: keepalive\n\n");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].event.as_deref(), Some("session_id"));
+        assert_eq!(frames[0].data, "{\"a\":1}");
+        assert_eq!(frames[1].data, "[DONE]");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn crlf_frames_parse() {
+        let mut buf = String::new();
+        let f = sse_frames(&mut buf, "event: error\r\ndata: {\"error\":\"x\"}\r\n\r\n");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].event.as_deref(), Some("error"));
+    }
+
+    #[test]
+    fn ids_are_uuid_v4() {
+        let id = new_id();
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+    }
+
+    #[test]
+    fn urlencode_keeps_uuid() {
+        assert_eq!(urlencode("a1-b2"), "a1-b2");
+        assert_eq!(urlencode("a/b"), "a%2Fb");
+    }
+}

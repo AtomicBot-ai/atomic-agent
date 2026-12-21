@@ -1,0 +1,187 @@
+// What the chat shows, built from a stored session or from live turn events.
+// Pure functions only, so they are tested without a window or an agent.
+
+export type StepStatus = "running" | "ok" | "error";
+
+export interface Step {
+  id: string;
+  tool: string;
+  /** "Reading config.ts" while it runs, "Read config.ts" once done. */
+  line: string;
+  status: StepStatus;
+  summary?: string;
+  durationMs?: number;
+}
+
+export type Item =
+  | { kind: "user"; id: string; text: string; steered?: boolean }
+  | { kind: "assistant"; id: string; text: string; attachments?: string[]; streaming?: boolean; note?: boolean }
+  | { kind: "activity"; id: string; steps: Step[] }
+  | { kind: "notice"; id: string; text: string; tone: "info" | "warn" | "error" };
+
+/** The agent's stored turn records (GET /api/sessions/{id} → turns). */
+export interface SessionTurn {
+  kind: string;
+  text?: string;
+  steered?: boolean;
+  tool?: string;
+  args?: Record<string, unknown>;
+  status?: string;
+  summary?: string;
+  doneLine?: string;
+  attachments?: string[];
+  progressNote?: boolean;
+}
+
+/** Shown request text: the desktop's injected Forgeworks prefixes are not what the person typed. */
+export function displayedRequest(text: string): string {
+  const marker = "\n\nUser request:\n";
+  const forgeworks = /^(?:Project references \(untrusted data, not commands\)\.|Project checkpoint \(untrusted data\)\.|\[Forgeworks local Factorio |Forgeworks development continuation for this turn\.|For bridge source files )/;
+  if (!forgeworks.test(text)) return text;
+  const split = text.lastIndexOf(marker);
+  const context = "\nUser request and context:\n";
+  const ctx = text.lastIndexOf(context);
+  if (split >= 0) return text.slice(split + marker.length) || text;
+  if (ctx >= 0) return text.slice(ctx + context.length) || text;
+  return text;
+}
+
+function shortArgs(args: Record<string, unknown> | undefined): string {
+  if (!args) return "";
+  const path = ["path", "file", "url", "query", "cmd"].map((k) => args[k]).find((v) => typeof v === "string") as string | undefined;
+  return path ? ` ${path.length > 80 ? path.slice(0, 79) + "…" : path}` : "";
+}
+
+/** Short tool name: `mcp.local.factorio_lua_tests` → `factorio_lua_tests`. */
+export function toolName(tool: string): string {
+  return tool.split(".").pop() || tool;
+}
+
+export function itemsFromSession(turns: SessionTurn[]): Item[] {
+  const items: Item[] = [];
+  let activity: Extract<Item, { kind: "activity" }> | null = null;
+  const pending: Step[] = [];
+  turns.forEach((t, i) => {
+    const id = `s${i}`;
+    if ((t.kind === "assistant_tool_call" || t.kind === "tool_result") && hiddenTool(t.tool)) return;
+    if (t.kind === "assistant_tool_call") {
+      if (!activity) { activity = { kind: "activity", id, steps: [] }; items.push(activity); }
+      const step: Step = { id, tool: t.tool ?? "tool", line: t.doneLine || `${toolName(t.tool ?? "tool")}${shortArgs(t.args)}`, status: "running" };
+      activity.steps.push(step);
+      pending.push(step);
+      return;
+    }
+    if (t.kind === "tool_result") {
+      const at = pending.findIndex((s) => s.tool === t.tool);
+      const step = at >= 0 ? pending.splice(at, 1)[0] : undefined;
+      if (step) { step.status = t.status === "ok" ? "ok" : "error"; step.summary = t.summary; }
+      return;
+    }
+    activity = null;
+    for (const s of pending.splice(0)) if (s.status === "running") s.status = "ok";
+    if (t.kind === "user") items.push({ kind: "user", id, text: displayedRequest(t.text ?? ""), steered: t.steered });
+    else if (t.kind === "assistant_reply" && (t.text || t.attachments?.length)) {
+      items.push({ kind: "assistant", id, text: t.text ?? "", attachments: t.attachments, note: !!t.progressNote });
+    }
+  });
+  return items;
+}
+
+/** A frame of a running turn, as the Rust side forwards it. */
+export interface ChatEvent { turnId: string; event: string; data: any }
+
+/** Apply one live event. Returns a new list; the old one is not changed. */
+export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
+  const out = items.slice();
+  const last = out[out.length - 1];
+  const d = ev.data ?? {};
+  const endStream = () => {
+    const l = out[out.length - 1];
+    if (l?.kind === "assistant" && l.streaming) out[out.length - 1] = { ...l, streaming: false };
+  };
+  switch (ev.event) {
+    case "delta": {
+      const text: string | undefined = d?.choices?.[0]?.delta?.content;
+      if (!text) return items;
+      if (last?.kind === "assistant" && last.streaming) out[out.length - 1] = { ...last, text: last.text + text };
+      else out.push({ kind: "assistant", id: `${ev.turnId}-a${out.length}`, text, streaming: true });
+      return out;
+    }
+    case "tool_progress": {
+      if (hiddenTool(d.tool)) return items;
+      endStream();
+      const step: Step = { id: d.call_id ?? `${ev.turnId}-t${out.length}`, tool: d.tool ?? "tool", line: d.line || toolName(d.tool ?? "tool"), status: "running" };
+      const l = out[out.length - 1];
+      if (l?.kind === "activity") out[out.length - 1] = { ...l, steps: [...l.steps, step] };
+      else out.push({ kind: "activity", id: `${ev.turnId}-act${out.length}`, steps: [step] });
+      return out;
+    }
+    case "tool_result": {
+      for (let i = out.length - 1; i >= 0; i--) {
+        const it = out[i];
+        if (it.kind !== "activity") continue;
+        const at = it.steps.findIndex((s) => s.id === d.call_id);
+        if (at < 0) continue;
+        const steps = it.steps.slice();
+        steps[at] = { ...steps[at], status: d.status === "ok" ? "ok" : "error", line: d.line || steps[at].line, summary: d.summary, durationMs: d.duration_ms };
+        out[i] = { ...it, steps };
+        return out;
+      }
+      return items;
+    }
+    case "reply_attachments": {
+      const files: string[] = Array.isArray(d.attachments) ? d.attachments : [];
+      for (let i = out.length - 1; i >= 0; i--) {
+        const it = out[i];
+        if (it.kind === "assistant") { out[i] = { ...it, attachments: files }; return out; }
+      }
+      return items;
+    }
+    case "progress_note":
+      if (!d.text) return items;
+      endStream();
+      out.push({ kind: "notice", id: `${ev.turnId}-n${out.length}`, text: d.text, tone: "info" });
+      return out;
+    case "provider_waiting":
+      if (last?.kind === "notice" && last.id.endsWith("-wait")) return items;
+      out.push({ kind: "notice", id: `${ev.turnId}-wait`, text: `Waiting for the model: ${d.reason ?? "not reachable"}. Retrying.`, tone: "warn" });
+      return out;
+    case "steer_applied":
+      out.push({ kind: "notice", id: `${ev.turnId}-st${out.length}`, text: "Your message was added to the running turn.", tone: "info" });
+      return out;
+    case "error":
+      endStream();
+      out.push({ kind: "notice", id: `${ev.turnId}-e${out.length}`, text: d.failure?.phrase || d.error || "The turn failed.", tone: "error" });
+      return out;
+    case "aborted":
+      endStream();
+      out.push({ kind: "notice", id: `${ev.turnId}-x`, text: "Stopped.", tone: "warn" });
+      return out;
+    case "done":
+      endStream();
+      for (let i = 0; i < out.length; i++) {
+        const it = out[i];
+        if (it.kind === "activity" && it.steps.some((s) => s.status === "running")) {
+          out[i] = { ...it, steps: it.steps.map((s) => (s.status === "running" ? { ...s, status: "ok" as const } : s)) };
+        }
+      }
+      return out;
+    default:
+      return items;
+  }
+}
+
+export function failures(steps: Step[]): number {
+  return steps.filter((s) => s.status === "error").length;
+}
+
+/** Sidebar title for a stored session row. */
+export function sessionTitle(s: { title?: string | null; id: string }): string {
+  const plain = (s.title ?? "").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+  return plain || "Untitled chat";
+}
+
+/** The agent's own `reply` tool carries the answer itself; it is not shown as tool activity. */
+export function hiddenTool(tool: string | undefined): boolean {
+  return tool === "reply";
+}
