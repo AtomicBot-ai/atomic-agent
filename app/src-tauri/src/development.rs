@@ -368,6 +368,56 @@ pub fn panel(p: &Project) -> Panel {
     Panel { workspace: Some(ws.to_string_lossy().into_owned()), bridge, bridge_explicit, kits, builds }
 }
 
+/// changelog.txt files of mods (folders with info.json) under `folder`, at most 4 levels down.
+pub fn changelog_files(folder: &Path) -> Vec<String> {
+    let mut out = vec![];
+    let Ok(root) = fs::canonicalize(folder) else { return out };
+    let mut queue = vec![(root, 0usize)];
+    let mut seen = 0;
+    while let Some((dir, depth)) = queue.pop() {
+        seen += 1;
+        if seen > 4000 || out.len() >= 50 { break; }
+        let Ok(list) = fs::read_dir(&dir) else { continue };
+        if dir.join("info.json").is_file() {
+            let c = dir.join("changelog.txt");
+            if fs::symlink_metadata(&c).map(|m| m.is_file()).unwrap_or(false) { out.push(c.to_string_lossy().into_owned()); }
+        }
+        if depth >= 4 { continue; }
+        for e in list.flatten().take(500) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || ["node_modules", "Builds", "graphics", "sounds", "locale", "__pycache__"].contains(&name.as_str()) { continue; }
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { queue.push((e.path(), depth + 1)); }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Put `entry` (a block opening with 99 dashes and a `Version:` line) at the top of a changelog.txt.
+/// Refused when that version already has a block.
+pub fn changelog_prepend(path: &Path, entry: &str) -> Result<(), String> {
+    let dashes = "-".repeat(99);
+    let entry = entry.replace("\r\n", "\n");
+    let mut lines = entry.lines();
+    if lines.next().map(str::trim_end) != Some(dashes.as_str()) { return Err("The entry must start with a line of 99 dashes.".into()); }
+    let version = lines.next().and_then(|l| l.trim().strip_prefix("Version:")).map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty()).ok_or("The second line must be \"Version: x.y.z\".")?;
+    if entry.len() > 64 * 1024 { return Err("The entry is too long.".into()); }
+    let meta = fs::symlink_metadata(path).map_err(|_| "The changelog is not there.".to_string())?;
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 { return Err("Not a changelog file this can change.".into()); }
+    let old = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if old.lines().any(|l| l.trim().strip_prefix("Version:").is_some_and(|v| v.trim() == version)) {
+        return Err(format!("changelog.txt already has a Version: {version} block; edit that one instead."));
+    }
+    let mut text = entry.trim_end().to_string();
+    text.push('\n');
+    text.push_str(&old);
+    let tmp = path.with_file_name(".changelog.txt.forgeworks-tmp");
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::set_permissions(&tmp, meta.permissions()).ok();
+    fs::rename(&tmp, path).map_err(|e| { let _ = fs::remove_file(&tmp); e.to_string() })
+}
+
 /// Where the bridge keeps finished builds for the workspace holding `folder`.
 pub fn builds_root(folder: &Path) -> Option<PathBuf> {
     let dir = workspace_for(folder)?.join("Factorio-Mods/Builds");
@@ -376,6 +426,25 @@ pub fn builds_root(folder: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn changelog_helpers() {
+        let d = std::env::temp_dir().join(format!("fw-cl-{}", std::process::id()));
+        let m = d.join("modsrc/foi_0.16.0");
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(m.join("info.json"), "{}").unwrap();
+        let dashes = "-".repeat(99);
+        std::fs::write(m.join("changelog.txt"), format!("{dashes}\nVersion: 0.15.0\nDate: 2026-12-20\n  Changes:\n    - Old.\n")).unwrap();
+        let files = super::changelog_files(&d);
+        assert_eq!(files.len(), 1);
+        let path = std::path::Path::new(&files[0]);
+        super::changelog_prepend(path, &format!("{dashes}\nVersion: 0.16.0\nDate: 2026-12-21\n  Bugfixes:\n    - New.\n")).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with(&format!("{dashes}\nVersion: 0.16.0")));
+        assert!(text.contains("Version: 0.15.0"));
+        assert!(super::changelog_prepend(path, &format!("{dashes}\nVersion: 0.16.0\n")).unwrap_err().contains("already"));
+        assert!(super::changelog_prepend(path, "Version: 0.17.0\n").is_err());
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {

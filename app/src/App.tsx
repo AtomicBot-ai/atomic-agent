@@ -31,17 +31,20 @@ function rememberedLevels(): Record<string, ReasoningLevel> {
   try { const v = JSON.parse(localStorage.getItem("fw-reasoning") || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
 }
 
+/** A chat window opened from the main one (`?chat=<id>`): starts on that chat, without the sidebar. */
+const WINDOW_CHAT = new URLSearchParams(window.location.search).get("chat");
+
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [allSessions, setSessions] = useState<SessionRow[]>([]);
   const sessions = allSessions.filter((s) => !s.trashed);
   const trash = allSessions.filter((s) => s.trashed);
-  const [current, setCurrent] = useState<string | null>(null);
+  const [current, setCurrent] = useState<string | null>(WINDOW_CHAT);
   const [items, setItems] = useState<Record<string, Item[]>>({});
   /** sessionId → running turnId. */
   const [running, setRunning] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<Approval[]>([]);
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebar, setSidebar] = useState(!WINDOW_CHAT);
   const [pinned, setPinned] = useState<string[]>(() => prefs.pins());
   const [zoom, setZoom] = useState(() => prefs.zoom());
   useEffect(() => { prefs.applyZoom(zoom); }, [zoom]);
@@ -59,6 +62,23 @@ export default function App() {
   /** What the last turn sent from this app carried, per chat. */
   const [turnInfo, setTurnInfo] = useState<Record<string, TurnInfo>>({});
   const turnSession = useRef(new Map<string, string>());
+  // Turns other windows started: found through the app's live turn list, then followed here.
+  const adopting = useRef(false);
+  const adopted = useRef(new Set<string>());
+  const adopt = useRef<(turnId: string) => void>(() => {});
+  adopt.current = () => {
+    if (adopting.current) return;
+    adopting.current = true;
+    setTimeout(() => {
+      api.liveTurns().then((live) => {
+        const fresh = Object.entries(live).filter(([t]) => !turnSession.current.has(t));
+        for (const [t, sid] of fresh) { turnSession.current.set(t, sid); adopted.current.add(t); }
+        if (fresh.length) setRunning((r) => ({ ...r, ...Object.fromEntries(fresh.map(([t, s]) => [s, t])) }));
+        for (const [, sid] of fresh) api.loadSession(sid).then((turns) => setItems((all) => ({ ...all, [sid]: itemsFromSession(turns) }))).catch(() => {});
+        if (fresh.length) refreshSessions();
+      }).catch(() => {}).finally(() => { adopting.current = false; });
+    }, 150);
+  };
   /** After a turn: refresh versions and earlier answers when that chat is open. */
   const extrasFor = useRef<(sid: string) => void>(() => {});
   /** Live turns the Guard watches, by turn id. */
@@ -96,11 +116,16 @@ export default function App() {
       api.onStatus(setStatus),
       api.onChat((ev: ChatEvent) => {
         const sid = turnSession.current.get(ev.turnId);
-        if (!sid) return;
+        // A turn started in another window: learn its chat (no Guard here; the sending window runs it).
+        if (!sid) { if (ev.event !== "done" && ev.event !== "aborted") adopt.current(ev.turnId); return; }
         setItems((all) => ({ ...all, [sid]: applyEvent(all[sid] ?? [], ev) }));
         const watched = guarded.current.get(ev.turnId);
         if (watched) runGuard(watched, ev);
         if (ev.event === "done" || ev.event === "aborted") {
+          // Followed from another window: the store has the whole turn, including what was asked.
+          if (adopted.current.delete(ev.turnId)) {
+            setTimeout(() => api.loadSession(sid).then((turns) => setItems((all) => ({ ...all, [sid]: itemsFromSession(turns) }))).catch(() => {}), 300);
+          }
           turnSession.current.delete(ev.turnId);
           guarded.current.delete(ev.turnId);
           setRunning((r) => { if (r[sid] !== ev.turnId) return r; const n = { ...r }; delete n[sid]; return n; });
@@ -114,7 +139,7 @@ export default function App() {
         setApprovals((list) => (list.some((a) => a.approvalId === data.approvalId) ? list : [...list, data as Approval]));
       }),
     ];
-    offs.push(api.onCloseRequested(() => setConfirmClose(true)));
+    if (!WINDOW_CHAT) offs.push(api.onCloseRequested(() => setConfirmClose(true)));
     api.agentStatus().then((s) => s && setStatus(s));
     return () => { offs.forEach((p) => p.then((off) => off())); };
   }, [refreshSessions]);
@@ -128,7 +153,8 @@ export default function App() {
       if (!entries.length) return;
       for (const [turnId, sid] of entries) {
         turnSession.current.set(turnId, sid);
-        guarded.current.set(turnId, { turnId, sessionId: sid, project: "local", local: true });
+        // Only the main window picks up the Guard for turns it finds running.
+        if (!WINDOW_CHAT) guarded.current.set(turnId, { turnId, sessionId: sid, project: "local", local: true });
       }
       setRunning((r) => ({ ...r, ...Object.fromEntries(entries.map(([t, s]) => [s, t])) }));
       for (const [, sid] of entries) {
@@ -177,6 +203,9 @@ export default function App() {
       .then((turns) => setItems((all) => ({ ...all, [id]: itemsFromSession(turns) })))
       .catch((e) => setError(String(e)));
   }, [running, loadExtras, items]);
+
+  // A chat window loads its chat once the agent is ready.
+  useEffect(() => { if (ready && WINDOW_CHAT) open(WINDOW_CHAT); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = useCallback(async (text: string) => {
     setError(null);
@@ -375,8 +404,10 @@ export default function App() {
   const lastAnswer = (() => { for (let i = shown.length - 1; i >= 0; i--) { if (shown[i].kind === "user") return -1; if (shown[i].kind === "assistant") return i; } return -1; })();
   const level = chatLevels[current ?? "new"] ?? "auto";
   const row = current ? allSessions.find((s) => s.id === current) : undefined;
-  const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin", title?: string) => {
+  const sessionTitleOf = (id: string) => sessionTitle(allSessions.find((s) => s.id === id) ?? { id, title: null });
+  const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin" | "window", title?: string) => {
     if (!current) return;
+    if (what === "window") { api.openChatWindow(current, sessionTitleOf(current)).catch((e) => setError(String(e))); return; }
     if (what === "pin") { const next = prefs.togglePin(pinned, current); setPinned(next); prefs.setPins(next); return; }
     setError(null);
     try {
@@ -536,7 +567,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto p-3">
             {panel === "development"
               ? <DevelopmentTab sessionId={current} project={chatProject} last={current ? turnInfo[current] : undefined} />
-              : <FactorioPanel project={chatProject} items={all} chatTitle={title} onChanged={refreshSessions} />}
+              : <FactorioPanel project={chatProject} items={all} chatTitle={title} onOpenChat={open} onChanged={refreshSessions} />}
           </div>
         </aside>
       )}

@@ -235,3 +235,9 @@ export const revealBuild = (projectId: string, path: string) => invoke<void>("re
 export interface StableCopy { path: string; removed: string[]; release: Release }
 /** Save a copy of a checked ZIP without dev/test files (null when the dialog was cancelled). */
 export const releaseStable = (token: string) => invoke<StableCopy | null>("release_stable", { token });
+
+/** Open a chat in its own window (or bring that window forward). */
+export const openChatWindow = (sessionId: string, title: string) => invoke<void>("open_chat_window", { sessionId, title });
+/** changelog.txt files of the project's mods, and putting a new version block at the top of one. */
+export const changelogTargets = (projectId: string) => invoke<string[]>("changelog_targets", { projectId });
+export const changelogInsert = (projectId: string, path: string, entry: string) => invoke<void>("changelog_insert", { projectId, path, entry });

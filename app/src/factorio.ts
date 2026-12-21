@@ -1,5 +1,5 @@
 import type { AcceptanceItem } from "./api";
-import type { Item, Step } from "./model";
+import type { Item, SessionTurn, Step } from "./model";
 import { cleanSummary, skippedStep, toolName } from "./model";
 
 /** Bullet points under an answer's "Still open" heading (one per open item). */
@@ -82,4 +82,97 @@ export function acceptanceBlock(list: AcceptanceItem[]): string {
     "",
     "",
   ].join("\n");
+}
+
+/** Bullets under the first heading matching `heading` (e.g. "Changes") in an answer. */
+export function sectionBullets(markdown: string, heading: RegExp): string[] {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((l) => { const m = /^\s*(?:#{1,6}\s*|\*\*)?\s*([^*#:]+?)\s*(?:\*\*)?\s*:?\s*$/.exec(l); return !!m && heading.test(m[1].trim()); });
+  if (start < 0) return [];
+  const out: string[] = [];
+  for (const l of lines.slice(start + 1)) {
+    if (/^\s*(#{1,6}\s|\*\*[^*]+\*\*\s*$)/.test(l)) break;
+    const m = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/.exec(l);
+    if (m) out.push(m[1].replace(/`/g, "").replace(/\*\*/g, "").trim());
+  }
+  return out;
+}
+
+/** Factorio's changelog categories, in the order the game lists them. */
+export const CHANGELOG_CATEGORIES = ["Major Features", "Features", "Minor Features", "Graphics", "Sounds", "Optimizations", "Balancing", "Combat Balancing",
+  "Circuit Network", "Changes", "Bugfixes", "Modding", "Scripting", "Gui", "Control", "Translation", "Debug", "Ease of use", "Info", "Locale", "Compatibility"] as const;
+
+/** A guess at the category for one change line. */
+export function categoryFor(line: string): (typeof CHANGELOG_CATEGORIES)[number] {
+  const l = line.toLowerCase();
+  if (/\b(fix|fixed|fixes|crash|desync|no longer|stale|wrong|broken|bug)\b/.test(l)) return "Bugfixes";
+  if (/\b(locale|translation|string)s?\b/.test(l)) return "Locale";
+  if (/\b(compat|compatib|cybersyn|ltn|space age|mod support)/.test(l)) return "Compatibility";
+  if (/\b(faster|performance|optimi[sz])/.test(l)) return "Optimizations";
+  if (/\b(gui|window|button|tooltip)\b/.test(l)) return "Gui";
+  if (/\b(add|adds|added|new)\b/.test(l)) return "Features";
+  return "Changes";
+}
+
+/** A Factorio changelog.txt block: 99 dashes, Version, Date, then categories with two- and four-space indents. */
+export function changelogEntry(version: string, date: string, lines: Array<{ category: string; text: string }>): string {
+  const out = ["-".repeat(99), `Version: ${version}`, `Date: ${date}`];
+  for (const cat of CHANGELOG_CATEGORIES) {
+    const rows = lines.filter((l) => l.category === cat && l.text.trim());
+    if (!rows.length) continue;
+    out.push(`  ${cat}:`);
+    for (const r of rows) {
+      const t = r.text.trim().replace(/\s*\n\s*/g, " ");
+      out.push(`    - ${/[.!?]$/.test(t) ? t : t + "."}`);
+    }
+  }
+  return out.join("\n") + "\n";
+}
+
+/** One factorio_lua_tests result read from a chat. */
+export interface LuaRun { at: number; sessionId: string; title: string; kit: string; version: string; passed: number; total: number; ok: boolean; failedCase: string | null; cached: boolean }
+
+/** The kit and mod version from a test source path (…/Tests/<kit>/modsrc/<name>_<version>). */
+export function kitOf(path: string): { kit: string; version: string } {
+  const parts = path.split("/").filter(Boolean);
+  const t = parts.lastIndexOf("Tests");
+  const kit = t >= 0 && parts[t + 1] ? parts[t + 1] : parts.slice(-3).join("/");
+  const ver = /_(\d+\.\d+\.\d+)$/.exec(parts[parts.length - 1] ?? "")?.[1] ?? "";
+  return { kit, version: ver };
+}
+
+/** factorio_lua_tests results in a chat's stored turns, oldest first. */
+export function luaRuns(turns: SessionTurn[], sessionId: string, title: string): LuaRun[] {
+  const out: LuaRun[] = [];
+  const open: SessionTurn[] = [];
+  let lastAt = 0;
+  for (const t of turns) {
+    if (t.at) lastAt = t.at;
+    if (t.kind === "assistant_tool_call" && toolName(t.tool ?? "") === "factorio_lua_tests") { open.push(t); continue; }
+    if (t.kind !== "tool_result" || toolName(t.tool ?? "") !== "factorio_lua_tests") continue;
+    const call = open.shift();
+    const text = cleanSummary(t.summary ?? "");
+    const i = text.indexOf("{");
+    if (i < 0) continue;
+    let r: Record<string, unknown>;
+    try { r = JSON.parse(text.slice(i, text.lastIndexOf("}") + 1)); } catch { continue; }
+    if (typeof r.total !== "number" || typeof r.passed !== "number") continue;
+    const src = typeof r.source === "string" ? r.source : typeof call?.args?.path === "string" ? (call.args.path as string) : "";
+    const { kit, version } = kitOf(src);
+    const failed = r.failed && typeof r.failed === "object" ? (r.failed as Record<string, unknown>) : null;
+    const failedCase = typeof r.failed === "string" ? r.failed : failed ? String(failed.name ?? failed.test ?? failed.case ?? JSON.stringify(failed)).slice(0, 200) : null;
+    out.push({ at: t.at ?? lastAt, sessionId, title, kit, version, passed: r.passed, total: r.total, ok: r.ok === true && r.passed === r.total, failedCase, cached: r.cached === true });
+  }
+  return out;
+}
+
+/** Per kit: runs oldest first, and when the current failing streak began (null when the last run passed). */
+export function historyByKit(runs: LuaRun[]): Array<{ kit: string; runs: LuaRun[]; failingSince: LuaRun | null; lastPass: LuaRun | null }> {
+  const by = new Map<string, LuaRun[]>();
+  for (const r of [...runs].sort((a, b) => a.at - b.at)) by.set(r.kit, [...(by.get(r.kit) ?? []), r]);
+  return [...by.entries()].map(([kit, list]) => {
+    let i = list.length - 1;
+    while (i >= 0 && !list[i].ok) i--;
+    return { kit, runs: list, failingSince: i < list.length - 1 ? list[i + 1] : null, lastPass: i >= 0 ? list[i] : null };
+  }).sort((a, b) => (b.runs[b.runs.length - 1]?.at ?? 0) - (a.runs[a.runs.length - 1]?.at ?? 0));
 }

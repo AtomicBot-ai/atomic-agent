@@ -7,7 +7,7 @@ import { formatAgo, formatBytes, type ObjectiveRecord, type Project } from "../p
 import { IconCheck } from "../icons";
 import { Select } from "./Select";
 import { ZipCard } from "./Message";
-import { AcceptanceSection, CompareView, HealthSection } from "./FactorioTools";
+import { AcceptanceSection, ChangelogSection, CompareView, HealthSection, TestHistorySection } from "./FactorioTools";
 import type { BuildDiff } from "../api";
 
 export type TurnInfo = BuiltTurn & { at: number };
@@ -109,7 +109,7 @@ const modeText = (mode: string) => mode === "off"
   : `Development turns are tagged [Forgeworks local Factorio ${mode}] and carry the Factorio 2.1 bridge guidance.`;
 
 /** Kits, builds, objectives and the bridge route for a project; with `items`, this chat's Factorio calls too. */
-export function FactorioPanel({ project, items, onChanged, wide, chatTitle }: { project: Project | null; items?: Item[]; onChanged: () => void; wide?: boolean; chatTitle?: string }) {
+export function FactorioPanel({ project, items, onChanged, wide, chatTitle, onOpenChat }: { project: Project | null; items?: Item[]; onChanged: () => void; wide?: boolean; chatTitle?: string; onOpenChat?: (id: string) => void }) {
   const [data, setData] = useState<PanelData | null>(null);
   const [objectives, setObjectives] = useState<ObjectiveRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -219,6 +219,10 @@ export function FactorioPanel({ project, items, onChanged, wide, chatTitle }: { 
             </div>
           )}
       </section>
+
+      <TestHistorySection projectId={project.id} onOpenChat={onOpenChat} className={section} heading={heading} />
+      <ChangelogSection projectId={project.id} items={items} className={section} heading={heading}
+        version={data?.builds[0] ? /_(\d+\.\d+\.\d+)\.zip$/i.exec(data.builds[0].name)?.[1] ?? null : null} />
 
       <section className={section}>
         <h3 className={heading}>Objectives</h3>

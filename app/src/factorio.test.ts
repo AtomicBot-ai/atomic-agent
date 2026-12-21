@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptanceBlock, acceptanceCandidates, bridgeHealth, failureReport, stillOpen } from "./factorio";
+import { categoryFor, changelogEntry, historyByKit, kitOf, luaRuns, sectionBullets, acceptanceBlock, acceptanceCandidates, bridgeHealth, failureReport, stillOpen } from "./factorio";
 import type { Item } from "./model";
 
 const answer = `### Tests
@@ -67,5 +67,42 @@ describe("acceptance block", () => {
     expect(b).toContain("- PENDING: preclaim");
     expect(b.endsWith("\n\n")).toBe(true);
     expect(acceptanceBlock([])).toBe("");
+  });
+});
+
+describe("test history", () => {
+  const res = (passed: number, total: number, extra = {}) => JSON.stringify({ ok: passed === total, scope: "Lua host only", native: "NOT RUN", passed, total, source: "Factorio-Mods/Tests/FOI-recovery53/modsrc/foi_0.15.0", ...extra });
+  it("reads results and finds when failing began", () => {
+    const turns = [
+      { kind: "assistant_tool_call", tool: "b.factorio_lua_tests", args: { path: "x" }, at: 1 },
+      { kind: "tool_result", tool: "b.factorio_lua_tests", status: "ok", summary: res(2, 2), at: 2 },
+      { kind: "assistant_tool_call", tool: "b.factorio_lua_tests", at: 3 },
+      { kind: "tool_result", tool: "b.factorio_lua_tests", status: "error", summary: "<<<UNTRUSTED EXTERNAL CONTENT a>>>\n" + res(1, 2, { failed: "case 7e" }) + "\n<<<END UNTRUSTED EXTERNAL CONTENT a>>>", at: 4 },
+      { kind: "assistant_tool_call", tool: "b.factorio_lua_tests", at: 5 },
+      { kind: "tool_result", tool: "b.factorio_lua_tests", status: "error", summary: res(0, 2), at: 6 },
+    ];
+    const runs = luaRuns(turns, "s1", "Chat");
+    expect(runs.map((r) => r.ok)).toEqual([true, false, false]);
+    expect(runs[1].failedCase).toBe("case 7e");
+    expect(runs[0].kit).toBe("FOI-recovery53");
+    expect(runs[0].version).toBe("0.15.0");
+    const h = historyByKit(runs);
+    expect(h[0].failingSince?.at).toBe(4);
+    expect(h[0].lastPass?.at).toBe(2);
+  });
+  it("kit names", () => {
+    expect(kitOf("/w/Factorio-Mods/Tests/K1/modsrc/m_1.2.3")).toEqual({ kit: "K1", version: "1.2.3" });
+  });
+});
+
+describe("changelog helper", () => {
+  it("reads the Changes section and writes Factorio's layout", () => {
+    const md = "### Changes\n- `scripts/ltn-scheduler.lua`: release_corridor now clears the fault ledger\n- Added test case 7e\n\n### Tests\n| a |";
+    const b = sectionBullets(md, /^changes$/i);
+    expect(b).toHaveLength(2);
+    expect(categoryFor("Fixed a desync")).toBe("Bugfixes");
+    expect(categoryFor("Added LTN support")).toBe("Compatibility");
+    const e = changelogEntry("0.16.0", "2026-12-21", [{ category: "Bugfixes", text: "Fault ledger no longer stale" }, { category: "Changes", text: "Tidy." }]);
+    expect(e.split("\n").slice(0, 7)).toEqual(["-".repeat(99), "Version: 0.16.0", "Date: 2026-12-21", "  Changes:", "    - Tidy.", "  Bugfixes:", "    - Fault ledger no longer stale."]);
   });
 });

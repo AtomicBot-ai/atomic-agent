@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconMore } from "../icons";
 import { Dialog } from "./ProjectPage";
 
-type Action = "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin";
+type Action = "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin" | "window";
 
 /** The current chat's actions: rename, archive, export as Markdown, move to trash. */
 export function ChatMenu({ title, archived, pinned, onAction }: { title: string; archived: boolean; pinned: boolean; onAction: (a: Action, title?: string) => void }) {
@@ -29,6 +29,7 @@ export function ChatMenu({ title, archived, pinned, onAction }: { title: string;
       {open && (
         <div role="menu" className="absolute right-0 z-20 mt-1 w-52 rounded-xl border border-line bg-panel p-1 shadow-xl">
           <button role="menuitem" className={item} onClick={() => pick("rename")}>Rename…</button>
+          <button role="menuitem" className={item} onClick={() => pick("window")} title="Watch or work in this chat beside another one">Open in new window</button>
           <button role="menuitem" className={item} onClick={() => pick("pin")}>{pinned ? "Unpin" : "Pin to top"}</button>
           <button role="menuitem" className={item} onClick={() => pick(archived ? "unarchive" : "archive")}>{archived ? "Unarchive" : "Archive"}</button>
           <button role="menuitem" className={item} onClick={() => pick("export")}>Export as Markdown…</button>

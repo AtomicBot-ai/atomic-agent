@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import type { AcceptanceItem, AcceptanceStatus, BuildDiff, Release } from "../api";
 import * as prefs from "../prefs";
-import { acceptanceCandidates, bridgeHealth, failureReport, stillOpen } from "../factorio";
+import { acceptanceCandidates, bridgeHealth, categoryFor, CHANGELOG_CATEGORIES, changelogEntry, failureReport, historyByKit, luaRuns, sectionBullets, stillOpen, type LuaRun } from "../factorio";
+import { chatsFor } from "../projects";
+import { Select } from "./Select";
 import type { Item } from "../model";
 import { formatAgo, formatBytes } from "../projects";
 import { IconCheck, IconX } from "../icons";
@@ -264,6 +266,146 @@ export function HealthSection({ items, title, className, heading }: { items: Ite
         </table>
       )}
       {rows.length > 0 && <p className="mt-1.5 text-[10px] text-dim">+Ns = skipped by the Guard as a repeat, not a failure.</p>}
+    </section>
+  );
+}
+
+/** Lua host test results across this project's chats, per kit, oldest to newest. */
+export function TestHistorySection({ projectId, onOpenChat, className, heading }: { projectId: string; onOpenChat?: (id: string) => void; className: string; heading: string }) {
+  const [state, setState] = useState<{ loading?: boolean; done?: number; of?: number; runs?: LuaRun[]; error?: string }>({});
+  const load = async () => {
+    setState({ loading: true, done: 0 });
+    try {
+      const [sessions, projects] = await Promise.all([api.listSessions(), api.listProjects()]);
+      const chats = chatsFor(sessions, projects, projectId).slice(0, 60);
+      const runs: LuaRun[] = [];
+      let done = 0;
+      for (let i = 0; i < chats.length; i += 4) {
+        const batch = chats.slice(i, i + 4);
+        const loaded = await Promise.all(batch.map((c) => api.loadSession(c.id).then((t) => luaRuns(t, c.id, c.title ?? "Untitled chat")).catch(() => [])));
+        loaded.forEach((r) => runs.push(...r));
+        done += batch.length;
+        setState({ loading: true, done, of: chats.length });
+      }
+      setState({ runs });
+    } catch (e) { setState({ error: errText(e) }); }
+  };
+  const kits = useMemo(() => historyByKit(state.runs ?? []), [state.runs]);
+  return (
+    <section className={className}>
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className={`${heading} mb-0 flex-1`}>Lua test history</h3>
+        <button className={btn} disabled={state.loading} onClick={() => void load()}>{state.loading ? `Reading ${state.done ?? 0}/${state.of ?? "…"}` : state.runs ? "Refresh" : "Load"}</button>
+      </div>
+      {state.error && <p className="text-xs text-danger">{state.error}</p>}
+      {!state.runs && !state.loading && <p className="text-[13px] text-dim">factorio_lua_tests results from this project's chats (last 60), per kit, so you can see when a test started failing.</p>}
+      {state.runs && kits.length === 0 && <p className="text-[13px] text-dim">No Lua test runs found in this project's chats.</p>}
+      <div className="flex flex-col gap-3">
+        {kits.map((k) => {
+          const last = k.runs[k.runs.length - 1];
+          return (
+            <div key={k.kit}>
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-[13px] font-medium" title={k.kit}>{k.kit}</span>
+                <span className={`shrink-0 text-[11px] ${last.ok ? "text-accent" : "text-danger"}`}>{last.passed}/{last.total}{last.version ? ` · ${last.version}` : ""}</span>
+              </div>
+              <div className="mt-1 flex flex-wrap gap-[3px]" role="list" aria-label={`Runs of ${k.kit}, oldest first`}>
+                {k.runs.slice(-80).map((r, i) => (
+                  <button key={i} role="listitem" onClick={() => onOpenChat?.(r.sessionId)}
+                    title={`${new Date(r.at).toLocaleString()} · ${r.passed}/${r.total}${r.version ? ` · ${r.version}` : ""}${r.failedCase ? ` · failed: ${r.failedCase}` : ""}${r.cached ? " · cached" : ""}\n${r.title}`}
+                    className={`h-3.5 w-2 rounded-[2px] ${r.ok ? "bg-accent/80 hover:bg-accent" : "bg-danger/80 hover:bg-danger"} ${r.cached ? "opacity-50" : ""}`} />
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] text-dim">
+                {k.failingSince
+                  ? <>Failing since {formatAgo(k.failingSince.at)}{k.failingSince.version ? ` (${k.failingSince.version})` : ""}{k.failingSince.failedCase ? ` · ${k.failingSince.failedCase}` : ""}{k.lastPass ? ` · last passed ${formatAgo(k.lastPass.at)}` : " · never passed here"}</>
+                  : <>{k.runs.length} {k.runs.length === 1 ? "run" : "runs"} · passing</>}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+      {kits.length > 0 && <p className="mt-2 text-[10px] text-dim">Host Lua only; faded = cached result. Click a run to open its chat.</p>}
+    </section>
+  );
+}
+
+type Line = { category: string; text: string };
+
+/** A change line about tests only (players don't need it in the changelog). */
+function isTestChange(b: string): boolean {
+  return /(^|[\s`(])(tests?|spec)\/|(^|[\s/`])test_[\w-]*\.lua|\b(regression|test) cases?\b|^(new |added )?tests?\b/i.test(b);
+}
+
+/** Drafts the changelog.txt block for a version from the last answer's Changes, for you to edit and insert. */
+export function ChangelogSection({ projectId, items, version, className, heading }: { projectId: string; items?: Item[]; version: string | null; className: string; heading: string }) {
+  const [open, setOpen] = useState(false);
+  const [ver, setVer] = useState(version ?? "");
+  const [lines, setLines] = useState<Line[]>([]);
+  const [targets, setTargets] = useState<string[]>([]);
+  const [target, setTarget] = useState("");
+  const [msg, setMsg] = useState<{ ok?: string; error?: string }>({});
+  const [copied, setCopied] = useState(false);
+  const date = new Date().toISOString().slice(0, 10);
+  const draft = () => {
+    let text = "";
+    for (let i = (items ?? []).length - 1; i >= 0; i--) { const it = items![i]; if (it.kind === "assistant" && !it.note && /changes/i.test(it.text)) { text = it.text; break; } }
+    const bullets = sectionBullets(text, /^(changes|what changed|changed)$/i)
+      .filter((b) => !isTestChange(b))
+      .map((b) => b.replace(/^[\w./-]+\.(lua|json|cfg|txt)\s*:\s*/i, "").replace(/^[\w./-]+\.(lua|json|cfg|txt)\s*/i, ""));
+    setLines(bullets.length ? bullets.map((t) => ({ category: categoryFor(t), text: t })) : [{ category: "Changes", text: "" }]);
+    setVer(version ?? ver);
+    setOpen(true);
+    setMsg({});
+    api.changelogTargets(projectId).then((t) => { setTargets(t); setTarget((cur) => cur || t.find((x) => version && x.includes(`_${version}/`)) || t[0] || ""); }).catch(() => setTargets([]));
+  };
+  const entry = changelogEntry(ver.trim() || "0.0.0", date, lines);
+  const insert = async () => {
+    setMsg({});
+    try { await api.changelogInsert(projectId, target, entry); setMsg({ ok: `Added to ${target}` }); }
+    catch (e) { setMsg({ error: errText(e) }); }
+  };
+  return (
+    <section className={className}>
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className={`${heading} mb-0 flex-1`}>Changelog</h3>
+        <button className={btn} onClick={draft}>{open ? "Draft again" : "Draft from last answer"}</button>
+      </div>
+      {!open ? <p className="text-[13px] text-dim">Writes the changelog.txt block for a version from the last answer's Changes (tests left out), in Factorio's layout, for you to edit.</p> : (
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted">Version
+            <input value={ver} onChange={(e) => setVer(e.target.value)} className="w-28 rounded-md border border-line bg-ink px-2 py-1 font-mono text-xs outline-none focus:border-[#333]" />
+            <span className="text-dim">Date {date}</span>
+          </label>
+          {lines.map((l, i) => (
+            <div key={i} className="rounded-lg border border-line p-1.5">
+              <div className="mb-1 flex items-center gap-1.5">
+                <Select label="Category" value={l.category} onChange={(v) => setLines(lines.map((x, j) => j === i ? { ...x, category: v } : x))} className="w-40 text-xs">
+                  {CHANGELOG_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </Select>
+                <button aria-label="Remove line" className="ml-auto text-dim hover:text-danger" onClick={() => setLines(lines.filter((_, j) => j !== i))}><IconX className="h-3 w-3" /></button>
+              </div>
+              <textarea value={l.text} rows={2} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, text: e.target.value } : x))}
+                className="w-full resize-y rounded-md border border-line bg-ink px-2 py-1 text-xs outline-none focus:border-[#333]" />
+            </div>
+          ))}
+          <button className="self-start text-[11px] text-muted hover:text-text" onClick={() => setLines([...lines, { category: "Changes", text: "" }])}>+ Line</button>
+          <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-ink p-2 font-mono text-[11px] whitespace-pre text-muted select-text">{entry}</pre>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button className={btn} onClick={() => { void navigator.clipboard?.writeText(entry); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>{copied ? "Copied" : "Copy"}</button>
+            {targets.length > 0 ? (
+              <>
+                <Select label="changelog.txt to add it to" value={target} onChange={setTarget} className="min-w-0 flex-1 text-xs">
+                  {targets.map((t) => <option key={t} value={t}>{t.split("/").slice(-3).join("/")}</option>)}
+                </Select>
+                <button className={btn} disabled={!target || !lines.some((l) => l.text.trim())} onClick={() => void insert()}>Add to top</button>
+              </>
+            ) : <span className="text-[11px] text-dim">No changelog.txt in this project's mod folders; copy it instead.</span>}
+          </div>
+          {msg.ok && <p className="text-xs text-accent">{msg.ok}</p>}
+          {msg.error && <p className="text-xs text-danger">{msg.error}</p>}
+        </div>
+      )}
     </section>
   );
 }

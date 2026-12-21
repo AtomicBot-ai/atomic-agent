@@ -52,7 +52,7 @@ export function ProjectPage({ project, projects, sessions, onOpenChat, onNewChat
       <div className="py-5">
         {tab === "chats" && <ChatsTab project={project} projects={projects} sessions={sessions} onOpenChat={onOpenChat} />}
         {tab === "sources" && <SourcesTab project={project} />}
-        {tab === "factorio" && <FactorioPanel project={project} onChanged={onChanged} wide />}
+        {tab === "factorio" && <FactorioPanel project={project} onChanged={onChanged} onOpenChat={onOpenChat} wide />}
         {tab === "instructions" && (
           <SettingsTab project={project} onSaved={onChanged} onError={setError}
             onDelete={() => setConfirmDelete(true)} />

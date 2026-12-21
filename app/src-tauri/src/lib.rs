@@ -272,7 +272,7 @@ async fn export_chat(session_id: String, handle: AppHandle, app: State<'_, App>)
     if file.get("encoding").and_then(Value::as_str) != Some("utf8") { return Err("Unexpected export format.".into()); }
     let name = file.get("filename").and_then(Value::as_str).unwrap_or("chat.md").replace(['/', '\\'], "-");
     let mut dialog = handle.dialog().file().set_title("Export chat").set_file_name(&name).add_filter("Markdown", &["md"]);
-    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    if let Some(dir) = save_dir(&handle) { dialog = dialog.set_directory(dir); }
     let Some(dest) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(None) };
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -663,6 +663,14 @@ async fn checked(app: &App, root: std::path::PathBuf, path: String, started: u12
     Ok(Delivery { token, file })
 }
 
+/// Where save dialogs open: the desktop's Downloads folder, else ~/Downloads, else home.
+fn save_dir(handle: &AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    [handle.path().download_dir().ok(), home.as_ref().map(|h| h.join("Downloads")), home]
+        .into_iter().flatten().find(|d| d.is_dir())
+}
+
 /// SHA-256 of a file, to make sure a checked ZIP is still the same bytes.
 fn file_sha256(path: &str) -> Result<String, String> {
     use sha2::{Digest, Sha256};
@@ -698,10 +706,9 @@ async fn release_check(token: String, app: State<'_, App>) -> Result<release::Re
 #[tauri::command]
 async fn release_stable(token: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<Value>, String> {
     use tauri_plugin_dialog::DialogExt;
-    use tauri::Manager;
     let file = checked_file(app.inner(), &token)?;
     let mut dialog = handle.dialog().file().set_title("Save STABLE copy").set_file_name(&file.name).add_filter("ZIP archive", &["zip"]);
-    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    if let Some(dir) = save_dir(&handle) { dialog = dialog.set_directory(dir); }
     let Some(dest) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
         if file_sha256(&file.path)? != file.sha256 { return Err("The ZIP changed since it was checked. Check it again.".to_string()); }
@@ -709,6 +716,41 @@ async fn release_stable(token: String, handle: AppHandle, app: State<'_, App>) -
         let check = release::inspect(&dest)?;
         Ok(Some(json!({ "path": dest.to_string_lossy(), "removed": removed, "release": check })))
     }).await.map_err(|e| e.to_string())?
+}
+
+/// The window label for a chat: `chat-` and the id's safe characters.
+fn chat_label(id: &str) -> Option<String> {
+    let clean: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
+    (!clean.is_empty() && clean.len() == id.len()).then(|| format!("chat-{clean}"))
+}
+
+/// Open a chat in its own window (or bring its window forward).
+#[tauri::command]
+fn open_chat_window(session_id: String, title: String, handle: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let label = chat_label(&session_id).ok_or("Bad chat id.")?;
+    if let Some(w) = handle.get_webview_window(&label) { let _ = w.unminimize(); return w.set_focus().map_err(|e| e.to_string()); }
+    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+    tauri::WebviewWindowBuilder::new(&handle, &label, tauri::WebviewUrl::App(format!("index.html?chat={session_id}").into()))
+        .title(format!("{title} — Forgeworks AI Next")).inner_size(980.0, 820.0).min_inner_size(560.0, 420.0)
+        .background_color(tauri::window::Color(0, 0, 0, 255))
+        .build().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// changelog.txt files of a project's mods (inside its folder, or its kits' modsrc), for the changelog helper.
+#[tauri::command]
+fn changelog_targets(project_id: String) -> Result<Vec<String>, String> {
+    let p = find_project(&Paths::from_env().state_dir, &project_id)?;
+    Ok(development::changelog_files(std::path::Path::new(&p.folder)))
+}
+
+/// Put a new version block at the top of one of those changelog.txt files.
+#[tauri::command]
+fn changelog_insert(project_id: String, path: String, entry: String) -> Result<(), String> {
+    let p = find_project(&Paths::from_env().state_dir, &project_id)?;
+    let allowed = development::changelog_files(std::path::Path::new(&p.folder));
+    if !allowed.contains(&path) { return Err("That changelog is not one of this project's mods.".into()); }
+    development::changelog_prepend(std::path::Path::new(&path), &entry)
 }
 
 /// What changed between two checked ZIPs.
@@ -829,7 +871,7 @@ fn turn_context(turn_id: String, session_id: Option<String>, project_id: Option<
 /// A turn finished while the window was in the background: say so on the desktop.
 fn notify_done(handle: &AppHandle) {
     use tauri_plugin_notification::NotificationExt;
-    let focused = handle.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(true);
+    let focused = handle.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
     if !focused {
         let _ = handle.notification().builder().title("Forgeworks AI Next").body("A reply is ready.").show();
     }
@@ -854,9 +896,8 @@ fn factorio_panel(project_id: String) -> Result<development::Panel, String> {
 async fn save_zip(token: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let file = app.0.lock().unwrap().verified.get(&token).cloned().ok_or("This check has expired. Check the ZIP again.")?;
-    use tauri::Manager;
     let mut dialog = handle.dialog().file().set_title("Save ZIP").set_file_name(&file.name).add_filter("ZIP archive", &["zip"]);
-    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    if let Some(dir) = save_dir(&handle) { dialog = dialog.set_directory(dir); }
     let picked = dialog.blocking_save_file();
     let Some(dest) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let to = dest.clone();
@@ -919,23 +960,29 @@ pub fn run() {
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
             attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
-            release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable])
+            release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable,
+            open_chat_window, changelog_targets, changelog_insert])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
-            // Closing while a turn runs asks first: the window shows the question and calls quit_now.
-            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            // Closing the main window while a turn runs asks first: it shows the question and calls quit_now.
+            // Chat windows close freely; their turns keep running in the app.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
                 let busy = !handle.state::<App>().0.lock().unwrap().turns.is_empty();
-                if busy {
+                if label == "main" && busy {
                     api.prevent_close();
-                    let _ = handle.emit("close-requested", ());
+                    let _ = handle.emit_to("main", "close-requested", ());
                 }
             }
-            // Files dropped on the window are attached like picked ones.
-            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }), .. } = &event {
+            // The main window gone means the app is done, chat windows included.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+                if label == "main" { handle.exit(0); }
+            }
+            // Files dropped on a window are attached to that window's message box.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }), .. } = &event {
                 let paths = paths.clone();
-                let h = handle.clone();
-                tauri::async_runtime::spawn_blocking(move || { let _ = h.emit("attach-dropped", attach_paths(paths)); });
+                let (h, label) = (handle.clone(), label.clone());
+                tauri::async_runtime::spawn_blocking(move || { let _ = h.emit_to(label.as_str(), "attach-dropped", attach_paths(paths)); });
             }
             if let tauri::RunEvent::Exit = event {
                 let app = handle.state::<App>();

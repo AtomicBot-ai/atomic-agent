@@ -43,6 +43,8 @@ export interface SessionTurn {
   progressNote?: boolean;
   /** The agent's own "stopped by the user" marker: text meant for the model, not for people. */
   stopped?: boolean;
+  /** When the record was written (ms). */
+  at?: number;
 }
 
 /** Shown request text: the desktop's injected Forgeworks prefixes are not what the person typed. */

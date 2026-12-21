@@ -249,6 +249,25 @@ not "failed".
   so reports stop copying PENDING forward. Forgeworks AI does not send it.
 - Factorio panel tools see the whole chat, not only the last 80 items.
 
+0.12.0:
+- Lua test history (Factorio panel, Load): factorio_lua_tests results from
+  the project's last 60 chats, per kit, oldest to newest, as pass/fail
+  marks with the count, version and failing case on hover. Says when the
+  current failing streak began and when the kit last passed; a mark opens
+  its chat. Host Lua only.
+- Changelog: "Draft from last answer" turns the answer's Changes into a
+  changelog.txt block in Factorio's layout (99 dashes, Version, Date,
+  categories in the game's order, two/four-space indents), leaving out
+  test-only lines and file prefixes, with a guessed category per line to
+  change. Copy it, or "Add to top" of a changelog.txt in the project's mod
+  folders (refused if that version already has a block).
+- Chat menu → Open in new window: the chat in its own window without the
+  sidebar. Turns sent there show live in the main window too (and the
+  other way round); the window that sends a turn runs its Guard. Closing a
+  chat window leaves its turn running; closing the main window quits.
+  Files dropped on a window go to that window's message box.
+- Save dialogs open in Downloads (or ~/Downloads, or home).
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install
