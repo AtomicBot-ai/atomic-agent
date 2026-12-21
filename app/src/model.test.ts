@@ -57,12 +57,12 @@ describe("live turns", () => {
     expect(items[3]).toMatchObject({ text: "**Done**", attachments: ["/x/mod.zip"], streaming: false });
   });
 
-  it("marks unfinished tools ok when the turn ends and shows a stop", () => {
+  it("marks unfinished tools stopped when the turn is stopped, and shows a stop", () => {
     let items: Item[] = [];
     items = applyEvent(items, t("tool_progress", { call_id: "1", tool: "x", line: "Running" }));
     items = applyEvent(items, t("aborted", null));
     items = applyEvent(items, t("done", null));
-    expect((items[0] as any).steps[0].status).toBe("ok");
+    expect((items[0] as any).steps[0].status).toBe("stopped");
     expect(items[1]).toMatchObject({ kind: "notice", text: "Stopped." });
   });
 
@@ -79,6 +79,28 @@ describe("live turns", () => {
     items = applyEvent(items, t("tool_progress", { call_id: "1", tool: "os.fs.read", line: "Reading" }));
     items = applyEvent(items, t("tool_result", { call_id: "1", status: "denied", line: "Couldn't read" }));
     expect(failures((items[0] as any).steps)).toBe(1);
+  });
+
+  it("keeps attachments with this turn's reply, or gives them their own item", () => {
+    const u: Item = { kind: "user", id: "u", text: "build" };
+    const old: Item = { kind: "assistant", id: "a0", text: "older reply" };
+    const only = applyEvent([old, u], t("reply_attachments", { attachments: ["/w/mod.zip", 3] }));
+    expect(only.at(-1)).toMatchObject({ kind: "assistant", text: "", attachments: ["/w/mod.zip"], turnId: "T" });
+    expect(only[0]).toBe(old);
+    const live = applyEvent(applyEvent([u], t("delta", { choices: [{ delta: { content: "Done" } }] })), t("reply_attachments", { attachments: ["/w/mod.zip"] }));
+    expect(live.at(-1)).toMatchObject({ text: "Done", attachments: ["/w/mod.zip"], turnId: "T" });
+  });
+
+  it("settles running calls when a turn is stopped, so timers end", () => {
+    const started = applyEvent([], t("tool_progress", { call_id: "c1", tool: "os.fs.read", line: "Reading" }));
+    const step = (items: Item[]) => (items[0] as Extract<Item, { kind: "activity" }>).steps[0];
+    expect(step(started).status).toBe("running");
+    expect(step(started).startedAt).toBeTypeOf("number");
+    const stopped = applyEvent(started, t("aborted", {}));
+    expect(step(stopped)).toMatchObject({ status: "stopped" });
+    expect(step(stopped).durationMs).toBeTypeOf("number");
+    expect(failures((stopped[0] as Extract<Item, { kind: "activity" }>).steps)).toBe(0);
+    expect(step(applyEvent(started, t("done", {}))).status).toBe("ok");
   });
 
   it("ignores frames it does not draw", () => {

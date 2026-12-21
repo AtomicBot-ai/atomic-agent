@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -19,7 +19,9 @@ import yaml from "highlight.js/lib/languages/yaml";
 // Languages Forgeworks work uses; the rest stay plain text, keeping the app small.
 const LANGUAGES = { bash, css, diff, ini, javascript, json, lua, markdown, python, rust, typescript, xml, yaml };
 import type { Item, Step } from "../model";
-import { failures, toolName } from "../model";
+import { failures, isZip, toolName } from "../model";
+import { saveZip, verifyZip, type Delivery } from "../api";
+import { formatBytes } from "../projects";
 import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -33,38 +35,123 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   );
 });
 
-function Attachments({ files }: { files: string[] }) {
-  const [copied, setCopied] = useState<string | null>(null);
+function PathCard({ file }: { file: string }) {
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="mt-3 flex flex-col gap-2">
-      {files.map((f) => (
-        <div key={f} className="flex items-center gap-3 rounded-xl border border-line bg-panel px-4 py-3">
-          <IconFile className="h-5 w-5 shrink-0 text-accent" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium">{f.split("/").pop()}</div>
-            <div className="truncate font-mono text-xs text-dim">{f}</div>
-          </div>
-          <button className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text"
-            onClick={() => { void navigator.clipboard?.writeText(f); setCopied(f); setTimeout(() => setCopied(null), 1500); }}>
-            {copied === f ? "Copied" : "Copy path"}
-          </button>
-        </div>
-      ))}
+    <div className="flex items-center gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+      <IconFile className="h-5 w-5 shrink-0 text-accent" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium">{file.split("/").pop()}</div>
+        <div className="truncate font-mono text-xs text-dim">{file}</div>
+      </div>
+      <button className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text"
+        onClick={() => { void navigator.clipboard?.writeText(file); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+        {copied ? "Copied" : "Copy path"}
+      </button>
     </div>
   );
+}
+
+type ZipState =
+  | { s: "idle" }
+  | { s: "checking" }
+  | { s: "ok"; d: Delivery; saved?: string; saving?: boolean; saveError?: string }
+  | { s: "error"; message: string };
+
+const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Check failed.");
+
+/** A delivered ZIP. Live replies are checked straight away against this run; stored ones on request. */
+export function ZipCard({ file, sessionId, turnId }: { file: string; sessionId: string | null; turnId?: string }) {
+  const [st, setSt] = useState<ZipState>(turnId ? { s: "checking" } : { s: "idle" });
+  const name = file.split("/").pop() || file;
+  const check = async (withTurn: boolean) => {
+    if (!sessionId) { setSt({ s: "error", message: "This chat has no folder yet." }); return; }
+    setSt({ s: "checking" });
+    try { setSt({ s: "ok", d: await verifyZip(sessionId, file, withTurn ? turnId : null) }); }
+    catch (e) { setSt({ s: "error", message: errText(e) }); }
+  };
+  useEffect(() => { if (turnId) void check(true); }, [file, sessionId, turnId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    if (st.s !== "ok") return;
+    setSt({ ...st, saving: true, saveError: undefined });
+    try {
+      const saved = await saveZip(st.d.token);
+      setSt({ ...st, saving: false, saved: saved ?? st.saved });
+    } catch (e) { setSt({ ...st, saving: false, saveError: errText(e) }); }
+  };
+  const btn = "shrink-0 rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50";
+  return (
+    <div className={`rounded-xl border bg-panel px-4 py-3 ${st.s === "error" ? "border-[#5a2323]" : "border-line"}`} data-zip={st.s}>
+      <div className="flex items-center gap-3">
+        {st.s === "ok" ? <IconCheck className="h-5 w-5 shrink-0 text-accent" />
+          : st.s === "error" ? <IconX className="h-5 w-5 shrink-0 text-danger" />
+          : <IconFile className="h-5 w-5 shrink-0 text-accent" />}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium">{name}</div>
+          <div className="truncate text-xs text-dim">
+            {st.s === "checking" ? "Checking ZIP…"
+              : st.s === "ok" ? `${st.d.count} ${st.d.count === 1 ? "file" : "files"} · ${formatBytes(st.d.bytes)} · CRC checked`
+              : st.s === "error" ? <span className="text-danger">{st.message}</span>
+              : <span className="font-mono">{file}</span>}
+          </div>
+        </div>
+        {st.s === "idle" && <button className={btn} onClick={() => void check(false)}>Check and save…</button>}
+        {st.s === "error" && <button className={btn} onClick={() => void check(Boolean(turnId))}>Check again</button>}
+        {st.s === "ok" && <button className={btn} disabled={st.saving} onClick={() => void save()}>{st.saving ? "Saving…" : st.saved ? "Save another copy…" : "Save ZIP…"}</button>}
+      </div>
+      {st.s === "ok" && (
+        <div className="mt-2 ml-8 space-y-1 text-xs">
+          {st.saved && <div className="text-accent">Saved to <span className="font-mono">{st.saved}</span></div>}
+          {st.saveError && <div className="text-danger">{st.saveError}</div>}
+          <details className="text-dim">
+            <summary className="cursor-pointer select-none hover:text-muted">SHA-256</summary>
+            <div className="mt-1 font-mono break-all select-text">{st.d.sha256}</div>
+            <div className="mt-1 font-mono break-all">{st.d.path}</div>
+          </details>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Attachments({ files, sessionId, turnId }: { files: string[]; sessionId: string | null; turnId?: string }) {
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      {files.map((f) => isZip(f) ? <ZipCard key={f} file={f} sessionId={sessionId} turnId={turnId} /> : <PathCard key={f} file={f} />)}
+    </div>
+  );
+}
+
+/** Seconds since `from`, ticking once a second while mounted. */
+function useElapsed(from?: number): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (from == null) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [from]);
+  return from == null ? null : Math.max(0, Math.floor((now - from) / 1000));
+}
+
+function StepTime({ step }: { step: Step }) {
+  const secs = useElapsed(step.status === "running" ? step.startedAt : undefined);
+  if (step.durationMs != null) return <>{` · ${(step.durationMs / 1000).toFixed(1)}s`}</>;
+  return secs != null ? <>{` · ${secs}s`}</> : null;
 }
 
 function StepRow({ step }: { step: Step }) {
   const [open, setOpen] = useState(false);
   const icon = step.status === "running"
     ? <span className="fw-pulse inline-block h-2 w-2 rounded-full bg-accent" />
-    : step.status === "error" ? <IconX className="h-3.5 w-3.5 text-danger" /> : <IconCheck className="h-3.5 w-3.5 text-accent" />;
+    : step.status === "error" ? <IconX className="h-3.5 w-3.5 text-danger" />
+    : step.status === "stopped" ? <span className="inline-block h-2 w-2 rounded-[2px] bg-dim" title="Stopped" />
+    : <IconCheck className="h-3.5 w-3.5 text-accent" />;
   return (
     <li className="text-[13px]">
       <button className="flex w-full items-center gap-2 py-1 text-left text-muted hover:text-text" onClick={() => setOpen(!open)} disabled={!step.summary}>
         <span className="flex w-4 justify-center">{icon}</span>
         <span className="truncate">{step.line}</span>
-        <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{toolName(step.tool)}{step.durationMs != null ? ` · ${(step.durationMs / 1000).toFixed(1)}s` : ""}</span>
+        <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{toolName(step.tool)}<StepTime step={step} /></span>
       </button>
       {open && step.summary && (
         <pre className="mb-2 ml-6 max-h-72 overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted">{step.summary}</pre>
@@ -78,11 +165,13 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const failed = failures(steps);
   const expanded = open || (live && running);
+  const first = steps.find((s) => s.startedAt != null)?.startedAt;
+  const secs = useElapsed(running ? first : undefined);
   return (
     <div className="my-2">
       <button className="flex items-center gap-1.5 text-[13px] text-muted hover:text-text" onClick={() => setOpen(!expanded)}>
         <IconChevron className={`h-3.5 w-3.5 transition-transform ${expanded ? "rotate-90" : ""}`} />
-        {running ? <span>Working · {steps.length} tool {steps.length === 1 ? "call" : "calls"}</span>
+        {running ? <span>Working · {steps.length} tool {steps.length === 1 ? "call" : "calls"}{secs != null ? ` · ${secs}s` : ""}</span>
           : <span>Used {steps.length} {steps.length === 1 ? "tool" : "tools"}</span>}
         {failed > 0 && <span className="rounded-full bg-[#2a1212] px-2 py-0.5 text-[11px] text-danger">{failed} failed</span>}
       </button>
@@ -91,7 +180,7 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   );
 }
 
-export function MessageView({ item, live }: { item: Item; live: boolean }) {
+export function MessageView({ item, live, sessionId }: { item: Item; live: boolean; sessionId: string | null }) {
   switch (item.kind) {
     case "user":
       return (
@@ -103,9 +192,9 @@ export function MessageView({ item, live }: { item: Item; live: boolean }) {
     case "assistant":
       return (
         <div className={item.note ? "text-muted" : ""}>
-          <Markdown text={item.text} />
+          {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
-          {item.attachments?.length ? <Attachments files={item.attachments} /> : null}
+          {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
         </div>
       );
     case "activity":

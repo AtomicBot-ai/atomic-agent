@@ -201,7 +201,7 @@ export default function App() {
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
                   </div>
                 )}
-                {shown.map((it, i) => <MessageView key={it.id} item={it} live={busy && i === shown.length - 1} />)}
+                {shown.map((it, i) => <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1} />)}
                 {busy && shown.at(-1)?.kind === "user" && <div className="fw-pulse h-2 w-2 rounded-full bg-accent" aria-label="Working" />}
                 {mine.map((a) => <ApprovalCard key={a.approvalId} a={a} onAnswer={(d) => answer(a, d)} />)}
                 {elsewhere > 0 && <div className="text-[13px] text-warn">{elsewhere} approval{elsewhere === 1 ? "" : "s"} waiting in another chat.</div>}

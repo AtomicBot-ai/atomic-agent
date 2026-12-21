@@ -1,6 +1,6 @@
 [package]
 name = "forgeworks-app"
-version = "0.2.0"
+version = "0.3.0"
 description = "Forgeworks AI frontend over the existing Forgeworks agent"
 edition = "2021"
 rust-version = "1.80"
@@ -21,4 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 futures-util = "0.3"
 getrandom = "0.2"
 sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tauri-plugin-dialog = "2"
+crc32fast = "1"
 libc = "0.2"

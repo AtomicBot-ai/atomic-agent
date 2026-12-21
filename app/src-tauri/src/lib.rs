@@ -6,6 +6,7 @@
 
 mod agent;
 mod projects;
+mod zipcheck;
 
 use agent::{Agent, Paths};
 use futures_util::StreamExt;
@@ -32,6 +33,10 @@ struct Inner {
     /// Running turns: their completion id (for the agent's cancel route) and stream task.
     turns: HashMap<String, (Option<String>, tauri::async_runtime::JoinHandle<()>)>,
     events: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// When each live turn began (ms since the epoch), for the "made during this run" rule.
+    started: HashMap<String, u128>,
+    /// Archives that passed the checks, by the token the window holds for Save.
+    verified: HashMap<String, zipcheck::Verified>,
 }
 
 #[derive(Clone, Default)]
@@ -353,8 +358,54 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
         task_app.0.lock().unwrap().turns.remove(&task_turn);
         emit("done", Value::Null);
     });
-    app.0.lock().unwrap().turns.insert(turn_id, (None, task));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mut inner = app.0.lock().unwrap();
+    inner.started.insert(turn_id.clone(), now);
+    if inner.started.len() > 200 { if let Some(k) = inner.started.keys().next().cloned() { inner.started.remove(&k); } }
+    inner.turns.insert(turn_id, (None, task));
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Delivery {
+    token: String,
+    #[serde(flatten)]
+    file: zipcheck::Verified,
+}
+
+/// Check a ZIP a reply delivered. The root is the chat's working folder as the
+/// agent recorded it; a live turn (`turn_id`) also requires the file to be new.
+#[tauri::command]
+async fn verify_zip(session_id: String, path: String, turn_id: Option<String>, app: State<'_, App>) -> Result<Delivery, String> {
+    let (base, key) = app.conn()?;
+    let session: Value = client().get(format!("{base}/api/sessions/{}", urlencode(&session_id))).bearer_auth(key)
+        .timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let root = session.get("workingDir").and_then(Value::as_str).ok_or("This chat has no working folder.")?.to_string();
+    let started = turn_id.and_then(|t| app.0.lock().unwrap().started.get(&t).copied()).unwrap_or(0);
+    let file = tauri::async_runtime::spawn_blocking(move || zipcheck::verify(std::path::Path::new(&root), std::path::Path::new(&path), started))
+        .await.map_err(|e| e.to_string())??;
+    let token = new_id();
+    let mut inner = app.0.lock().unwrap();
+    if inner.verified.len() >= 100 { inner.verified.clear(); }
+    inner.verified.insert(token.clone(), file.clone());
+    Ok(Delivery { token, file })
+}
+
+/// Save a verified ZIP: the person picks a new file name; the copy must hash the same.
+/// Returns the saved path, or null when the dialog was cancelled.
+#[tauri::command]
+async fn save_zip(token: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let file = app.0.lock().unwrap().verified.get(&token).cloned().ok_or("This check has expired. Check the ZIP again.")?;
+    use tauri::Manager;
+    let mut dialog = handle.dialog().file().set_title("Save ZIP").set_file_name(&file.name).add_filter("ZIP archive", &["zip"]);
+    if let Ok(dir) = handle.path().download_dir() { if dir.is_dir() { dialog = dialog.set_directory(dir); } }
+    let picked = dialog.blocking_save_file();
+    let Some(dest) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let to = dest.clone();
+    tauri::async_runtime::spawn_blocking(move || zipcheck::save_copy(&file, &to)).await.map_err(|e| e.to_string())??;
+    Ok(Some(dest.to_string_lossy().into_owned()))
 }
 
 /// Stop a turn: ask the agent to end it by completion id, then drop the stream.
@@ -383,6 +434,7 @@ fn new_id() -> String {
 pub fn run() {
     let app = App::default();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(app.clone())
         .setup(move |a| {
             let handle = a.handle().clone();
@@ -391,7 +443,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
-            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists])
+            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

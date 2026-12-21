@@ -1,5 +1,5 @@
 """A stand-in OpenAI-compatible model server for UI tests: streams a fixed report."""
-import json, sys, time
+import json, os, sys, time, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLY = ("**Orbital Industry 0.15.0: preclaim capture refusal**\n\n### Summary\nThe capture step now refuses a mirrored "
@@ -24,6 +24,23 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body); return
         self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
         last = (req.get("messages") or [{}])[-1]
+        if last.get("role") != "tool" and "zip please" in json.dumps(req.get("messages")) and os.environ.get("FAKE_ZIP_DIR"):
+            # Build this run's packages in the chat folder, one of them corrupt, then reply with them attached.
+            d = os.environ["FAKE_ZIP_DIR"]
+            with zipfile.ZipFile(os.path.join(d, "orbital-industry_0.15.0.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("orbital-industry/info.json", json.dumps({"name": "orbital-industry", "version": "0.15.0", "factorio_version": "2.1"}))
+                z.writestr("orbital-industry/control.lua", "-- control\n" * 400)
+                z.writestr("orbital-industry/scripts/cybersyn-route-candidate.lua", "local ok = true\n" * 200)
+            with zipfile.ZipFile(os.path.join(d, "broken.zip"), "w", zipfile.ZIP_STORED) as z:
+                z.writestr("broken/info.json", "{\"name\":\"broken\"}" * 20)
+            raw = bytearray(open(os.path.join(d, "broken.zip"), "rb").read()); raw[40] ^= 0xFF
+            open(os.path.join(d, "broken.zip"), "wb").write(raw)
+            names = [n for n in ("orbital-industry_0.15.0.zip", "broken.zip", "older-build.zip") if os.path.exists(os.path.join(d, n))]
+            calls = [{"index": 0, "id": "z1", "type": "function", "function": {"name": "reply", "arguments": json.dumps({"text": REPLY, "attachments": names})}}]
+            chunk = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": None}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            end = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+            self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode()); return
         if last.get("role") != "tool" and "tools please" in json.dumps(req.get("messages")):
             calls = [
                 {"index": 0, "id": "c1", "type": "function", "function": {"name": "os__fs__read", "arguments": json.dumps({"path": "/nonexistent/forgeworks/test.lua"})}},

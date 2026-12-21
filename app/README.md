@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.2.0)
+# Forgeworks AI Next (frontend 0.3.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -27,6 +27,29 @@ uses, so both apps show the same projects:
 - A turn in a project chat sends the project's instructions and works in its
   folder, as Forgeworks AI does. A new chat started from a project joins it with
   its first message.
+
+0.3.0 adds tool timers and verified downloads:
+- Each running tool call shows a live timer, and the activity header shows how
+  long the turn has been working. Calls still running when a turn is stopped
+  are marked stopped (not passed, not failed) and their timers end.
+- A ZIP the agent delivers with its reply gets a card. In a live turn it is
+  checked straight away; in an older chat, "Check and save…" checks it. The
+  check (in Rust, `src-tauri/src/zipcheck.rs`) requires that the file:
+  - is inside the chat's working folder, with no links, hidden or `..` parts,
+    and is a regular `.zip` file of at most 500 MiB;
+  - in a live turn, was written during this run ("ZIP predates this run"
+    otherwise);
+  - holds 1 to 10 000 regular, unencrypted, uniquely named files, expanding to
+    at most 1 GiB, each of which decompresses to its recorded size and CRC-32;
+  - has local headers that name the same files as its central directory.
+  The card then shows the file count, size and SHA-256.
+- "Save ZIP…" asks where to save (starting in Downloads) and writes a new file
+  only: an existing name is refused, never overwritten. The copy is hashed as
+  it is written and removed if it does not match the checked SHA-256.
+- Other attachments still show their path with Copy path.
+
+The check proves the package is intact and from this run. It is not a test
+result: native and gameplay acceptance still come only from Factorio itself.
 
 Not yet here: the Forgeworks development continuation (the Factorio routing
 prefix, source excerpts and lessons that Forgeworks AI adds to a `cont`
@@ -73,9 +96,11 @@ checks the agent extraction.
 `scripts/fake-model.py PORT LOGFILE` is a stand-in OpenAI-compatible model for
 UI tests: it streams a sample report, answers "tools please" with a failing
 read and a command that needs approval, and holds "slow please" for 60 s so
-Stop and steering can be tried. Point a test data folder's `llm` config at it.
+Stop and steering can be tried. With `FAKE_ZIP_DIR` set to a chat's folder,
+"zip please" writes a good ZIP and a corrupt one there and replies with both
+(plus `older-build.zip` if present) attached. Point a test data folder's `llm` config at it.
 
 ## Next
 
-0.2.0 projects, sources and history · 0.3.0 verified ZIP downloads ·
-0.4.0 development and Factorio panels · 0.5.0 Guard integration and recovery.
+0.4.0 development and Factorio panels (with the `cont` continuation) ·
+0.5.0 Guard integration and recovery · 1.0.0 daily-use Linux desktop.

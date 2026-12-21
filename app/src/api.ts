@@ -62,6 +62,21 @@ export const steer = (sessionId: string, text: string) => invoke<{ steered?: boo
 export const resolveApproval = (approvalId: string, decision: "allow-once" | "allow-in-chat" | "deny") =>
   invoke("resolve_approval", { approvalId, decision });
 
+export interface Delivery {
+  token: string;
+  name: string;
+  path: string;
+  count: number;
+  bytes: number;
+  sha256: string;
+}
+
+/** Check a ZIP the agent delivered: inside the chat's folder, intact (CRC), and from this run when `turnId` is given. */
+export const verifyZip = (sessionId: string, path: string, turnId?: string | null) =>
+  invoke<Delivery>("verify_zip", { sessionId, path, turnId: turnId ?? null });
+/** Save a copy of a checked ZIP; resolves to the saved path, or null if the dialog was cancelled. */
+export const saveZip = (token: string) => invoke<string | null>("save_zip", { token });
+
 export const onStatus = (cb: (s: AgentStatus) => void): Promise<UnlistenFn> => listen<AgentStatus>("agent-status", (e) => cb(e.payload));
 export const onChat = (cb: (e: ChatEvent) => void): Promise<UnlistenFn> => listen<ChatEvent>("chat", (e) => cb(e.payload));
 export const onApproval = (cb: (e: { event: string; data: any }) => void): Promise<UnlistenFn> =>

@@ -1,7 +1,7 @@
 // What the chat shows, built from a stored session or from live turn events.
 // Pure functions only, so they are tested without a window or an agent.
 
-export type StepStatus = "running" | "ok" | "error";
+export type StepStatus = "running" | "ok" | "error" | "stopped";
 
 export interface Step {
   id: string;
@@ -11,11 +11,13 @@ export interface Step {
   status: StepStatus;
   summary?: string;
   durationMs?: number;
+  /** When a live call began (ms), for its running timer. */
+  startedAt?: number;
 }
 
 export type Item =
   | { kind: "user"; id: string; text: string; steered?: boolean }
-  | { kind: "assistant"; id: string; text: string; attachments?: string[]; streaming?: boolean; note?: boolean }
+  | { kind: "assistant"; id: string; text: string; attachments?: string[]; streaming?: boolean; note?: boolean; turnId?: string }
   | { kind: "activity"; id: string; steps: Step[] }
   | { kind: "notice"; id: string; text: string; tone: "info" | "warn" | "error" };
 
@@ -107,13 +109,13 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       const text: string | undefined = d?.choices?.[0]?.delta?.content;
       if (!text) return items;
       if (last?.kind === "assistant" && last.streaming) out[out.length - 1] = { ...last, text: last.text + text };
-      else out.push({ kind: "assistant", id: `${ev.turnId}-a${out.length}`, text, streaming: true });
+      else out.push({ kind: "assistant", id: `${ev.turnId}-a${out.length}`, text, streaming: true, turnId: ev.turnId });
       return out;
     }
     case "tool_progress": {
       if (hiddenTool(d.tool)) return items;
       endStream();
-      const step: Step = { id: d.call_id ?? `${ev.turnId}-t${out.length}`, tool: d.tool ?? "tool", line: d.line || toolName(d.tool ?? "tool"), status: "running" };
+      const step: Step = { id: d.call_id ?? `${ev.turnId}-t${out.length}`, tool: d.tool ?? "tool", line: d.line || toolName(d.tool ?? "tool"), status: "running", startedAt: Date.now() };
       const l = out[out.length - 1];
       if (l?.kind === "activity") out[out.length - 1] = { ...l, steps: [...l.steps, step] };
       else out.push({ kind: "activity", id: `${ev.turnId}-act${out.length}`, steps: [step] });
@@ -133,12 +135,15 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       return items;
     }
     case "reply_attachments": {
-      const files: string[] = Array.isArray(d.attachments) ? d.attachments : [];
+      const files: string[] = Array.isArray(d.attachments) ? d.attachments.filter((f: unknown) => typeof f === "string") : [];
+      if (!files.length) return items;
       for (let i = out.length - 1; i >= 0; i--) {
         const it = out[i];
-        if (it.kind === "assistant") { out[i] = { ...it, attachments: files }; return out; }
+        if (it.kind === "user") break;
+        if (it.kind === "assistant") { out[i] = { ...it, attachments: files, turnId: ev.turnId }; return out; }
       }
-      return items;
+      out.push({ kind: "assistant", id: `${ev.turnId}-files`, text: "", attachments: files, turnId: ev.turnId });
+      return out;
     }
     case "progress_note":
       if (!d.text) return items;
@@ -154,24 +159,42 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       return out;
     case "error":
       endStream();
+      settleSteps(out, "stopped");
       out.push({ kind: "notice", id: `${ev.turnId}-e${out.length}`, text: d.failure?.phrase || d.error || "The turn failed.", tone: "error" });
       return out;
     case "aborted":
       endStream();
+      settleSteps(out, "stopped");
       out.push({ kind: "notice", id: `${ev.turnId}-x`, text: "Stopped.", tone: "warn" });
       return out;
     case "done":
       endStream();
-      for (let i = 0; i < out.length; i++) {
-        const it = out[i];
-        if (it.kind === "activity" && it.steps.some((s) => s.status === "running")) {
-          out[i] = { ...it, steps: it.steps.map((s) => (s.status === "running" ? { ...s, status: "ok" as const } : s)) };
-        }
-      }
+      settleSteps(out, "ok");
       return out;
     default:
       return items;
   }
+}
+
+/** A turn ended: calls still marked running get their final state and stop their timers. */
+function settleSteps(out: Item[], to: "ok" | "stopped"): void {
+  const now = Date.now();
+  for (let i = 0; i < out.length; i++) {
+    const it = out[i];
+    if (it.kind === "activity" && it.steps.some((s) => s.status === "running")) {
+      out[i] = {
+        ...it,
+        steps: it.steps.map((s) => (s.status === "running"
+          ? { ...s, status: to, durationMs: s.durationMs ?? (s.startedAt != null ? now - s.startedAt : undefined) }
+          : s)),
+      };
+    }
+  }
+}
+
+/** ZIP attachments get a checked download card; anything else is shown as a path. */
+export function isZip(path: string): boolean {
+  return /\.zip$/i.test(path);
 }
 
 export function failures(steps: Step[]): number {
