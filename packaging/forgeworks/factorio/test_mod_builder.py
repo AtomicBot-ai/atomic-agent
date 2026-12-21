@@ -4,6 +4,102 @@ from unittest.mock import patch
 import bridge, workspace as w
 
 class Build(unittest.TestCase):
+    def test_pages(self):
+        file=self.root/'Other'
+        file.mkdir()
+        f=file/'code.lua'
+        f.write_text('foo()\n'+'-- 🚆\n'*1100+'local function foo()\nend')
+        def page(**kw):
+            return self.workflow('workspace_source',dict(path='Other/code.lua',**kw))
+        r=page(symbol='foo')['structuredContent']
+        self.assertEqual(r['matches'],[1102,1])
+        self.assertEqual(page(start_line=945,end_line=1100)['structuredContent']['end_line'],1100)
+        self.assertEqual(page()['structuredContent']['next_line'],241)
+        self.assertEqual(page(symbol='none')['structuredContent']['status'],'NO MATCH')
+        self.assertTrue(page(start_line=0)['isError'])
+        self.assertTrue(page(start_line=1104)['isError'])
+        f.write_text('changed')
+        self.assertTrue(page(expected_sha256=r['sha256'])['isError'])
+        self.assertIn('changed',page()['structuredContent']['source'])
+        f.write_bytes(b'a\x00b')
+        self.assertTrue(page()['isError'])
+    def test_archive_conflict(self):
+        result=self.call()
+        path=Path(result['absolute_path'])
+        path.write_bytes(b'conflict')
+        with self.assertRaisesRegex(ValueError,'archive conflict'): self.call()
+        self.assertEqual(path.read_bytes(),b'conflict')
+    def test_fixture(self):
+        build=self.call()
+        candidate={k:build[k] for k in ('path','sha256')}
+        folder=self.root/'Factorio-Mods/Tests/kit'
+        folder.mkdir(parents=True,exist_ok=True)
+        def write(name,data):
+            f=folder/name
+            f.write_bytes(data)
+            return dict(path=str(f.relative_to(self.root)),sha256=w.digest(data))
+        control=write('probe.lua',b'-- FWL_CASE trip structural test only')
+        contract=dict(mods=[candidate],mode='base',ticks=60,cases=[dict(id='trip',min_tick=12,min_players=0)],control=control)
+        def invoke(**kw):
+            return self.workflow('factorio_fixture',write('contract.json',json.dumps(dict(contract,**kw)).encode()))
+        with patch.object(bridge.factorio_aio,'handle') as native:
+            result=invoke()
+            self.assertIn('structuredContent',result,result)
+            x=result['structuredContent']
+            self.assertEqual(x['native'],'NOT RUN')
+            self.assertEqual(x['status'],'INPUTS VALIDATED')
+            self.assertEqual(x['request'],invoke()['structuredContent']['request'])
+            import io
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,'w') as z:
+                z.writestr('probe_1.0.0/info.json',json.dumps(dict(name='probe',version='1.0.0')))
+                z.writestr('probe_1.0.0/control.lua','-- FWL_CASE trip structural test only')
+            probe=write('probe_1.0.0.zip',buf.getvalue())
+            external=dict(contract,mods=[candidate,probe],probe=probe)
+            del external['control']
+            out=self.workflow('factorio_fixture',write('external.json',json.dumps(external).encode()))
+            self.assertEqual(out['structuredContent']['status'],'INPUTS VALIDATED')
+            self.assertEqual(len(out['structuredContent']['request']['mods']),3)
+            self.assertTrue(invoke(ticks=5)['isError'])
+            self.assertTrue(invoke(cases=[])['isError'])
+            self.assertTrue(invoke(control=dict(control,sha256='0'*64))['isError'])
+            self.assertTrue(invoke(cases=[dict(id='missing',min_tick=5,min_players=0)])['isError'])
+            native.assert_not_called()
+    def test_arrays(self):
+        import mod_campaign as c
+        a=dict(module='data',function='count',cases=[dict(args='[]',expected=0)])
+        self.assertIn(b'target() == 0',c.assertion_script(a))
+        for obj,msg in [({'args':[]},'missing expected'),({'expected':0},'missing args'),(dict(args=[],expected=0,x=1),'extra fields'),(dict(args=[1]*13,expected=1),'12 arguments')]:
+            with self.assertRaisesRegex(ValueError,msg): c.assertion_script(dict(a,cases=[obj]))
+    def test_fixture_matching(self):
+        import mod_campaign as c
+        d=self.root/'Factorio-Mods/Tests/kit/tests'
+        d.mkdir(parents=True)
+        (d/'test_one.lua').write_text('local m=require("scripts/demo")\nassert(m.counter()==0)')
+        (d/'test_two.lua').write_text('assert(m.counter()==0)')
+        self.assertEqual(c.siblings(self.ws,dict(path='Factorio-Mods/Tests/kit/modsrc/ore',module='scripts/demo',function='counter'))['tests'],['test_one.lua'])
+    def test_prior_smoke(self):
+        import mod_campaign as c
+        job='Factorio-Mods/Tests/Smoke-'+'a'*32
+        folder=self.root/job
+        folder.mkdir(parents=True)
+        pins=[dict(sha256='9'*64)]
+        r=dict(job=job,status='PASS',mode='base',exit_code=0,mods=pins,cases=dict(create='PASS'),game_version_output='Version: 2.1.25 (build)')
+        f=folder/'report.json'
+        f.write_text(json.dumps(r))
+        self.assertFalse(c.prior_smoke(self.ws,pins,'base')[0]['reload_pass'])
+        self.assertFalse(c.prior_smoke(self.ws,pins,'space-age'))
+        self.assertFalse(c.prior_smoke(self.ws,pins*2,'base'))
+        for change in [dict(status='FAIL'),dict(job='other'),dict(game_version_output='Version: 2.10.1 (build)')]:
+            f.write_text(json.dumps({**r,**change}))
+            self.assertFalse(c.prior_smoke(self.ws,pins,'base'))
+    def test_nested_fixtures(self):
+        import mod_campaign as c
+        x={'end':[False,{'x"\\':9}]}
+        data=c.assertion_script(dict(module='data',function='inspect',cases=[dict(args=[x],expected=x)]))
+        self.assertIn(b'assert(equal((target(',data)
+        for invalid in [[None],{'a':None},[1]*129,[[[[[[[[[1]]]]]]]]]]:
+            with self.assertRaises(ValueError): c.literal(invalid)
     def setUp(self):
         t=tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
@@ -26,11 +122,24 @@ class Build(unittest.TestCase):
             result=self.call()
             self.assertFalse(result['ok'])
             self.assertNotIn('path',result)
+    def test_smoke_request(self):
+        import mod_campaign as c
+        for dep,mode in [('space-age >= 2.1.22','space-age'),('? space-age','base'),('base','base')]:
+            self.meta.write_text(json.dumps(dict(json.loads(self.meta.read_text()),dependencies=[dep])))
+            args=self.call()['native_prepare_args']
+            self.assertEqual(args['mode'],mode)
+            raw=dict(args,mods=json.dumps(args['mods']),mode=mode.replace('-',' ').upper())
+            self.assertEqual(c.smoke_request('factorio_native_prepare',raw),args)
+        for bad in (dict(args,mode='smoke'),dict(args,mods='path'),dict(args,mods=[{}]),dict(args,mods=args['mods']*25)):
+            with self.assertRaises(ValueError): c.smoke_request('factorio_smoke',bad)
+
     def test_package(self):
         (self.src/'.env').write_text('omit')
         (self.src/'old.zip').write_bytes(b'omit')
         a,b=self.call(),self.call()
-        self.assertNotEqual(a['path'],b['path'])
+        self.assertEqual(a['path'],b['path'])
+        self.assertFalse(a['reused'])
+        self.assertTrue(b['reused'])
         self.assertEqual(a['sha256'],b['sha256'])
         with zipfile.ZipFile(a['absolute_path']) as z:
             self.assertEqual(set(z.namelist()),{'ore_1.2.3/info.json','ore_1.2.3/data.lua'})
@@ -640,6 +749,13 @@ return seen"""
             match=bridge.mod_builder.workflow.match_plan(self.ws,'Factorio-Mods/Tests/kit',rebuilt['path'],rebuilt['sha256'])
             self.assertEqual(match['request']['mods'][0]['path'],rebuilt['path'])
             self.assertEqual(match['native'],'NOT RUN')
+            args=dict(project='Factorio-Mods/Tests/kit',path=rebuilt['path'],sha256=rebuilt['sha256'])
+            result=self.workflow('factorio_aio_inspect',args)['structuredContent']
+            self.assertEqual(result['status'],'INPUTS VALIDATED')
+            (directory/'RC1-ACCEPTANCE.json').write_text(json.dumps(dict(cases=[],candidate_sha256='9'*64)))
+            result=self.workflow('factorio_aio_inspect',args)['structuredContent']
+            self.assertEqual(result['ledger_match'],'MISMATCH')
+            self.assertEqual(result['status'],'REVIEW REQUIRED')
             for bad in (dict(plan,mods=[fixture]),dict(plan,scenario='probe/missing'),dict(plan,cases=[]),
                         dict(plan,save=save),dict(plan,mods=[candidate,dict(fixture,sha256='a'*64)]),
                         dict(plan,ticks=0),dict(mods=[candidate],cases=plan['cases'],save=dict(save,sha256='b'*64))):
@@ -710,7 +826,14 @@ return seen"""
             result=self.workflow('factorio_regression',args)['structuredContent']
             self.assertIn('assert(target(3) == 6',(self.root/result['test']).read_text())
             self.assertTrue(result['ok'])
-            self.assertEqual(self.workflow('factorio_regression',args)['structuredContent']['test'],result['test'])
+            again=self.workflow('factorio_regression',args)['structuredContent']
+            self.assertEqual(again['test'],result['test'])
+            self.assertFalse(again['executed'])
+            self.assertTrue(again['cached'])
+            self.assertEqual(mod_lua.execute.call_count,1)
+            self.lua.write_text('return {price=function(n) return n+n end}')
+            self.assertTrue(self.workflow('factorio_regression',args)['structuredContent']['executed'])
+            self.assertEqual(mod_lua.execute.call_count,2)
         rejected=self.workflow('factorio_regression',dict(args,module='../outside'))['structuredContent']
         self.assertFalse(rejected['ok'])
         self.assertFalse(rejected['executed'])
@@ -736,7 +859,7 @@ return seen"""
         args=dict(path=self.path,module='data',function='callback',cases=[dict(args=[None,False,None],expected=None)])
         self.assertIn(b'assert(target(nil,false,nil) == nil',mod_campaign.assertion_script(args))
         with patch.object(mod_lua,'run') as run:
-            for case in [dict(args=[]),dict(args=[{}],expected=None),dict(args=[],expected=[])]:
+            for case in [dict(args=[]),dict(args=[{"x":None}],expected=None),dict(args=[],expected=[None])]:
                 result=self.workflow('factorio_regression',dict(args,cases=[case]))['structuredContent']
                 self.assertTrue(result['validation_error'])
                 self.assertFalse(result['executed'])

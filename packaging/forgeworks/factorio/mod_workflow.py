@@ -41,15 +41,17 @@ def edit_args(a):
 import factorio_aio as aio
 import mod_campaign as campaign
 import mod_records
-SCALAR={'type':['integer','boolean','string','null']}
+SCALAR={'type':['integer','boolean','string','null','object','array']}
 TOOLS=[
+    spec('workspace_source','Read UTF-8 source up to 4 MiB. Use one-based start_line and inclusive end_line or a literal symbol (definition preferred). Continue via next_line and expected_sha256. Repeat a range only after changes.',dict(path=w.PATH,start_line=w.int_schema(1,4194305),end_line=w.int_schema(1,4194305),symbol=dict(type='string',minLength=1,maxLength=120),expected_sha256=w.SHA),['path'],True),
+    spec('factorio_fixture','Build an isolated scenario ZIP and AIO plan from a pinned Tests kit JSON contract. Contract requires mods, mode, ticks, cases and either control {path,sha256} for reviewed Lua emitting FWL_CASE markers or probe {path,sha256} for a separate marker-emitting mod in mods or save {path,sha256}. First mod is candidate. Never invent cases. No game launch.',dict(path=w.PATH,sha256=w.SHA),['path','sha256']),
     spec('factorio_native_prepare','Resolve required transitive installed ZIPs, preserve exact pins and stage missing dependencies privately. No launch. Pass returned mods unchanged to factorio_smoke.',dict(mods=aio.MODS,mode=aio.MODE),['mods','mode']),
     spec('forgeworks_reference','Read a local reference page. For rules select section 0 through 17. Pass next_offset as offset and pin sha256 on subsequent pages.',dict(document=dict(type='string',enum=list(mod_records.FILES)),section=w.int_schema(0,17),offset=w.int_schema(0,524288),sha256=w.SHA),['document'],True),
     spec('factorio_release_review','Screen a pinned candidate ZIP against RC1-ACCEPTANCE.json in project path and flag possible development files. Optional jobs are AIO directories for log replay. Never grants release approval.',dict(path=w.PATH,jobs=dict(type='array',items=w.PATH,maxItems=8,uniqueItems=True),candidate=w.schema(dict(path=w.PATH,sha256=w.SHA),['path','sha256'])),['path','candidate'],True),
     spec('factorio_campaign','Read project state, acceptance and continuation rules. Discover test definitions, scenarios, test ZIPs and saved objectives under one project folder. Read this on continuation.',dict(path=w.PATH),['path'],True),
     spec('factorio_checkpoint','Persist remaining objectives for this project folder across chats. Supply prior checkpoint SHA-256 when replacing. Empty list clears objectives.',dict(path=w.PATH,objectives=dict(type='array',maxItems=12,items=dict(type='string',maxLength=400)),expected_sha256=w.SHA),['path','objectives']),
-    spec('factorio_regression','Generate and run isolated Lua assertions for an exported pure function. path is mod folder. module is relative without .lua. Use JSON null for Lua nil in args or expected. Each case needs both keys. Use expected outcomes from the specification, never observed output alone.',dict(path=w.PATH,module=w.PATH,function=w.PATH,cases=dict(type='array',minItems=1,maxItems=32,items=w.schema(dict(args=dict(type='array',items=SCALAR,maxItems=12),expected=SCALAR),['args','expected']))),['path','module','function','cases']),
-    spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Optional plan is an existing factorio_aio JSON request under Factorio-Mods/Tests. Validate candidate, test mods, cases and scenario or disposable save. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA,'plan':w.PATH},['path'],True),
+    spec('factorio_regression','Generate and run isolated Lua assertions for an exported pure function. path is mod folder. module is relative without .lua. Use JSON null for Lua nil in args or expected. Supports plain nested JSON tables, 1-based arrays and exact first-result comparison. Omit nested nulls. Use sibling Lua tests for callable mocks. Only args and expected. Use [] for zero arguments, [null] for one nil. Use expected outcomes from the specification, never observed output alone.',dict(path=w.PATH,module=w.PATH,function=w.PATH,cases=dict(type='array',minItems=1,maxItems=32,items=w.schema(dict(args=dict(type='array',items=SCALAR,maxItems=12),expected=SCALAR),['args','expected']))),['path','module','function','cases']),
+    spec('factorio_aio_inspect','Inspect a staged Factorio-Mods ZIP by path, optionally verify sha256. Supply project for automatic Tests kit discovery or plan for explicit verification. Optional plan is an existing factorio_aio JSON request under Factorio-Mods/Tests. Validate candidate, test mods, cases and scenario or disposable save. Does not launch the game or prove acceptance.',{'path':w.PATH,'sha256':w.SHA,'plan':w.PATH,'project':w.PATH},['path'],True),
     spec('factorio_lua_tests','Run isolated Lua 5.4 host tests. All Factorio-Mods/Tests/<kit>/modsrc/name_version kits: send only path to the editable mod directory. Automatically uses sibling kit tests and optional verified Core ZIP. Discovers project fixtures from selected tests or -- forgeworks-fixture: declarations. Optional tests array selects test filenames. Never pass production scripts. Other mods require a tests directory. No game launch.',
          {'path':w.PATH,'tests':{'oneOf':[w.PATH,{'type':'array','items':w.PATH,'minItems':1,'maxItems':128,'uniqueItems':True}]},'core':w.PATH},['path']),
     spec('factorio_dependencies','Compare a source folder info.json with installed Factorio ZIP names and versions. No changes to the installed library.',{'path':w.PATH},['path'],True),
@@ -191,16 +193,33 @@ def run(name,a):
     schema=BY_NAME[name]['inputSchema']
     if not set(schema['required'])<=set(a)<=set(schema['properties']):
         raise ValueError(f"{name} requires {schema['required']}. Allowed keys {list(schema['properties'])}")
+    if name=='workspace_source': return source_page(w.ws(),a)
     if name=='forgeworks_reference': return mod_records.reference(a)
     if name=='factorio_native_prepare': return campaign.prepare(w.ws(),a)
     p=w.parts(a['path'])
     if p[0]!='Factorio-Mods': raise ValueError('Expected Factorio-Mods workspace path')
     ws=w.ws()
+    if name=='factorio_fixture': return fixture(ws,a)
     if name=='factorio_release_review': return mod_records.review(ws,a)
     if name=='factorio_campaign': return dict(campaign.discover(ws,a['path']),**mod_records.context(ws,a['path']))
     if name=='factorio_checkpoint': return campaign.checkpoint(ws,a)
     if name=='factorio_regression': return campaign.regression(ws,a)
-    if name=='factorio_aio_inspect': return inspect_aio(ws,p,a)
+    if name=='factorio_aio_inspect':
+        if 'project' not in a: return inspect_aio(ws,p,a)
+        project=a['project']
+        parts=w.parts(project)
+        if parts[:2]!=['Factorio-Mods','Tests'] or len(parts)<3 or 'plan' in a: raise ValueError('Choose one Tests kit or explicit plan')
+        candidate=inspect_zip(ws,p,a)
+        digest=candidate['mods'][0]['sha256']
+        result=match_plan(ws,project,a['path'],digest)
+        result.update(candidate=candidate['mods'][0],scenario_count=candidate['scenario_count'])
+        record=mod_records.context(ws,project)
+        pin=record.get('acceptance',{}).get('candidate_sha256')
+        result['ledger_match']='MATCH' if pin==digest else 'MISMATCH' if pin else 'UNKNOWN'
+        if result['ledger_match']=='MISMATCH' or result['partial'] or 'acceptance_error' in record:
+            result['status']='REVIEW REQUIRED'
+        result['next']='Review authorization and validated request before factorio_aio.' if result['status']=='INPUTS VALIDATED' else 'Review kit definitions and candidate pins. Never infer IDs or thresholds.'
+        return result
     if name=='factorio_lua_tests':
         import mod_lua
         return mod_lua.direct(ws,p,a)
@@ -247,7 +266,7 @@ def dependencies(ws,p):
     return dict(inventory=result,scope='Installed ZIP filenames only. Confirm actual load and prototypes with factorio_smoke.')
 
 AIO_HELP = ('factorio_aio requires mods [{path,sha256}], cases [{id,min_tick,min_players}] '
-            'and exactly one scenario "MOD/SCENARIO" or save {path,sha256} under Factorio-Mods/Tests. '
+            'and exactly one scenario "MOD/SCENARIO" or probe {path,sha256} for a separate marker-emitting mod in mods or save {path,sha256} under Factorio-Mods/Tests. '
             'Use factorio_aio_inspect with path to a staged ZIP and optional plan. Zero embedded scenarios does not exclude a separate test mod or disposable save. Look for an existing aio.json in the test kit. Only FWL_CASE markers count. Never invent assertion IDs or thresholds. '
             'For authorized map smoke only use factorio_smoke. Smoke is not gameplay acceptance.')
 
@@ -288,7 +307,8 @@ def match_plan(ws,project,path,digest):
            and digest in r['definition'].get('pins',[])]
     if len(plans)!=1:
         return dict(status='REVIEW REQUIRED' if plans or scan['partial'] else 'INPUTS REQUIRED',
-                    matching_plans=plans,partial=scan['partial'],native='NOT RUN')
+                    matching_plans=plans,partial=scan['partial'],native='NOT RUN',
+                    leads=[x['path'] for x in scan['artifacts'] if x['kind'] in ('scenario source','definition candidate','possible disposable save') or (x['kind']=='mod ZIP candidate' and '/native/' in x['path'])][:20])
     result=inspect_aio(ws,w.parts(path),dict(path=path,sha256=digest,plan=plans[0]),same_bytes=True)
     return dict(partial=scan['partial'],status=result['status'],plan=plans[0],plan_sha256=result['plan_sha256'],
                 request=result['request'],native='NOT RUN')
@@ -513,3 +533,135 @@ def lua_warnings(path, findings):
             warnings.append(path+' unreferenced local '+kind+' '+name[:100]+
                             '. Verify a consumer before claiming behavior.')
     return warnings
+
+def fixture(ws,a):
+    import zipfile
+    p=w.parts(a['path'])
+    if p[:2]!=['Factorio-Mods','Tests'] or len(p)<4 or not p[-1].endswith('.json') or not w.sha_ok(a['sha256']):
+        raise ValueError('Pin a JSON contract in one Tests kit')
+    kit='/'.join(p[:-1])
+    def read(pin):
+        if not isinstance(pin,dict) or set(pin)!={'path','sha256'} or not w.sha_ok(pin['sha256']):
+            raise ValueError('Pin path and SHA-256')
+        row=ws.read(pin['path'],encoding='utf8',expected_sha256=pin['sha256'])
+        if row['next_offset'] is not None: raise ValueError('Fixture input exceeds one workspace chunk')
+        return row['data']
+    data=json.loads(read(a),object_pairs_hook=ft.unique_metadata)
+    required={'mods','mode','ticks','cases'}
+    if not isinstance(data,dict) or set(data) not in (required|{'control'},required|{'probe'},required|{'save'}):
+        raise ValueError('Expected mods, mode, ticks, cases and exactly one control, probe or save pin')
+    mods=data['mods']
+    ft.args_ok(mods,data['mode'])
+    aio.cases_ok(data['cases'])
+    if not mods or not w.integer(data['ticks'],1,aio.MAX_TICKS) or any(c['min_tick']>data['ticks'] for c in data['cases']):
+        raise ValueError('Pin the candidate first and provide a reachable tick budget')
+    if len(mods)>23 and 'save' not in data: raise ValueError('Reserve a slot for the probe')
+    if 'save' in data: aio.valid_save(data['save'])
+    elif 'probe' in data:
+        probe=data.pop('probe')
+        if probe not in mods[1:] or not probe['path'].startswith(kit+'/'):
+            raise ValueError('Pin a distinct probe ZIP from this kit in mods')
+        parts=w.parts(probe['path'])
+        with ws.anchor() as (root,mid),ws.directory(root,mid,parts[:-1]) as d:
+            with os.fdopen(ws.file_fd(d,mid,parts[-1]),'rb') as f:
+                if os.fstat(f.fileno()).st_size>8*1024**2: raise ValueError('Probe exceeds 8 MiB')
+                blob=f.read(8*1024**2+1)
+        if w.digest(blob)!=probe['sha256']: raise ValueError('Probe changed')
+        try:
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                info=z.getinfo(Path(parts[-1]).stem+'/control.lua')
+                if info.file_size>262144: raise ValueError('Oversized probe control')
+                code=z.read(info).decode()
+        except (KeyError,zipfile.BadZipFile,RuntimeError) as exc: raise ValueError('Invalid probe control') from exc
+        if 'FWL_CASE ' not in code or any(not re.search(r'(?<![A-Za-z0-9_-])'+re.escape(c['id'])+r'(?![A-Za-z0-9_-])',code) for c in data['cases']):
+            raise ValueError('Probe source must reference all markers')
+        src='-- External probe owns the assertions. No success markers generated.\n'
+    else:
+        pin=data.pop('control')
+        src=read(pin) if isinstance(pin,dict) and isinstance(pin.get('path'),str) and pin['path'].startswith(kit+'/') and pin['path'].endswith('.lua') else None
+        if not src or any(not re.search(r'FWL_CASE '+re.escape(c['id'])+r'\b(?!-)',src) for c in data['cases']):
+            raise ValueError('Require kit Lua with literal FWL_CASE names for each declared case. No markers generated.')
+    for m in mods: inspect_zip(ws,w.parts(m['path']),m)
+    folder=kit+'/Fixture-'+a['sha256'][:24]
+    try: ws.mkdir(folder)
+    except FileExistsError: pass
+    def put(name,blob):
+        path=folder+'/'+name
+        digest=w.digest(blob)
+        try: ws.commit(path,io.BytesIO(blob),len(blob),digest)
+        except (FileExistsError,ValueError):
+            if ws.stat_file(path)['sha256']!=digest: raise
+        return dict(path=path,sha256=digest)
+    if 'save' not in data:
+        name='forgeworks-probe-'+a['sha256'][:16]
+        stem=name+'_1.0.0'
+        meta=dict(name=name,version='1.0.0',factorio_version='2.1',title='Isolated test probe',author='Forgeworks',dependencies=['base >= 2.1.0'])
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w') as z:
+            for f,v in [('info.json',json.dumps(meta)),('scenarios/journey/control.lua',src)]:
+                z.writestr(zipfile.ZipInfo(stem+'/'+f),v)
+        mods.append(put(stem+'.zip',buf.getvalue()))
+        data['scenario']=name+'/journey'
+    error=aio_error(data)
+    if error: raise ValueError(error)
+    plan=put('aio.json',json.dumps(data,sort_keys=True).encode())
+    result=inspect_aio(ws,w.parts(mods[0]['path']),dict(mods[0],plan=plan['path']))
+    if result['plan_sha256']!=plan['sha256']: raise ValueError('Plan changed during verification')
+    result['evidence_scope']='Input validation only. External probes may exercise copies. Verify candidate linkage before acceptance.'
+    result.update(plan=plan['path'],contract_sha256=a['sha256'],native='NOT RUN')
+    return result
+
+from functools import lru_cache
+
+@lru_cache(maxsize=4)
+def source_index(digest,raw):
+    if b'\0' in raw: raise ValueError('Binary source rejected')
+    if raw.count(b'\n')>150000: raise ValueError('Too many source lines')
+    return raw.decode('utf8').split('\n')
+
+def source_page(ws,a):
+    path=a['path']
+    p=w.parts(path)
+    limit=4*1024*1024
+    with ws.anchor() as (root,mid),ws.directory(root,mid,p[:-1]) as d:
+        with os.fdopen(ws.file_fd(d,mid,p[-1]),'rb') as f:
+            before=os.fstat(f.fileno())
+            if before.st_size>limit: raise ValueError('Over 4 MiB. Use workspace_read byte pages.')
+            raw=f.read(limit+1)
+            if len(raw)!=before.st_size or w.signature(before)!=w.signature(os.fstat(f.fileno())):
+                raise ValueError('Source changed during read')
+    digest=w.digest(raw)
+    if a.get('expected_sha256',digest)!=digest: raise ValueError('Source hash changed. Refresh the relevant range.')
+    rows=source_index(digest,raw)
+    n=len(rows)
+    start=a.get('start_line',1)
+    end=a.get('end_line',n)
+    if not w.integer(start,1,n) or not w.integer(end,start,limit+1):
+        raise ValueError(f'Use 1-based inclusive lines within {n} lines')
+    end=min(n,end)
+    hits=[]
+    if 'symbol' in a:
+        sym=a['symbol']
+        if not isinstance(sym,str) or not 1<=len(sym)<=120 or not sym.strip() or '\n' in sym: raise ValueError('Expected literal symbol')
+        decl=re.compile(r'(?:\b(?:function|def|class|fn)\s+(?:[\w.:]+[.:])?'+re.escape(sym)+r'(?!\w)|\b'+re.escape(sym)+r'\s*=\s*function\b)')
+        other=[]
+        for i in range(start-1,end):
+            line=rows[i]
+            if sym in line:
+                group=hits if decl.search(line) else other
+                if len(group)<16: group.append(i+1)
+        hits=(hits+other)[:16]
+        if not hits: return dict(path=path,sha256=digest,total_lines=n,status='NO MATCH',matches=[],next_line=None)
+        start=hits[0]
+    lines=[]
+    size=0
+    for i in range(start-1,min(end,start+239)):
+        line=str(i+1)+' | '+rows[i].rstrip('\r')
+        cost=len(line.encode())+1
+        if cost+size>20000: break
+        lines.append(line)
+        size+=cost
+    if not lines: raise ValueError('Single line exceeds response limit. Use workspace_read byte pages.')
+    last=start+len(lines)-1
+    return dict(path=path,sha256=digest,total_lines=n,start_line=start,end_line=last,matches=hits,
+                next_line=last+1 if last<end else None,source='\n'.join(lines))

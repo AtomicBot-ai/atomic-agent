@@ -148,7 +148,12 @@ def handoff(ws,result,base,paths):
     lines+=['','cont '+result['mod'],'','DEV only. This record does not approve publication.']
     raw=('\n'.join(lines)+'\n').encode()
     target=result['path'].rsplit('/',1)[0]+'/FORGEWORKS-PROJECT-STATE.md'
-    ws.commit(target,io.BytesIO(raw),len(raw),w.digest(raw))
+    try:
+        if ws.stat_file(target)['sha256']!=w.digest(raw):
+            target=target[:-3]+'-'+w.digest(raw)[:16]+'.md'
+        if ws.stat_file(target)['sha256']!=w.digest(raw): raise ValueError('Handoff conflict')
+    except FileNotFoundError:
+        ws.commit(target,io.BytesIO(raw),len(raw),w.digest(raw))
     return dict(path=target,sha256=w.digest(raw),project=project,production_screen=screen,
                 ledger_match=acceptance.get('candidate_sha256')==result['sha256'],stage='DEV')
 

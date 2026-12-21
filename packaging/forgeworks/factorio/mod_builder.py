@@ -1,5 +1,5 @@
 """Forgeworks Local Bridge extension. Build only from workspace file descriptors."""
-import json, os, re, secrets, shutil, stat, subprocess, tempfile, time, zipfile
+import json, os, re, shutil, stat, subprocess, tempfile, time, zipfile
 from pathlib import Path
 import factorio_test as ft
 import workspace as w
@@ -10,7 +10,7 @@ SPECS = {
     'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. All modsrc kits run sibling Lua tests against the exact ZIP with optional pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
-HELP = ('Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
+HELP = ('Forgeworks Guard 7. Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
         'Example: '+EXAMPLE+'. Do not pass output paths, filenames or options.')
 TOOLS = [dict(name=k, description=v+' '+HELP,
               inputSchema=w.schema({'path':dict(w.PATH,description=HELP)},['path']),
@@ -185,13 +185,21 @@ def handle(name,a):
             ws.mkdir(folder)
         except FileExistsError:
             pass
-        job = folder+'/'+secrets.token_hex(10)
-        ws.mkdir(job)
-        path = job+'/'+target.name
         with target.open('rb') as f:
             digest = w.file_hash(f)
-            f.seek(0)
-            ws.commit(path,f,target.stat().st_size,digest)
+            job=folder+'/'+w.digest((result['source']+'\0'+digest).encode())[:20]
+            try: ws.mkdir(job)
+            except FileExistsError: pass
+            path=job+'/'+target.name
+            try:
+                existing=ws.stat_file(path)
+            except FileNotFoundError:
+                f.seek(0)
+                ws.commit(path,f,target.stat().st_size,digest)
+                result['reused']=False
+            else:
+                if existing['sha256']!=digest: raise ValueError('Build archive conflict. Preserve both sources and investigate.')
+                result['reused']=True
         result.update(ws.stat_file(path))
         if result['sha256']!=digest:
             raise ValueError('Saved archive differs')
@@ -204,6 +212,14 @@ def handle(name,a):
             result['smoke_mods'] = [dict(path=path,sha256=digest)]
             if report.get('core_zip'):
                 result['smoke_mods'].append(report['core_zip'])
+        pins=result.setdefault('smoke_mods',[dict(path=path,sha256=digest)])
+        mode='base'
+        for dep in deps:
+            m=workflow.DEPENDENCY.fullmatch(dep.strip())
+            if m and m[2]=='space-age' and m[1] not in ('!','?','(?)'):
+                mode='space-age'
+        result['native_prepare_args']=dict(mods=pins,mode=mode)
+        result['native_next']='Call factorio_native_prepare with native_prepare_args for the required dependencies. Respect project overrides. Use smoke_args for authorized smoke only.'
         try:
             result['handoff']=workflow.mod_records.handoff(ws,result,base,paths)
         except (ValueError,OSError,RecursionError) as exc:

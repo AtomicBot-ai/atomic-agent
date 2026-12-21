@@ -281,7 +281,13 @@ def stage_fixtures(ws, root, mid, suite, folder, cases, digest, remaining, deadl
     return hashes
 
 
-def run(ws, a, archives=None, selection=None):
+from collections import OrderedDict
+from threading import Lock
+_passes = OrderedDict()
+_pass_lock = Lock()
+
+
+def run(ws, a, archives=None, selection=None, reuse=False):
     import workspace as w
     from mod_builder import files
     digest = hashlib.sha256()
@@ -328,12 +334,25 @@ def run(ws, a, archives=None, selection=None):
         lib = runtime()
         report = dict(ok=False,scope='Lua host only',native='NOT RUN',passed=0,
                       total=len(cases),fixtures=fixtures,snapshot_sha256=digest.hexdigest(),source=a['path'])
+        if reuse:
+            key=(mid,tuple(sorted(a.items())),tuple(cases),digest.digest(),lib)
+            with _pass_lock:
+                previous=_passes.get(key)
+                if previous is not None and time.monotonic()-previous<90:
+                    return dict(report,ok=True,passed=len(cases),cached=True,
+                                evidence='Prior host PASS for identical snapshot. No fresh execution.')
         for case in cases:
             remaining = deadline-time.monotonic()
             error = execute(folder,lib,case,min(5,remaining)) if remaining>0 else 'Suite timeout'
             if error:
                 return dict(report,failed=case,diagnostic=error)
             report['passed'] += 1
+        if reuse:
+            with _pass_lock:
+                _passes[key]=time.monotonic()
+                _passes.move_to_end(key)
+                while len(_passes)>64:
+                    _passes.popitem(last=False)
         return dict(report,ok=True)
 
 

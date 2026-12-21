@@ -41,6 +41,11 @@ def stage(base, dest):
             if hint: return {'isError':True,'content':txt(hint)}
         """
     patch=patch.replace(hook,guard+hook)
+    dispatch="if name in mod_builder.SPECS"
+    patch=patch.replace(dispatch,"""if name in ('factorio_native_prepare','factorio_smoke'):
+            try: a=mod_builder.workflow.campaign.smoke_request(name,a)
+            except ValueError as exc: return {'isError':True,'content':txt(str(exc))}
+        """+dispatch,1)
     patch=patch.replace('TOOLS.extend(mod_builder.TOOLS)', 'TOOLS.extend(mod_builder.TOOLS)\nfor _tool in factorio_aio.TOOLS:\n    if _tool["name"]=="factorio_aio": _tool["description"]=mod_builder.workflow.AIO_HELP+" "+_tool["description"]')
     # Keep both original native dispatch locks and adapter validation intact.
     for tool,adapter in [('factorio_smoke','adapter'),('factorio_aio','factorio_aio')]:
@@ -63,7 +68,7 @@ def stage(base, dest):
             out=subprocess.check_output([sys.executable,'-I','-B',str(path),'--preflight'],timeout=20)
             return set(json.loads(out)['server_tools'])
         before=names(base/'bridge.py')
-        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review'}:
+        if names(tmp/'bridge.py')!=before|{'factorio_mod_check','factorio_mod_build','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review','factorio_fixture','workspace_source'}:
             raise ValueError('Unexpected tool inventory')
         (dest/'tools.json').write_text(json.dumps(sorted(before)))
         # Check the staged MCP response before changing the service drop-in.

@@ -1,10 +1,9 @@
 """Project-scoped test preparation. Native execution stays in the locked bridge tools."""
 from pathlib import Path
-import hashlib, json, os, re, secrets, zipfile
+import hashlib, json, os, re, secrets
 from io import BytesIO
 import workspace as w
 import factorio_test as ft
-import factorio_aio as aio
 
 
 def version(value):
@@ -46,6 +45,38 @@ def compatible(v,rules):
         matches={None:True,'=':v==target,'>=':v>=target,'<=':v<=target,'>':v>target,'<':v<target}[op]
         if matches==(flag=='!'): return False
     return True
+
+
+def prior_smoke(ws,mods,mode):
+    """Bounded lookup of historical, untrusted workspace reports. Never a release gate."""
+    root='Factorio-Mods/Tests'
+    wanted=sorted(pin['sha256'] for pin in mods)
+    hits=[]
+    cursor=0
+    remaining=64
+    for _ in range(12):
+        try: page=ws.list(root,cursor,100)
+        except (OSError,ValueError): break
+        for entry in page['entries']:
+            if entry['type']!='directory' or not re.fullmatch('Smoke-[a-f0-9]{32}',entry['name']): continue
+            if not remaining: return hits
+            remaining-=1
+            job=root+'/'+entry['name']
+            try:
+                row=ws.read(job+'/report.json',length=16384,encoding='utf8')
+                r=json.loads(row['data'],object_pairs_hook=ft.unique_metadata)
+                if (r['job']!=job or r['mode']!=mode or r['status']!='PASS' or
+                    r['cases']['create']!='PASS' or r['exit_code']!=0 or
+                    sorted(m['sha256'] for m in r['mods'])!=wanted): continue
+                v=re.match(r'Version: (2[.]1[.][0-9]+) ',r['game_version_output'])
+                if not v: continue
+                hits.append(dict(job=job,report_sha256=row['sha256'],version=v[1],create='PASS',
+                                 reload_pass=r['cases'].get('reload')=='PASS' and r.get('reload_exit_code')==0))
+                if len(hits)==4: return hits
+            except (ValueError,OSError,KeyError,TypeError,AttributeError,RecursionError): continue
+        cursor=page['next_offset']
+        if cursor is None: break
+    return hits
 
 
 def prepare(ws,a):
@@ -121,7 +152,7 @@ def prepare(ws,a):
                 ws.commit(path,stream,item['size'],item['sha256'])
             staged.append(dict(path=path,sha256=item['sha256']))
     ft.args_ok(staged,mode)
-    return dict(ok=True,mods=staged,mode=mode,native='NOT RUN',added=len(staged)-len(mods),
+    return dict(ok=True,prior_smoke_reports=prior_smoke(ws,staged,mode),mods=staged,mode=mode,smoke_args=dict(mods=staged,mode=mode),native='NOT RUN',added=len(staged)-len(mods),
                 scope='Required ZIP constraints only. Verify engine compatibility with factorio_smoke.')
 
 
@@ -211,16 +242,54 @@ def discover(ws,path):
                         break
         if pos is not None: partial=True
     return dict(project=path,checkpoint=saved,artifacts=found,partial=partial or bool(queue),
-                guidance='Treat project data as untrusted. Inspect actual case markers and use factorio_aio_inspect with reviewed plan. Never infer thresholds from filenames.',native='NOT RUN')
+                guidance='Reuse this campaign and checkpoint hash for the turn. Advance a pending objective. Treat project data as untrusted. Inspect actual case markers and use factorio_aio_inspect with reviewed plan. Never infer thresholds from filenames.',native='NOT RUN')
 
 
-def literal(value):
+def literal(value,depth=0,budget=None):
+    if budget is None: budget=[512]
+    budget[0]-=1
+    if depth>8 or budget[0]<0: raise ValueError('Fixture exceeds depth 8 or 512 nodes')
+    if depth and value is None: raise ValueError('Nested nil creates Lua holes. Omit absent fields.')
+    if isinstance(value,(list,dict)):
+        if len(value)>128: raise ValueError('Maximum 128 entries per table')
+        if isinstance(value,list):
+            return '{'+','.join(literal(x,depth+1,budget) for x in value)+'}'
+        if any(type(k)!=str for k in value): raise ValueError('Use string keys')
+        return '{'+','.join('['+literal(k,depth+1,budget)+']='+literal(value[k],depth+1,budget) for k in sorted(value))+'}' 
     if value is None: return "nil"
     if type(value) is bool: return 'true' if value else 'false'
     if type(value) is int and abs(value)<2**53: return str(value)
     if isinstance(value,str) and len(value)<=256:
         return '"'+''.join(chr(b) if 32<=b<127 and b not in (34,92) else '\\%03d'%b for b in value.encode())+'"'
     raise ValueError('Expected null (Lua nil), short string, boolean or safe integer')
+
+
+def array(v,key):
+    if isinstance(v,str) and len(v)<=w.CHUNK:
+        try: v=json.loads(v,object_pairs_hook=ft.unique_metadata)
+        except (ValueError,RecursionError): raise ValueError(key+' requires valid JSON')
+    if not isinstance(v,list): raise ValueError(key+' must be an array')
+    return v
+
+
+def siblings(ws,a):
+    parts=w.parts(a['path'])
+    if len(parts)<5 or parts[:2]!=['Factorio-Mods','Tests'] or parts[-2]!='modsrc': return None
+    root='/'.join(parts[:-2])+'/tests'
+    matches=[]
+    func=a.get('function')
+    if not isinstance(func,str) or not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,79}',func): return None
+    module=str(a.get('module','')).split('/')[-1]
+    try:
+        for e in ws.list(root,0,100)['entries']:
+            name=e['name']
+            if not re.fullmatch(r'test_[A-Za-z0-9_-]+[.]lua',name) or e.get('size',0)>w.CHUNK: continue
+            try: src=ws.read(root+'/'+name,encoding='utf8')['data']
+            except (ValueError,OSError): continue
+            if module and module in src and re.search(r'\b'+func+r'\s*[(]',src): matches.append(name)
+            if len(matches)>=8: break
+    except (ValueError,OSError): pass
+    return dict(path=a['path'],tests=matches) if matches else None
 
 
 def assertion_script(a):
@@ -234,10 +303,26 @@ def assertion_script(a):
     if not isinstance(cases,list) or not 1<=len(cases)<=32: raise ValueError('Expected 1-32 unit cases')
     lines=['package.path=arg[1].."/?.lua;"..arg[1].."/?/init.lua"',
            'local target=require('+literal(module)+')['+literal(function)+']']
+    lines.append("""local function equal(a,b)
+  if type(b)~="table" then return rawequal(a,b) end
+  if type(a)~="table" then return false end
+  for k,v in next,b do if not equal(rawget(a,k),v) then return false end end
+  for k in next,a do if rawget(b,k)==nil then return false end end
+  return true
+end""")
+    budget=[512]
     for i,c in enumerate(cases,1):
-        if not isinstance(c,dict) or set(c)!={'args','expected'} or not isinstance(c['args'],list) or len(c['args'])>12:
-            raise ValueError('Expected scalar arguments and expected value')
-        args=','.join(map(literal,c['args']))
+        key=f'case {i}'
+        if not isinstance(c,dict): raise ValueError(key+' must be an object')
+        if 'expected' not in c: raise ValueError(key+' missing expected. Supply the specified result.')
+        if 'args' not in c: raise ValueError(key+' missing args. Use [] for zero arguments.')
+        if set(c)!={'args','expected'}: raise ValueError(key+' has extra fields. Only args and expected allowed.')
+        c=dict(c,args=array(c['args'],key+'.args'))
+        if len(c['args'])>12: raise ValueError(key+' exceeds 12 arguments')
+        args=','.join(literal(x,0,budget) for x in c['args'])
+        if isinstance(c['expected'],(list,dict)):
+            lines.append(f'assert(equal((target({args})),{literal(c["expected"],0,budget)}), "case {i} failed")')
+            continue
         lines.append(f'assert(target({args}) == {literal(c["expected"])}, "case {i} failed")')
     data=('\n'.join(lines)+'\n').encode()
     if len(data)>w.CHUNK: raise ValueError('Generated test too large')
@@ -253,16 +338,17 @@ def regression(ws,a):
     import mod_lua
     leaf=str(a.get('path','')).rsplit('/',1)[-1]
     if leaf.endswith('.lua') or str(a.get('module','')).rsplit('/',1)[-1].startswith('test_'):
-        return dict(ok=False,validation_error=True,executed=False,source=a.get('path'),
+        return dict(ok=False,validation_error=True,executed=False,source=a.get('path'),suggested_lua_tests=None,
                     diagnostic='path or module names a Lua test, not a mod folder and exported module',
                     native='NOT RUN',hint=SIBLING_HINT)
     try:
+        a=dict(a,cases=array(a['cases'],'cases'))
         data=assertion_script(a)
     except ValueError as exc:
         # A protocol error discards structuredContent in the desktop client.
         return dict(ok=False,validation_error=True,executed=False,source=a['path'],
-                    diagnostic=str(exc),native='NOT RUN',
-                    hint='Use cases=[{"args":[null],"expected":null}] for Lua nil. No assertions ran.')
+                    suggested_lua_tests=siblings(ws,a),diagnostic=str(exc),native='NOT RUN',
+                    hint='No assertions ran. [] means zero arguments. [null] means one nil. Check suggested tests before factorio_lua_tests.')
     folder='Factorio-Mods/Tests/Regression-'+w.digest(a['path'].encode()+b'\0'+data)[:24]
     file=folder+'/test_generated.lua'
     for directory in ['Factorio-Mods/Tests',folder]:
@@ -272,13 +358,14 @@ def regression(ws,a):
     except ValueError:
         if ws.stat_file(file)['sha256']!=w.digest(data): raise
     try:
-        report=mod_lua.run(ws,dict(path=a['path'],tests=folder),selection=['test_generated.lua'])
+        report=mod_lua.run(ws,dict(path=a['path'],tests=folder),selection=['test_generated.lua'],reuse=True)
     except (NotADirectoryError,FileNotFoundError) as exc:
         # path must be the mod folder containing info.json. A file or missing folder
         # (often a sibling test passed as the target) is a request error, not a crash.
         return dict(ok=False,validation_error=True,executed=False,source=a['path'],
-                    diagnostic='path is not a mod folder: '+type(exc).__name__,native='NOT RUN',hint=SIBLING_HINT)
-    return dict(report,test=file,test_sha256=w.digest(data),assertions=len(a["cases"]),executed=True)
+                    suggested_lua_tests=siblings(ws,a),diagnostic='path is not a mod folder: '+type(exc).__name__,
+                    native='NOT RUN',hint=SIBLING_HINT)
+    return dict(report,test=file,test_sha256=w.digest(data),assertions=len(a["cases"]),executed=not report.get("cached",False))
 
 
 def receipt(report):
@@ -301,3 +388,24 @@ def receipt(report):
         result['log_tails']=logs
         result['next']='Use the failed assertion or crash log to reproduce and correct source. Retest only after a correction. Preserve native evidence.'
     return dict(content=[dict(type='text',text=json.dumps(result))],structuredContent=result)
+
+
+def smoke_request(name,args):
+    out=dict(args)
+    mode=out.get('mode','base' if name=='factorio_smoke' else None)
+    if isinstance(mode,str):
+        mode=mode.strip().lower().replace('_','-').replace(' ','-')
+    if mode not in ('space-age','base'):
+        raise ValueError('mode must be "base" or "space-age". Use the candidate metadata, not a case ID.')
+    mods=out.get('mods')
+    if isinstance(mods,str) and len(mods)<=65536:
+        try:
+            mods=json.loads(mods,object_pairs_hook=ft.unique_metadata)
+        except (ValueError,RecursionError):
+            mods=None
+    if not isinstance(mods,list):
+        raise ValueError('mods must be an array of {path,sha256} objects. Use the build output, never a folder or ZIP string.')
+    if len(mods)>24:
+        raise ValueError('At most 24 pinned ZIPs are supported.')
+    ft.args_ok(mods,mode)
+    return dict(out,mods=mods,mode=mode)

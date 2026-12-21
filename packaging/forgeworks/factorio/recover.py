@@ -1,5 +1,5 @@
 """Owner-invoked DEV recovery through the existing local MCP endpoint."""
-import hashlib, json, os, re, sys, zipfile
+import hashlib, json, re, sys, zipfile
 from pathlib import Path
 import verify
 

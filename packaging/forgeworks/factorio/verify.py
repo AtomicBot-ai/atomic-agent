@@ -39,7 +39,7 @@ def verify():
 
 def validate_catalog(catalog,baseline):
     names=set(catalog)
-    required=set(baseline)|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review'}
+    required=set(baseline)|{'factorio_mod_build','factorio_mod_check','factorio_edit','factorio_find','factorio_dependencies','factorio_extract_mod','factorio_lua_tests','factorio_aio_inspect','factorio_native_prepare','factorio_campaign','factorio_checkpoint','factorio_regression','forgeworks_reference','factorio_release_review','factorio_fixture','workspace_source'}
     if required-names: raise ValueError('Missing tools: '+str(sorted(required-names)))
     for name in ('factorio_mod_check','factorio_mod_build'):
         tool=catalog[name]
@@ -57,9 +57,10 @@ def validate_catalog(catalog,baseline):
         raise ValueError('Missing Lua helper checks on port 8001')
     if 'plan' not in catalog['factorio_aio_inspect']['inputSchema']['properties']:
         raise ValueError('AIO plan inspection unavailable')
+    if "project" not in catalog["factorio_aio_inspect"]["inputSchema"]["properties"]: raise ValueError("Missing project AIO discovery")
     case=catalog['factorio_regression']['inputSchema']['properties']['cases']['items']['properties']
     for item in (case['args']['items'],case['expected']):
-        if 'null' not in item.get('type',[]):
+        if not {'null','object','array'}.issubset(item.get('type',[])):
             raise ValueError('Stale regression schema. Lua nil support missing.')
     edit=catalog['factorio_edit']
     fields=edit['inputSchema'].get('properties',{})
@@ -71,6 +72,9 @@ def validate_catalog(catalog,baseline):
     for feature in ('write-only locals','lua_warnings','redundant Lua guards'):
         if feature not in description:
             raise ValueError('Missing factorio_edit feature in description: '+feature)
+    if 'Forgeworks Guard 7.' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Older overlay active on port 8001. Expected Forgeworks Guard 7.')
+    print('Forgeworks Guard 7 active on the checked catalog. Factorio target 2.1.')
     print('Verified local MCP tools:',len(names))
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[2]=='--staged':
