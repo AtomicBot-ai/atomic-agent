@@ -103,6 +103,11 @@ export default function App() {
     | { kind: "previous" }
     | null>(null);
   const [prefill, setPrefill] = useState<{ text: string; n: number } | undefined>(undefined);
+  const [insert, setInsert] = useState<{ text: string; n: number } | undefined>(undefined);
+  /** Messages queued per chat while its turn runs; the first goes out when the turn ends. */
+  const [queued, setQueued] = useState<Record<string, string[]>>({});
+  /** A selection in an answer, offered for quoting. */
+  const [quote, setQuote] = useState<{ text: string; x: number; y: number } | null>(null);
   const ready = status?.state === "ready";
 
   const refreshSessions = useCallback(() => {
@@ -203,6 +208,15 @@ export default function App() {
       .then((turns) => setItems((all) => ({ ...all, [id]: itemsFromSession(turns) })))
       .catch((e) => setError(String(e)));
   }, [running, loadExtras, items]);
+
+  // A queued message goes out once its chat's turn is over (while that chat is open).
+  useEffect(() => {
+    if (!current || running[current] || !ready) return;
+    const next = queued[current]?.[0];
+    if (next === undefined) return;
+    setQueued((q) => ({ ...q, [current]: (q[current] ?? []).slice(1) }));
+    void send(next);
+  }, [current, running, queued, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A chat window loads its chat once the agent is ready.
   useEffect(() => { if (ready && WINDOW_CHAT) open(WINDOW_CHAT); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -497,7 +511,22 @@ export default function App() {
         ) : (
           <>
             {finding && <FindBar root={scroller} onClose={() => setFinding(false)} />}
+            {quote && (
+              <button className="fixed z-40 rounded-lg border border-line bg-panel px-2.5 py-1 text-xs text-text shadow-xl hover:border-accent"
+                style={{ left: quote.x, top: quote.y }} onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { setInsert({ text: prefs.quoteBlock(quote.text), n: Date.now() }); setQuote(null); window.getSelection()?.removeAllRanges(); }}>
+                Quote
+              </button>
+            )}
             <div ref={scroller} className="relative flex-1 overflow-y-auto"
+              onMouseUp={() => setTimeout(() => {
+                const sel = window.getSelection();
+                const text = sel?.toString() ?? "";
+                const node = sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
+                if (!sel || sel.rangeCount === 0 || !text.trim() || !node?.closest("[data-answer]")) { setQuote(null); return; }
+                const rect = sel.getRangeAt(0).getBoundingClientRect();
+                setQuote({ text: text.slice(0, 4000), x: Math.max(8, rect.left + rect.width / 2 - 28), y: Math.max(56, rect.top - 34) });
+              }, 0)}
               onScroll={(e) => { const el = e.currentTarget; setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }}>
               <div className="mx-auto flex max-w-3xl flex-col gap-5 px-5 py-8">
                 {hidden > 0 && (
@@ -509,6 +538,15 @@ export default function App() {
                   <div className="mt-[18vh] text-center">
                     <h2 className="text-2xl font-semibold">{chatProject ? `New chat in ${chatProject.name}` : "What are we building?"}</h2>
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
+                    {!current && chatProject && (
+                      <div className="mx-auto mt-6 flex max-w-xl flex-wrap justify-center gap-2">
+                        {prefs.starters(chatProject.id).map((st) => (
+                          <button key={st.name} title={st.text}
+                            className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text"
+                            onClick={() => { if (st.mode) pickMode(st.mode); setPrefill({ text: st.text, n: Date.now() }); }}>{st.name}</button>
+                        ))}
+                      </div>
+                    )}
                     {!current && (
                       <label className="mt-5 inline-flex cursor-pointer items-center gap-2 text-xs text-muted">
                         <input type="checkbox" checked={privateNext} onChange={(e) => setPrivateNext(e.target.checked)} className="accent-[#22c55e]" />
@@ -546,7 +584,10 @@ export default function App() {
                   <IconArrowDown className="h-4 w-4" />
                 </button>
               )}
-              <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
+              <Composer busy={busy} disabled={!ready} onSend={send} insert={insert}
+                queued={current ? queued[current] ?? [] : []}
+                onQueue={current ? (t) => setQueued((q) => ({ ...q, [current]: [...(q[current] ?? []), t] })) : undefined}
+                onUnqueue={(i) => current && setQueued((q) => ({ ...q, [current]: (q[current] ?? []).filter((_, j) => j !== i) }))} onSteer={steer} onStop={stop}
                 levels={levels} level={level} onLevel={(l) => pickLevel(current ?? "new", l)}
                 projectId={chatProject?.id ?? null} sessionId={current} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode} prefill={prefill} isPrivate={current ? privateChats.has(current) : privateNext}
                 hint={(t) => (!busy && chatProject && continuation(t) && (modes[current ?? "new"] ?? "default") !== "plan" ? `Development continuation in ${chatProject.name}` : null)} />

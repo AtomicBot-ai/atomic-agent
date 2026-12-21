@@ -22,3 +22,10 @@ describe("prefs", () => {
     expect(matchSnippets(DEFAULT_SNIPPETS, "e").map((s) => s.name)).toEqual(["explain", "continue", "review", "tests", "changelog"]);
   });
 });
+
+import { quoteBlock } from "./prefs";
+describe("quote", () => {
+  it("quotes each line", () => {
+    expect(quoteBlock("a\n\nb ")).toBe("> a\n>\n> b\n\n");
+  });
+});

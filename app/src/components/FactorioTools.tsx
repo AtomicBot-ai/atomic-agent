@@ -5,6 +5,8 @@ import * as prefs from "../prefs";
 import { acceptanceCandidates, bridgeHealth, categoryFor, CHANGELOG_CATEGORIES, changelogEntry, failureReport, historyByKit, luaRuns, sectionBullets, stillOpen, type LuaRun } from "../factorio";
 import { chatsFor } from "../projects";
 import { Select } from "./Select";
+import { ImageDialog } from "./SpriteViewer";
+import { graphicsIssues } from "../graphics";
 import type { Item } from "../model";
 import { formatAgo, formatBytes } from "../projects";
 import { IconCheck, IconX } from "../icons";
@@ -406,6 +408,61 @@ export function ChangelogSection({ projectId, items, version, className, heading
           {msg.error && <p className="text-xs text-danger">{msg.error}</p>}
         </div>
       )}
+    </section>
+  );
+}
+
+/** The project's mod graphics, with 2.x size checks and the sprite viewer. */
+export function GraphicsSection({ projectId, className, heading }: { projectId: string; className: string; heading: string }) {
+  const [files, setFiles] = useState<api.GfxFile[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const load = async () => {
+    setLoading(true); setError(null);
+    try { setFiles(await api.graphicsList(projectId)); } catch (e) { setError(errText(e)); }
+    setLoading(false);
+  };
+  const rows = useMemo(() => (files ?? []).map((f) => ({ ...f, issues: graphicsIssues(f.rel, f.width, f.height, f.bytes) }))
+    .filter((f) => (!onlyIssues || f.issues.some((i) => i.level === "warn")) && (!filter || f.rel.toLowerCase().includes(filter.toLowerCase()))), [files, onlyIssues, filter]);
+  const warned = (files ?? []).filter((f) => graphicsIssues(f.rel, f.width, f.height, f.bytes).some((i) => i.level === "warn")).length;
+  return (
+    <section className={className}>
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className={`${heading} mb-0 flex-1`}>Graphics</h3>
+        <button className={btn} disabled={loading} onClick={() => void load()}>{loading ? "Reading…" : files ? "Refresh" : "Load"}</button>
+      </div>
+      {error && <p className="text-xs text-danger">{error}</p>}
+      {!files && !loading && <p className="text-[13px] text-dim">PNGs in this project's graphics folders, checked against 2.x sizes (64 px icons and mipmap strips, 8192 px limit, leftover hr- files). Open one to see frames, mipmaps or its place on the tile grid.</p>}
+      {files && (
+        <>
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-dim">
+            <span>{files.length} {files.length === 1 ? "image" : "images"}{warned ? <span className="text-warn"> · {warned} to look at</span> : ""}</span>
+            <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter graphics"
+              className="ml-auto w-28 rounded-md border border-line bg-ink px-2 py-0.5 text-xs outline-none focus:border-[#333]" />
+            <label className="flex items-center gap-1"><input type="checkbox" className="accent-[#22c55e]" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> problems only</label>
+          </div>
+          <ul className="flex max-h-80 flex-col overflow-auto">
+            {rows.slice(0, 400).map((f) => {
+              const warn = f.issues.find((i) => i.level === "warn");
+              return (
+                <li key={f.path}>
+                  <button onClick={() => setOpen(f.path)} title={f.issues.map((i) => i.text).join("\n") || f.rel}
+                    className="flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs hover:bg-raised">
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${warn ? "bg-warn" : "bg-accent/60"}`} />
+                    <span className="min-w-0 flex-1 truncate font-mono text-muted">{f.rel}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-dim">{f.width}×{f.height}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {rows.length > 400 && <p className="mt-1 text-[11px] text-dim">Showing 400 of {rows.length}; filter to narrow.</p>}
+        </>
+      )}
+      {open && <ImageDialog path={open} sessionId={null} projectId={projectId} onClose={() => setOpen(null)} />}
     </section>
   );
 }

@@ -3,10 +3,11 @@ import * as api from "../api";
 import type { MemoryNote, ProfileFact, Skill } from "../api";
 import { formatAgo } from "../projects";
 import { Connections } from "./Connections";
+import { PluginsTab } from "./PluginsTab";
 import * as prefs from "../prefs";
 
-type Tab = "connections" | "memory" | "skills" | "prompts";
-const TABS: Array<{ id: Tab; label: string }> = [{ id: "connections", label: "Connections" }, { id: "memory", label: "Memory" }, { id: "skills", label: "Skills" }, { id: "prompts", label: "Prompts" }];
+type Tab = "connections" | "plugins" | "memory" | "skills" | "prompts";
+const TABS: Array<{ id: Tab; label: string }> = [{ id: "connections", label: "Connections" }, { id: "plugins", label: "Plugins" }, { id: "memory", label: "Memory" }, { id: "skills", label: "Skills" }, { id: "prompts", label: "Prompts" }];
 const btn = "rounded-lg border border-line px-2.5 py-1 text-xs text-muted hover:border-accent hover:text-text disabled:opacity-50";
 const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 
@@ -22,6 +23,7 @@ export function SettingsPage({ busy, onError }: { busy: boolean; onError: (e: st
         ))}
       </div>
       {tab === "connections" && <Connections busy={busy} onError={onError} />}
+      {tab === "plugins" && <PluginsTab onError={onError} />}
       {tab === "memory" && <MemoryTab onError={onError} />}
       {tab === "skills" && <SkillsTab onError={onError} />}
       {tab === "prompts" && <PromptsTab />}

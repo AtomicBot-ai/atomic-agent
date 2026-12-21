@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "local-bridge": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:8001/mcp",
+      "extensions": { "com.openai": { "auth": { "type": "none" } } }
+    }
+  }
+}

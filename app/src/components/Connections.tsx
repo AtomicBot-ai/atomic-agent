@@ -201,6 +201,13 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
                     ? <button className={btn} onClick={() => void signIn(s.name)}>Sign in…</button>
                     : <button className={btn} title="Sign in or out through the browser, for servers that need it" onClick={() => void (auth[s.name] === "Signed in" ? signOut(s.name) : signIn(s.name))}>{auth[s.name] === "Signed in" ? "Sign out" : "Sign in…"}</button>
                 )}
+                <Select label={`Permission for ${s.name}`} value={s.approval ?? ""} className="w-44 shrink-0 text-xs"
+                  onChange={(v) => { void save(servers.map((x) => x.name === s.name ? (v ? { ...x, approval: v } : (({ approval: _drop, ...rest }) => rest)(x)) : x)).then(() => act(s.name, "restart")).catch((e) => onError(errText(e))); }}>
+                  <option value="">Default (by trust)</option>
+                  <option value="ask">Ask every time</option>
+                  <option value="ask_writes">Allow read-only (local servers)</option>
+                  <option value="auto">Allow all tools</option>
+                </Select>
                 <button className={btn} disabled={working === s.name || s.enabled === false} onClick={() => void act(s.name, "restart")}>{working === s.name ? "…" : "Reconnect"}</button>
                 <button className={btn} disabled={working === s.name} onClick={() => void act(s.name, s.enabled === false ? "enable" : "disable")}>{s.enabled === false ? "Enable" : "Disable"}</button>
                 <button className={`${btn} hover:border-danger hover:text-danger`} disabled={working === s.name} onClick={() => setRemoving(s)}>Remove</button>

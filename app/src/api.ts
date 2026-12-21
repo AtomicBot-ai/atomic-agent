@@ -241,3 +241,37 @@ export const openChatWindow = (sessionId: string, title: string) => invoke<void>
 /** changelog.txt files of the project's mods, and putting a new version block at the top of one. */
 export const changelogTargets = (projectId: string) => invoke<string[]>("changelog_targets", { projectId });
 export const changelogInsert = (projectId: string, path: string, entry: string) => invoke<void>("changelog_insert", { projectId, path, entry });
+
+export interface PluginPart { id: string; kind: string; name: string; enabled: boolean; runsCode: boolean; active: boolean; missingKeys: string[] }
+export interface PluginOverview {
+  name: string; version: string; description: string; format: string | null; sourceLabel: string; enabled: boolean;
+  filesOk: boolean; error: string | null; counts: Record<string, number>; runsCode: boolean; trust: "no-code" | "code-allowed" | "code-off";
+  codeParts: string[]; needsKey: boolean; missingKeys: string[]; parts: PluginPart[]; notes: string[]; installedAt: string; updatedAt: string;
+}
+export interface CliOut { code: number | null; stdout: string; stderr: string }
+/** The agent's `plugin` command (the Rust side allows only the Plugins screen's own calls). */
+export const pluginCli = <T extends object = object>(args: string[]) => invoke<CliOut & T>("plugin_cli", { args });
+export async function pluginList(): Promise<PluginOverview[]> {
+  const r = await pluginCli(["list", "--json"]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || r.stdout.trim() || "The agent could not list plugins.");
+  return (JSON.parse(r.stdout).plugins ?? []) as PluginOverview[];
+}
+export const pluginPick = (kind: "folder" | "zip") => invoke<string | null>("plugin_pick", { kind });
+export const pluginInstall = (source: string, opts: { acceptCode?: boolean; acknowledgeRisk?: boolean; force?: boolean } = {}) =>
+  invoke<CliOut>("plugin_install", { source, acceptCode: !!opts.acceptCode, acknowledgeRisk: !!opts.acknowledgeRisk, force: !!opts.force });
+export const pluginBundledVersion = () => invoke<string>("plugin_bundled_version");
+export interface MarketRow { name: string; source: string; plugins: string; fetched: string }
+export interface MarketPlugin { name: string; version: string; description: string; installed: boolean; blocked: string }
+
+export interface CommandRow { name: string; command: string; description: string; argumentHint?: string; source: string; runsShell?: boolean }
+/** Slash commands (the person's own and plugins') for the chat's folder. */
+export const listCommands = (sessionId: string | null) =>
+  invoke<{ commands?: CommandRow[] }>("api_get", { path: `/api/commands${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}` }).then((r) => r.commands ?? []);
+export const renderCommand = (name: string, args: string, sessionId: string | null) =>
+  call<{ text: string; modelRefused?: string }>("POST", "/api/commands/render", { name, args, ...(sessionId ? { sessionId } : {}) });
+
+export interface ImageData { path: string; url: string; width: number; height: number; bytes: number }
+/** An image from the chat's or project's folders, as a data URL. */
+export const imageLoad = (path: string, sessionId: string | null, projectId: string | null) => invoke<ImageData>("image_load", { path, sessionId, projectId });
+export interface GfxFile { path: string; rel: string; width: number; height: number; bytes: number }
+export const graphicsList = (projectId: string) => invoke<GfxFile[]>("graphics_list", { projectId });

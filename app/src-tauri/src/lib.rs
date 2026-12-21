@@ -8,7 +8,9 @@ mod acceptance;
 mod agent;
 mod attachments;
 mod development;
+mod graphics;
 mod mentions;
+mod plugins;
 mod projects;
 mod release;
 mod sources;
@@ -47,6 +49,8 @@ struct Inner {
     turn_sessions: HashMap<String, String>,
     /// Linked source text as a turn began, checkpointed when it ends if the turn changed it.
     before: HashMap<String, (projects::Project, Vec<(String, String)>)>,
+    /// Plugin folders and ZIPs the person picked in this run; installs take only these.
+    picked_plugins: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Default)]
@@ -222,6 +226,8 @@ fn call_allowed(method: &str, path: &str) -> bool {
         // The agent accepts only secret-shaped names (*_KEY, *_TOKEN, ...) and never reads one back.
         ("PUT", ["api", "secrets", name]) => name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !name.is_empty(),
         ("POST", ["api", "coding-mode"]) => true,
+        // A slash command rendered to the message it sends; its shell lines ask through the normal approvals.
+        ("POST", ["api", "commands", "render"]) => true,
         _ => false,
     }
 }
@@ -338,6 +344,32 @@ async fn chat_folder(app: &App, session_id: Option<&str>, project_id: Option<&st
     v.get("workingDir").and_then(Value::as_str).map(std::path::PathBuf::from).filter(|f| f.is_dir())
 }
 
+/// Folders an image may be shown from: the chat's folder, its bridge workspace's
+/// Factorio-Mods (kits, builds, renders) and the app's own attachment inbox.
+async fn image_roots(app: &App, session_id: Option<&str>, project_id: Option<&str>) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![];
+    if let Some(f) = chat_folder(app, session_id, project_id).await {
+        if let Some(ws) = projects::workspace_for(&f) { roots.push(ws.join("Factorio-Mods")); }
+        roots.insert(0, f);
+    }
+    roots.push(Paths::from_env().state_dir.join("inbox"));
+    roots
+}
+
+/// An image as a data URL for the viewer (see graphics::load for the limits).
+#[tauri::command]
+async fn image_load(path: String, session_id: Option<String>, project_id: Option<String>, app: State<'_, App>) -> Result<graphics::Image, String> {
+    let roots = image_roots(app.inner(), session_id.as_deref(), project_id.as_deref()).await;
+    tauri::async_runtime::spawn_blocking(move || graphics::load(&path, &roots)).await.map_err(|e| e.to_string())?
+}
+
+/// PNGs under the project's graphics folders.
+#[tauri::command]
+async fn graphics_list(project_id: String) -> Result<Vec<graphics::Listed>, String> {
+    let p = find_project(&Paths::from_env().state_dir, &project_id)?;
+    tauri::async_runtime::spawn_blocking(move || graphics::list(std::path::Path::new(&p.folder))).await.map_err(|e| e.to_string())
+}
+
 /// Files for the composer's `@` list, ranked for `query`.
 #[tauri::command]
 async fn mention_list(session_id: Option<String>, project_id: Option<String>, query: String, app: State<'_, App>) -> Result<Vec<String>, String> {
@@ -420,6 +452,74 @@ async fn mcp_sign_in(name: String, app: State<'_, App>) -> Result<Value, String>
 fn model_id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c)) && !id.contains("..")
 }
+
+/// Run `atomic-agent <sub> <args…>` the way Forgeworks AI does (no shell, agent key not passed on).
+async fn agent_cli(sub: &str, args: &[String], limit: u64) -> Result<Value, String> {
+    let paths = Paths::from_env();
+    if agent::desktop_running(&paths).is_some() { return Err("Forgeworks AI is open; quit it first.".into()); }
+    let bin = tauri::async_runtime::spawn_blocking({ let p = Paths::from_env(); move || agent::agent_binary(&p) }).await.map_err(|e| e.to_string())??;
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let child = tokio::process::Command::new(bin).arg(sub).args(args).current_dir(home)
+        .env("ATOMIC_AGENT_STATE_DIR", &paths.state_dir).env("FORGEWORKS_MANAGED_RELEASE", "1").env_remove("ATOMIC_AGENT_API_KEY")
+        .stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(limit), child).await.map_err(|_| "The command did not finish in time.".to_string())?.map_err(|e| e.to_string())?;
+    let clip = |b: &[u8]| { let t = String::from_utf8_lossy(b); t.chars().take(200_000).collect::<String>() };
+    Ok(json!({ "code": out.status.code(), "stdout": clip(&out.stdout), "stderr": clip(&out.stderr) }))
+}
+
+/// The agent's `plugin` command, limited to what the Plugins screen does (see plugins::allowed).
+#[tauri::command]
+async fn plugin_cli(args: Vec<String>) -> Result<Value, String> {
+    let view: Vec<&str> = args.iter().map(String::as_str).collect();
+    if !plugins::allowed(&view) { return Err("command not allowed".into()); }
+    let limit = if matches!(view.first(), Some(&"install") | Some(&"update") | Some(&"marketplace")) { 300 } else { 60 };
+    let mut out = agent_cli("plugin", &args, limit).await?;
+    if view == ["marketplace", "list"] { out["markets"] = json!(plugins::parse_market_list(out["stdout"].as_str().unwrap_or(""))); }
+    if view.len() == 3 && view[0] == "marketplace" && view[1] == "show" { out["plugins"] = json!(plugins::parse_market_show(out["stdout"].as_str().unwrap_or(""))); }
+    Ok(out)
+}
+
+/// Pick a plugin folder (`folder`) or a plugin `.zip` (`zip`); remembered for plugin_install.
+#[tauri::command]
+fn plugin_pick(kind: String, handle: AppHandle, app: State<'_, App>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let d = handle.dialog().file().set_title(if kind == "zip" { "Plugin archive" } else { "Plugin folder" });
+    let picked = if kind == "zip" { d.add_filter("Plugin archive", &["zip"]).blocking_pick_file() } else { d.blocking_pick_folder() };
+    let path = picked.and_then(|p| p.into_path().ok())?;
+    let mut inner = app.0.lock().unwrap();
+    inner.picked_plugins.retain(|p| p != &path);
+    inner.picked_plugins.push(path.clone());
+    if inner.picked_plugins.len() > 20 { inner.picked_plugins.remove(0); }
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Install: `bundled` (Forgeworks Factorio), a picked folder or `.zip`, or `name@marketplace`.
+#[tauri::command]
+async fn plugin_install(source: String, accept_code: bool, acknowledge_risk: bool, force: bool, app: State<'_, App>) -> Result<Value, String> {
+    let state = Paths::from_env().state_dir;
+    let target: String = if source == "bundled" {
+        let s = state.clone();
+        tauri::async_runtime::spawn_blocking(move || plugins::write_bundled(&s)).await.map_err(|e| e.to_string())??.to_string_lossy().into_owned()
+    } else if let Some(p) = source.strip_prefix("picked:") {
+        let path = std::path::PathBuf::from(p);
+        if !app.0.lock().unwrap().picked_plugins.contains(&path) { return Err("Pick the plugin again.".into()); }
+        if path.is_file() {
+            let s = state.clone();
+            tauri::async_runtime::spawn_blocking(move || plugins::unpack_zip(&s, &path)).await.map_err(|e| e.to_string())??.to_string_lossy().into_owned()
+        } else {
+            plugins::plugin_root(&path).ok_or("That folder is not a plugin: it needs plugin.json, .claude-plugin/plugin.json, skills/ or commands/.")?.to_string_lossy().into_owned()
+        }
+    } else if plugins::install_name_ok(&source) { source.clone() } else { return Err("Unknown plugin source.".into()) };
+    let mut args = vec!["install".to_string(), target, "--yes".to_string()];
+    if acknowledge_risk { args.push("--acknowledge-risk".into()); }
+    if accept_code { args.push("--accept-code".into()); }
+    if force { args.push("--force".into()); }
+    agent_cli("plugin", &args, 300).await
+}
+
+/// Version of the Forgeworks Factorio plugin this app carries.
+#[tauri::command]
+fn plugin_bundled_version() -> String { plugins::bundled_version() }
 
 /// The agent's own `models` commands for the managed llama.cpp server, as Forgeworks AI runs them.
 #[tauri::command]
@@ -961,7 +1061,9 @@ pub fn run() {
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
             attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
             release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable,
-            open_chat_window, changelog_targets, changelog_insert])
+            open_chat_window, changelog_targets, changelog_insert,
+            plugin_cli, plugin_pick, plugin_install, plugin_bundled_version,
+            image_load, graphics_list])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {

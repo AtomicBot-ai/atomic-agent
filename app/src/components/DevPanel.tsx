@@ -7,7 +7,7 @@ import { formatAgo, formatBytes, type ObjectiveRecord, type Project } from "../p
 import { IconCheck } from "../icons";
 import { Select } from "./Select";
 import { ZipCard } from "./Message";
-import { AcceptanceSection, ChangelogSection, CompareView, HealthSection, TestHistorySection } from "./FactorioTools";
+import { AcceptanceSection, ChangelogSection, CompareView, GraphicsSection, HealthSection, TestHistorySection } from "./FactorioTools";
 import type { BuildDiff } from "../api";
 
 export type TurnInfo = BuiltTurn & { at: number };
@@ -220,6 +220,7 @@ export function FactorioPanel({ project, items, onChanged, wide, chatTitle, onOp
           )}
       </section>
 
+      <GraphicsSection projectId={project.id} className={section} heading={heading} />
       <TestHistorySection projectId={project.id} onOpenChat={onOpenChat} className={section} heading={heading} />
       <ChangelogSection projectId={project.id} items={items} className={section} heading={heading}
         version={data?.builds[0] ? /_(\d+\.\d+\.\d+)\.zip$/i.exec(data.builds[0].name)?.[1] ?? null : null} />

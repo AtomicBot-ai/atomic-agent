@@ -48,7 +48,7 @@ export function setSnippets(list: Snippet[]): void { write("fw.snippets", list);
 
 /** The `/word` typed as the whole composer so far, for the prompt list (null when none). */
 export function slashAt(text: string): string | null {
-  const m = /^\/([\w-]*)$/.exec(text);
+  const m = /^\/([\w:.-]*)$/.exec(text);
   return m ? m[1].toLowerCase() : null;
 }
 
@@ -65,3 +65,22 @@ export function remember(text: string): void {
 /** Whether development turns in a project carry its native acceptance list (off unless turned on). */
 export function sendAcceptance(projectId: string): boolean { return read<boolean>(`fw.accept.send.${projectId}`, false); }
 export function setSendAcceptance(projectId: string, on: boolean): void { write(`fw.accept.send.${projectId}`, on); }
+
+/** Starters for a new chat in a project: a name and the first message (mode optional). */
+export type Starter = { name: string; text: string; mode?: "default" | "plan" | "auto" };
+export const DEFAULT_STARTERS: Starter[] = [
+  { name: "Continue development", text: "cont" },
+  { name: "New mod version", text: "Start the next version: bump info.json, add an empty changelog.txt block for it, keep Factorio 2.1 only, then continue from the open objectives." },
+  { name: "Bug triage", text: "A player reports: \n\nReproduce it with a focused Lua host test first, then find the cause and fix it. Report in the Forgeworks layout.", mode: "default" },
+  { name: "Plan a feature", text: "Plan this feature before changing anything: \n\nList the prototypes, control-stage changes, storage migrations, locale and tests it needs.", mode: "plan" },
+  { name: "Compatibility check", text: "Check compatibility with the mod: \n\nFind where our prototypes or events overlap, list conflicts and the fixes." },
+  { name: "STABLE release", text: "/release " },
+];
+export function starters(projectId: string): Starter[] { return read<Starter[]>(`fw.starters.${projectId}`, DEFAULT_STARTERS); }
+export function setStarters(projectId: string, list: Starter[]): void { write(`fw.starters.${projectId}`, list); }
+
+/** "> quoted\n> lines\n\n" for a selection quoted into the message box. */
+export function quoteBlock(text: string): string {
+  const lines = text.replace(/\r/g, "").trim().split("\n");
+  return lines.map((l) => (l.trim() ? `> ${l}` : ">")).join("\n") + "\n\n";
+}

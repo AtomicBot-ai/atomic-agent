@@ -25,6 +25,8 @@ import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
 import { splitMentions } from "../mentions";
 import { ReleaseView } from "./FactorioTools";
+import { ImageDialog, ImageThumb } from "./SpriteViewer";
+import { imagePaths, isImage } from "../graphics";
 import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -151,9 +153,26 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
 }
 
 function Attachments({ files, sessionId, turnId }: { files: string[]; sessionId: string | null; turnId?: string }) {
+  const rest = files.filter((f) => !isImage(f));
+  if (!rest.length) return null;
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {files.map((f) => isZip(f) ? <ZipCard key={f} file={f} sessionId={sessionId} turnId={turnId} /> : <PathCard key={f} file={f} />)}
+      {rest.map((f) => isZip(f) ? <ZipCard key={f} file={f} sessionId={sessionId} turnId={turnId} /> : <PathCard key={f} file={f} />)}
+    </div>
+  );
+}
+
+/** Images an answer attached or names (sprites the agent rendered, screenshots), as thumbnails that open the viewer. */
+function AnswerImages({ text, files, sessionId }: { text: string; files: string[]; sessionId: string | null }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const paths = [...new Set([...files.filter(isImage), ...imagePaths(text)])].slice(0, 12);
+  if (!paths.length || !sessionId) return null;
+  return (
+    <div className="mt-3">
+      <div className="flex flex-wrap gap-2">
+        {paths.map((p) => <ImageThumb key={p} path={p} sessionId={sessionId} projectId={null} onOpen={() => setOpen(p)} />)}
+      </div>
+      {open && <ImageDialog path={open} sessionId={sessionId} projectId={null} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -278,10 +297,11 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
     }
     case "assistant":
       return (
-        <div className={item.note ? "text-muted" : ""}>
+        <div className={item.note ? "text-muted" : ""} data-answer>
           {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
           {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
+          {!item.streaming && <AnswerImages text={item.text} files={item.attachments ?? []} sessionId={sessionId} />}
           {!item.streaming && !item.note && item.text && (
             <div className="mt-2 flex items-center gap-1">
               <CopyText text={item.text} />

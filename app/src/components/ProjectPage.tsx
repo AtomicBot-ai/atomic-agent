@@ -1,3 +1,4 @@
+import * as prefs from "../prefs";
 import { useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import type { SessionRow } from "../api";
@@ -8,10 +9,10 @@ import { Select } from "./Select";
 import { FactorioPanel } from "./DevPanel";
 import { SourcesTab } from "./SourcesTab";
 
-type Tab = "chats" | "sources" | "factorio" | "instructions";
+type Tab = "chats" | "sources" | "factorio" | "starters" | "instructions";
 const TABS: { id: Tab; label: string }[] = [
   { id: "chats", label: "Chats" }, { id: "sources", label: "Sources" },
-  { id: "factorio", label: "Factorio" }, { id: "instructions", label: "Instructions" },
+  { id: "factorio", label: "Factorio" }, { id: "starters", label: "Starters" }, { id: "instructions", label: "Instructions" },
 ];
 
 export function ProjectPage({ project, projects, sessions, onOpenChat, onNewChat, onChanged, onDeleted }: {
@@ -53,6 +54,7 @@ export function ProjectPage({ project, projects, sessions, onOpenChat, onNewChat
         {tab === "chats" && <ChatsTab project={project} projects={projects} sessions={sessions} onOpenChat={onOpenChat} />}
         {tab === "sources" && <SourcesTab project={project} />}
         {tab === "factorio" && <FactorioPanel project={project} onChanged={onChanged} onOpenChat={onOpenChat} wide />}
+        {tab === "starters" && <StartersTab projectId={project.id} />}
         {tab === "instructions" && (
           <SettingsTab project={project} onSaved={onChanged} onError={setError}
             onDelete={() => setConfirmDelete(true)} />
@@ -201,5 +203,35 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/** Starters shown in a new chat in this project: a name, the first message and the mode it starts in. */
+function StartersTab({ projectId }: { projectId: string }) {
+  const [list, setList] = useState<prefs.Starter[]>(() => prefs.starters(projectId));
+  useEffect(() => { setList(prefs.starters(projectId)); }, [projectId]);
+  const save = (next: prefs.Starter[]) => { setList(next); prefs.setStarters(projectId, next); };
+  const field = "w-full rounded-lg border border-line bg-ink px-2.5 py-1.5 text-[13px] outline-none focus:border-[#333]";
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm text-muted">Shown as buttons when you start a new chat in this project; a click puts the text in the message box. Kept on this computer.</p>
+      {list.map((st, i) => (
+        <div key={i} className="rounded-xl border border-line bg-panel p-3">
+          <div className="mb-1.5 flex items-center gap-2">
+            <input value={st.name} aria-label="Starter name" onChange={(e) => save(list.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} className={`${field} max-w-xs`} />
+            <select aria-label="Mode" value={st.mode ?? ""} onChange={(e) => save(list.map((x, j) => j === i ? { ...x, mode: (e.target.value || undefined) as prefs.Starter["mode"] } : x))}
+              className="rounded-lg border border-line bg-ink px-2 py-1.5 text-xs">
+              <option value="">Mode as is</option><option value="default">Ask</option><option value="plan">Plan</option><option value="auto">Auto</option>
+            </select>
+            <button className="ml-auto rounded-lg border border-line px-2.5 py-1 text-xs text-muted hover:border-danger hover:text-danger" onClick={() => save(list.filter((_, j) => j !== i))}>Delete</button>
+          </div>
+          <textarea value={st.text} rows={2} aria-label="Starter text" onChange={(e) => save(list.map((x, j) => j === i ? { ...x, text: e.target.value } : x))} className={`${field} resize-y`} />
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <button className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text" onClick={() => save([...list, { name: "New starter", text: "" }])}>Add starter</button>
+        <button className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-text" onClick={() => save(prefs.DEFAULT_STARTERS)}>Reset to the defaults</button>
+      </div>
+    </div>
   );
 }

@@ -51,6 +51,14 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
             end = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
             self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode()); return
+        users = [m for m in req.get("messages", []) if m.get("role") == "user" and "User request" in json.dumps(m)]
+        if last.get("role") != "tool" and users and "image please" in json.dumps(users[-1]).split("User request")[-1]:
+            text = "Rendered the elevator: `modsrc/forgeworks-orbital-industry_0.15.0/graphics/entity/elevator/elevator.png` and the icon modsrc/forgeworks-orbital-industry_0.15.0/graphics/icons/elevator.png."
+            calls = [{"index": 0, "id": "i1", "type": "function", "function": {"name": "reply", "arguments": json.dumps({"text": text})}}]
+            chunk = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": None}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            end = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+            self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode()); return
         if last.get("role") != "tool" and "tools please" in json.dumps(req.get("messages")):
             calls = [
                 {"index": 0, "id": "c1", "type": "function", "function": {"name": "os__fs__read", "arguments": json.dumps({"path": "/nonexistent/forgeworks/test.lua"})}},

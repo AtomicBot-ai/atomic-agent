@@ -17,8 +17,14 @@ const MODE_TITLE: Record<CodingMode, string> = {
 const LEVEL_LABEL: Record<ReasoningLevel, string> = { auto: "Auto", low: "Low", medium: "Medium", high: "High" };
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill, sessionId, isPrivate = false }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill, sessionId, isPrivate = false, insert, onQueue, queued = [], onUnqueue }: {
   busy: boolean;
+  /** Text added at the start of the box (a quote); a new `n` adds it again. */
+  insert?: { text: string; n: number };
+  /** While a turn runs: keep a message to send when it ends. */
+  onQueue?: (text: string) => void;
+  queued?: string[];
+  onUnqueue?: (index: number) => void;
   /** A private chat keeps no draft and no message history on this machine. */
   isPrivate?: boolean;
   /** The chat, for the `@` file list (null for a new chat). */
@@ -43,6 +49,11 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
   const [text, setText] = useState("");
   const [chips, setChips] = useState<Chip[]>([]);
   useEffect(() => { if (prefill) setText(prefill.text); }, [prefill?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!insert) return;
+    setText((t) => insert.text + t);
+    setTimeout(() => { const el = ref.current; el?.focus(); const end = el?.value.length ?? 0; el?.setSelectionRange(end, end); }, 0);
+  }, [insert?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   // Each chat keeps its unsent draft; switching chats puts it back.
   const draftKey = `fw.draft.${sessionId ?? "new"}`;
   const loaded = useRef(draftKey);
@@ -56,17 +67,54 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
   }, [text, draftKey]);
   // Up in an empty box brings back earlier messages, newest first.
   const recall = useRef(-1);
-  // `/name` at the start of the box lists the saved prompts.
-  const [slash, setSlash] = useState<{ list: prefs.Snippet[]; active: number } | null>(null);
+  // `/name` at the start of the box lists the saved prompts and the slash commands (own and plugins').
+  type SlashItem = prefs.Snippet & { command?: api.CommandRow };
+  const [slash, setSlash] = useState<{ list: SlashItem[]; active: number } | null>(null);
+  const commands = useRef<{ key: string; at: number; rows: api.CommandRow[] }>({ key: "", at: 0, rows: [] });
+  const loadCommands = async () => {
+    const key = sessionId ?? "";
+    if (commands.current.key === key && Date.now() - commands.current.at < 30_000) return commands.current.rows;
+    const rows = await api.listCommands(sessionId ?? null).catch(() => [] as api.CommandRow[]);
+    commands.current = { key, at: Date.now(), rows };
+    return rows;
+  };
   const updateSlash = (value: string) => {
     const q = prefs.slashAt(value);
-    const list = q === null ? [] : prefs.matchSnippets(prefs.snippets(), q).slice(0, 8);
-    setSlash(list.length ? { list, active: 0 } : null);
+    if (q === null) { setSlash(null); return; }
+    const snips: SlashItem[] = prefs.matchSnippets(prefs.snippets(), q);
+    const build = (rows: api.CommandRow[]) => {
+      const cmd = rows.filter((c) => c.name.toLowerCase().includes(q) || c.command.toLowerCase().includes(q))
+        .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+        .map((c): SlashItem => ({ name: c.name, text: c.description || (c.source === "plugin" ? "Plugin command" : "Command"), command: c }));
+      const list = [...snips, ...cmd].slice(0, 10);
+      setSlash(list.length ? { list, active: 0 } : null);
+    };
+    build(commands.current.rows);
+    void loadCommands().then((rows) => { if (prefs.slashAt(ref.current?.value ?? "") === q) build(rows); });
   };
-  const insertSnippet = (sn: prefs.Snippet) => {
-    setText(sn.text);
+  const insertSnippet = (sn: SlashItem) => {
+    const next = sn.command ? `/${sn.name} ` : sn.text;
+    setText(next);
     setSlash(null);
-    setTimeout(() => { const el = ref.current; el?.focus(); el?.setSelectionRange(sn.text.length, sn.text.length); }, 0);
+    setTimeout(() => { const el = ref.current; el?.focus(); el?.setSelectionRange(next.length, next.length); }, 0);
+  };
+  // A typed `/command args` is rendered by the agent and sent as its text.
+  const [rendering, setRendering] = useState<string | null>(null);
+  const sendCommand = async (t: string): Promise<boolean> => {
+    const m = /^\/([\w:.-]+)(?:\s+([\s\S]*))?$/.exec(t);
+    if (!m) return false;
+    const rows = await loadCommands();
+    const row = rows.find((c) => c.name === m[1]);
+    if (!row) return false;
+    setRendering(`Running /${row.name}…`);
+    try {
+      const out = await api.renderCommand(row.name, (m[2] ?? "").trim(), sessionId ?? null);
+      setRendering(null);
+      if (!isPrivate) prefs.remember(t);
+      onSend(composeMessage(out.text, ready.map((c) => c.saved!), ready.flatMap((c) => (c.devFolder ? [c.devFolder] : []))));
+      setText(""); setChips([]);
+    } catch (e) { setRendering(`/${row.name}: ${e}`); }
+    return true;
   };
   const project = useRef(projectId);
   project.current = projectId;
@@ -144,6 +192,14 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
     if (disabled || saving) return;
     if (busy) { if (t) { onSteer(t); setText(""); } return; }
     if (!t && !ready.length) return;
+    if (t.startsWith("/")) {
+      if (rendering?.startsWith("Running")) return;
+      void sendCommand(t).then((handled) => { if (!handled) plainSend(t); });
+      return;
+    }
+    plainSend(t);
+  };
+  const plainSend = (t: string) => {
     if (t && !isPrivate) prefs.remember(t);
     recall.current = -1;
     onSend(composeMessage(t, ready.map((c) => c.saved!), ready.flatMap((c) => (c.devFolder ? [c.devFolder] : []))));
@@ -152,6 +208,17 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
   };
   return (
     <div className="relative rounded-3xl border border-line bg-panel px-4 pt-3 pb-2 focus-within:border-[#2f2f2f]">
+      {queued.length > 0 && (
+        <div className="mb-2 flex flex-col gap-1">
+          {queued.map((q, i) => (
+            <div key={i} className="flex items-center gap-2 rounded-lg border border-dashed border-line px-2.5 py-1 text-xs text-muted">
+              <span className="shrink-0 text-[10px] tracking-wide text-dim uppercase">Queued {i + 1}</span>
+              <span className="min-w-0 flex-1 truncate">{q}</span>
+              <button aria-label="Remove queued message" className="shrink-0 hover:text-danger" onClick={() => onUnqueue?.(i)}><IconX className="h-3 w-3" /></button>
+            </div>
+          ))}
+        </div>
+      )}
       {chips.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
           {chips.map((c) => (
@@ -170,7 +237,7 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
       <textarea ref={ref} rows={1} value={text} disabled={disabled}
         placeholder={disabled ? "The agent is not ready" : busy ? "Send to steer this turn…" : "Message Forgeworks"}
         className="block max-h-[260px] w-full resize-none bg-transparent text-[15px] text-text placeholder:text-dim outline-none focus-visible:outline-none"
-        onChange={(e) => { setText(e.target.value); recall.current = -1; updateSlash(e.target.value); updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
+        onChange={(e) => { setText(e.target.value); recall.current = -1; if (rendering && !rendering.startsWith("Running")) setRendering(null); updateSlash(e.target.value); updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
         onPaste={(e) => void paste(e)}
         onKeyDown={(e) => {
           if (slash) {
@@ -202,18 +269,22 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
             if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insertMention(mention.files[mention.active]); return; }
             if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMention(null); return; }
           }
+          if (e.key === "Enter" && e.altKey && busy && onQueue && text.trim()) { e.preventDefault(); onQueue(text.trim()); setText(""); return; }
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
         }} />
       {slash && (
-        <ul role="listbox" aria-label="Saved prompts" className="absolute bottom-full left-4 z-30 mb-2 w-[min(560px,90%)] rounded-xl border border-line bg-panel p-1 shadow-xl">
+        <ul role="listbox" aria-label="Saved prompts and commands" className="absolute bottom-full left-4 z-30 mb-2 w-[min(560px,90%)] rounded-xl border border-line bg-panel p-1 shadow-xl">
           {slash.list.map((sn, i) => (
             <li key={sn.name} role="option" aria-selected={i === slash.active} onMouseDown={(e) => { e.preventDefault(); insertSnippet(sn); }}
               onMouseEnter={() => setSlash({ ...slash, active: i })}
               className={`flex cursor-pointer gap-3 rounded-md px-2.5 py-1.5 text-[13px] ${i === slash.active ? "bg-raised text-text" : "text-muted"}`}>
-              <span className="shrink-0 font-mono text-accent">/{sn.name}</span><span className="truncate text-dim">{sn.text}</span>
+              <span className="shrink-0 font-mono text-accent">/{sn.name}</span>
+              {sn.command?.argumentHint && <span className="shrink-0 font-mono text-[11px] text-dim">{sn.command.argumentHint}</span>}
+              <span className="truncate text-dim">{sn.text}</span>
+              {sn.command && <span className="ml-auto shrink-0 rounded-full bg-raised px-1.5 text-[10px] text-dim">{sn.command.source === "plugin" ? "plugin" : "command"}</span>}
             </li>
           ))}
-          <li className="px-2.5 pt-1 text-[10px] text-dim">Enter or Tab to use · edit these in Settings → Prompts</li>
+          <li className="px-2.5 pt-1 text-[10px] text-dim">Enter or Tab to use · prompts are edited in Settings → Prompts, commands come from plugins</li>
         </ul>
       )}
       {mention && (
@@ -228,9 +299,10 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
       )}
       <div className="mt-2 flex items-center justify-between">
         {(() => {
+          if (rendering) return <span className={`text-[11px] ${rendering.startsWith("Running") ? "text-accent" : "text-danger"}`}>{rendering}</span>;
           const h = hint?.(text.trim());
           return h ? <span className="flex items-center gap-1.5 text-[11px] text-accent"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{h}</span>
-            : <span className="text-[11px] text-dim">{busy ? "Enter steers the running turn" : "Enter to send · Shift+Enter for a new line"}</span>;
+            : <span className="text-[11px] text-dim">{busy ? "Enter steers the running turn · Alt+Enter queues it for after" : "Enter to send · Shift+Enter for a new line"}</span>;
         })()}
         <div className="flex items-center gap-2">
           {!busy && (
@@ -265,6 +337,10 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
                 </button>
               ))}
             </div>
+          )}
+          {busy && text.trim() && onQueue && (
+            <button className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:text-text" title="Send this after the running turn ends (Alt+Enter)"
+              onClick={() => { onQueue(text.trim()); setText(""); }}>Queue</button>
           )}
           {busy && text.trim() && (
             <button className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:text-text" onClick={submit}>Steer</button>

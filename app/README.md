@@ -268,6 +268,38 @@ not "failed".
   Files dropped on a window go to that window's message box.
 - Save dialogs open in Downloads (or ~/Downloads, or home).
 
+0.13.0: plugins, graphics and chat:
+- Settings → Plugins drives the agent's own plugin system (Claude Code,
+  Codex, Cursor and Agent Plugins formats; shared with Forgeworks AI and the
+  terminal): install from a folder, a .zip (unpacked safely first) or a
+  marketplace; every install is security-scanned by the agent; turn a
+  plugin or each skill, command, MCP server, hook or monitor on and off;
+  allow or stop its code; update; remove. Marketplaces: add (owner/repo or
+  https URL, optional branch or tag), browse and install, update, remove.
+  "Restart agent" appears when new MCP servers need it.
+- The Forgeworks Factorio plugin ships with the app (app/plugins/
+  forgeworks-factorio, Agent Plugins format): skills factorio-2-1-modding,
+  forgeworks-continuation, factorio-release, factorio-graphics; commands
+  /cont, /review, /release, /sprite, /changelog, /fix-test; and the Local
+  Bridge in mcp.json. When your own Local Bridge server is already set up,
+  the plugin's copy is switched off (a plugin's server asks before every
+  call; yours can allow all). `scripts/build-plugin.sh https://<tunnel>/mcp`
+  builds the same plugin as a ChatGPT plugin archive.
+- Connections: each MCP server gets a permission: ask every time, allow
+  read-only (local servers), or allow all tools.
+- The / list in the message box also holds slash commands (your own and
+  plugins'); sending `/command args` has the agent render it first.
+- Graphics: images an answer attaches or names show as thumbnails; the
+  viewer shows the image (zoom, pixel-exact), icon mipmap levels, a sheet
+  cut into frames with playback, and a frame on the tile grid (scale,
+  shift) with a copyable animation table. The Factorio panel lists the
+  project's graphics with 2.x checks (64 px icons and mipmap strips, 8192 px
+  limit, leftover hr- files). The factorio-graphics skill defines the
+  factorio_render tool the bridge should offer.
+- Chat: Alt+Enter (or Queue) queues a message while a turn runs; it is sent
+  when the turn ends. Selecting text in an answer offers Quote. A project's
+  Starters tab sets the buttons a new chat in it shows (with a mode).
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install
