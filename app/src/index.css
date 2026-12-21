@@ -64,3 +64,12 @@ body { margin: 0; background: var(--color-ink); color: var(--color-text); font-f
 /* Find in chat (Ctrl+F). */
 ::highlight(fw-find) { background-color: rgba(250, 204, 21, 0.28); color: inherit; }
 ::highlight(fw-find-current) { background-color: #facc15; color: #000; }
+
+/* The step that is running now: a soft light passing over the text. */
+@keyframes fw-shimmer { 0% { background-position: 150% 0; } 100% { background-position: -50% 0; } }
+.fw-shimmer {
+  background: linear-gradient(90deg, #8a8a8a 0%, #8a8a8a 40%, #e5e5e5 50%, #8a8a8a 60%, #8a8a8a 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: fw-shimmer 2.2s linear infinite;
+}

@@ -51,7 +51,20 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
             end = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
             self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode()); return
-        users = [m for m in req.get("messages", []) if m.get("role") == "user" and "User request" in json.dumps(m)]
+        users = [m for m in req.get("messages", []) if m.get("role") == "user" and "Respond now." not in json.dumps(m)]
+        tools_done = sum(1 for m in req.get("messages", []) if m.get("role") == "tool")
+        if users and "narrate please" in json.dumps(users[-1]).split("User request")[-1] and tools_done < 3:
+            notes = ["The screenshots show the agent built a DEV ZIP. I'll check the files for that build first.",
+                     "I found the build. I'll read its info.json and run the checks.", ""]
+            calls = []
+            if notes[tools_done]:
+                calls.append({"index": 0, "id": f"n{tools_done}", "type": "function", "function": {"name": "reply", "arguments": json.dumps({"text": notes[tools_done]})}})
+            calls.append({"index": len(calls), "id": f"r{tools_done}", "type": "function", "function": {"name": "os__fs__read", "arguments": json.dumps({"path": f"/tmp/narrate-{tools_done}.txt"})}})
+            time.sleep(1.5)
+            chunk = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": None}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            end = {"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+            self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode()); return
         if last.get("role") != "tool" and users and "image please" in json.dumps(users[-1]).split("User request")[-1]:
             text = "Rendered the elevator: `modsrc/forgeworks-orbital-industry_0.15.0/graphics/entity/elevator/elevator.png` and the icon modsrc/forgeworks-orbital-industry_0.15.0/graphics/icons/elevator.png."
             calls = [{"index": 0, "id": "i1", "type": "function", "function": {"name": "reply", "arguments": json.dumps({"text": text})}}]

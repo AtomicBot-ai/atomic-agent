@@ -19,7 +19,7 @@ import yaml from "highlight.js/lib/languages/yaml";
 // Languages Forgeworks work uses; the rest stay plain text, keeping the app small.
 const LANGUAGES = { bash, css, diff, ini, javascript, json, lua, markdown, python, rust, typescript, xml, yaml };
 import type { Item, Step } from "../model";
-import { cleanSummary, failures, foldSteps, isZip, skippedStep, stepLabel, toolName } from "../model";
+import { activitySummary, cleanSummary, failures, foldSteps, isZip, skippedStep, stepLabel, toolName } from "../model";
 import { saveZip, verifyZip, type Delivery } from "../api";
 import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
@@ -27,7 +27,7 @@ import { splitMentions } from "../mentions";
 import { ReleaseView } from "./FactorioTools";
 import { ImageDialog, ImageThumb } from "./SpriteViewer";
 import { imagePaths, isImage } from "../graphics";
-import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
+import { IconCheck, IconChevron, IconFile, IconX, IconTools } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
@@ -241,23 +241,33 @@ function StepGroup({ group }: { group: Step[] }) {
 }
 
 function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
-  const running = steps.some((s) => s.status === "running");
+  const runningStep = [...steps].reverse().find((s) => s.status === "running");
   const [open, setOpen] = useState(false);
   const failed = failures(steps);
   const skipped = steps.filter(skippedStep).length;
-  const expanded = open || (live && running);
-  const first = steps.find((s) => s.startedAt != null)?.startedAt;
-  const secs = useElapsed(running ? first : undefined);
+  const secs = useElapsed(runningStep?.startedAt);
+  const done = steps.filter((s) => s.status !== "running");
+  const summary = done.length ? activitySummary(done) : null;
   return (
-    <div className="my-2">
-      <button className="flex items-center gap-1.5 text-[13px] text-muted hover:text-text" onClick={() => setOpen(!expanded)}>
-        <IconChevron className={`h-3.5 w-3.5 transition-transform ${expanded ? "rotate-90" : ""}`} />
-        {running ? <span>Working · {steps.length} tool {steps.length === 1 ? "call" : "calls"}{secs != null ? ` · ${secs}s` : ""}</span>
-          : <span>Used {steps.length} {steps.length === 1 ? "tool" : "tools"}</span>}
-        {failed > 0 && <span className="rounded-full bg-[#2a1212] px-2 py-0.5 text-[11px] text-danger">{failed} failed</span>}
-        {skipped > 0 && <span className="rounded-full bg-raised px-2 py-0.5 text-[11px] text-dim">{skipped} skipped</span>}
-      </button>
-      {expanded && <ul className="mt-1 border-l border-line pl-3">{foldSteps(steps).map((g) => <StepGroup key={g[0].id} group={g} />)}</ul>}
+    <div className="my-1">
+      {(summary || !runningStep) && (
+        <button className="group flex max-w-full items-center gap-2 text-left text-[13.5px] text-muted hover:text-text" onClick={() => setOpen(!open)} aria-expanded={open}
+          title={`${steps.length} tool ${steps.length === 1 ? "call" : "calls"} — click for the list`}>
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center text-dim group-hover:text-muted"><IconTools className="h-4 w-4" /></span>
+          <span className="truncate">{summary ?? activitySummary(steps)}</span>
+          {failed > 0 && <span className="shrink-0 rounded-full bg-[#2a1212] px-2 py-0.5 text-[11px] text-danger">{failed} failed</span>}
+          {skipped > 0 && <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[11px] text-dim">{skipped} skipped</span>}
+          <IconChevron className={`h-3.5 w-3.5 shrink-0 text-dim opacity-0 transition group-hover:opacity-100 ${open ? "rotate-90 opacity-100" : ""}`} />
+        </button>
+      )}
+      {open && <ul className="mt-1 mb-1 ml-2 border-l border-line pl-3">{foldSteps(steps).map((g) => <StepGroup key={g[0].id} group={g} />)}</ul>}
+      {runningStep && live && (
+        <div className="mt-1 flex items-center gap-2 text-[13.5px] text-muted">
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center"><span className="fw-pulse h-2 w-2 rounded-full bg-accent" /></span>
+          <span className="fw-shimmer truncate">{stepLabel(runningStep.line).action}</span>
+          {secs != null && secs >= 3 && <span className="shrink-0 font-mono text-[11px] text-dim">{secs}s</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -297,7 +307,7 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
     }
     case "assistant":
       return (
-        <div className={item.note ? "text-muted" : ""} data-answer>
+        <div className={item.note ? "text-[15px]" : ""} data-answer>
           {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
           {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}

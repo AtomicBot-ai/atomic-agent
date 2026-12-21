@@ -202,7 +202,22 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
     case "progress_note":
       if (!d.text) return items;
       endStream();
-      out.push({ kind: "notice", id: `${ev.turnId}-n${out.length}`, text: d.text, tone: d.guard ? "warn" : "info" });
+      // The agent's own running commentary reads as text between its steps (Guard notes stay warnings).
+      if (d.guard) out.push({ kind: "notice", id: `${ev.turnId}-n${out.length}`, text: d.text, tone: "warn" });
+      else {
+        const note: Item = { kind: "assistant", id: `${ev.turnId}-pn${out.length}`, text: d.text, note: true, turnId: ev.turnId };
+        // The agent announces a batch's tool calls just before the note that explains them:
+        // put the note above the calls it introduces (the ones started in the last moment).
+        const l = out[out.length - 1];
+        const now = Date.now();
+        if (l?.kind === "activity") {
+          const fresh = l.steps.filter((x) => x.startedAt != null && now - x.startedAt < 600);
+          const older = l.steps.filter((x) => !fresh.includes(x));
+          if (fresh.length && !older.length) out.splice(out.length - 1, 0, note);
+          else if (fresh.length) out.splice(out.length - 1, 1, { ...l, steps: older }, note, { kind: "activity", id: `${l.id}-b${out.length}`, steps: fresh });
+          else out.push(note);
+        } else out.push(note);
+      }
       return out;
     case "provider_waiting":
       if (last?.kind === "notice" && last.id.endsWith("-wait")) return items;
@@ -309,4 +324,46 @@ export function foldSteps(steps: Step[]): Step[][] {
     else out.push([s]);
   }
   return out;
+}
+
+/** Which MCP server a step used, from its tool id (`mcp.<server>.<tool>`) or its line ("Used <server>: …"). */
+function stepServer(s: Step): string | null {
+  const fromLine = stepLabel(s.line).server;
+  if (fromLine) return fromLine;
+  const m = /^mcp[.:_]+([^.:]+)[.:]/.exec(s.tool);
+  return m ? serverLabel(m[1]) : null;
+}
+
+const titleCase = (s: string) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** One plain-English line for a run of tool calls: "Ran 5 commands, used Local Bridge, and explored files". */
+export function activitySummary(steps: Step[]): string {
+  let commands = 0, reads = 0, edits = 0, web = 0, browser = 0, skills = 0, memory = 0, other = 0;
+  const servers: string[] = [];
+  for (const s of steps) {
+    const server = stepServer(s);
+    const t = s.tool.toLowerCase();
+    if (server) { const name = /bridge/.test(server) ? "Forgeworks Local Bridge" : titleCase(server); if (!servers.includes(name)) servers.push(name); }
+    else if (/shell|exec|terminal|process/.test(t)) commands++;
+    else if (/fs\.(write|edit|patch|replace|move|delete|trash|mkdir)|write_file|edit_file/.test(t)) edits++;
+    else if (/fs\.|read|list|glob|grep|search_files|find/.test(t)) reads++;
+    else if (/^web\.|websearch|webfetch|http/.test(t)) web++;
+    else if (/browser/.test(t)) browser++;
+    else if (/skill/.test(t)) skills++;
+    else if (/memory|profile|lesson/.test(t)) memory++;
+    else other++;
+  }
+  const parts: string[] = [];
+  if (commands) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
+  if (servers.length) parts.push(`used ${servers.join(" and ")}`);
+  if (edits) parts.push(`edited ${edits === 1 ? "a file" : `${edits} files`}`);
+  if (reads) parts.push(reads === 1 ? "read a file" : "explored files");
+  if (web) parts.push("searched the web");
+  if (browser) parts.push("used the browser");
+  if (skills) parts.push(skills === 1 ? "used a skill" : `used ${skills} skills`);
+  if (memory) parts.push("checked memory");
+  if (other) parts.push(`used ${other} other ${other === 1 ? "tool" : "tools"}`);
+  if (!parts.length) return "Working";
+  const text = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}${parts.length > 2 ? "," : ""} and ${parts[parts.length - 1]}`;
+  return text[0].toUpperCase() + text.slice(1);
 }

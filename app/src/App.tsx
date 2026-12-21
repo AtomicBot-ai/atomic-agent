@@ -590,7 +590,12 @@ export default function App() {
                       onRegenerate={!busy && it.kind === "assistant" && !it.note && i === lastAnswer ? () => void regenerate() : undefined} />
                   );
                 })}
-                {busy && shown.at(-1)?.kind === "user" && <div className="fw-pulse h-2 w-2 rounded-full bg-accent" aria-label="Working" />}
+                {busy && (() => {
+                  // Between steps (the model is choosing what to do next) say so, as ChatGPT does.
+                  const l = shown.at(-1);
+                  const quiet = !l || l.kind === "user" || (l.kind === "assistant" && !l.streaming) || (l.kind === "activity" && !l.steps.some((x) => x.status === "running")) || l.kind === "notice";
+                  return quiet ? <div className="flex items-center gap-2 text-[13.5px]" aria-label="Working"><span className="flex h-4 w-4 items-center justify-center"><span className="fw-pulse h-2 w-2 rounded-full bg-accent" /></span><span className="fw-shimmer">Thinking</span></div> : null;
+                })()}
                 {mine.map((a) => <ApprovalCard key={a.approvalId} a={a} onAnswer={(d) => answer(a, d)} />)}
                 {elsewhere > 0 && <div className="text-[13px] text-warn">{elsewhere} approval{elsewhere === 1 ? "" : "s"} waiting in another chat.</div>}
                 {error && <div className="rounded-lg border border-danger/40 bg-[#1a0d0d] px-3 py-2 text-[13px] text-danger">{error}</div>}

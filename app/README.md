@@ -337,6 +337,14 @@ More), the buttons keep their size, facts are grouped by their key's first
 word (foi_…) with counts and Turn all off / Delete all…, and one search box
 covers facts and notes.
 
+0.15.0: a running turn reads like ChatGPT's: the agent's progress notes are
+text between its steps (placed above the tool calls they introduce; Guard
+notes stay warnings); each run of tools is one plain line ("Ran 5 commands,
+used Forgeworks Local Bridge, and explored files", failures and skips as
+badges) that opens to the full list; while a tool runs, only it shows
+underneath ("Reading README…", with a timer after 3 s); between steps a
+"Thinking" line shows that the model is choosing the next step.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

@@ -160,3 +160,27 @@ describe("tool rows", () => {
     expect(fold([mk("a", "read", "error", "x"), mk("b", "read", "error", "x"), mk("c", "read", "ok")]).map((g) => g.length)).toEqual([2, 1]);
   });
 });
+
+import { activitySummary } from "./model";
+describe("activity summary", () => {
+  const st = (tool: string, line = "") => ({ id: tool + line, tool, line, status: "ok" as const });
+  it("reads like ChatGPT's", () => {
+    expect(activitySummary([st("os.shell.run"), st("os.shell.run"), st("mcp.forgeworks-local-bridge-bridge.factorio_find", "Used forgeworks-local-bridge-bridge: factorio find"), st("os.fs.read"), st("os.fs.list")]))
+      .toBe("Ran 2 commands, used Forgeworks Local Bridge, and explored files");
+    expect(activitySummary([st("os.fs.write"), st("os.fs.read")])).toBe("Edited a file and read a file");
+    expect(activitySummary([st("mcp.github.list_prs")])).toBe("Used Github");
+    expect(activitySummary([])).toBe("Working");
+  });
+});
+
+describe("progress notes", () => {
+  it("go above the tool calls they introduce", () => {
+    let items: Item[] = [{ kind: "user", id: "u", text: "go" }];
+    items = applyEvent(items, { turnId: "t", event: "tool_progress", data: { tool: "os.fs.read", call_id: "c1", line: "Reading a" } });
+    items = applyEvent(items, { turnId: "t", event: "progress_note", data: { text: "I'll read a first." } });
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "activity"]);
+    expect(items[1].kind === "assistant" && items[1].note).toBe(true);
+    const guard = applyEvent(items, { turnId: "t", event: "progress_note", data: { text: "Guard says", guard: true } });
+    expect(guard.at(-1)?.kind).toBe("notice");
+  });
+});
