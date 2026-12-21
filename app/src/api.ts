@@ -47,8 +47,8 @@ export async function loadSession(id: string): Promise<SessionTurn[]> {
 }
 
 /** Send a message; `projectId` puts a new chat in that project before its first turn. */
-export const sendChat = (turnId: string, sessionId: string, text: string, projectId?: string | null, reasoning?: ReasoningLevel) =>
-  invoke<void>("chat_send", { turnId, sessionId, text, projectId: projectId ?? null, reasoning: reasoning && reasoning !== "auto" ? reasoning : null });
+export const sendChat = (turnId: string, sessionId: string, text: string, projectId?: string | null, reasoning?: ReasoningLevel, incognito = false) =>
+  invoke<void>("chat_send", { turnId, sessionId, text, projectId: projectId ?? null, reasoning: reasoning && reasoning !== "auto" ? reasoning : null, incognito });
 
 export type ReasoningLevel = "auto" | "low" | "medium" | "high";
 export interface Capabilities { reasoning?: { control: string; levels: ReasoningLevel[] } }
@@ -138,6 +138,27 @@ export const restorePreviousReply = (id: string, index?: number) => call("POST",
 
 export const liveTurns = () => invoke<Record<string, string>>("live_turns");
 export const appInfo = () => invoke<{ version: string; stateDir: string; appDir: string; agentOverride: string | null }>("app_info");
+
+export const attachBytes = (name: string, bytes: Uint8Array) => invoke<AttachResult>("attach_bytes", { name, bytes: Array.from(bytes) });
+export const mentionList = (sessionId: string | null, projectId: string | null, query: string) => invoke<string[]>("mention_list", { sessionId, projectId, query });
+export const mentionRead = (sessionId: string | null, projectId: string | null, text: string) =>
+  invoke<import("./mentions").MentionedFile[]>("mention_read", { sessionId, projectId, text });
+export const compactChat = (id: string) => call("POST", `/api/sessions/${encodeURIComponent(id)}/compact`, {});
+
+export interface SearchHit { sessionId: string; title: string | null; updatedAt: number; line: number; kind: string; snippet: string }
+export const searchChats = (q: string) =>
+  invoke<{ hits: SearchHit[] }>("api_get", { path: `/api/sessions/search?q=${encodeURIComponent(q)}&scope=all&limit=30` }).then((r) => r.hits ?? []);
+
+export interface MemoryNote { id: number; content: string; updatedAt: number; source: string; tags: string[]; disabled: boolean; workingDir: string | null }
+export interface ProfileFact { key: string; value: string; pinned: boolean; updatedAt: number; disabled?: boolean }
+export const memoryNotes = () => invoke<{ notes: MemoryNote[] }>("api_get", { path: "/api/memory/notes?limit=200" }).then((r) => r.notes ?? []);
+export const editNote = (id: number, change: { text?: string; disabled?: boolean }) => call("PATCH", `/api/memory/notes/${id}`, change);
+export const deleteNote = (id: number) => call("DELETE", `/api/memory/notes/${id}`);
+export const profileFacts = () => invoke<{ facts: ProfileFact[] }>("api_get", { path: "/api/memory/profile" }).then((r) => r.facts ?? []);
+export const editFact = (key: string, change: { value?: string; disabled?: boolean }) => call("PATCH", `/api/memory/profile/${encodeURIComponent(key)}`, change);
+export const deleteFact = (key: string) => call("DELETE", `/api/memory/profile/${encodeURIComponent(key)}`);
+export interface Skill { name: string; description: string; source: string; disabled?: boolean; dangerous?: boolean }
+export const skills = () => invoke<{ skills: Skill[] }>("api_get", { path: "/api/skills" }).then((r) => r.skills ?? []);
 
 export const quitNow = () => invoke<void>("quit_now");
 export const onCloseRequested = (cb: () => void): Promise<UnlistenFn> => listen("close-requested", () => cb());

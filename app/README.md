@@ -178,6 +178,33 @@ Factorio panels, so `cont` runs can move here:
   menu entry; `install.sh uninstall` removes it and keeps all data. Without
   FUSE the launcher runs the AppImage unpacked.
 
+0.9.0 is the composer and finding things again:
+- `@` in the message box lists files of the chat's folder (project or
+  working folder); the picked files' text goes with the message in the
+  desktop's `<mentioned-files>` block (8 files, 32 KiB each, 96 KiB in all;
+  binary and protected agent files are left out). The question shows them
+  as `@path` chips.
+- `/` at the start of the box lists saved prompts (continue, review, tests,
+  changelog, explain to start with); Settings → Prompts edits, orders, adds
+  and removes them.
+- Pasting images or files attaches them. Each chat keeps its unsent draft;
+  Up in an empty box brings back earlier messages. Private chats keep
+  neither.
+- Answers show the model's plan as a checklist while it works, its thinking
+  while it thinks, tokens in/out and speed when the model reports them, and
+  Copy buttons on answers and code blocks.
+- Settings has Memory (what the agent knows about you and its notes: edit,
+  turn off, delete, filter), Skills (turn each on or off) and Prompts.
+- Search in the sidebar also finds words inside chats ("In messages").
+  Chats can be pinned to the top. Ctrl+F finds text in the open chat.
+- Chat menu: Compact now. New chats can be private (incognito: no memory,
+  no project knowledge, no Guard records, not listed).
+- Ctrl+= / Ctrl+- / Ctrl+0 change the text size, remembered.
+- The effort switch (Low / Medium / High) shows when the active model takes
+  one: a cloud reasoning model, or a local model that thinks before it
+  answers. Otherwise the box shows "Effort: Auto" and says why; it checks
+  again when the local model comes up or settings change.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

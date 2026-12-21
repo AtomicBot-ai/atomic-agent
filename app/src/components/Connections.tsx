@@ -280,7 +280,7 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
 
       <p className="px-1 text-[11px] leading-relaxed text-dim">
         Forgeworks AI Next {info?.version ?? ""} · chats and settings in <span className="font-mono">{info?.stateDir}</span> (shared with Forgeworks AI) ·
-        this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D development panel, Ctrl+, connections, Esc stops a running reply.
+        this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+Shift+D development panel, Ctrl+, settings, Esc stops a running reply.
       </p>
 
       {draft && (

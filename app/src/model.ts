@@ -17,7 +17,13 @@ export interface Step {
 
 export type Item =
   | { kind: "user"; id: string; text: string; steered?: boolean }
-  | { kind: "assistant"; id: string; text: string; attachments?: string[]; streaming?: boolean; note?: boolean; turnId?: string }
+  | { kind: "assistant"; id: string; text: string; attachments?: string[]; streaming?: boolean; note?: boolean; turnId?: string;
+      /** Tokens in and out for the turn, and the reply speed (live turns only). */
+      stats?: { prompt: number; completion: number; tps?: number } }
+  /** The agent's own step plan for the turn, updated in place. */
+  | { kind: "plan"; id: string; steps: Array<{ step: string; status: string }> }
+  /** What a thinking model is reasoning about right now (live only; gone when the answer starts). */
+  | { kind: "thinking"; id: string; text: string }
   | { kind: "activity"; id: string; steps: Step[] }
   | { kind: "notice"; id: string; text: string; tone: "info" | "warn" | "error" };
 
@@ -106,6 +112,10 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
   const out = items.slice();
   const last = out[out.length - 1];
   const d = ev.data ?? {};
+  const dropThinking = () => {
+    const i = out.findIndex((x) => x.kind === "thinking" && x.id === `${ev.turnId}-think`);
+    if (i >= 0) out.splice(i, 1);
+  };
   const endStream = () => {
     const l = out[out.length - 1];
     if (l?.kind === "assistant" && l.streaming) out[out.length - 1] = { ...l, streaming: false };
@@ -114,6 +124,8 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
     case "delta": {
       const text: string | undefined = d?.choices?.[0]?.delta?.content;
       if (!text) return items;
+      dropThinking();
+      const last = out[out.length - 1];
       if (last?.kind === "assistant" && last.streaming) out[out.length - 1] = { ...last, text: last.text + text };
       else out.push({ kind: "assistant", id: `${ev.turnId}-a${out.length}`, text, streaming: true, turnId: ev.turnId });
       return out;
@@ -151,6 +163,36 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       out.push({ kind: "assistant", id: `${ev.turnId}-files`, text: "", attachments: files, turnId: ev.turnId });
       return out;
     }
+    case "reasoning_progress": {
+      const text = typeof d.text === "string" ? d.text : "";
+      if (!text) return items;
+      const id = `${ev.turnId}-think`;
+      const i = out.findIndex((x) => x.id === id);
+      const item: Item = { kind: "thinking", id, text: text.slice(-600) };
+      if (i >= 0) out[i] = item; else out.push(item);
+      return out;
+    }
+    case "plan_updated": {
+      const steps = Array.isArray(d.plan?.items) ? d.plan.items.filter((x: any) => typeof x?.step === "string").map((x: any) => ({ step: x.step, status: String(x.status ?? "pending") })) : [];
+      if (!steps.length) return items;
+      const id = `${ev.turnId}-plan`;
+      const i = out.findIndex((x) => x.id === id);
+      if (i >= 0) out[i] = { kind: "plan", id, steps }; else out.push({ kind: "plan", id, steps });
+      return out;
+    }
+    case "usage": {
+      const u = d.usage ?? {};
+      const g = d.generation;
+      const stats = { prompt: Number(u.prompt_tokens) || 0, completion: Number(u.completion_tokens) || 0,
+        ...(g && g.duration_ms > 0 ? { tps: g.completion_tokens / (g.duration_ms / 1000) } : {}) };
+      if (!stats.prompt && !stats.completion) return items; // a provider that reports no usage
+      for (let i = out.length - 1; i >= 0; i--) {
+        const it = out[i];
+        if (it.kind === "user") break;
+        if (it.kind === "assistant" && !it.note) { out[i] = { ...it, stats }; return out; }
+      }
+      return items;
+    }
     case "progress_note":
       if (!d.text) return items;
       endStream();
@@ -169,11 +211,13 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       out.push({ kind: "notice", id: `${ev.turnId}-e${out.length}`, text: d.failure?.phrase || d.error || "The turn failed.", tone: "error" });
       return out;
     case "aborted":
+      dropThinking();
       endStream();
       settleSteps(out, "stopped");
       out.push({ kind: "notice", id: `${ev.turnId}-x`, text: "Stopped.", tone: "warn" });
       return out;
     case "done":
+      dropThinking();
       endStream();
       settleSteps(out, "ok");
       return out;

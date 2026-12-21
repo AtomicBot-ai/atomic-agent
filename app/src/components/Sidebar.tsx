@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
-import type { SessionRow } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import type { SearchHit, SessionRow } from "../api";
+import * as api from "../api";
 import { sessionTitle } from "../model";
 import { chatCount, chatsFor, type Projects } from "../projects";
 import { IconChevron, IconPlug, IconPlus, IconSearch, IconSidebar } from "../icons";
@@ -14,11 +15,13 @@ function group(ts: number, now: number): string {
   return "Older";
 }
 
-export function Sidebar({ sessions, trash, projects, currentChat, currentProject, running, settingsOpen, onSelect, onOpenProject, onNew, onNewProject, onCollapse, onRestore, onSettings }: {
+export function Sidebar({ sessions, trash, projects, currentChat, currentProject, running, settingsOpen, pinned, onSelect, onOpenProject, onNew, onNewProject, onCollapse, onRestore, onSettings }: {
   sessions: SessionRow[];
   /** Chats in the trash, which can be put back. */
   trash: SessionRow[];
   settingsOpen: boolean;
+  /** Pinned chat ids, newest pin first. */
+  pinned: string[];
   onRestore: (id: string) => void;
   onSettings: () => void;
   projects: Projects;
@@ -36,6 +39,13 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const q = query.trim().toLowerCase();
+  // Words inside chats, from the agent's transcript search (3 letters or more).
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  useEffect(() => {
+    if (q.length < 3) { setHits([]); return; }
+    const t = setTimeout(() => { api.searchChats(q).then(setHits).catch(() => setHits([])); }, 250);
+    return () => clearTimeout(t);
+  }, [q]);
   const archived = useMemo(() => sessions.filter((s) => s.archived && (!q || sessionTitle(s).toLowerCase().includes(q))).sort((a, b) => b.updatedAt - a.updatedAt), [sessions, q]);
   const shownProjects = useMemo(
     () => projects.projects.filter((p) => !q || p.name.toLowerCase().includes(q) || chatsFor(sessions, projects, p.id, q).length > 0),
@@ -44,14 +54,18 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
   // A search also finds chats inside projects; otherwise the list holds chats in no project.
   const groups = useMemo(() => {
     const now = Date.now();
-    const rows = q ? sessions.filter((s) => !s.archived && sessionTitle(s).toLowerCase().includes(q)) : chatsFor(sessions, projects, null);
+    const rows = q ? sessions.filter((s) => !s.archived && sessionTitle(s).toLowerCase().includes(q)) : chatsFor(sessions, projects, null).filter((s) => !pinned.includes(s.id));
     const out = new Map<string, SessionRow[]>();
-    for (const s of rows.sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (!q) {
+      const pins = pinned.flatMap((id) => sessions.filter((s) => s.id === id && !s.archived));
+      if (pins.length) out.set("Pinned", pins);
+    }
+    for (const s of [...rows].sort((a, b) => b.updatedAt - a.updatedAt)) {
       const g = group(s.updatedAt, now);
       out.set(g, [...(out.get(g) ?? []), s]);
     }
     return [...out.entries()];
-  }, [sessions, projects, q]);
+  }, [sessions, projects, q, pinned]);
 
   return (
     <aside className="flex h-full w-[272px] shrink-0 flex-col border-r border-line bg-panel">
@@ -97,7 +111,21 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
             <p className="px-2.5 py-1 text-[13px] text-dim">{q ? "No matching projects" : "No projects yet"}</p>
           )}
         </div>
-        {groups.length === 0 && <p className="px-2.5 py-2 text-sm text-dim">{q ? "No matching chats" : "No chats outside projects"}</p>}
+        {groups.length === 0 && !hits.length && <p className="px-2.5 py-2 text-sm text-dim">{q ? "No matching chats" : "No chats outside projects"}</p>}
+        {hits.length > 0 && (
+          <div className="mb-3">
+            <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase">In messages</div>
+            {hits.slice(0, 20).map((h, i) => (
+              <button key={`${h.sessionId}-${h.line}-${i}`} onClick={() => onSelect(h.sessionId)}
+                className={`flex w-full flex-col rounded-lg px-2.5 py-1.5 text-left hover:bg-raised ${h.sessionId === currentChat ? "bg-raised" : ""}`}>
+                <span className="truncate text-[13px] text-[#cfcfcf]">{sessionTitle({ title: h.title, id: h.sessionId })}</span>
+                <span className="line-clamp-2 text-[11px] text-dim">
+                  {h.snippet.split(/(«[^»]*»)/).map((part, j) => part.startsWith("«") ? <mark key={j} className="bg-transparent text-accent">{part.slice(1, -1)}</mark> : part)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         {groups.map(([name, rows]) => (
           <div key={name} className="mb-3">
             <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-dim uppercase">{name}</div>
@@ -145,7 +173,7 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
       </nav>
       <div className="border-t border-line p-2">
         <button onClick={onSettings} className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${settingsOpen ? "bg-raised text-text" : "text-muted hover:bg-raised hover:text-text"}`}>
-          <IconPlug className="h-4.5 w-4.5" /> Connections
+          <IconPlug className="h-4.5 w-4.5" /> Settings
         </button>
       </div>
     </aside>

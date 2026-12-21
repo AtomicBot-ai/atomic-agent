@@ -3,6 +3,8 @@ import { IconClip, IconFile, IconSend, IconStop, IconX } from "../icons";
 import * as api from "../api";
 import type { AttachResult, CodingMode, ReasoningLevel } from "../api";
 import { composeMessage, type SavedAttachment } from "../attachments";
+import { mentionAt } from "../mentions";
+import * as prefs from "../prefs";
 
 interface Chip { id: string; name: string; status: "saving" | "ready" | "error"; saved?: SavedAttachment; error?: string; devFolder?: string; note?: string }
 const MODE_LABEL: Record<CodingMode, string> = { default: "Ask", plan: "Plan", auto: "Auto" };
@@ -15,8 +17,12 @@ const MODE_TITLE: Record<CodingMode, string> = {
 const LEVEL_LABEL: Record<ReasoningLevel, string> = { auto: "Auto", low: "Low", medium: "Medium", high: "High" };
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill, sessionId, isPrivate = false }: {
   busy: boolean;
+  /** A private chat keeps no draft and no message history on this machine. */
+  isPrivate?: boolean;
+  /** The chat, for the `@` file list (null for a new chat). */
+  sessionId?: string | null;
   /** Text put back in the box (after a rewind); a new `n` puts it again. */
   prefill?: { text: string; n: number };
   /** The chat's project: an attached ZIP is unpacked into it when its sources say so. */
@@ -37,6 +43,31 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
   const [text, setText] = useState("");
   const [chips, setChips] = useState<Chip[]>([]);
   useEffect(() => { if (prefill) setText(prefill.text); }, [prefill?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Each chat keeps its unsent draft; switching chats puts it back.
+  const draftKey = `fw.draft.${sessionId ?? "new"}`;
+  const loaded = useRef(draftKey);
+  useEffect(() => {
+    loaded.current = draftKey;
+    try { setText(localStorage.getItem(draftKey) ?? ""); } catch { setText(""); }
+  }, [draftKey]);
+  useEffect(() => {
+    if (loaded.current !== draftKey) return;
+    try { if (text && !isPrivate) localStorage.setItem(draftKey, text); else localStorage.removeItem(draftKey); } catch { /* no storage */ }
+  }, [text, draftKey]);
+  // Up in an empty box brings back earlier messages, newest first.
+  const recall = useRef(-1);
+  // `/name` at the start of the box lists the saved prompts.
+  const [slash, setSlash] = useState<{ list: prefs.Snippet[]; active: number } | null>(null);
+  const updateSlash = (value: string) => {
+    const q = prefs.slashAt(value);
+    const list = q === null ? [] : prefs.matchSnippets(prefs.snippets(), q).slice(0, 8);
+    setSlash(list.length ? { list, active: 0 } : null);
+  };
+  const insertSnippet = (sn: prefs.Snippet) => {
+    setText(sn.text);
+    setSlash(null);
+    setTimeout(() => { const el = ref.current; el?.focus(); el?.setSelectionRange(sn.text.length, sn.text.length); }, 0);
+  };
   const project = useRef(projectId);
   project.current = projectId;
   const take = async (results: AttachResult[]) => {
@@ -65,6 +96,41 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
     if (chip.saved && !chip.devFolder) void api.attachDiscard(chip.saved.path).catch(() => {});
   };
   const ready = chips.filter((c) => c.status === "ready" && c.saved);
+  // The `@` file list: files of the chat's folder matching the word at the caret.
+  const [mention, setMention] = useState<{ start: number; query: string; files: string[]; active: number } | null>(null);
+  const look = useRef(0);
+  const updateMention = (value: string, caret: number) => {
+    const at = mentionAt(value, caret);
+    if (!at) { setMention(null); return; }
+    const n = ++look.current;
+    setTimeout(() => {
+      if (n !== look.current) return;
+      api.mentionList(sessionId ?? null, projectId ?? null, at.query)
+        .then((files) => { if (n === look.current) setMention(files.length ? { ...at, files: files.slice(0, 8), active: 0 } : null); })
+        .catch(() => setMention(null));
+    }, 120);
+  };
+  const insertMention = (path: string) => {
+    if (!mention) return;
+    const el = ref.current;
+    const caret = el?.selectionStart ?? text.length;
+    const next = text.slice(0, mention.start) + "@" + path + " " + text.slice(caret);
+    setText(next);
+    setMention(null);
+    const pos = mention.start + path.length + 2;
+    setTimeout(() => { el?.focus(); el?.setSelectionRange(pos, pos); }, 0);
+  };
+  const paste = async (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length || busy) return;
+    e.preventDefault();
+    for (const f of files.slice(0, 10)) {
+      if (f.size > 20 * 1024 * 1024) { void take([{ name: f.name || "pasted file", error: "Files can be up to 20 MB" }]); continue; }
+      const name = f.name && f.name !== "image.png" ? f.name : `pasted-${new Date().toISOString().replace(/[:.]/g, "-")}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`;
+      try { void take([await api.attachBytes(name, new Uint8Array(await f.arrayBuffer()))]); }
+      catch (err) { void take([{ name, error: String(err) }]); }
+    }
+  };
   const saving = chips.some((c) => c.status === "saving");
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -78,12 +144,14 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
     if (disabled || saving) return;
     if (busy) { if (t) { onSteer(t); setText(""); } return; }
     if (!t && !ready.length) return;
+    if (t && !isPrivate) prefs.remember(t);
+    recall.current = -1;
     onSend(composeMessage(t, ready.map((c) => c.saved!), ready.flatMap((c) => (c.devFolder ? [c.devFolder] : []))));
     setText("");
     setChips([]);
   };
   return (
-    <div className="rounded-3xl border border-line bg-panel px-4 pt-3 pb-2 focus-within:border-[#2f2f2f]">
+    <div className="relative rounded-3xl border border-line bg-panel px-4 pt-3 pb-2 focus-within:border-[#2f2f2f]">
       {chips.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
           {chips.map((c) => (
@@ -102,8 +170,62 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
       <textarea ref={ref} rows={1} value={text} disabled={disabled}
         placeholder={disabled ? "The agent is not ready" : busy ? "Send to steer this turn…" : "Message Forgeworks"}
         className="block max-h-[260px] w-full resize-none bg-transparent text-[15px] text-text placeholder:text-dim outline-none focus-visible:outline-none"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} />
+        onChange={(e) => { setText(e.target.value); recall.current = -1; updateSlash(e.target.value); updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
+        onPaste={(e) => void paste(e)}
+        onKeyDown={(e) => {
+          if (slash) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const d = e.key === "ArrowDown" ? 1 : -1;
+              setSlash({ ...slash, active: (slash.active + d + slash.list.length) % slash.list.length });
+              return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insertSnippet(slash.list[slash.active]); return; }
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setSlash(null); return; }
+          }
+          if (!mention && (e.key === "ArrowUp" || e.key === "ArrowDown") && (text === "" || recall.current >= 0)) {
+            const past = prefs.sent();
+            const at = recall.current + (e.key === "ArrowUp" ? 1 : -1);
+            if (e.key === "ArrowUp" && at >= past.length) return;
+            e.preventDefault();
+            recall.current = at;
+            setText(at >= 0 ? past[at] : "");
+            return;
+          }
+          if (mention) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const d = e.key === "ArrowDown" ? 1 : -1;
+              setMention({ ...mention, active: (mention.active + d + mention.files.length) % mention.files.length });
+              return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insertMention(mention.files[mention.active]); return; }
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMention(null); return; }
+          }
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+        }} />
+      {slash && (
+        <ul role="listbox" aria-label="Saved prompts" className="absolute bottom-full left-4 z-30 mb-2 w-[min(560px,90%)] rounded-xl border border-line bg-panel p-1 shadow-xl">
+          {slash.list.map((sn, i) => (
+            <li key={sn.name} role="option" aria-selected={i === slash.active} onMouseDown={(e) => { e.preventDefault(); insertSnippet(sn); }}
+              onMouseEnter={() => setSlash({ ...slash, active: i })}
+              className={`flex cursor-pointer gap-3 rounded-md px-2.5 py-1.5 text-[13px] ${i === slash.active ? "bg-raised text-text" : "text-muted"}`}>
+              <span className="shrink-0 font-mono text-accent">/{sn.name}</span><span className="truncate text-dim">{sn.text}</span>
+            </li>
+          ))}
+          <li className="px-2.5 pt-1 text-[10px] text-dim">Enter or Tab to use · edit these in Settings → Prompts</li>
+        </ul>
+      )}
+      {mention && (
+        <ul role="listbox" aria-label="Files to mention" className="absolute bottom-full left-4 z-30 mb-2 w-[min(520px,90%)] rounded-xl border border-line bg-panel p-1 shadow-xl">
+          {mention.files.map((f, i) => (
+            <li key={f} role="option" aria-selected={i === mention.active} onMouseDown={(e) => { e.preventDefault(); insertMention(f); }}
+              onMouseEnter={() => setMention({ ...mention, active: i })}
+              className={`cursor-pointer truncate rounded-md px-2.5 py-1.5 font-mono text-[12px] ${i === mention.active ? "bg-raised text-text" : "text-muted"}`}>{f}</li>
+          ))}
+          <li className="px-2.5 pt-1 text-[10px] text-dim">Enter or Tab to insert · the file's text goes with the message</li>
+        </ul>
+      )}
       <div className="mt-2 flex items-center justify-between">
         {(() => {
           const h = hint?.(text.trim());
@@ -127,6 +249,12 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
                 </button>
               ))}
             </div>
+          )}
+          {levels.length <= 1 && onLevel && (
+            <span className="rounded-full border border-line px-2.5 py-1 text-[11px] whitespace-nowrap text-dim"
+              title="Low / Medium / High show when the active model takes an effort level: a cloud reasoning model, or a local model that thinks before answering. This model doesn't, or the local model isn't reachable yet, so it runs on Auto.">
+              Effort: Auto
+            </span>
           )}
           {levels.length > 1 && onLevel && (
             <div role="radiogroup" aria-label="Reasoning effort" title="Reasoning effort for this chat" className="flex rounded-full border border-line p-0.5">

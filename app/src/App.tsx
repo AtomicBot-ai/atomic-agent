@@ -7,7 +7,6 @@ import { MessageView } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ApprovalCard, StatusScreen } from "./components/Cards";
 import { Dialog, NewProjectDialog, ProjectPage } from "./components/ProjectPage";
-import { Connections } from "./components/Connections";
 import { ChatMenu } from "./components/ChatMenu";
 import { guardStep, type GuardTurn } from "./guard";
 import { EditDialog, PreviousDialog, RewindDialog, UserTools, VersionsDialog } from "./components/ChatTools";
@@ -17,6 +16,10 @@ import type { Projects } from "./projects";
 import { IconArrowDown, IconPanel, IconSidebar } from "./icons";
 import { DevelopmentTab, FactorioPanel, type TurnInfo } from "./components/DevPanel";
 import { buildTurn, continuation } from "./development";
+import { appendMentionBlock } from "./mentions";
+import * as prefs from "./prefs";
+import { FindBar } from "./components/FindBar";
+import { SettingsPage } from "./components/SettingsPage";
 
 type PanelTab = "development" | "factorio";
 function remembered(): PanelTab | null {
@@ -38,6 +41,10 @@ export default function App() {
   const [running, setRunning] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [sidebar, setSidebar] = useState(true);
+  const [pinned, setPinned] = useState<string[]>(() => prefs.pins());
+  const [zoom, setZoom] = useState(() => prefs.zoom());
+  useEffect(() => { prefs.applyZoom(zoom); }, [zoom]);
+  const [finding, setFinding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [projects, setProjects] = useState<Projects>({ version: 1, projects: [], chats: {} });
   /** The project page on screen, or null for the chat view. */
@@ -62,6 +69,9 @@ export default function App() {
   const [chatLevels, setChatLevels] = useState<Record<string, ReasoningLevel>>(rememberedLevels);
   /** Each chat's coding mode, as the agent holds it ("new" for a chat not started yet). */
   const [modes, setModes] = useState<Record<string, CodingMode>>({});
+  /** The next new chat is private (the agent keeps it out of memory and the list); chats made private here. */
+  const [privateNext, setPrivateNext] = useState(false);
+  const [privateChats, setPrivateChats] = useState<Set<string>>(new Set());
   /** The open chat's message versions and Regenerate's earlier answers. */
   const [versions, setVersions] = useState<VersionedQuestion[]>([]);
   const [previous, setPrevious] = useState<Array<{ index: number; text: string; at: number }>>([]);
@@ -128,7 +138,7 @@ export default function App() {
   useEffect(() => {
     if (!ready) return;
     api.capabilities().then((c) => setLevelsAvailable(c.reasoning?.levels?.length ? c.reasoning.levels : [])).catch(() => setLevelsAvailable([]));
-  }, [ready, settings]);
+  }, [ready, settings, JSON.stringify(status && "llama" in status ? status.llama : null)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep the model indicator current: llama.cpp may be started or stopped while the app is open.
   useEffect(() => {
@@ -172,27 +182,40 @@ export default function App() {
     const sid = current ?? (await api.newId());
     const turnId = await api.newId();
     const joining = current ? null : draftProject;
+    const isPrivate = current ? privateChats.has(current) : privateNext;
     if (!current) setCurrent(sid);
     turnSession.current.set(turnId, sid);
     const projectOfTurn = current ? projects.chats[current] ?? null : draftProject;
     const mode = modes[current ?? "new"] ?? "default";
-    guarded.current.set(turnId, { turnId, sessionId: sid, project: projectOfTurn ?? "local", local: mode !== "plan" });
+    // The desktop keeps no Guard records for a private chat.
+    guarded.current.set(turnId, { turnId, sessionId: sid, project: projectOfTurn ?? "local", local: mode !== "plan" && !isPrivate });
     const level = chatLevels[current ?? "new"] ?? "auto";
     setRunning((r) => ({ ...r, [sid]: turnId }));
     setItems((all) => ({ ...all, [sid]: [...(all[sid] ?? []), { kind: "user", id: `u-${turnId}`, text }] }));
     try {
       // As Forgeworks AI does: excerpts for project chats, and the development
       // continuation with the Guard's notes for a cont.
+      // `@file` mentions are read from the chat's folder and appended under the message;
+      // continuation and excerpts look at what was typed, as on the desktop.
+      const mentioned = await api.mentionRead(current, joining, text).catch(() => []);
+      if (mentioned.length) {
+        const shownText = appendMentionBlock(text, mentioned);
+        setItems((all) => ({ ...all, [sid]: (all[sid] ?? []).map((x) => x.id === `u-${turnId}` && x.kind === "user" ? { ...x, text: shownText } : x) }));
+      }
       const ctx = await api.turnContext(turnId, current, joining);
-      const session = current && continuation(text) ? { turns: await api.loadSession(current).catch(() => []) } : null;
-      const built = buildTurn(text, ctx, current, session, mode === "plan");
+      const session = !isPrivate && current && continuation(text) ? { turns: await api.loadSession(current).catch(() => []) } : null;
+      const built = isPrivate
+        ? { ...buildTurn(text, { ...ctx, project: null, knowledge: null, guardHistory: "", guardMemo: "" }, null, null, true), prefix: "", development: false, resume: false }
+        : buildTurn(text, ctx, current, session, mode === "plan");
+      built.text = built.prefix + appendMentionBlock(text, mentioned);
       // A new chat takes the mode picked before its first message.
       if (!current && mode !== "default") {
         await api.setCodingMode(sid, mode);
         setModes((x) => ({ ...x, [sid]: mode, new: "default" }));
       }
       setTurnInfo((m) => ({ ...m, [sid]: { ...built, at: Date.now() } }));
-      await api.sendChat(turnId, sid, built.text, joining, levels.includes(level) ? level : "auto");
+      await api.sendChat(turnId, sid, built.text, joining, levels.includes(level) ? level : "auto", !current && isPrivate);
+      if (!current && isPrivate) { setPrivateChats((p) => new Set(p).add(sid)); setPrivateNext(false); }
       if (!current && level !== "auto") pickLevel(sid, level);
       if (joining) { setDraftProject(null); setProjects((p) => ({ ...p, chats: { ...p.chats, [sid]: joining } })); }
     } catch (e) {
@@ -200,7 +223,7 @@ export default function App() {
       setRunning((r) => { const n = { ...r }; delete n[sid]; return n; });
       setError(String(e));
     }
-  }, [current, draftProject, projects, chatLevels, levels, modes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current, draftProject, projects, chatLevels, levels, modes, privateNext, privateChats]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Take back the last question and its answer, then ask it again (desktop "Regenerate"). */
   const regenerate = useCallback(async () => {
@@ -303,6 +326,10 @@ export default function App() {
     else if (mod && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSidebar(true); setTimeout(() => (document.querySelector('input[placeholder="Search chats and projects"]') as HTMLInputElement | null)?.focus(), 0); }
     else if (mod && e.shiftKey && e.key.toLowerCase() === "d") { e.preventDefault(); setPanel(panel ? null : "development"); }
     else if (mod && e.key === ",") { e.preventDefault(); setSettings(true); }
+    else if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); setZoom((z) => prefs.stepZoom(z, 1)); }
+    else if (mod && e.key === "-") { e.preventDefault(); setZoom((z) => prefs.stepZoom(z, -1)); }
+    else if (mod && e.key === "0") { e.preventDefault(); setZoom(1); }
+    else if (mod && !e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); setFinding(true); }
     else if (e.key === "Escape" && !dialog && !confirmClose && current && running[current] && !document.querySelector('[role="dialog"]')) { stop(); }
   };
   useEffect(() => {
@@ -340,14 +367,16 @@ export default function App() {
   const lastAnswer = (() => { for (let i = shown.length - 1; i >= 0; i--) { if (shown[i].kind === "user") return -1; if (shown[i].kind === "assistant") return i; } return -1; })();
   const level = chatLevels[current ?? "new"] ?? "auto";
   const row = current ? allSessions.find((s) => s.id === current) : undefined;
-  const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export", title?: string) => {
+  const manage = async (what: "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin", title?: string) => {
     if (!current) return;
+    if (what === "pin") { const next = prefs.togglePin(pinned, current); setPinned(next); prefs.setPins(next); return; }
     setError(null);
     try {
       if (what === "rename" && title) await api.renameChat(current, title);
       if (what === "archive" || what === "unarchive") await api.archiveChat(current, what === "archive");
       if (what === "trash") { await api.trashChat(current, true); newChat(null); }
       if (what === "export") await api.exportChat(current);
+      if (what === "compact") { await api.compactChat(current); await reload(current); setError(null); }
       refreshSessions();
     } catch (e) { setError(String(e)); }
   };
@@ -365,20 +394,20 @@ export default function App() {
     <div className="flex h-full bg-ink">
       {sidebar && (
         <Sidebar sessions={sessions} trash={trash} projects={projects} currentChat={chatView ? current : null} currentProject={page?.id ?? null}
-          running={new Set(Object.keys(running))} settingsOpen={settings}
+          running={new Set(Object.keys(running))} settingsOpen={settings} pinned={pinned}
           onSelect={open} onOpenProject={(id) => { setProjectPage(id); setSettings(false); setError(null); }}
           onRestore={(id) => { api.trashChat(id, false).then(refreshSessions).catch((e) => setError(String(e))); }}
           onSettings={() => { setSettings(true); setError(null); }}
           onNew={() => newChat(null)} onNewProject={() => setNewProject(true)} onCollapse={() => setSidebar(false)} />
       )}
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="relative flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
           {!sidebar && (
             <button aria-label="Show sidebar" title="Show sidebar" onClick={() => setSidebar(true)} className="rounded-lg p-1.5 text-muted hover:bg-raised hover:text-text">
               <IconSidebar className="h-5 w-5" />
             </button>
           )}
-          {settings ? <h1 className="truncate text-sm font-medium">Connections</h1> : page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
+          {settings ? <h1 className="truncate text-sm font-medium">Settings</h1> : page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
             <div className="flex min-w-0 items-center gap-1.5 text-sm">
               {chatProject && (
                 <>
@@ -388,6 +417,7 @@ export default function App() {
               )}
               <h1 className="truncate font-medium">{title}</h1>
               {row?.archived && <span className="shrink-0 rounded-full bg-raised px-2 text-[11px] text-dim">archived</span>}
+              {current && privateChats.has(current) && <span className="shrink-0 rounded-full bg-[#1f2a44] px-2 text-[11px] text-[#9db8ff]">private</span>}
             </div>
           )}
           <div className="ml-auto flex items-center gap-3">
@@ -402,7 +432,7 @@ export default function App() {
               {llama?.reachable ? "Local model ready" : "Local model not reachable"}
             </span>
             {chatView && current && !busy && (
-              <ChatMenu title={title} archived={!!row?.archived} onAction={(a, t) => void manage(a, t)} />
+              <ChatMenu title={title} archived={!!row?.archived} pinned={!!current && pinned.includes(current)} onAction={(a, t) => void manage(a, t)} />
             )}
             {chatView && (
               <button aria-label={panel ? "Hide development panel" : "Show development panel"} title={panel ? "Hide development panel" : "Development and Factorio"}
@@ -416,7 +446,7 @@ export default function App() {
 
         {settings ? (
           <div className="flex-1 overflow-y-auto">
-            <Connections busy={Object.keys(running).length > 0} onError={setError} />
+            <SettingsPage busy={Object.keys(running).length > 0} onError={setError} />
             {error && <div className="mx-auto mb-6 max-w-3xl px-6"><div className="rounded-lg border border-danger/40 bg-[#1a0d0d] px-3 py-2 text-[13px] text-danger">{error}</div></div>}
           </div>
         ) : page ? (
@@ -427,6 +457,7 @@ export default function App() {
           </div>
         ) : (
           <>
+            {finding && <FindBar root={scroller} onClose={() => setFinding(false)} />}
             <div ref={scroller} className="relative flex-1 overflow-y-auto"
               onScroll={(e) => { const el = e.currentTarget; setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }}>
               <div className="mx-auto flex max-w-3xl flex-col gap-5 px-5 py-8">
@@ -439,6 +470,12 @@ export default function App() {
                   <div className="mt-[18vh] text-center">
                     <h2 className="text-2xl font-semibold">{chatProject ? `New chat in ${chatProject.name}` : "What are we building?"}</h2>
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
+                    {!current && (
+                      <label className="mt-5 inline-flex cursor-pointer items-center gap-2 text-xs text-muted">
+                        <input type="checkbox" checked={privateNext} onChange={(e) => setPrivateNext(e.target.checked)} className="accent-[#22c55e]" />
+                        Private chat: nothing goes to memory, project sources or the chat list
+                      </label>
+                    )}
                   </div>
                 )}
                 {shown.map((it, i) => {
@@ -472,7 +509,7 @@ export default function App() {
               )}
               <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
                 levels={levels} level={level} onLevel={(l) => pickLevel(current ?? "new", l)}
-                projectId={chatProject?.id ?? null} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode} prefill={prefill}
+                projectId={chatProject?.id ?? null} sessionId={current} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode} prefill={prefill} isPrivate={current ? privateChats.has(current) : privateNext}
                 hint={(t) => (!busy && chatProject && continuation(t) && (modes[current ?? "new"] ?? "default") !== "plan" ? `Development continuation in ${chatProject.name}` : null)} />
             </div>
           </>

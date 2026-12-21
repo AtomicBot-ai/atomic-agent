@@ -216,6 +216,21 @@ pub fn save(state: &Path, path: &Path) -> Result<Saved, String> {
     Err(format!("No free name for {base}"))
 }
 
+/// Bytes the window holds (a pasted or dropped image): written to a private
+/// temporary file under the given name, then saved like a picked file.
+pub fn save_bytes(state: &Path, name: &str, bytes: &[u8]) -> Result<Saved, String> {
+    if bytes.len() as u64 > DOCUMENT_MAX_BYTES { return Err(format!("Files can be up to 20 MB; this one is {}", format_bytes(bytes.len() as u64))); }
+    let clean = sanitize_filename(name).unwrap_or_else(|| "pasted".into());
+    let dir = std::env::temp_dir().join(format!("fw-paste-{}-{}", std::process::id(), {
+        let mut b = [0u8; 8]; getrandom::getrandom(&mut b).expect("random"); b.iter().map(|x| format!("{x:02x}")).collect::<String>() }));
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(&clean);
+    let result = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        .and_then(|mut f| f.write_all(bytes)).map_err(|e| e.to_string()).and_then(|_| save(state, &tmp));
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
 /// A chip removed before its message went: delete its copy, only inside the inbox.
 pub fn discard(state: &Path, path: &Path) -> bool {
     let (Ok(root), Ok(real)) = (fs::canonicalize(inbox_dir(state)), fs::canonicalize(path)) else { return false };
@@ -275,6 +290,8 @@ mod tests {
         fs::write(&fake_png, [0u8, 1, 2]).unwrap();
         assert_eq!(save(&state, &fake_png).unwrap_err(), "This file is named like an image, but it is not one");
         assert!(save(&state, &root).is_err());
+        let png = save_bytes(&state, "Screenshot from 2026-12-21.png", b"\x89PNG\r\n\x1a\n0000").unwrap();
+        assert!(png.name.ends_with("-Screenshot_from_2026-12-21.png") && png.kind == "image", "{}", png.name);
         assert!(!discard(&state, &src), "outside the inbox");
         assert!(discard(&state, Path::new(&a.path)));
         assert!(!Path::new(&a.path).exists());

@@ -119,6 +119,20 @@ describe("live turns", () => {
     expect(step(applyEvent(started, t("done", {}))).status).toBe("ok");
   });
 
+  it("shows thinking until the answer starts, keeps one plan, and puts usage on the reply", () => {
+    let items: Item[] = [{ kind: "user", id: "u", text: "go" }];
+    items = applyEvent(items, t("reasoning_progress", { text: "checking the kit" }));
+    items = applyEvent(items, t("reasoning_progress", { text: "checking the kit tests" }));
+    items = applyEvent(items, t("plan_updated", { plan: { items: [{ step: "Run tests", status: "in_progress" }] } }));
+    items = applyEvent(items, t("plan_updated", { plan: { items: [{ step: "Run tests", status: "completed" }, { step: "Build ZIP", status: "pending" }] } }));
+    expect(items.filter((i) => i.kind === "thinking")).toEqual([{ kind: "thinking", id: "T-think", text: "checking the kit tests" }]);
+    expect(items.filter((i) => i.kind === "plan")).toHaveLength(1);
+    items = applyEvent(items, t("delta", { choices: [{ delta: { content: "Done" } }] }));
+    expect(items.some((i) => i.kind === "thinking")).toBe(false);
+    items = applyEvent(items, t("usage", { usage: { prompt_tokens: 1200, completion_tokens: 300 }, generation: { completion_tokens: 300, duration_ms: 6000 } }));
+    expect(items.at(-1)).toMatchObject({ kind: "assistant", stats: { prompt: 1200, completion: 300, tps: 50 } });
+  });
+
   it("ignores frames it does not draw", () => {
     const items: Item[] = [];
     expect(applyEvent(items, t("usage", { tokens: 1 }))).toBe(items);

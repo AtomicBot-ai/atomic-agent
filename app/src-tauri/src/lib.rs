@@ -7,6 +7,7 @@
 mod agent;
 mod attachments;
 mod development;
+mod mentions;
 mod projects;
 mod sources;
 mod zipcheck;
@@ -212,7 +213,9 @@ fn call_allowed(method: &str, path: &str) -> bool {
         ("POST", ["api", "local-model", "recheck"]) | ("POST", ["api", "llm", "active"]) => true,
         ("PATCH", ["api", "sessions", _]) => true,
         ("POST", ["api", "sessions", _, "rewind"]) | ("POST", ["api", "sessions", _, "rewind", "preview"]) => true,
-        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed" | "rollback-last-turn" | "fork" | "switch-version" | "restore-previous-reply"),
+        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed" | "rollback-last-turn" | "fork" | "switch-version" | "restore-previous-reply" | "compact"),
+        ("PATCH" | "DELETE", ["api", "memory", "notes", id]) => id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty(),
+        ("PATCH" | "DELETE", ["api", "memory", "profile", key]) => !key.is_empty(),
         ("POST", ["api", "mcp", "servers", _, "auth", "signout"]) => true,
         // The agent accepts only secret-shaped names (*_KEY, *_TOKEN, ...) and never reads one back.
         ("PUT", ["api", "secrets", name]) => name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !name.is_empty(),
@@ -305,6 +308,49 @@ async fn attach_pick(handle: AppHandle) -> Result<Vec<AttachResult>, String> {
     let picked = handle.dialog().file().set_title("Attach files").blocking_pick_files().unwrap_or_default();
     let paths: Vec<_> = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
     Ok(tauri::async_runtime::spawn_blocking(move || attach_paths(paths)).await.map_err(|e| e.to_string())?)
+}
+
+/// A pasted or dropped image the window holds as bytes.
+#[tauri::command]
+async fn attach_bytes(name: String, bytes: Vec<u8>) -> Result<AttachResult, String> {
+    let state = state_dir()?;
+    let shown = name.clone();
+    tauri::async_runtime::spawn_blocking(move || match attachments::save_bytes(&state, &name, &bytes) {
+        Ok(s) => AttachResult { name: shown, saved: Some(s), error: None },
+        Err(e) => AttachResult { name: shown, saved: None, error: Some(e) },
+    }).await.map_err(|e| e.to_string())
+}
+
+/// The folder `@file` mentions use: the chat's project folder, else the chat's own folder.
+async fn chat_folder(app: &App, session_id: Option<&str>, project_id: Option<&str>) -> Option<std::path::PathBuf> {
+    let state = state_dir().ok()?;
+    let data = projects::read(&state);
+    let pid = session_id.and_then(|s| data.chats.get(s).cloned()).or(project_id.map(str::to_string));
+    if let Some(p) = pid.and_then(|id| data.projects.into_iter().find(|p| p.id == id)) {
+        return Some(std::path::PathBuf::from(p.folder)).filter(|f| f.is_dir());
+    }
+    let sid = session_id?;
+    let (base, key) = app.conn().ok()?;
+    let v: Value = client().get(format!("{base}/api/sessions/{}", urlencode(sid))).bearer_auth(key).timeout(Duration::from_secs(10))
+        .send().await.ok()?.json().await.ok()?;
+    v.get("workingDir").and_then(Value::as_str).map(std::path::PathBuf::from).filter(|f| f.is_dir())
+}
+
+/// Files for the composer's `@` list, ranked for `query`.
+#[tauri::command]
+async fn mention_list(session_id: Option<String>, project_id: Option<String>, query: String, app: State<'_, App>) -> Result<Vec<String>, String> {
+    let Some(folder) = chat_folder(app.inner(), session_id.as_deref(), project_id.as_deref()).await else { return Ok(vec![]) };
+    tauri::async_runtime::spawn_blocking(move || mentions::rank(&query, &mentions::list(&folder), 30)).await.map_err(|e| e.to_string())
+}
+
+/// The files a message's `@paths` name, read for the `<mentioned-files>` block.
+#[tauri::command]
+async fn mention_read(session_id: Option<String>, project_id: Option<String>, text: String, app: State<'_, App>) -> Result<Vec<mentions::Mentioned>, String> {
+    if !text.contains('@') { return Ok(vec![]); }
+    let Some(folder) = chat_folder(app.inner(), session_id.as_deref(), project_id.as_deref()).await else { return Ok(vec![]) };
+    let state = state_dir()?;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    tauri::async_runtime::spawn_blocking(move || mentions::read(&folder, &text, &state, &home)).await.map_err(|e| e.to_string())
 }
 
 /// An attached ZIP in a project chat: unpack it into the project when its sources have "extract" on.
@@ -516,7 +562,7 @@ fn turn_project(session: &str, new_project: Option<&str>) -> Result<(Value, Opti
 }
 
 #[tauri::command]
-async fn chat_send(turn_id: String, session_id: String, text: String, project_id: Option<String>, reasoning: Option<String>, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+async fn chat_send(turn_id: String, session_id: String, text: String, project_id: Option<String>, reasoning: Option<String>, incognito: Option<bool>, handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
     let (base, key) = app.conn()?;
     let (project_fields, folder) = turn_project(&session_id, project_id.as_deref())?;
     let app = app.inner().clone();
@@ -533,6 +579,8 @@ async fn chat_send(turn_id: String, session_id: String, text: String, project_id
         map.extend(extra.clone());
         if let Some(dir) = folder { map.insert("working_dir".into(), Value::String(dir)); }
     }
+    // A private chat: the agent keeps it out of memory and the list (new chats only).
+    if incognito == Some(true) { body["incognito"] = Value::Bool(true); }
     // The composer's level, as the desktop sends it; Auto sends nothing.
     if let Some(level) = reasoning.filter(|l| matches!(l.as_str(), "low" | "medium" | "high")) {
         body["reasoning_effort"] = Value::String(level);
@@ -748,7 +796,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
-            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info])
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
@@ -783,7 +831,8 @@ mod tests {
         for (m, p) in [("PATCH", "/api/config"), ("POST", "/api/mcp/servers/local-bridge/restart"), ("POST", "/api/mcp/servers/x/disable"),
             ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed"), ("POST", "/api/sessions/abc/rollback-last-turn"), ("POST", "/api/coding-mode"),
             ("POST", "/api/sessions/abc/rewind"), ("POST", "/api/sessions/abc/rewind/preview"), ("POST", "/api/sessions/abc/fork"),
-            ("POST", "/api/sessions/abc/switch-version"), ("PUT", "/api/secrets/FW_CLOUD_API_KEY"), ("POST", "/api/mcp/servers/x/auth/signout")] {
+            ("POST", "/api/sessions/abc/switch-version"), ("PUT", "/api/secrets/FW_CLOUD_API_KEY"), ("POST", "/api/mcp/servers/x/auth/signout"),
+            ("POST", "/api/sessions/abc/compact"), ("PATCH", "/api/memory/notes/12"), ("DELETE", "/api/memory/profile/editor")] {
             assert!(call_allowed(m, p), "{m} {p}");
         }
         for (m, p) in [("PUT", "/api/config"), ("DELETE", "/api/sessions/abc"), ("POST", "/api/mcp/servers/x/auth/start"), ("POST", "/api/secrets/x"),

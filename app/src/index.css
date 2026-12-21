@@ -60,3 +60,7 @@ body { margin: 0; background: var(--color-ink); color: var(--color-text); font-f
 
 @keyframes fw-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .fw-pulse { animation: fw-pulse 1.2s ease-in-out infinite; }
+
+/* Find in chat (Ctrl+F). */
+::highlight(fw-find) { background-color: rgba(250, 204, 21, 0.28); color: inherit; }
+::highlight(fw-find-current) { background-color: #facc15; color: #000; }

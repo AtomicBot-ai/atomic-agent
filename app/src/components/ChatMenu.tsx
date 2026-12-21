@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { IconMore } from "../icons";
 import { Dialog } from "./ProjectPage";
 
-type Action = "rename" | "archive" | "unarchive" | "trash" | "export";
+type Action = "rename" | "archive" | "unarchive" | "trash" | "export" | "compact" | "pin";
 
 /** The current chat's actions: rename, archive, export as Markdown, move to trash. */
-export function ChatMenu({ title, archived, onAction }: { title: string; archived: boolean; onAction: (a: Action, title?: string) => void }) {
+export function ChatMenu({ title, archived, pinned, onAction }: { title: string; archived: boolean; pinned: boolean; onAction: (a: Action, title?: string) => void }) {
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(title);
@@ -29,8 +29,10 @@ export function ChatMenu({ title, archived, onAction }: { title: string; archive
       {open && (
         <div role="menu" className="absolute right-0 z-20 mt-1 w-52 rounded-xl border border-line bg-panel p-1 shadow-xl">
           <button role="menuitem" className={item} onClick={() => pick("rename")}>Rename…</button>
+          <button role="menuitem" className={item} onClick={() => pick("pin")}>{pinned ? "Unpin" : "Pin to top"}</button>
           <button role="menuitem" className={item} onClick={() => pick(archived ? "unarchive" : "archive")}>{archived ? "Unarchive" : "Archive"}</button>
           <button role="menuitem" className={item} onClick={() => pick("export")}>Export as Markdown…</button>
+          <button role="menuitem" className={item} title="Summarise the older part of the chat now, to free room for the next turns" onClick={() => pick("compact")}>Compact now</button>
           <div className="my-1 border-t border-line" />
           <button role="menuitem" className={`${item} text-danger`} onClick={() => pick("trash")}>Move to trash</button>
         </div>

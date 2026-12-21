@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -23,18 +23,42 @@ import { failures, isZip, toolName } from "../model";
 import { saveZip, verifyZip, type Delivery } from "../api";
 import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
+import { splitMentions } from "../mentions";
 import { IconCheck, IconChevron, IconFile, IconX } from "../icons";
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="prose-fw">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, languages: LANGUAGES, aliases: { bash: ['sh', 'shell'], javascript: ['js', 'mjs', 'cjs'], typescript: ['ts', 'tsx'], ini: ['toml', 'cfg'], xml: ['html'] } }]]}
-        components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a> }}>
+        components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, pre: CodeBlock }}>
         {text}
       </ReactMarkdown>
     </div>
   );
 });
+
+/** A code block with a Copy button. */
+function CodeBlock({ children }: { children?: React.ReactNode }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="group relative">
+      <pre ref={ref}>{children}</pre>
+      <button aria-label="Copy code" onClick={() => { void navigator.clipboard?.writeText(ref.current?.innerText ?? ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}
+        className="absolute top-2 right-2 rounded-md border border-line bg-panel px-2 py-0.5 text-[11px] text-muted opacity-0 group-hover:opacity-100 hover:text-text focus-visible:opacity-100">
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+function CopyText({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button onClick={() => { void navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}
+      className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">{copied ? "Copied" : "Copy"}</button>
+  );
+}
 
 function PathCard({ file }: { file: string }) {
   const [copied, setCopied] = useState(false);
@@ -187,6 +211,8 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   );
 }
 
+const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+
 export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
   item: Item; live: boolean; sessionId: string | null; onRegenerate?: () => void;
   /** Actions shown under this message (edit, rewind, versions…). */
@@ -194,10 +220,16 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
 }) {
   switch (item.kind) {
     case "user": {
-      const { caption, files } = splitAttachments(item.text);
+      const mentioned = splitMentions(item.text);
+      const { caption, files } = splitAttachments(mentioned.text);
       return (
         <div className="group flex flex-col items-end gap-1.5">
           {caption && <div className="max-w-[85%] rounded-2xl bg-accent-strong px-4 py-2.5 whitespace-pre-wrap text-[15px] text-white">{caption}</div>}
+          {mentioned.paths.length > 0 && (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+              {mentioned.paths.map((p) => <span key={p} className="rounded-lg border border-line bg-panel px-2 py-0.5 font-mono text-[11px] text-muted">@{p}</span>)}
+            </div>
+          )}
           {files.length > 0 && (
             <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
               {files.map((f) => (
@@ -218,8 +250,14 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
           {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
           {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
-          {(onRegenerate || tools) && (
+          {!item.streaming && !item.note && item.text && (
             <div className="mt-2 flex items-center gap-1">
+              <CopyText text={item.text} />
+              {item.stats && (
+                <span className="mr-1 font-mono text-[11px] text-dim" title="Tokens the model read and wrote for this reply">
+                  {fmtTokens(item.stats.prompt)} in · {fmtTokens(item.stats.completion)} out{item.stats.tps ? ` · ${item.stats.tps.toFixed(0)} tok/s` : ""}
+                </span>
+              )}
               {onRegenerate && (
                 <button onClick={onRegenerate} title="Take back this answer and ask the same question again"
                   className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">Regenerate</button>
@@ -231,6 +269,26 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
       );
     case "activity":
       return <Activity steps={item.steps} live={live} />;
+    case "plan":
+      return (
+        <div className="rounded-xl border border-line bg-panel/60 px-4 py-3">
+          <div className="mb-1.5 text-[11px] font-medium tracking-wide text-dim uppercase">Plan</div>
+          <ul className="flex flex-col gap-1 text-[13px]">
+            {item.steps.map((st, i) => (
+              <li key={i} className="flex items-start gap-2">
+                <span className="mt-0.5 flex w-4 justify-center">
+                  {st.status === "completed" ? <IconCheck className="h-3.5 w-3.5 text-accent" />
+                    : st.status === "in_progress" ? <span className="fw-pulse mt-1 inline-block h-2 w-2 rounded-full bg-accent" />
+                    : <span className="mt-1.5 inline-block h-1.5 w-1.5 rounded-full border border-dim" />}
+                </span>
+                <span className={st.status === "completed" ? "text-muted line-through decoration-dim" : "text-text"}>{st.step}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    case "thinking":
+      return <div className="border-l-2 border-line pl-3 text-[13px] whitespace-pre-wrap text-dim italic">{item.text}</div>;
     case "notice": {
       const tone = item.tone === "error" ? "text-danger" : item.tone === "warn" ? "text-warn" : "text-muted";
       return <div className={`text-[13px] ${tone}`}>{item.text}</div>;
