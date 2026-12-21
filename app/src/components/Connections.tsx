@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import type { AgentConfig, McpServerConfig, McpStatus } from "../api";
 import { describeTransport, isBridge, parsePastedServer } from "../connections";
+import { PROVIDER_KINDS, parseModelsList, providerEntry, secretNameFor, type LocalModel, type ProviderDraft } from "../models";
 import { IconCheck, IconX } from "../icons";
 import { Dialog } from "./ProjectPage";
 
@@ -36,6 +37,12 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
   const [removing, setRemoving] = useState<McpServerConfig | null>(null);
   const [url, setUrl] = useState("");
   const [llama, setLlama] = useState<{ url?: string; reachable?: boolean } | null>(null);
+  const [draft, setDraft] = useState<ProviderDraft | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [auth, setAuth] = useState<Record<string, string>>({});
+  const [local, setLocal] = useState<{ models: LocalModel[]; status: string } | null>(null);
+  const [localBusy, setLocalBusy] = useState<string | null>(null);
+  const [localOut, setLocalOut] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +54,43 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
     api.health().then((h) => setLlama(h.llama ?? null)).catch(() => setLlama(null));
   }, [onError]);
   useEffect(() => { void load(); }, [load]);
+  const loadLocal = useCallback(async () => {
+    try {
+      const [l, st] = await Promise.all([api.modelsCli(["list"]), api.modelsCli(["status"])]);
+      setLocal({ models: parseModelsList(l.stdout), status: (st.stdout || st.stderr).trim() });
+    } catch (e) { setLocal({ models: [], status: errText(e) }); }
+  }, []);
+  useEffect(() => { void loadLocal(); }, [loadLocal]);
+  const runLocal = async (args: string[], label: string) => {
+    setLocalBusy(label); setLocalOut(null); onError(null);
+    try {
+      const r = await api.modelsCli(args);
+      const text = (r.stdout + (r.stderr ? `\n${r.stderr}` : "")).trim();
+      setLocalOut(r.code === 0 ? (text.split("\n").slice(-6).join("\n") || "Done.") : `Failed (${r.code}): ${text.split("\n").slice(-6).join("\n")}`);
+      if (args[0] === "start" || args[0] === "stop" || args[0] === "use") await api.recheckLocalModel().catch(() => null);
+      await Promise.all([loadLocal(), load()]);
+    } catch (e) { setLocalOut(errText(e)); }
+    setLocalBusy(null);
+  };
+  const signIn = async (name: string) => {
+    onError(null);
+    try {
+      const r = await api.mcpSignIn(name);
+      setAuth((m) => ({ ...m, [name]: r.state === "signed_in" ? "Signed in" : "Finish signing in in your browser…" }));
+      if (r.state !== "signed_in") {
+        for (let i = 0; i < 90; i++) {
+          await new Promise((res) => setTimeout(res, 2000));
+          const st = await api.mcpAuthStatus(name).catch(() => null);
+          if (st?.state === "signed_in") { setAuth((m) => ({ ...m, [name]: "Signed in" })); await act(name, "restart"); return; }
+          if (st?.error) { setAuth((m) => ({ ...m, [name]: st.error! })); return; }
+        }
+        setAuth((m) => ({ ...m, [name]: "Sign-in timed out." }));
+      }
+    } catch (e) { setAuth((m) => ({ ...m, [name]: errText(e) })); }
+  };
+  const signOut = async (name: string) => {
+    try { await api.mcpSignOut(name); setAuth((m) => ({ ...m, [name]: "Signed out" })); await act(name, "restart"); } catch (e) { onError(errText(e)); }
+  };
 
   const servers = cfg?.config.mcp?.servers ?? [];
   const act = async (name: string, op: "restart" | "enable" | "disable") => {
@@ -147,7 +191,13 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
                   </div>
                   <div className="truncate font-mono text-[11px] text-dim" title={describeTransport(s)}>{describeTransport(s)}</div>
                   <StatusLine s={status[s.name]} />
+                  {auth[s.name] && <div className="text-xs text-muted">{auth[s.name]}</div>}
                 </div>
+                {s.transport.kind !== "stdio" && !isBridge(s) && (
+                  status[s.name]?.state === "needs_auth" || auth[s.name] === "Finish signing in in your browser…"
+                    ? <button className={btn} onClick={() => void signIn(s.name)}>Sign in…</button>
+                    : <button className={btn} title="Sign in or out through the browser, for servers that need it" onClick={() => void (auth[s.name] === "Signed in" ? signOut(s.name) : signIn(s.name))}>{auth[s.name] === "Signed in" ? "Sign out" : "Sign in…"}</button>
+                )}
                 <button className={btn} disabled={working === s.name || s.enabled === false} onClick={() => void act(s.name, "restart")}>{working === s.name ? "…" : "Reconnect"}</button>
                 <button className={btn} disabled={working === s.name} onClick={() => void act(s.name, s.enabled === false ? "enable" : "disable")}>{s.enabled === false ? "Enable" : "Disable"}</button>
                 <button className={`${btn} hover:border-danger hover:text-danger`} disabled={working === s.name} onClick={() => setRemoving(s)}>Remove</button>
@@ -155,7 +205,7 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
             ))}
           </ul>
         )}
-        <p className="mt-2 text-[11px] text-dim">Reconnect checks a server and shows how many tools it gives. Servers that sign in through a browser still need Forgeworks AI for the sign-in.</p>
+        <p className="mt-2 text-[11px] text-dim">Reconnect checks a server and shows how many tools it gives. Sign in opens your browser for servers that use a web sign-in.</p>
       </section>
 
       <section className={card}>
@@ -171,8 +221,11 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
         </label>
         <p className="mt-1.5 flex items-center gap-2 text-xs text-muted"><Dot ok={!!llama?.reachable} warn />{llama?.reachable ? `Reachable at ${llama.url}` : "Not reachable"}</p>
 
+        <div className="mt-3 flex justify-end">
+          <button className={btn} onClick={() => { setDraft({ id: "", kind: "openrouter", baseUrl: "", model: "", key: "" }); setDraftError(null); }}>Add provider…</button>
+        </div>
         {providers.length > 0 && (
-          <div className="mt-4">
+          <div className="mt-2">
             <div className="text-sm text-muted">Model the agent uses</div>
             <ul className="mt-2 flex flex-col gap-1.5">
               <li>
@@ -190,10 +243,74 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-[11px] text-dim">Add providers and API keys in Forgeworks AI for now.</p>
+            <ProviderRows providers={providers} active={active} onRemoved={load} onError={onError} />
           </div>
         )}
       </section>
+
+      <section className={card}>
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-[15px] font-medium">Local models</h2>
+          <button className={btn} disabled={!!localBusy} onClick={() => void runLocal(["start"], "start")}>{localBusy === "start" ? "Starting…" : "Start"}</button>
+          <button className={btn} disabled={!!localBusy} onClick={() => void runLocal(["stop"], "stop")}>{localBusy === "stop" ? "Stopping…" : "Stop"}</button>
+          <button className={btn} disabled={!!localBusy} onClick={() => void loadLocal()}>Refresh</button>
+        </div>
+        <p className="mt-1 text-xs text-muted">The llama.cpp server the agent manages itself, with the agent's own model list. A server you run yourself only needs its address above.</p>
+        {local?.status && <pre className="mt-3 max-h-40 overflow-auto rounded-lg border border-line bg-ink p-2.5 font-mono text-[11px] whitespace-pre-wrap text-muted">{local.status}</pre>}
+        {localOut && <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-line bg-ink p-2.5 font-mono text-[11px] whitespace-pre-wrap text-muted">{localOut}</pre>}
+        {local && local.models.length > 0 && (
+          <ul className="mt-3 flex max-h-80 flex-col divide-y divide-line overflow-y-auto">
+            {local.models.map((m) => (
+              <li key={m.id} className="flex items-center gap-3 py-2 text-sm">
+                <span className="w-4">{m.active ? <IconCheck className="h-4 w-4 text-accent" /> : null}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[13px]" title={m.note ?? m.id}>{m.id}</span>
+                <span className="w-24 shrink-0 text-xs text-dim">{m.size} · {m.context}</span>
+                {m.downloaded
+                  ? <button className={btn} disabled={!!localBusy || m.active} onClick={() => void runLocal(["use", m.id], `use ${m.id}`)}>{m.active ? "In use" : localBusy === `use ${m.id}` ? "…" : "Use"}</button>
+                  : <button className={btn} disabled={!!localBusy} onClick={() => void runLocal(["pull", m.id, "--background"], `pull ${m.id}`)}>{localBusy === `pull ${m.id}` ? "…" : "Download"}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-2 text-[11px] text-dim">Downloads run in the background; Refresh shows when one is done. Use picks the model the managed server loads on its next Start.</p>
+      </section>
+
+      {draft && (
+        <Dialog title="Add a model provider" onClose={() => setDraft(null)}>
+          <div className="flex flex-col gap-3 text-sm">
+            <label className="flex flex-col gap-1"><span className="text-muted">Type</span>
+              <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })} className="rounded-lg border border-line bg-panel px-3 py-2 [color-scheme:dark]">
+                {PROVIDER_KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1"><span className="text-muted">Name</span>
+              <input value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} placeholder="my-cloud" className="rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" /></label>
+            {PROVIDER_KINDS.find((k) => k.kind === draft.kind)?.needsUrl && (
+              <label className="flex flex-col gap-1"><span className="text-muted">Server address</span>
+                <input value={draft.baseUrl} onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })} placeholder="http://127.0.0.1:8080/v1" className="rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" /></label>
+            )}
+            <label className="flex flex-col gap-1"><span className="text-muted">Model</span>
+              <input value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="the model name the provider expects" className="rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" /></label>
+            <label className="flex flex-col gap-1"><span className="text-muted">API key {draft.kind === "openai-compatible" ? "(if the server needs one)" : ""}</span>
+              <input type="password" value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} autoComplete="off" className="rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[13px] outline-none focus:border-[#333]" /></label>
+            <p className="text-[11px] text-dim">The key is saved by the agent in its key store (as {draft.id ? secretNameFor(draft.id) : "FW_<NAME>_API_KEY"}) and is never shown again.</p>
+            {draftError && <p className="text-xs text-danger">{draftError}</p>}
+            <div className="flex justify-end gap-2">
+              <button className={btn} onClick={() => setDraft(null)}>Cancel</button>
+              <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80]" onClick={() => void (async () => {
+                const entry = providerEntry(draft, (cfg?.config.llm?.providers ?? []).map((p) => p.id));
+                if (typeof entry === "string") { setDraftError(entry); return; }
+                try {
+                  if (draft.key.trim()) await api.putSecret(secretNameFor(draft.id.trim()), draft.key.trim());
+                  const fresh = (await api.getConfig()).config.llm?.providers ?? [];
+                  await api.patchConfig({ llm: { providers: [...fresh, entry] } });
+                  setDraft(null); await load();
+                } catch (e) { setDraftError(errText(e)); }
+              })()}>Add provider</button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       {adding && (
         <Dialog title="Add an MCP server" onClose={() => setAdding(false)} wide>
@@ -217,6 +334,32 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
           </div>
         </Dialog>
       )}
+    </div>
+  );
+}
+
+/** Configured providers other than the local one, each removable (not while in use). */
+function ProviderRows({ providers, active, onRemoved, onError }: {
+  providers: NonNullable<NonNullable<AgentConfig["llm"]>["providers"]>; active: string; onRemoved: () => Promise<void>; onError: (e: string | null) => void;
+}) {
+  const [confirm, setConfirm] = useState<string | null>(null);
+  if (!providers.length) return null;
+  const remove = async (id: string) => {
+    setConfirm(null); onError(null);
+    try {
+      const fresh = (await api.getConfig()).config.llm?.providers ?? [];
+      const gone = fresh.find((p) => p.id === id) as { apiKeyEnvVar?: string } | undefined;
+      await api.patchConfig({ llm: { providers: fresh.filter((p) => p.id !== id) } });
+      if (gone?.apiKeyEnvVar?.startsWith("FW_")) await api.putSecret(gone.apiKeyEnvVar, null).catch(() => null);
+      await onRemoved();
+    } catch (e) { onError(errText(e)); }
+  };
+  return (
+    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-dim">
+      Remove:
+      {providers.map((p) => p.id === active ? null : confirm === p.id
+        ? <span key={p.id}><button className="text-danger hover:underline" onClick={() => void remove(p.id)}>remove {p.id}?</button> <button className="hover:underline" onClick={() => setConfirm(null)}>keep</button></span>
+        : <button key={p.id} className="hover:text-danger" onClick={() => setConfirm(p.id)}>{p.id}</button>)}
     </div>
   );
 }

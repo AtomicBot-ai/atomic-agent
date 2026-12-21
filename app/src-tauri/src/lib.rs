@@ -209,7 +209,11 @@ fn call_allowed(method: &str, path: &str) -> bool {
         ("POST", ["api", "mcp", "servers", _, op]) => matches!(*op, "restart" | "enable" | "disable"),
         ("POST", ["api", "local-model", "recheck"]) | ("POST", ["api", "llm", "active"]) => true,
         ("PATCH", ["api", "sessions", _]) => true,
-        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed" | "rollback-last-turn"),
+        ("POST", ["api", "sessions", _, "rewind"]) | ("POST", ["api", "sessions", _, "rewind", "preview"]) => true,
+        ("POST", ["api", "sessions", _, op]) => matches!(*op, "archived" | "trashed" | "rollback-last-turn" | "fork" | "switch-version" | "restore-previous-reply"),
+        ("POST", ["api", "mcp", "servers", _, "auth", "signout"]) => true,
+        // The agent accepts only secret-shaped names (*_KEY, *_TOKEN, ...) and never reads one back.
+        ("PUT", ["api", "secrets", name]) => name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !name.is_empty(),
         ("POST", ["api", "coding-mode"]) => true,
         _ => false,
     }
@@ -348,6 +352,45 @@ fn source_edit(project_id: String, name: String, revision: Option<String>, text:
     let state = state_dir()?;
     let p = find_project(&state, &project_id)?;
     sources::edit_linked(&state, &p, &name, revision.as_deref(), text.as_deref(), checkpoint.as_deref())
+}
+
+/// Browser sign-in for a remote MCP server: the agent gives the address, this opens it.
+#[tauri::command]
+async fn mcp_sign_in(name: String, app: State<'_, App>) -> Result<Value, String> {
+    if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') { return Err("Bad server name.".into()); }
+    let r = post(app.inner(), &format!("/api/mcp/servers/{name}/auth/start"), json!({})).await?;
+    if let Some(url) = r.get("authUrl").and_then(Value::as_str) {
+        if !(url.starts_with("https://") || url.starts_with("http://")) { return Err("The sign-in address is not a web address.".into()); }
+        std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("Could not open the browser: {e}"))?;
+    }
+    Ok(r)
+}
+
+fn model_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c)) && !id.contains("..")
+}
+
+/// The agent's own `models` commands for the managed llama.cpp server, as Forgeworks AI runs them.
+#[tauri::command]
+async fn models_cli(args: Vec<String>) -> Result<Value, String> {
+    let ok = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["list"] | ["status"] | ["start"] | ["stop"] | ["downloads"] => true,
+        ["use", id] | ["pull", id, "--background"] => model_id_ok(id),
+        _ => false,
+    };
+    if !ok { return Err("command not allowed".into()); }
+    let paths = Paths::from_env();
+    if agent::desktop_running(&paths).is_some() { return Err("Forgeworks AI is open; quit it first.".into()); }
+    let bin = tauri::async_runtime::spawn_blocking({ let p = Paths::from_env(); move || agent::agent_binary(&p) }).await.map_err(|e| e.to_string())??;
+    let limit = if args[0] == "start" { 900 } else { 120 };
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let child = tokio::process::Command::new(bin).arg("models").args(&args).current_dir(home)
+        .env("ATOMIC_AGENT_STATE_DIR", &paths.state_dir).env("FORGEWORKS_MANAGED_RELEASE", "1").env_remove("ATOMIC_AGENT_API_KEY")
+        .stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(limit), child).await.map_err(|_| "The command did not finish in time.".to_string())?.map_err(|e| e.to_string())?;
+    let clip = |b: &[u8]| { let t = String::from_utf8_lossy(b); t.chars().take(20_000).collect::<String>() };
+    Ok(json!({ "code": out.status.code(), "stdout": clip(&out.stdout), "stderr": clip(&out.stderr) }))
 }
 
 /// Close the window even though a turn is running (after the person confirmed).
@@ -687,7 +730,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
-            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit])
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli])
         .build(tauri::generate_context!())
         .expect("error while building Forgeworks AI")
         .run(|handle, event| {
@@ -720,11 +763,13 @@ mod tests {
     #[test]
     fn only_settings_and_chat_management_writes_are_allowed() {
         for (m, p) in [("PATCH", "/api/config"), ("POST", "/api/mcp/servers/local-bridge/restart"), ("POST", "/api/mcp/servers/x/disable"),
-            ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed"), ("POST", "/api/sessions/abc/rollback-last-turn"), ("POST", "/api/coding-mode")] {
+            ("POST", "/api/local-model/recheck"), ("POST", "/api/llm/active"), ("PATCH", "/api/sessions/abc"), ("POST", "/api/sessions/abc/trashed"), ("POST", "/api/sessions/abc/rollback-last-turn"), ("POST", "/api/coding-mode"),
+            ("POST", "/api/sessions/abc/rewind"), ("POST", "/api/sessions/abc/rewind/preview"), ("POST", "/api/sessions/abc/fork"),
+            ("POST", "/api/sessions/abc/switch-version"), ("PUT", "/api/secrets/FW_CLOUD_API_KEY"), ("POST", "/api/mcp/servers/x/auth/signout")] {
             assert!(call_allowed(m, p), "{m} {p}");
         }
         for (m, p) in [("PUT", "/api/config"), ("DELETE", "/api/sessions/abc"), ("POST", "/api/mcp/servers/x/auth/start"), ("POST", "/api/secrets/x"),
-            ("PATCH", "/api/sessions/abc/../../config"), ("POST", "/api/sessions/abc/rewind"), ("POST", "/v1/chat/completions"), ("PATCH", "/api/config?x=1")] {
+            ("PATCH", "/api/sessions/abc/../../config"), ("POST", "/api/sessions/abc/rewind/do"), ("PUT", "/api/secrets/path"), ("POST", "/v1/chat/completions"), ("PATCH", "/api/config?x=1")] {
             assert!(!call_allowed(m, p), "{m} {p}");
         }
     }

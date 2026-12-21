@@ -1,4 +1,4 @@
-# Forgeworks AI Next (frontend 0.6.0)
+# Forgeworks AI Next (frontend 0.7.0)
 
 A new desktop frontend for Forgeworks AI, built with Tauri 2, React, TypeScript
 and Tailwind. It keeps the existing intelligence and execution layers: the
@@ -139,9 +139,30 @@ Factorio panels, so `cont` runs can move here:
 - Regenerate under the last answer takes back the question and its answer
   and asks again.
 
-Not yet here: starting and stopping a managed llama.cpp model, adding cloud
-providers and API keys, browser sign-in for MCP servers, rewind to an
-earlier point, and earlier answer versions.
+0.7.0 covers models, providers, sign-in, rewind and versions:
+- Connections › Models: add a provider (OpenRouter, Gemini, AI/ML API or any
+  OpenAI-compatible server) with its model and API key. The key goes to the
+  agent's own key store (`PUT /api/secrets`, as `FW_<NAME>_API_KEY`) and is
+  never shown again; removing the provider removes the key.
+- Connections › Local models: the agent's managed llama.cpp server through
+  its own `models` commands (list, status, use, start, stop, download in the
+  background), as Forgeworks AI runs them.
+- MCP servers that sign in through a browser: Sign in opens the agent's
+  sign-in address and waits for it to finish; Sign out forgets it.
+- Under each question (on hover): Edit (go back to it and send a new text;
+  the old conversation is kept as a version), Rewind (a preview of what goes
+  back, including files the agent changed, then chat and files, chat only or
+  files only; the message returns to the box), and Fork (a new chat up to
+  that answer, in the same project).
+- A question with earlier versions shows "N versions": switch between them.
+  After Regenerate, "Earlier answers" brings back a previous answer.
+- Only these extra agent routes are open to the window: rewind, preview,
+  fork, switch version, restore an answer, sign out of an MCP server, and
+  saving a secret-shaped key; `models` runs only list, status, use, start,
+  stop, downloads and a background download.
+
+Not yet here: the desktop's remote agent and messaging channels, and an
+installer.
 
 ## How it runs beside Forgeworks AI
 
@@ -192,5 +213,4 @@ messages are also written to `LOGFILE.last.json`, to check what a turn sent. Poi
 
 ## Next
 
-0.7.0 models and providers · 0.8.0 rewind and versions ·
-0.9.0 polish · 1.0.0 daily-use Linux desktop.
+0.8.0 polish and long-chat performance · 1.0.0 installer and daily-use Linux desktop.

@@ -10,6 +10,8 @@ import { Dialog, NewProjectDialog, ProjectPage } from "./components/ProjectPage"
 import { Connections } from "./components/Connections";
 import { ChatMenu } from "./components/ChatMenu";
 import { guardStep, type GuardTurn } from "./guard";
+import { EditDialog, PreviousDialog, RewindDialog, UserTools, VersionsDialog } from "./components/ChatTools";
+import type { RewindPoint, VersionedQuestion } from "./api";
 import { Select } from "./components/Select";
 import type { Projects } from "./projects";
 import { IconArrowDown, IconPanel, IconSidebar } from "./icons";
@@ -49,6 +51,8 @@ export default function App() {
   /** What the last turn sent from this app carried, per chat. */
   const [turnInfo, setTurnInfo] = useState<Record<string, TurnInfo>>({});
   const turnSession = useRef(new Map<string, string>());
+  /** After a turn: refresh versions and earlier answers when that chat is open. */
+  const extrasFor = useRef<(sid: string) => void>(() => {});
   /** Live turns the Guard watches, by turn id. */
   const guarded = useRef(new Map<string, GuardTurn>());
   const [settings, setSettings] = useState(false);
@@ -58,6 +62,16 @@ export default function App() {
   const [chatLevels, setChatLevels] = useState<Record<string, ReasoningLevel>>(rememberedLevels);
   /** Each chat's coding mode, as the agent holds it ("new" for a chat not started yet). */
   const [modes, setModes] = useState<Record<string, CodingMode>>({});
+  /** The open chat's message versions and Regenerate's earlier answers. */
+  const [versions, setVersions] = useState<VersionedQuestion[]>([]);
+  const [previous, setPrevious] = useState<Array<{ index: number; text: string; at: number }>>([]);
+  const [dialog, setDialog] = useState<
+    | { kind: "edit"; text: string; point: RewindPoint }
+    | { kind: "rewind"; point: RewindPoint }
+    | { kind: "versions"; question: VersionedQuestion }
+    | { kind: "previous" }
+    | null>(null);
+  const [prefill, setPrefill] = useState<{ text: string; n: number } | undefined>(undefined);
   const ready = status?.state === "ready";
 
   const refreshSessions = useCallback(() => {
@@ -81,6 +95,7 @@ export default function App() {
           setRunning((r) => { if (r[sid] !== ev.turnId) return r; const n = { ...r }; delete n[sid]; return n; });
           setApprovals((list) => list.filter((a) => a.sessionId !== sid));
           refreshSessions();
+          extrasFor.current(sid);
         }
       }),
       api.onApproval(({ event, data }) => {
@@ -107,6 +122,18 @@ export default function App() {
     return () => clearInterval(timer);
   }, [ready]);
 
+  /** Versions and earlier answers of a chat (refreshed when it opens and after each turn). */
+  const loadExtras = useCallback((id: string) => {
+    api.messageVersions(id).then(setVersions).catch(() => setVersions([]));
+    api.previousReplies(id).then(setPrevious).catch(() => setPrevious([]));
+  }, []);
+  const reload = useCallback(async (id: string) => {
+    const turns = await api.loadSession(id);
+    setItems((all) => ({ ...all, [id]: itemsFromSession(turns) }));
+    loadExtras(id);
+    refreshSessions();
+  }, [loadExtras, refreshSessions]);
+
   const open = useCallback((id: string) => {
     setCurrent(id);
     setProjectPage(null);
@@ -116,11 +143,13 @@ export default function App() {
       const m = r.mode === "plan" || r.mode === "auto" ? r.mode : "default";
       setModes((x) => ({ ...x, [id]: m }));
     }).catch(() => {});
+    setVersions([]); setPrevious([]); setDialog(null);
+    loadExtras(id);
     if (running[id]) return; // a live turn's items are newer than the store
     api.loadSession(id)
       .then((turns) => setItems((all) => ({ ...all, [id]: itemsFromSession(turns) })))
       .catch((e) => setError(String(e)));
-  }, [running]);
+  }, [running, loadExtras]);
 
   const send = useCallback(async (text: string) => {
     setError(null);
@@ -168,6 +197,38 @@ export default function App() {
       if (r.text) await send(displayedRequest(r.text));
     } catch (e) { setError(`Could not regenerate: ${e}`); }
   }, [current, running, send]);
+
+  extrasFor.current = (sid: string) => { if (sid === current) loadExtras(sid); };
+
+  /** The agent's rewind point for the k-th question on screen (by its text, as the agent names it). */
+  const pointFor = async (text: string, k: number): Promise<RewindPoint> => {
+    const points = await api.rewindPoints(current!);
+    const exact = points.find((p) => p.priorQuestions === k && displayedRequest(p.text) === text);
+    if (exact) return exact;
+    const same = points.filter((p) => displayedRequest(p.text) === text);
+    // The same question can be asked twice ("cont"): take the one at the same place among equals.
+    const asked = shown.flatMap((it) => (it.kind === "user" && !it.steered ? [it.text] : []));
+    const before = asked.slice(0, k).filter((t) => t === text).length;
+    const p = same[Math.min(before, same.length - 1)];
+    if (!p) throw new Error("That message can no longer be reached here (it may be inside a compacted part of the chat).");
+    return p;
+  };
+  const userAction = async (kind: "edit" | "rewind" | "fork", text: string, k: number) => {
+    if (!current) return;
+    setError(null);
+    try {
+      const point = await pointFor(text, k);
+      if (kind === "edit") setDialog({ kind: "edit", text, point });
+      else if (kind === "rewind") setDialog({ kind: "rewind", point });
+      else {
+        const r = await api.forkChat(current, point);
+        const pid = projects.chats[current];
+        if (pid) await api.assignChat(r.id, pid).catch(() => {});
+        refreshSessions();
+        open(r.id);
+      }
+    } catch (e) { setError(String(e)); }
+  };
 
   const pickMode = (m: CodingMode) => {
     const key = current ?? "new";
@@ -338,10 +399,21 @@ export default function App() {
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
                   </div>
                 )}
-                {shown.map((it, i) => (
-                  <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1}
-                    onRegenerate={!busy && it.kind === "assistant" && !it.note && i === lastAnswer ? () => void regenerate() : undefined} />
-                ))}
+                {shown.map((it, i) => {
+                  let tools: React.ReactNode = null;
+                  if (!busy && current && it.kind === "user" && !it.steered) {
+                    const k = shown.slice(0, i).filter((x) => x.kind === "user" && !x.steered).length;
+                    const q = versions.find((v) => v.priorQuestions === k);
+                    tools = <UserTools versions={q?.versions.length ?? 0} onVersions={() => q && setDialog({ kind: "versions", question: q })}
+                      onEdit={() => void userAction("edit", it.text, k)} onRewind={() => void userAction("rewind", it.text, k)} onFork={() => void userAction("fork", it.text, k)} />;
+                  } else if (!busy && current && it.kind === "assistant" && i === lastAnswer && previous.length > 0) {
+                    tools = <button className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text" onClick={() => setDialog({ kind: "previous" })}>Earlier answers ({previous.length})</button>;
+                  }
+                  return (
+                    <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1} tools={tools}
+                      onRegenerate={!busy && it.kind === "assistant" && !it.note && i === lastAnswer ? () => void regenerate() : undefined} />
+                  );
+                })}
                 {busy && shown.at(-1)?.kind === "user" && <div className="fw-pulse h-2 w-2 rounded-full bg-accent" aria-label="Working" />}
                 {mine.map((a) => <ApprovalCard key={a.approvalId} a={a} onAnswer={(d) => answer(a, d)} />)}
                 {elsewhere > 0 && <div className="text-[13px] text-warn">{elsewhere} approval{elsewhere === 1 ? "" : "s"} waiting in another chat.</div>}
@@ -358,7 +430,7 @@ export default function App() {
               )}
               <Composer busy={busy} disabled={!ready} onSend={send} onSteer={steer} onStop={stop}
                 levels={levels} level={level} onLevel={(l) => pickLevel(current ?? "new", l)}
-                projectId={chatProject?.id ?? null} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode}
+                projectId={chatProject?.id ?? null} mode={modes[current ?? "new"] ?? "default"} onMode={pickMode} prefill={prefill}
                 hint={(t) => (!busy && chatProject && continuation(t) && (modes[current ?? "new"] ?? "default") !== "plan" ? `Development continuation in ${chatProject.name}` : null)} />
             </div>
           </>
@@ -380,6 +452,24 @@ export default function App() {
               : <FactorioPanel project={chatProject} items={shown} onChanged={refreshSessions} />}
           </div>
         </aside>
+      )}
+      {dialog && current && dialog.kind === "edit" && (
+        <EditDialog text={dialog.text} onClose={() => setDialog(null)} onSend={async (t) => {
+          await api.rewind(current, dialog.point, { files: false, conversation: true });
+          setDialog(null);
+          await reload(current);
+          await send(t);
+        }} />
+      )}
+      {dialog && current && dialog.kind === "rewind" && (
+        <RewindDialog sessionId={current} point={dialog.point} onClose={() => setDialog(null)}
+          onDone={(text) => { setDialog(null); void reload(current); if (text) setPrefill({ text, n: Date.now() }); }} />
+      )}
+      {dialog && current && dialog.kind === "versions" && (
+        <VersionsDialog sessionId={current} question={dialog.question} onClose={() => setDialog(null)} onDone={() => { setDialog(null); void reload(current); }} />
+      )}
+      {dialog && current && dialog.kind === "previous" && (
+        <PreviousDialog sessionId={current} previous={previous} onClose={() => setDialog(null)} onDone={() => { setDialog(null); void reload(current); }} />
       )}
       {confirmClose && (
         <Dialog title="A reply is still being written" onClose={() => setConfirmClose(false)}>

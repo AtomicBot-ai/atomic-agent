@@ -15,8 +15,10 @@ const MODE_TITLE: Record<CodingMode, string> = {
 const LEVEL_LABEL: Record<ReasoningLevel, string> = { auto: "Auto", low: "Low", medium: "Medium", high: "High" };
 
 /** Message box. While a turn runs, Enter steers it; the square button stops it. */
-export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode }: {
+export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels = [], level = "auto", onLevel, projectId, mode = "default", onMode, prefill }: {
   busy: boolean;
+  /** Text put back in the box (after a rewind); a new `n` puts it again. */
+  prefill?: { text: string; n: number };
   /** The chat's project: an attached ZIP is unpacked into it when its sources say so. */
   projectId?: string | null;
   mode?: CodingMode;
@@ -34,6 +36,7 @@ export function Composer({ busy, disabled, onSend, onSteer, onStop, hint, levels
 }) {
   const [text, setText] = useState("");
   const [chips, setChips] = useState<Chip[]>([]);
+  useEffect(() => { if (prefill) setText(prefill.text); }, [prefill?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const project = useRef(projectId);
   project.current = projectId;
   const take = async (results: AttachResult[]) => {

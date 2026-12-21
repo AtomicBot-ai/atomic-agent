@@ -187,12 +187,16 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   );
 }
 
-export function MessageView({ item, live, sessionId, onRegenerate }: { item: Item; live: boolean; sessionId: string | null; onRegenerate?: () => void }) {
+export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
+  item: Item; live: boolean; sessionId: string | null; onRegenerate?: () => void;
+  /** Actions shown under this message (edit, rewind, versions…). */
+  tools?: React.ReactNode;
+}) {
   switch (item.kind) {
     case "user": {
       const { caption, files } = splitAttachments(item.text);
       return (
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="group flex flex-col items-end gap-1.5">
           {caption && <div className="max-w-[85%] rounded-2xl bg-accent-strong px-4 py-2.5 whitespace-pre-wrap text-[15px] text-white">{caption}</div>}
           {files.length > 0 && (
             <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
@@ -204,6 +208,7 @@ export function MessageView({ item, live, sessionId, onRegenerate }: { item: Ite
             </div>
           )}
           {item.steered && <span className="mt-1 text-[11px] text-dim">steered into the running turn</span>}
+          {tools}
         </div>
       );
     }
@@ -213,9 +218,14 @@ export function MessageView({ item, live, sessionId, onRegenerate }: { item: Ite
           {item.text && <Markdown text={item.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
           {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
-          {onRegenerate && (
-            <button onClick={onRegenerate} title="Take back this answer and ask the same question again"
-              className="mt-2 rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">Regenerate</button>
+          {(onRegenerate || tools) && (
+            <div className="mt-2 flex items-center gap-1">
+              {onRegenerate && (
+                <button onClick={onRegenerate} title="Take back this answer and ask the same question again"
+                  className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text">Regenerate</button>
+              )}
+              {tools}
+            </div>
           )}
         </div>
       );

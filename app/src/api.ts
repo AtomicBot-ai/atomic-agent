@@ -113,6 +113,29 @@ export interface EditState { text: string; revision: string; history: Array<{ id
 export const sourceEdit = (projectId: string, name: string, opts: { revision?: string; text?: string; checkpoint?: string } = {}) =>
   invoke<EditState>("source_edit", { projectId, name, revision: opts.revision ?? null, text: opts.text ?? null, checkpoint: opts.checkpoint ?? null });
 
+export const putSecret = (name: string, value: string | null) => call("PUT", `/api/secrets/${encodeURIComponent(name)}`, { value });
+export const mcpSignIn = (name: string) => invoke<{ state: string; authUrl?: string }>("mcp_sign_in", { name });
+export const mcpAuthStatus = (name: string) => invoke<{ state: string; error?: string }>("api_get", { path: `/api/mcp/servers/${encodeURIComponent(name)}/auth` });
+export const mcpSignOut = (name: string) => call("POST", `/api/mcp/servers/${encodeURIComponent(name)}/auth/signout`);
+export const modelsCli = (args: string[]) => invoke<{ code: number | null; stdout: string; stderr: string }>("models_cli", { args });
+
+export interface RewindPoint { turnIndex: number; priorQuestions: number; text: string; at: number }
+export interface RewindPreview { text: string; removed: { questions: number; replies: number }; files: Array<{ path: string; action: "restore" | "delete" }>;
+  notRestorable: Array<{ path: string; reason?: string }>; incomplete: boolean; uncovered: Array<{ tool: string; count: number }> }
+const sid = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
+export const rewindPoints = (id: string) => invoke<{ points: RewindPoint[] }>("api_get", { path: `${sid(id)}/rewind-points` }).then((r) => r.points ?? []);
+export const rewindPreview = (id: string, p: RewindPoint) => call<RewindPreview>("POST", `${sid(id)}/rewind/preview`, { priorQuestions: p.priorQuestions, expectText: p.text });
+export const rewind = (id: string, p: RewindPoint, opts: { files: boolean; conversation: boolean }) =>
+  call<{ text: string; restored?: unknown[]; deleted?: unknown[]; failed?: unknown[] }>("POST", `${sid(id)}/rewind`,
+    { priorQuestions: p.priorQuestions, expectText: p.text, files: opts.files, conversation: opts.conversation, keepBranch: true });
+export const forkChat = (id: string, p: RewindPoint) => call<{ id: string; title?: string }>("POST", `${sid(id)}/fork`, { priorQuestions: p.priorQuestions, expectText: p.text });
+export interface VersionedQuestion { priorQuestions: number; live: { text: string; at: number } | null; versions: Array<{ ref: string; text: string; at: number; keptAt: number }>; compacted?: boolean }
+export const messageVersions = (id: string) => invoke<{ questions: VersionedQuestion[] }>("api_get", { path: `${sid(id)}/message-versions` }).then((r) => r.questions ?? []);
+export const switchVersion = (id: string, q: VersionedQuestion, ref: string) =>
+  call("POST", `${sid(id)}/switch-version`, { priorQuestions: q.priorQuestions, ...(q.live ? { expectText: q.live.text } : {}), ref });
+export const previousReplies = (id: string) => invoke<{ previous: Array<{ index: number; text: string; at: number }> }>("api_get", { path: `${sid(id)}/previous-replies` }).then((r) => r.previous ?? []);
+export const restorePreviousReply = (id: string, index?: number) => call("POST", `${sid(id)}/restore-previous-reply`, index === undefined ? {} : { index });
+
 export const quitNow = () => invoke<void>("quit_now");
 export const onCloseRequested = (cb: () => void): Promise<UnlistenFn> => listen("close-requested", () => cb());
 
