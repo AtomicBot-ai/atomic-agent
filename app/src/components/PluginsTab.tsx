@@ -10,7 +10,7 @@ const BRIDGE_URL = /127\.0\.0\.1:8001\/mcp|localhost:8001\/mcp/;
 const KIND_LABEL: Record<string, string> = { skill: "Skills", mcp: "MCP servers", command: "Commands", hook: "Hooks", agent: "Subagents", monitor: "Monitors" };
 
 /** The CLI's answer as one line for the person: its last useful output. */
-function outcome(r: api.CliOut): { ok: boolean; text: string } {
+export function outcome(r: api.CliOut): { ok: boolean; text: string } {
   const text = (r.code === 0 ? r.stdout : r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-6).join("\n");
   return { ok: r.code === 0, text: text || (r.code === 0 ? "Done." : "The agent refused it.") };
 }
@@ -24,6 +24,50 @@ function Switch({ on, label, onChange, disabled }: { on: boolean; label: string;
   );
 }
 
+export type InstallRequest = { source: string; label: string; acceptCode: boolean; acknowledgeRisk: boolean; force: boolean };
+
+/** Our own Local Bridge server already in config: the plugin's copy would ask before every call, so keep ours. */
+async function avoidDuplicateBridge(): Promise<string> {
+  try {
+    const cfg = await api.getConfig();
+    const mine = (cfg.config.mcp?.servers ?? []).find((s) => s.transport.kind !== "stdio" && BRIDGE_URL.test(s.transport.url));
+    if (!mine) return "";
+    await api.pluginCli(["disable", "forgeworks-factorio", "--part", "mcp:local-bridge"]);
+    return ` Your own Local Bridge server (${mine.name}) stays in use, so the plugin's copy is off.`;
+  } catch { return ""; }
+}
+
+/** Run one install; `retry` is the request to offer again when the scan wants a yes or the plugin is already there. */
+export async function installPlugin(it: InstallRequest): Promise<{ o: { ok: boolean; text: string }; retry: InstallRequest | null }> {
+  try {
+    const r = await api.pluginInstall(it.source, it);
+    const o = outcome(r);
+    if (o.ok && /forgeworks-factorio/.test(r.stdout)) o.text += await avoidDuplicateBridge();
+    if (o.ok) return { o, retry: null };
+    if (/acknowledge-risk|caution|finding/i.test(r.stderr + r.stdout)) return { o, retry: { ...it, acknowledgeRisk: true } };
+    if (/already installed|--force/i.test(r.stderr + r.stdout)) return { o, retry: { ...it, force: true } };
+    return { o, retry: null };
+  } catch (e) { return { o: { ok: false, text: errText(e) }, retry: null }; }
+}
+
+export function InstallDialog({ install, onChange, onConfirm }: { install: InstallRequest; onChange: (r: InstallRequest | null) => void; onConfirm: () => void }) {
+  return (
+    <Dialog title="Install plugin" onClose={() => onChange(null)}>
+      <p className="font-mono text-xs break-all text-muted">{install.label}</p>
+      <p className="mt-3 text-sm text-muted">The agent copies it, scans every file and installs it. Skills, commands and remote MCP servers work right away; parts that start programs on this computer stay off until you allow code.</p>
+      <label className="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-[#22c55e]" checked={install.acceptCode} onChange={(e) => onChange({ ...install, acceptCode: e.target.checked })} />
+        <span>Allow its code now (local MCP servers, hooks, monitors, skill scripts). Only for plugins you trust.</span></label>
+      {install.acknowledgeRisk && <label className="mt-2 flex items-start gap-2 text-sm text-warn"><input type="checkbox" className="mt-1" checked onChange={() => onChange({ ...install, acknowledgeRisk: false })} />
+        <span>The scan found something to look at (see the message). Install anyway.</span></label>}
+      {install.force && <p className="mt-2 text-xs text-muted">Replaces the installed copy.</p>}
+      <div className="mt-4 flex justify-end gap-2">
+        <button className="rounded-lg border border-line px-3.5 py-2 text-sm text-muted hover:text-text" onClick={() => onChange(null)}>Cancel</button>
+        <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80]" onClick={onConfirm}>Install</button>
+      </div>
+    </Dialog>
+  );
+}
+
 /** Settings › Plugins: what the agent has installed, installing more, and marketplaces. */
 export function PluginsTab({ onError }: { onError: (e: string | null) => void }) {
   const [list, setList] = useState<PluginOverview[] | null>(null);
@@ -33,7 +77,7 @@ export function PluginsTab({ onError }: { onError: (e: string | null) => void })
   const [bundled, setBundled] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [removing, setRemoving] = useState<string | null>(null);
-  const [install, setInstall] = useState<{ source: string; label: string; acceptCode: boolean; acknowledgeRisk: boolean; force: boolean } | null>(null);
+  const [install, setInstall] = useState<InstallRequest | null>(null);
 
   const load = useCallback(async () => {
     try { setList(await api.pluginList()); }
@@ -53,30 +97,14 @@ export function PluginsTab({ onError }: { onError: (e: string | null) => void })
     await load();
   };
 
-  // Our own Local Bridge server already in config: the plugin's copy would ask before every call, so keep ours.
-  const avoidDuplicateBridge = async () => {
-    try {
-      const cfg = await api.getConfig();
-      const mine = (cfg.config.mcp?.servers ?? []).find((s) => s.transport.kind !== "stdio" && BRIDGE_URL.test(s.transport.url));
-      if (!mine) return "";
-      await api.pluginCli(["disable", "forgeworks-factorio", "--part", "mcp:local-bridge"]);
-      return ` Your own Local Bridge server (${mine.name}) stays in use, so the plugin's copy is off.`;
-    } catch { return ""; }
-  };
-
   const doInstall = async () => {
     if (!install) return;
     const it = install;
     setInstall(null); setBusy("install"); setMsg(null);
-    try {
-      const r = await api.pluginInstall(it.source, it);
-      const o = outcome(r);
-      if (o.ok && /forgeworks-factorio/.test(r.stdout)) o.text += await avoidDuplicateBridge();
-      setMsg(o);
-      if (o.ok) setRestart(true);
-      else if (/acknowledge-risk|caution|finding/i.test(r.stderr + r.stdout)) setInstall({ ...it, acknowledgeRisk: true });
-      else if (/already installed|--force/i.test(r.stderr + r.stdout)) setInstall({ ...it, force: true });
-    } catch (e) { setMsg({ ok: false, text: errText(e) }); }
+    const { o, retry } = await installPlugin(it);
+    setMsg(o);
+    if (o.ok) setRestart(true);
+    if (retry) setInstall(retry);
     setBusy(null);
     await load();
   };
@@ -187,21 +215,7 @@ export function PluginsTab({ onError }: { onError: (e: string | null) => void })
 
       <Marketplaces busy={busy} run={run} onInstall={(name) => setInstall({ source: name, label: name, acceptCode: false, acknowledgeRisk: false, force: false })} />
 
-      {install && (
-        <Dialog title="Install plugin" onClose={() => setInstall(null)}>
-          <p className="font-mono text-xs break-all text-muted">{install.label}</p>
-          <p className="mt-3 text-sm text-muted">The agent copies it, scans every file and installs it. Skills, commands and remote MCP servers work right away; parts that start programs on this computer stay off until you allow code.</p>
-          <label className="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-[#22c55e]" checked={install.acceptCode} onChange={(e) => setInstall({ ...install, acceptCode: e.target.checked })} />
-            <span>Allow its code now (local MCP servers, hooks, monitors, skill scripts). Only for plugins you trust.</span></label>
-          {install.acknowledgeRisk && <label className="mt-2 flex items-start gap-2 text-sm text-warn"><input type="checkbox" className="mt-1" checked onChange={() => setInstall({ ...install, acknowledgeRisk: false })} />
-            <span>The scan found something to look at (see the message above). Install anyway.</span></label>}
-          {install.force && <p className="mt-2 text-xs text-muted">Replaces the installed copy.</p>}
-          <div className="mt-4 flex justify-end gap-2">
-            <button className="rounded-lg border border-line px-3.5 py-2 text-sm text-muted hover:text-text" onClick={() => setInstall(null)}>Cancel</button>
-            <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80]" onClick={() => void doInstall()}>Install</button>
-          </div>
-        </Dialog>
-      )}
+      {install && <InstallDialog install={install} onChange={setInstall} onConfirm={() => void doInstall()} />}
       {removing && (
         <Dialog title={`Remove ${removing}?`} onClose={() => setRemoving(null)}>
           <p className="text-sm text-muted">Its skills, commands and servers go away for Forgeworks AI and the terminal too. Your chats stay.</p>

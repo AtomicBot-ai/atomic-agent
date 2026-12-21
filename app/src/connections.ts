@@ -62,3 +62,45 @@ export function describeTransport(s: McpServerConfig): string {
 /** The Local Bridge's MCP address. */
 export const BRIDGE_URL = /^https?:\/\/(127\.0\.0\.1|localhost):8001\/mcp\/?$/;
 export const isBridge = (s: McpServerConfig) => s.transport.kind !== "stdio" && BRIDGE_URL.test(s.transport.url);
+
+/** The "Add custom MCP server" form. */
+export interface ServerForm {
+  name: string;
+  kind: "url" | "command";
+  url: string;
+  sse: boolean;
+  command: string;
+  headers: Array<[string, string]>;
+  env: Array<[string, string]>;
+}
+
+/** Split a command line into words: spaces separate, "double" or 'single' quotes keep spaces. */
+export function splitCommand(line: string): string[] {
+  const out: string[] = [];
+  let cur = "", quote: string | null = null, has = false;
+  for (const ch of line.trim()) {
+    if (quote) { if (ch === quote) quote = null; else cur += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
+    if (/\s/.test(ch)) { if (cur || has) out.push(cur); cur = ""; has = false; continue; }
+    cur += ch;
+  }
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+/** The form as the JSON a README would give (then checked by parsePastedServer, like a paste). */
+export function formToPaste(f: ServerForm): string {
+  const pairs = (rows: Array<[string, string]>) => Object.fromEntries(rows.filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v]));
+  let entry: Record<string, unknown>;
+  if (f.kind === "url") {
+    entry = { url: f.url.trim(), ...(f.sse ? { type: "sse" } : {}) };
+    const h = pairs(f.headers);
+    if (Object.keys(h).length) entry.headers = h;
+  } else {
+    const [command, ...args] = splitCommand(f.command);
+    entry = { command: command ?? "", ...(args.length ? { args } : {}) };
+    const e = pairs(f.env);
+    if (Object.keys(e).length) entry.env = e;
+  }
+  return JSON.stringify({ mcpServers: { [f.name.trim()]: entry } }, null, 2);
+}

@@ -34,3 +34,18 @@ describe("pasted MCP servers", () => {
     expect(describeTransport(parsePastedServer(PASTES[0]) as any)).toBe("npx -y @modelcontextprotocol/server-github");
   });
 });
+
+import { formToPaste, splitCommand } from "./connections";
+describe("add server form", () => {
+  it("splits commands with quotes", () => {
+    expect(splitCommand(`npx -y "@scope/pkg name" --flag='a b'`)).toEqual(["npx", "-y", "@scope/pkg name", "--flag=a b"]);
+  });
+  it("builds the same JSON a paste would", () => {
+    const url = formToPaste({ name: "hub", kind: "url", url: " https://x.example/mcp ", sse: false, command: "", headers: [["Authorization", "Bearer t"], ["", "x"]], env: [] });
+    expect(JSON.parse(url)).toEqual({ mcpServers: { hub: { url: "https://x.example/mcp", headers: { Authorization: "Bearer t" } } } });
+    expect(typeof parsePastedServer(url)).toBe("object");
+    const cmd = formToPaste({ name: "fs", kind: "command", url: "", sse: false, command: "npx -y @modelcontextprotocol/server-filesystem /tmp", headers: [], env: [["DEBUG", "1"]] });
+    expect(JSON.parse(cmd).mcpServers.fs).toEqual({ command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"], env: { DEBUG: "1" } });
+    expect(typeof parsePastedServer(cmd)).toBe("object");
+  });
+});

@@ -3,7 +3,7 @@ import type { SearchHit, SessionRow } from "../api";
 import * as api from "../api";
 import { sessionTitle } from "../model";
 import { chatCount, chatsFor, type Projects } from "../projects";
-import { IconChevron, IconPlug, IconPlus, IconSearch, IconSidebar } from "../icons";
+import { IconChevron, IconGear, IconGrid, IconPlus, IconSearch, IconSidebar } from "../icons";
 
 function group(ts: number, now: number): string {
   const day = 86_400_000;
@@ -15,11 +15,13 @@ function group(ts: number, now: number): string {
   return "Older";
 }
 
-export function Sidebar({ sessions, trash, projects, currentChat, currentProject, running, settingsOpen, pinned, onSelect, onOpenProject, onNew, onNewProject, onCollapse, onRestore, onSettings }: {
+export function Sidebar({ sessions, trash, projects, currentChat, currentProject, running, settingsOpen, pinned, pluginsOpen, onPlugins, onSelect, onOpenProject, onNew, onNewProject, onCollapse, onRestore, onSettings }: {
   sessions: SessionRow[];
   /** Chats in the trash, which can be put back. */
   trash: SessionRow[];
   settingsOpen: boolean;
+  pluginsOpen: boolean;
+  onPlugins: () => void;
   /** Pinned chat ids, newest pin first. */
   pinned: string[];
   onRestore: (id: string) => void;
@@ -81,6 +83,9 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
       <div className="px-2">
         <button onClick={onNew} className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm hover:bg-raised">
           <IconPlus className="h-4.5 w-4.5" /> New chat
+        </button>
+        <button onClick={onPlugins} className={`mt-0.5 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${pluginsOpen ? "bg-raised text-text" : "hover:bg-raised"}`}>
+          <IconGrid className="h-4.5 w-4.5" /> Plugins
         </button>
         <label className="mt-1 flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-muted focus-within:bg-raised">
           <IconSearch className="h-4.5 w-4.5" />
@@ -173,7 +178,7 @@ export function Sidebar({ sessions, trash, projects, currentChat, currentProject
       </nav>
       <div className="border-t border-line p-2">
         <button onClick={onSettings} className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${settingsOpen ? "bg-raised text-text" : "text-muted hover:bg-raised hover:text-text"}`}>
-          <IconPlug className="h-4.5 w-4.5" /> Settings
+          <IconGear className="h-4.5 w-4.5" /> Settings
         </button>
       </div>
     </aside>

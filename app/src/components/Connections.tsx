@@ -1,7 +1,8 @@
+import * as prefs from "../prefs";
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import type { AgentConfig, McpServerConfig, McpStatus } from "../api";
-import { describeTransport, isBridge, parsePastedServer } from "../connections";
+import { describeTransport, formToPaste, isBridge, parsePastedServer, type ServerForm } from "../connections";
 import { PROVIDER_KINDS, parseModelsList, providerEntry, secretNameFor, type LocalModel, type ProviderDraft } from "../models";
 import { IconCheck, IconX } from "../icons";
 import { Dialog } from "./ProjectPage";
@@ -27,7 +28,10 @@ function StatusLine({ s }: { s: McpStatus | null | undefined }) {
 }
 
 /** MCP servers, the Local Bridge and models, in the agent's own config (shared with Forgeworks AI). */
-export function Connections({ busy, onError }: { busy: boolean; onError: (e: string | null) => void }) {
+export type ConnectionsView = "mcp" | "models" | "about";
+
+/** One part of the agent's connections, as a Settings page: MCP servers (with the Local Bridge), models, or about. */
+export function Connections({ busy, onError, view = "mcp", addServer }: { busy: boolean; onError: (e: string | null) => void; view?: ConnectionsView; addServer?: number }) {
   const [cfg, setCfg] = useState<{ path: string; config: AgentConfig } | null>(null);
   const [status, setStatus] = useState<Record<string, McpStatus | null>>({});
   const [working, setWorking] = useState<string | null>(null);
@@ -36,6 +40,18 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
   const [paste, setPaste] = useState("");
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<McpServerConfig | null>(null);
+  const [mode, setMode] = useState<"form" | "json">("form");
+  const [form, setForm] = useState<ServerForm>({ name: "", kind: "url", url: "", sse: false, command: "", headers: [], env: [] });
+  const [desc, setDesc] = useState("");
+  const [perm, setPerm] = useState("");
+  const [authKind, setAuthKind] = useState<"none" | "oauth">("none");
+  const [trusted, setTrusted] = useState(false);
+  // Opened from the Plugins page's Add menu: show the dialog straight away.
+  useEffect(() => {
+    if (!addServer) return;
+    setPaste(""); setPasteError(null); setMode("form"); setForm({ name: "", kind: "url", url: "", sse: false, command: "", headers: [], env: [] });
+    setDesc(""); setPerm(prefs.defaultPermission()); setAuthKind("none"); setTrusted(false); setAdding(true);
+  }, [addServer]);
   const [url, setUrl] = useState("");
   const [llama, setLlama] = useState<{ url?: string; reachable?: boolean } | null>(null);
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
@@ -110,7 +126,13 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
     await load();
   };
   const add = async () => {
-    const parsed = parsePastedServer(paste);
+    if (mode === "form" && !trusted) { setPasteError("Tick “I trust this server” first."); return; }
+    const raw = mode === "form" ? formToPaste(form) : paste;
+    const parsed = parsePastedServer(raw);
+    if (typeof parsed !== "string") {
+      if (desc.trim()) parsed.description = desc.trim();
+      if (perm) parsed.approval = perm;
+    }
     if (typeof parsed === "string") { setPasteError(parsed); return; }
     if (servers.some((s) => s.name === parsed.name)) { setPasteError(`A server named ${parsed.name} already exists.`); return; }
     if (isBridge(parsed) && servers.some(isBridge)) { setPasteError("The Local Bridge is already listed under another name."); return; }
@@ -118,6 +140,7 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
       await save([...servers, parsed]);
       setAdding(false); setPaste(""); setPasteError(null);
       await act(parsed.name, "restart");
+      if (authKind === "oauth") await signIn(parsed.name);
     } catch (e) { setPasteError(errText(e)); }
   };
   const remove = async (s: McpServerConfig) => {
@@ -151,10 +174,11 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-8">
       <div>
-        <h1 className="text-2xl font-semibold">Connections</h1>
-        <p className="mt-1 text-sm text-muted">The agent's MCP servers and models. Saved in the same settings file Forgeworks AI uses{cfg ? <>: <span className="font-mono text-xs">{cfg.path}</span></> : null}.</p>
+        <h1 className="text-2xl font-semibold">{view === "mcp" ? "MCP servers" : view === "models" ? "Models" : "About"}</h1>
+        <p className="mt-1 text-sm text-muted">{view === "mcp" ? "Tools the agent can call, including the Factorio Local Bridge." : view === "models" ? "The model the agent thinks with: your llama.cpp server or a provider." : "Versions, folders and updates."} Saved in the settings file Forgeworks AI uses{cfg ? <>: <span className="font-mono text-xs">{cfg.path}</span></> : null}.</p>
       </div>
 
+      {view === "mcp" && <>
       <section className={card}>
         <div className="flex items-center gap-2">
           <h2 className="flex-1 text-[15px] font-medium">Local Bridge</h2>
@@ -180,7 +204,7 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
       <section className={card}>
         <div className="flex items-center gap-2">
           <h2 className="flex-1 text-[15px] font-medium">MCP servers</h2>
-          <button className={btn} onClick={() => { setPaste(""); setPasteError(null); setAdding(true); }}>Add server…</button>
+          <button className={btn} onClick={() => { setPaste(""); setPasteError(null); setMode("form"); setForm({ name: "", kind: "url", url: "", sse: false, command: "", headers: [], env: [] }); setDesc(""); setPerm(prefs.defaultPermission()); setAuthKind("none"); setTrusted(false); setAdding(true); }}>Add custom MCP server…</button>
         </div>
         {!cfg ? <p className="mt-3 text-sm text-dim">Loading…</p> : servers.length === 0 ? <p className="mt-3 text-sm text-dim">No MCP servers. Add one to give the agent more tools.</p> : (
           <ul className="mt-3 flex flex-col divide-y divide-line">
@@ -215,8 +239,10 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
             ))}
           </ul>
         )}
-        <p className="mt-2 text-[11px] text-dim">Reconnect checks a server and shows how many tools it gives. Sign in opens your browser for servers that use a web sign-in.</p>
+        <p className="mt-2 text-[11px] text-dim">Reconnect checks a server and shows how many tools it gives. Sign in opens your browser for servers that use a web sign-in. Permission: “Ask every time” prompts for each call; “Allow read-only” lets a local server's read-only tools run unasked; “Allow all tools” never asks.</p>
       </section>
+      </>}
+      {view === "models" && <>
 
       <section className={card}>
         <h2 className="text-[15px] font-medium">Models</h2>
@@ -284,12 +310,15 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
         )}
         <p className="mt-2 text-[11px] text-dim">Downloads run in the background; Refresh shows when one is done. Use picks the model the managed server loads on its next Start.</p>
       </section>
+      </>}
+      {view === "about" && <>
 
       <p className="px-1 text-[11px] leading-relaxed text-dim">
         Forgeworks AI Next {info?.version ?? ""} · chats and settings in <span className="font-mono">{info?.stateDir}</span> (shared with Forgeworks AI) ·
         this app's own files in <span className="font-mono">{info?.appDir}</span>. Shortcuts: Ctrl+N new chat, Ctrl+K search, Ctrl+F find in chat, Ctrl+= / Ctrl+- text size, Ctrl+Shift+D development panel, Ctrl+, settings, Esc stops a running reply.
       </p>
       <UpdateLine />
+      </>}
 
       {draft && (
         <Dialog title="Add a model provider" onClose={() => setDraft(null)}>
@@ -329,15 +358,71 @@ export function Connections({ busy, onError }: { busy: boolean; onError: (e: str
       )}
 
       {adding && (
-        <Dialog title="Add an MCP server" onClose={() => setAdding(false)} wide>
-          <p className="text-sm text-muted">Paste the server's JSON, as its README gives it for Claude Desktop or Cursor:</p>
-          <textarea value={paste} onChange={(e) => { setPaste(e.target.value); setPasteError(null); }} rows={9} spellCheck={false}
-            placeholder={'{\n  "mcpServers": {\n    "my-server": { "command": "npx", "args": ["-y", "some-mcp-package"] }\n  }\n}'}
-            className="mt-3 w-full rounded-xl border border-line bg-ink p-3 font-mono text-[12px] outline-none focus:border-[#333]" />
+        <Dialog title="Add custom MCP server" onClose={() => setAdding(false)} wide>
+          <div className="mb-3 flex gap-1 rounded-lg border border-line p-0.5 text-xs" role="tablist">
+            {(["form", "json"] as const).map((m) => (
+              <button key={m} role="tab" aria-selected={mode === m} onClick={() => { setMode(m); setPasteError(null); }}
+                className={`flex-1 rounded-md px-3 py-1 ${mode === m ? "bg-raised text-text" : "text-dim hover:text-muted"}`}>{m === "form" ? "Fill in" : "Paste JSON"}</button>
+            ))}
+          </div>
+          {mode === "form" ? (
+            <div className="flex flex-col gap-3 text-sm">
+              <label className="flex flex-col gap-1"><span className="text-muted">Name</span>
+                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="my-mcp-server" className={field} /></label>
+              <label className="flex flex-col gap-1"><span className="text-muted">Description <span className="text-dim">(optional)</span></span>
+                <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="What it does, in a few words" className={field} /></label>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center"><span className="flex-1 text-muted">Connection</span>
+                  <div className="flex rounded-full border border-line p-0.5 text-xs">
+                    {(["url", "command"] as const).map((k) => (
+                      <button key={k} onClick={() => setForm({ ...form, kind: k })} className={`rounded-full px-2.5 py-0.5 ${form.kind === k ? "bg-raised text-text" : "text-dim"}`}>{k === "url" ? "Server URL" : "Local command"}</button>
+                    ))}
+                  </div>
+                </div>
+                {form.kind === "url" ? <>
+                  <input value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://mcp.example.com/mcp" className={`${field} font-mono`} />
+                  <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" className="accent-[#22c55e]" checked={form.sse} onChange={(e) => setForm({ ...form, sse: e.target.checked })} /> Older SSE transport</label>
+                </> : <>
+                  <input value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} placeholder="npx -y @modelcontextprotocol/server-filesystem ~/mods" className={`${field} font-mono`} />
+                  <span className="text-[11px] text-dim">Runs on this computer with the agent's permissions.</span>
+                </>}
+              </div>
+              <KeyValues title={form.kind === "url" ? "Headers" : "Environment"} rows={form.kind === "url" ? form.headers : form.env}
+                onChange={(rows) => setForm(form.kind === "url" ? { ...form, headers: rows } : { ...form, env: rows })} />
+              <div className="flex gap-3">
+                {form.kind === "url" && (
+                  <label className="flex flex-1 flex-col gap-1"><span className="text-muted">Authentication</span>
+                    <Select label="Authentication" value={authKind} onChange={(v) => setAuthKind(v as "none" | "oauth")} className="w-full">
+                      <option value="none">None, or a header above</option>
+                      <option value="oauth">OAuth: sign in in the browser</option>
+                    </Select></label>
+                )}
+                <label className="flex flex-1 flex-col gap-1"><span className="text-muted">Permission</span>
+                  <Select label="Permission" value={perm} onChange={setPerm} className="w-full">
+                    <option value="">Default (by trust)</option>
+                    <option value="ask">Ask every time</option>
+                    <option value="ask_writes">Allow read-only (local servers)</option>
+                    <option value="auto">Allow all tools</option>
+                  </Select></label>
+              </div>
+              <div className="rounded-lg border border-[#5a3a12] bg-[#1f160a] px-3 py-2 text-xs text-warn">Custom MCP servers introduce risk: a server you do not trust may read what the agent shares with it, or trick the agent into using tools in ways you did not intend.</div>
+              <label className="flex items-start gap-2 text-xs"><input type="checkbox" className="mt-0.5 accent-[#22c55e]" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} />
+                <span>I trust this server and want to continue.</span></label>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm text-muted">Paste the server's JSON, as its README gives it for Claude Desktop or Cursor:</p>
+              <textarea value={paste} onChange={(e) => { setPaste(e.target.value); setPasteError(null); }} rows={9} spellCheck={false}
+                placeholder={'{\n  "mcpServers": {\n    "my-server": { "command": "npx", "args": ["-y", "some-mcp-package"] }\n  }\n}'}
+                className="mt-3 w-full rounded-xl border border-line bg-ink p-3 font-mono text-[12px] outline-none focus:border-[#333]" />
+            </>
+          )}
           {pasteError && <p className="mt-2 flex items-center gap-1.5 text-xs text-danger"><IconX className="h-3.5 w-3.5" />{pasteError}</p>}
           <div className="mt-4 flex justify-end gap-2">
             <button className={btn} onClick={() => setAdding(false)}>Cancel</button>
-            <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80] disabled:bg-raised disabled:text-dim" disabled={!paste.trim()} onClick={() => void add()}>Add and connect</button>
+            <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink hover:bg-[#4ade80] disabled:bg-raised disabled:text-dim"
+              disabled={mode === "json" ? !paste.trim() : !form.name.trim() || !(form.kind === "url" ? form.url.trim() : form.command.trim()) || !trusted}
+              onClick={() => void add()}>Add and connect</button>
           </div>
         </Dialog>
       )}
@@ -393,6 +478,26 @@ function UpdateLine() {
       {st.s === "done" && (st.info.latest
         ? <span className="text-accent">Version {st.info.latest} is out (you have {st.info.current}). <button className="underline" onClick={() => st.info.url && void api.openUrl(st.info.url)}>Open the release</button>, download the AppImage and run install.sh again; your chats and settings stay.</span>
         : <span>No newer release published than {st.info.current}. Builds sent here directly don't show up until they're published as a GitHub release tagged next-v{"{"}version{"}"}.</span>)}
+    </div>
+  );
+}
+
+const field = "rounded-lg border border-line bg-ink px-3 py-1.5 text-sm outline-none focus:border-[#333]";
+
+/** Key / value rows (headers or environment), as Grok's Add MCP Server form has them. */
+function KeyValues({ title, rows, onChange }: { title: string; rows: Array<[string, string]>; onChange: (rows: Array<[string, string]>) => void }) {
+  const shown = rows.length ? rows : [["", ""] as [string, string]];
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-sm text-muted">{title} <span className="text-dim">(optional)</span></span>
+      {shown.map(([k, v], i) => (
+        <div key={i} className="flex gap-1.5">
+          <input value={k} placeholder="Key" aria-label={`${title} key`} onChange={(e) => onChange(shown.map((r, j) => j === i ? [e.target.value, r[1]] : r))} className={`${field} w-2/5 font-mono text-xs`} />
+          <input value={v} placeholder="Value" aria-label={`${title} value`} onChange={(e) => onChange(shown.map((r, j) => j === i ? [r[0], e.target.value] : r))} className={`${field} min-w-0 flex-1 font-mono text-xs`} />
+          <button aria-label="Remove row" className="px-1 text-dim hover:text-danger" onClick={() => onChange(shown.filter((_, j) => j !== i))}><IconX className="h-3.5 w-3.5" /></button>
+        </div>
+      ))}
+      <button className="self-start text-[11px] text-muted hover:text-text" onClick={() => onChange([...shown, ["", ""]])}>+ Add row</button>
     </div>
   );
 }

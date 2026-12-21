@@ -84,3 +84,7 @@ export function quoteBlock(text: string): string {
   const lines = text.replace(/\r/g, "").trim().split("\n");
   return lines.map((l) => (l.trim() ? `> ${l}` : ">")).join("\n") + "\n\n";
 }
+
+/** The permission the Add custom MCP server form starts with ("" = the agent's default). */
+export function defaultPermission(): string { return read<string>("fw.defaultPerm", ""); }
+export function setDefaultPermission(v: string): void { write("fw.defaultPerm", v); }

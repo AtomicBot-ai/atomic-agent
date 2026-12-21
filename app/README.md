@@ -315,6 +315,22 @@ local thinking family such as Qwen3, DeepSeek-R1, GPT-OSS or QwQ with
 thinking not off), sets the local thinking switch (Auto / On / Off,
 `localModels.thinking`, restarting the agent) and checks again.
 
+0.14.0 takes its layout from ChatGPT's plugin and settings screens:
+- Settings is a page with a menu on the left (searchable): App (General:
+  text size, notifications, default permission for new MCP servers;
+  Prompts; Keyboard), Agent (Models, Memory, Skills), Integrations
+  (Plugins, MCP servers), Data (Archived chats, Storage, About).
+- Plugins in the sidebar opens a directory: search, Add ▾ (install a plugin
+  folder, upload a plugin archive, add a custom MCP server, marketplaces),
+  Plugins | Skills, All | Installed, and cards with ⋯ menus (turn on/off,
+  allow code, update, manage, remove) or + to install; marketplaces' plugins
+  are listed under their names. Skills show as cards with switches.
+- Add custom MCP server is a form: name, description, Server URL or local
+  command, headers or environment as key/value rows, OAuth sign-in,
+  permission, the risk note and an "I trust this server" tick. Pasting JSON
+  is still there. The form builds the same JSON a paste would and goes
+  through the same check.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

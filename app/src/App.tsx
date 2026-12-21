@@ -20,7 +20,8 @@ import { appendMentionBlock } from "./mentions";
 import * as prefs from "./prefs";
 import { acceptanceBlock } from "./factorio";
 import { FindBar } from "./components/FindBar";
-import { SettingsPage } from "./components/SettingsPage";
+import { SettingsPage, type SettingsSection } from "./components/SettingsPage";
+import { PluginDirectory } from "./components/PluginDirectory";
 
 type PanelTab = "development" | "factorio";
 function remembered(): PanelTab | null {
@@ -84,6 +85,10 @@ export default function App() {
   /** Live turns the Guard watches, by turn id. */
   const guarded = useRef(new Map<string, GuardTurn>());
   const [settings, setSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [addServer, setAddServer] = useState(0);
+  const [pluginsPage, setPluginsPage] = useState(false);
+  const openSettings = (section?: SettingsSection) => { if (section) setSettingsSection(section); setSettings(true); setPluginsPage(false); setError(null); };
   const [confirmClose, setConfirmClose] = useState(false);
   /** The reasoning levels the active model takes (from the agent), and each chat's pick. */
   const [levels, setLevelsAvailable] = useState<ReasoningLevel[]>([]);
@@ -201,7 +206,7 @@ export default function App() {
   const open = useCallback((id: string) => {
     setCurrent(id);
     setProjectPage(null);
-    setSettings(false);
+    setSettings(false); setPluginsPage(false);
     setError(null);
     api.getCodingMode(id).then((r) => {
       const m = r.mode === "plan" || r.mode === "auto" ? r.mode : "default";
@@ -379,10 +384,10 @@ export default function App() {
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); setCurrent(null); setDraftProject(null); setProjectPage(null); setSettings(false); }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); setCurrent(null); setDraftProject(null); setProjectPage(null); setSettings(false); setPluginsPage(false); }
     else if (mod && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSidebar(true); setTimeout(() => (document.querySelector('input[placeholder="Search chats and projects"]') as HTMLInputElement | null)?.focus(), 0); }
     else if (mod && e.shiftKey && e.key.toLowerCase() === "d") { e.preventDefault(); setPanel(panel ? null : "development"); }
-    else if (mod && e.key === ",") { e.preventDefault(); setSettings(true); }
+    else if (mod && e.key === ",") { e.preventDefault(); openSettings(); }
     else if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); setZoom((z) => prefs.stepZoom(z, 1)); }
     else if (mod && e.key === "-") { e.preventDefault(); setZoom((z) => prefs.stepZoom(z, -1)); }
     else if (mod && e.key === "0") { e.preventDefault(); setZoom(1); }
@@ -419,8 +424,8 @@ export default function App() {
   const llama = status.state === "ready" ? status.llama : null;
   const mine = approvals.filter((a) => !current || a.sessionId === current);
   const elsewhere = approvals.length - mine.length;
-  const page = !settings && projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
-  const chatView = !page && !settings;
+  const page = !settings && !pluginsPage && projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
+  const chatView = !page && !settings && !pluginsPage;
   const lastAnswer = (() => { for (let i = shown.length - 1; i >= 0; i--) { if (shown[i].kind === "user") return -1; if (shown[i].kind === "assistant") return i; } return -1; })();
   const level = chatLevels[current ?? "new"] ?? "auto";
   const row = current ? allSessions.find((s) => s.id === current) : undefined;
@@ -440,7 +445,7 @@ export default function App() {
     } catch (e) { setError(String(e)); }
   };
   const chatProject = projects.projects.find((p) => p.id === (current ? projects.chats[current] : draftProject)) ?? null;
-  const newChat = (projectId: string | null) => { setCurrent(null); setDraftProject(projectId); setProjectPage(null); setSettings(false); setError(null); };
+  const newChat = (projectId: string | null) => { setCurrent(null); setDraftProject(projectId); setProjectPage(null); setSettings(false); setPluginsPage(false); setError(null); };
   const move = (projectId: string) => {
     if (!current) return;
     const target = projectId || null;
@@ -453,10 +458,11 @@ export default function App() {
     <div className="flex h-full bg-ink">
       {sidebar && (
         <Sidebar sessions={sessions} trash={trash} projects={projects} currentChat={chatView ? current : null} currentProject={page?.id ?? null}
-          running={new Set(Object.keys(running))} settingsOpen={settings} pinned={pinned}
-          onSelect={open} onOpenProject={(id) => { setProjectPage(id); setSettings(false); setError(null); }}
+          running={new Set(Object.keys(running))} settingsOpen={settings} pinned={pinned} pluginsOpen={pluginsPage}
+          onPlugins={() => { setPluginsPage(true); setSettings(false); setError(null); }}
+          onSelect={open} onOpenProject={(id) => { setProjectPage(id); setSettings(false); setPluginsPage(false); setError(null); }}
           onRestore={(id) => { api.trashChat(id, false).then(refreshSessions).catch((e) => setError(String(e))); }}
-          onSettings={() => { setSettings(true); setError(null); }}
+          onSettings={() => openSettings()}
           onNew={() => newChat(null)} onNewProject={() => setNewProject(true)} onCollapse={() => setSidebar(false)} />
       )}
       <main className="relative flex min-w-0 flex-1 flex-col">
@@ -466,7 +472,7 @@ export default function App() {
               <IconSidebar className="h-5 w-5" />
             </button>
           )}
-          {settings ? <h1 className="truncate text-sm font-medium">Settings</h1> : page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
+          {settings ? <h1 className="truncate text-sm font-medium">Settings</h1> : pluginsPage ? <h1 className="truncate text-sm font-medium">Plugins</h1> : page ? <h1 className="truncate text-sm font-medium">Project</h1> : (
             <div className="flex min-w-0 items-center gap-1.5 text-sm">
               {chatProject && (
                 <>
@@ -504,9 +510,17 @@ export default function App() {
         </header>
 
         {settings ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {error && <div className="mx-6 mt-3 rounded-lg border border-danger/40 bg-[#1a0d0d] px-3 py-2 text-[13px] text-danger">{error}</div>}
+            <div className="min-h-0 flex-1">
+              <SettingsPage busy={Object.keys(running).length > 0} onError={setError} section={settingsSection} onSection={setSettingsSection}
+                zoom={zoom} onZoom={setZoom} sessions={allSessions} onOpenChat={open} onChanged={refreshSessions} addServer={addServer}
+                onBack={() => { setSettings(false); setPluginsPage(false); }} />
+            </div>
+          </div>
+        ) : pluginsPage ? (
           <div className="flex-1 overflow-y-auto">
-            <SettingsPage busy={Object.keys(running).length > 0} onError={setError} />
-            {error && <div className="mx-auto mb-6 max-w-3xl px-6"><div className="rounded-lg border border-danger/40 bg-[#1a0d0d] px-3 py-2 text-[13px] text-danger">{error}</div></div>}
+            <PluginDirectory onManage={() => openSettings("plugins")} onAddServer={() => { openSettings("mcp"); setAddServer(Date.now()); }} />
           </div>
         ) : page ? (
           <div className="flex-1 overflow-y-auto">
