@@ -73,9 +73,9 @@ def validate_catalog(catalog,baseline):
     for feature in ('write-only locals','lua_warnings','redundant Lua guards'):
         if feature not in description:
             raise ValueError('Missing factorio_edit feature in description: '+feature)
-    if 'Forgeworks Guard 8 TEST.' not in catalog['factorio_mod_build']['description']:
-        raise ValueError('Older overlay active on port 8001. Expected Forgeworks Guard 8 TEST.')
-    print('Forgeworks Guard 8 TEST active on the checked catalog. Factorio target 2.1.')
+    if 'Forgeworks Guard 9 TEST.' not in catalog['factorio_mod_build']['description']:
+        raise ValueError('Older overlay active on port 8001. Expected Forgeworks Guard 9 TEST.')
+    print('Forgeworks Guard 9 TEST active on the checked catalog. Factorio target 2.1.')
     print('Verified local MCP tools:',len(names))
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[2]=='--staged':

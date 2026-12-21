@@ -10,7 +10,7 @@ SPECS = {
     'factorio_mod_build': 'Build an edited Factorio-Mods folder containing info.json. Report unreferenced local functions. Check and create a fresh private versioned ZIP. All modsrc kits run sibling Lua tests against the exact ZIP with optional pinned Core before delivery. Check host_lua and report failures. For authorized factorio_smoke use smoke_mods as mods plus any additional verified dependencies. Report any handoff_error. Attach absolute_path in reply. No installation or publishing. Use instead of shell packaging or building Lua.'
 }
 EXAMPLE = '{"path":"Factorio-Mods/Tests/MyProject/modsrc/MyMod_1.0.0"}'
-HELP = ('Forgeworks Guard 8 TEST. Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
+HELP = ('Forgeworks Guard 9 TEST. Target Factorio 2.1 only. Provide only the mod directory containing info.json, relative to the bridge workspace. '
         'Example: '+EXAMPLE+'. Do not pass output paths, filenames or options.')
 TOOLS = [dict(name=k, description=v+' '+HELP,
               inputSchema=w.schema({'path':dict(w.PATH,description=HELP)},['path']),
