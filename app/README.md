@@ -205,6 +205,13 @@ Factorio panels, so `cont` runs can move here:
   answers. Otherwise the box shows "Effort: Auto" and says why; it checks
   again when the local model comes up or settings change.
 
+0.9.1 makes long tool lists readable: rows say what was done ("Factorio
+find") with the server once on the right ("local bridge"), repeated calls
+of one tool and repeated identical failures fold into one row with ×N
+(click to open), the agent's untrusted-content markers are hidden from
+tool output, and calls the Guard skipped as repeats count as "skipped",
+not "failed".
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install

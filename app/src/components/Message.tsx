@@ -19,7 +19,7 @@ import yaml from "highlight.js/lib/languages/yaml";
 // Languages Forgeworks work uses; the rest stay plain text, keeping the app small.
 const LANGUAGES = { bash, css, diff, ini, javascript, json, lua, markdown, python, rust, typescript, xml, yaml };
 import type { Item, Step } from "../model";
-import { failures, isZip, toolName } from "../model";
+import { cleanSummary, failures, foldSteps, isZip, skippedStep, stepLabel, toolName } from "../model";
 import { saveZip, verifyZip, type Delivery } from "../api";
 import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
@@ -170,24 +170,44 @@ function StepTime({ step }: { step: Step }) {
   return secs != null ? <>{` · ${secs}s`}</> : null;
 }
 
-function StepRow({ step }: { step: Step }) {
+function StepRow({ step, count = 1, onToggleGroup, nested = false }: { step: Step; count?: number; onToggleGroup?: () => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
+  const skipped = skippedStep(step);
   const icon = step.status === "running"
     ? <span className="fw-pulse inline-block h-2 w-2 rounded-full bg-accent" />
+    : skipped ? <span className="inline-block h-1.5 w-1.5 rounded-full bg-dim" title="Skipped as a repeat" />
     : step.status === "error" ? <IconX className="h-3.5 w-3.5 text-danger" />
     : step.status === "stopped" ? <span className="inline-block h-2 w-2 rounded-[2px] bg-dim" title="Stopped" />
     : <IconCheck className="h-3.5 w-3.5 text-accent" />;
+  const { action, server } = stepLabel(step.line);
+  const summary = step.summary ? cleanSummary(step.summary) : "";
+  const click = count > 1 ? onToggleGroup : summary ? () => setOpen(!open) : undefined;
   return (
     <li className="text-[13px]">
-      <button className="flex w-full items-center gap-2 py-1 text-left text-muted hover:text-text" onClick={() => setOpen(!open)} disabled={!step.summary}>
+      <button className={`flex w-full items-center gap-2 py-0.5 text-left hover:text-text ${skipped ? "text-dim" : step.status === "error" ? "text-[#e4a0a0]" : "text-muted"}`}
+        onClick={click} disabled={!click} title={`${step.line}\n${step.tool}`}>
         <span className="flex w-4 justify-center">{icon}</span>
-        <span className="truncate">{step.line}</span>
-        <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{toolName(step.tool)}<StepTime step={step} /></span>
+        <span className="truncate">{action}{skipped && <span className="text-dim"> · skipped, already done this turn</span>}</span>
+        {count > 1 && <span className="shrink-0 rounded-full bg-raised px-1.5 text-[11px] text-dim">×{count}</span>}
+        <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{nested || !server ? toolName(step.tool) : server}<StepTime step={step} /></span>
       </button>
-      {open && step.summary && (
-        <pre className="mb-2 ml-6 max-h-72 overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted">{step.summary}</pre>
+      {open && summary && (
+        <pre className="mb-2 ml-6 max-h-72 overflow-auto rounded-lg border border-line bg-ink p-3 font-mono text-[12px] whitespace-pre-wrap text-muted">{summary}</pre>
       )}
     </li>
+  );
+}
+
+function StepGroup({ group }: { group: Step[] }) {
+  const [open, setOpen] = useState(false);
+  if (group.length === 1) return <StepRow step={group[0]} />;
+  const total = group.reduce((n, s) => n + (s.durationMs ?? 0), 0);
+  const head: Step = { ...group[0], durationMs: total, summary: undefined };
+  return (
+    <>
+      <StepRow step={head} count={group.length} onToggleGroup={() => setOpen(!open)} />
+      {open && <li><ul className="ml-6 border-l border-line pl-2">{group.map((s) => <StepRow key={s.id} step={s} nested />)}</ul></li>}
+    </>
   );
 }
 
@@ -195,6 +215,7 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
   const running = steps.some((s) => s.status === "running");
   const [open, setOpen] = useState(false);
   const failed = failures(steps);
+  const skipped = steps.filter(skippedStep).length;
   const expanded = open || (live && running);
   const first = steps.find((s) => s.startedAt != null)?.startedAt;
   const secs = useElapsed(running ? first : undefined);
@@ -205,8 +226,9 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
         {running ? <span>Working · {steps.length} tool {steps.length === 1 ? "call" : "calls"}{secs != null ? ` · ${secs}s` : ""}</span>
           : <span>Used {steps.length} {steps.length === 1 ? "tool" : "tools"}</span>}
         {failed > 0 && <span className="rounded-full bg-[#2a1212] px-2 py-0.5 text-[11px] text-danger">{failed} failed</span>}
+        {skipped > 0 && <span className="rounded-full bg-raised px-2 py-0.5 text-[11px] text-dim">{skipped} skipped</span>}
       </button>
-      {expanded && <ul className="mt-1 border-l border-line pl-3">{steps.map((s) => <StepRow key={s.id} step={s} />)}</ul>}
+      {expanded && <ul className="mt-1 border-l border-line pl-3">{foldSteps(steps).map((g) => <StepGroup key={g[0].id} group={g} />)}</ul>}
     </div>
   );
 }

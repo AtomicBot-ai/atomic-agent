@@ -248,7 +248,7 @@ export function isZip(path: string): boolean {
 }
 
 export function failures(steps: Step[]): number {
-  return steps.filter((s) => s.status === "error").length;
+  return steps.filter((s) => s.status === "error" && !skippedStep(s)).length;
 }
 
 /** Sidebar title for a stored session row. */
@@ -260,4 +260,47 @@ export function sessionTitle(s: { title?: string | null; id: string }): string {
 /** The agent's own `reply` tool carries the answer itself; it is not shown as tool activity. */
 export function hiddenTool(tool: string | undefined): boolean {
   return tool === "reply";
+}
+
+/** A call the agent's own Guard declined as a repeat ("Skipped a duplicate…"): not a failure. */
+export function skippedStep(s: Step): boolean {
+  return s.status === "error" && /^Skipped (a|an|the) /.test(cleanSummary(s.summary ?? ""));
+}
+
+/** Tool output without the agent's untrusted-content wrapper lines. */
+export function cleanSummary(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !/^\[external content from MCP server .*\]$/.test(l.trim()) && !/^<<<(END )?UNTRUSTED EXTERNAL CONTENT [\w-]*>>>$/.test(l.trim()))
+    .join("\n")
+    .trim();
+}
+
+/** An MCP server's name for a row: "forgeworks-local-bridge-bridge" → "local bridge". */
+export function serverLabel(server: string): string {
+  const parts = server.replace(/^forgeworks-/, "").split(/[-_]+/).filter(Boolean);
+  const dedup = parts.filter((p, i) => p !== parts[i - 1]);
+  return dedup.join(" ");
+}
+
+/** "Used forgeworks-local-bridge-bridge: factorio find" → action "Factorio find", server "local bridge". */
+export function stepLabel(line: string): { action: string; server: string | null } {
+  const m = /^(?:Used|Using|Couldn['’]t use|Could not use|Calling|Called)\s+([\w.-]+):\s+(.+)$/.exec(line);
+  if (!m) return { action: line, server: null };
+  const action = m[2].charAt(0).toUpperCase() + m[2].slice(1);
+  return { action, server: serverLabel(m[1]) };
+}
+
+/** Consecutive finished calls of the same tool (or the same failure) folded into one group. */
+export function foldSteps(steps: Step[]): Step[][] {
+  const out: Step[][] = [];
+  for (const s of steps) {
+    const last = out[out.length - 1];
+    const head = last?.[0];
+    const same = head && head.tool === s.tool && head.status === s.status && skippedStep(head) === skippedStep(s)
+      && (s.status === "ok" || (s.status === "error" && head.line === s.line));
+    if (last && same) last.push(s);
+    else out.push([s]);
+  }
+  return out;
 }
