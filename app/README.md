@@ -331,6 +331,12 @@ thinking not off), sets the local thinking switch (Auto / On / Off,
   is still there. The form builds the same JSON a paste would and goes
   through the same check.
 
+0.14.1: Settings → Memory holds up with many long facts: each key sits on its
+own line above its value, long values and hashes wrap (or fold behind
+More), the buttons keep their size, facts are grouped by their key's first
+word (foi_…) with counts and Turn all off / Delete all…, and one search box
+covers facts and notes.
+
 Not here, on purpose: the desktop's remote agent and messaging channels.
 
 ## Install
