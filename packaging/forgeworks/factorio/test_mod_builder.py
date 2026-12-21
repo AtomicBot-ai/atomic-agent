@@ -838,6 +838,27 @@ return seen"""
         self.assertFalse(rejected['ok'])
         self.assertFalse(rejected['executed'])
 
+    def test_regression_reroutes_existing_kit_test(self):
+        import mod_lua
+        core=self.recovery_fixture()
+        name='test_recovery48_cs2_dispatch_readback.lua'
+        (core.parent.parent/'tests'/name).write_text('assert(true)')
+        kit=self.path.rsplit('/',2)[0]
+        base=dict(function='f',cases=[dict(args=[],expected=1)])
+        with patch.object(mod_lua,'runtime',return_value='fixture'),patch.object(mod_lua,'execute',return_value=None) as execute:
+            for args in (dict(base,path=self.path,module='tests/'+name[:-4]),dict(base,path=kit+'/tests/'+name,module='data')):
+                report=self.workflow('factorio_regression',args)['structuredContent']
+                self.assertEqual(report['rerouted_to'],'factorio_lua_tests')
+                self.assertEqual(report['rerouted_test'],name)
+                self.assertEqual(report['selection'],[name])
+                self.assertEqual(report['passed'],1)
+            self.assertEqual(execute.call_count,2)
+            execute.reset_mock()
+            missing=dict(base,path=self.path,module='tests/test_not_there')
+            result=self.workflow('factorio_regression',missing)['structuredContent']
+            self.assertTrue(result['validation_error'])
+            execute.assert_not_called()
+
     def test_regression_rejects_test_file_target(self):
         import mod_lua
         base=dict(function='f',cases=[dict(args=[],expected=1)])

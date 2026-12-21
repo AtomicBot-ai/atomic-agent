@@ -334,10 +334,48 @@ SIBLING_HINT=('factorio_regression only generates assertions for an exported pur
               'path (kit modsrc folder) and tests ["test_recovery48_x.lua"]. No assertions ran.')
 
 
+TEST_FILE=re.compile(r'test_[A-Za-z0-9_-]+[.]lua')
+
+
+def reroute(ws,a):
+    """Run an existing kit test named as the regression target through factorio_lua_tests.
+
+    Only an unambiguous kit test is run: Factorio-Mods/Tests/<kit>/modsrc/<mod> plus a
+    test_*.lua that exists in <kit>/tests. Anything else returns None.
+    """
+    import mod_lua
+    path=a.get('path')
+    if not isinstance(path,str): return None
+    parts=w.parts(path)
+    module=str(a.get('module','')).rsplit('/',1)[-1]
+    if parts and parts[-1].endswith('.lua'):
+        name=parts[-1]
+        if len(parts)<5 or parts[:2]!=['Factorio-Mods','Tests'] or parts[-2]!='tests': return None
+        kit=parts[:-2]
+        try: mods=[e['name'] for e in ws.list('/'.join(kit+['modsrc']),0,100)['entries'] if e.get('type')=='directory']
+        except (ValueError,OSError): return None
+        if len(mods)!=1: return None
+        base=kit+['modsrc',mods[0]]
+    elif module.startswith('test_'):
+        name=module+'.lua'
+        base=parts
+    else:
+        return None
+    if not TEST_FILE.fullmatch(name) or not mod_lua.is_kit(base): return None
+    try:
+        if not any(e['name']==name for e in ws.list('/'.join(base[:-2]+['tests']),0,100)['entries']): return None
+        report=mod_lua.direct(ws,base,dict(path='/'.join(base),tests=[name]))
+    except (ValueError,OSError): return None
+    return dict(report,rerouted_from='factorio_regression',rerouted_to='factorio_lua_tests',rerouted_test=name,
+                notice='Target was an existing Lua test, so it ran through factorio_lua_tests. No assertions were generated. Host Lua only, native NOT RUN.')
+
+
 def regression(ws,a):
     import mod_lua
     leaf=str(a.get('path','')).rsplit('/',1)[-1]
     if leaf.endswith('.lua') or str(a.get('module','')).rsplit('/',1)[-1].startswith('test_'):
+        routed=reroute(ws,a)
+        if routed is not None: return routed
         return dict(ok=False,validation_error=True,executed=False,source=a.get('path'),suggested_lua_tests=None,
                     diagnostic='path or module names a Lua test, not a mod folder and exported module',
                     native='NOT RUN',hint=SIBLING_HINT)
