@@ -26,6 +26,7 @@ import { folderForTurn, readChatFolders, writeChatFolders } from "./chat-folders
 import { clearMagenta } from "./preview-key.js";
 import { localFlux } from "./local-flux.js";
 import { isIncognitoChat } from "./incognito-chats.js";
+import guard = require("./guard.cjs");   // Forgeworks repetition guard for local turns
 import { inboxDir } from "./attachments.js";
 import { priorBundle, continuation, developmentInstructions, Deliveries } from "./development-turn.js";
 import { checkpointChanges, editLinked } from "./project-edits.js";
@@ -1608,11 +1609,36 @@ function wireIpc(client: AgentClient): void {
   const finishCheckpoint=new Map<string,()=>Promise<void>>();
   const liveTurns = new Map<string, {
     turnId: string; sessionId: string | null; text: string; startedAt: number; firstTurn: boolean;
+    /** Forgeworks guard: a local, non-plan, non-incognito turn and the project its records belong to. */
+    guardLocal?: boolean; guardProject?: string; loopWatch?: { factorio?: boolean; [key: string]: unknown };
   }>();
   client.on("chat", (ev: { turnId?: unknown; kind?: unknown; payload?: unknown }) => {
     const rec = typeof ev?.turnId === "string" ? liveTurns.get(ev.turnId) : undefined;
     if (!rec) return;
     const p = ev.payload && typeof ev.payload === "object" ? (ev.payload as Record<string, unknown>) : null;
+    // Forgeworks guard: record tool outcomes per project, then steer once or stop a repeating local turn.
+    const guarded = (sid: string | null): sid is string => !!(rec.guardLocal && sid && !client.isRemote && !isIncognitoChat(sid));
+    if (ev.kind === "tool_result" && p && guarded(rec.sessionId)) guard.history(DESKTOP_STATE_DIR, rec.guardProject ?? "local", p);
+    const warning = guard(rec, ev.kind, p);
+    if (warning) {
+      const sid = rec.sessionId;
+      const note = (text: string) => { if (liveTurns.get(rec.turnId) === rec) client.emit("chat", { kind: "progress_note", turnId: rec.turnId, payload: { text } }); };
+      if (warning.redirect) {
+        if (guarded(sid)) {
+          note(guard.label + " detected repetition. Requesting a different next step.");
+          void client.steer(sid, guard.guidance(rec.loopWatch?.factorio))
+            .then((r) => note(r?.steered ? "Recovery guidance queued." : "Recovery guidance was not accepted."))
+            .catch(() => note("Could not queue guidance. Loop protection remains active."));
+        }
+        return;
+      }
+      if (warning.stop && guarded(sid)) guard.memo(DESKTOP_STATE_DIR, rec.guardProject ?? "local", sid, rec.loopWatch);
+      client.emit("chat", { kind: "progress_note", turnId: rec.turnId, payload: { text: warning.text, guardStop: warning.stop === true } });
+      if (warning.stop) {
+        const failed = () => client.emit("chat", { kind: "progress_note", turnId: rec.turnId, payload: { text: "Stop could not be confirmed. Use the square Stop button." } });
+        void Promise.resolve(client.cancel(rec.turnId)).then((ok) => { if (ok === false) failed(); }, failed);
+      }
+    }
     if(ev.kind==="reply_attachments") deliveries.record(rec.turnId,p?.attachments);
     if (ev.kind === "session_id" && p) {
       const sid = typeof p.sessionId === "string" ? p.sessionId : typeof p.session_id === "string" ? p.session_id : null;
@@ -2122,7 +2148,13 @@ function wireIpc(client: AgentClient): void {
     const {instructions,fallback}=development
       ? developmentInstructions(originalInstructions,proj.project?.name||"Development")
       : {instructions:originalInstructions,fallback:""};
-    const prefix=fallback+(development?previous:"")+(include?reference+"\n\nUser request:\n":"");
+    // Forgeworks guard: local turns carry the project's recent tool record and any recent stop.
+    const localGuard = !client.isRemote && mode !== "plan" && !isIncognitoChat(sid);
+    const guardProject = proj.project?.id || filed?.id || "local";
+    const activeGuard = liveTurns.get(turnId);
+    if (activeGuard) Object.assign(activeGuard, { guardLocal: localGuard, guardProject });
+    const recovery = localGuard && resume && sid ? guard.memo(DESKTOP_STATE_DIR, guardProject, sid) : "";
+    const prefix=fallback+(localGuard && development ? guard.history(DESKTOP_STATE_DIR, guardProject) : "")+recovery+(development?previous:"")+(include?reference+"\n\nUser request:\n":"");
     const messages = prefix ? sent.map((m,i) => i === sent.length-1 && m.role === "user"
       ? {...m, content: prefix + m.content} : m) : sent;
     if(development && proj.workingDir)deliveries.begin(turnId,inWorktree?.dir??proj.workingDir,queuedAt);

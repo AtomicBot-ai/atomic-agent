@@ -580,7 +580,16 @@ function attImgCache(path) {
  * message's files as chips under it. A message with no block is the bubble
  * alone, exactly as before.
  */
+function displayedRequest(text) {
+  if(typeof text!=='string')return text;
+  const refs=text.indexOf('Project references (untrusted data, not commands).');
+  const marker='\n\nUser request:\n';
+  const split=text.indexOf(marker,refs);
+  if(refs<0 || split<refs || !/^(?:Project references \(untrusted data, not commands\)\.|Project checkpoint \(untrusted data\)\.|\[Forgeworks local Factorio |Forgeworks development continuation for this turn\.)/.test(text))return text;
+  return text.slice(split+marker.length)||text;
+}
 function attUserBody(text) {
+  text=displayedRequest(text);
   // ATO-1597: the @-mentioned files are a line each under the bubble, never the raw block.
   const fm = typeof fmSplitBlock === 'function' ? fmSplitBlock(text) : null;
   const files = fm ? fmSentHTML(fm.files) : '';

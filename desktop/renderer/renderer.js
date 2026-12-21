@@ -11230,7 +11230,7 @@ function liveEndedView(own, turns, data, stored) {
   rec.log = liveSegment(rec);   // its own rows, for the next time
   // The reply row reads as onChatEvent's end leaves it.
   if (!String(rec.item.text || '').trim()) {
-    rec.item.text = rec.ended === 'aborted' ? '(stopped)' : '(no reply)';
+    rec.item.text = rec.item.guardReport || (rec.ended === 'aborted' ? '(stopped)' : '(no reply)');
     rec.item.placeholder = true; rec.item.failed = rec.ended === 'error';
   }
   liveSettleCards();
@@ -12142,6 +12142,7 @@ function onChatEvent(ev) {
      `done`) nor the plan hand-off check, which reads `item.text` too. */
   if (ev.kind === 'progress_note') {
     const text = String(pick(ev.payload, 'text') || '');
+    if (item && ev.payload?.guardStop===true) { item.guardReport=text; if (!item.text) return; }
     if (!text.trim() || !item) return;
     item.text = stripStreamedNote(item.text, text);
     item.stepFrom = item.text.length;   // ATO-1379: the note's step is over
@@ -12257,7 +12258,7 @@ function onChatEvent(ev) {
        attachment strip off the clipboard. The row still renders (skipping it
        would put a 24px jump back at turn end); the copy just says what
        happened, exactly as copy:reply does on an empty transcript. */
-    if (item && !item.text) { item.text = ev.kind === 'aborted' ? '(stopped)' : '(no reply)'; item.placeholder = true; item.failed = ev.kind === 'error'; }
+    if (item && !item.text) { item.text = item.guardReport || (ev.kind === 'aborted' ? '(stopped)' : '(no reply)'); item.placeholder = true; item.failed = ev.kind === 'error'; }
     // Review fix: only into the transcript this turn is actually streaming
     // into — otherwise the failure of chat A is announced inside chat B.
     // DRIFT FIX (D2 of the 0.5.5 review): the frame carries `{error, category}`

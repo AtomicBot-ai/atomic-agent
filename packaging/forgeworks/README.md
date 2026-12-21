@@ -91,3 +91,13 @@ In Edit project, use Pin to prioritise a source during automatic retrieval. Sele
 ### Local delivery recovery
 
 Close the desktop and finish bridge jobs. Run bash recover-local.sh from the verified Linux kit to compare the installed AppImage and check the existing local service catalog. A mismatch runs the bundled local updater. Supply one workspace-relative editable Factorio mod folder as an argument to request a DEV build through the bridge. The helper requires the standard workspace location, checks ZIP identity and integrity, and verifies any candidate host results. It writes a JSON receipt in Downloads. It cannot confer native acceptance or resolve a failed game test. If transport fails during a build, inspect Factorio-Mods/Builds before retrying.
+
+## Repetition guard
+
+The desktop's repetition guard lives in `desktop/main/guard.cjs` (types in
+`guard.d.cts`) and is wired into `desktop/main/main.ts`. The build copies it
+beside `out/main/main.js`. A local, non-plan, non-incognito turn that repeats
+the same tool outcomes gets one steering message, then a warning, then a stop.
+Release packages ship the same `guard.cjs` and `test.cjs` at their root;
+`desktop/test/forgeworks-guard.test.mjs` runs those fixtures against the source.
+`check-bridge.sh` verifies the running bridge catalog after `update-local.sh`.
