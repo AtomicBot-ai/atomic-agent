@@ -5,6 +5,8 @@ description: Use when making or fixing Factorio sprites, icons or animations —
 
 # Factorio 2.1 graphics
 
+**Graphics switch first (Forgeworks rules §9).** Bridge graphics are refused unless the owner has set `graphics` in `~/.config/forgeworks-bridge/policy.json`. If a call returns `GRAPHICS_DISABLED`, stop: do not retry, reroute through another tool or ask to edit the file; use a non-bridge route (ImageGen, a standalone Blender kit on the owner PC). In `development` mode the bridge is for testing the bridge itself, only in the chat the owner designated: renders go under `Factorio-Mods/Tests/`, every result is labelled test output, and none of it is production art. Only `production` allows renders into a mod.
+
 ## Sizes and scale
 
 - Factorio 2.x ships one resolution (the old "HR"): **64 px per tile at `scale = 0.5`**. Never add `hr_version`.

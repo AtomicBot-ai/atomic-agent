@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "forgeworks-factorio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Factorio 2.1 mod development through the Forgeworks Local Bridge: modding rules, the continuation report, STABLE release checks and sprite rendering.",
   "author": {
     "name": "Szentigrade",

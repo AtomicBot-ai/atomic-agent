@@ -1,6 +1,6 @@
 [package]
 name = "forgeworks-app"
-version = "0.16.0"
+version = "0.16.1"
 description = "Forgeworks AI frontend over the existing Forgeworks agent"
 edition = "2021"
 rust-version = "1.80"

@@ -25,8 +25,17 @@ export function observe(rec: any, kind: string, p: any): { redirect?: boolean; s
   g.failures=(g.failures||0)+Number(failed);
   g.factorio ||= tool.startsWith('factorio_');
   if(!failed && /^(factorio_edit|workspace_write|write|edit|patch)$/.test(tool))g.edits=(g.edits||0)+1;
+  // Bridge 3: the owner's graphics switch (rules §9) refused this call. Never retry graphics through the bridge.
+  if(failed && /GRAPHICS_DISABLED|refused: bridge graphics are (off|development)/.test(String(p.summary||''))){
+    g.graphicsRefusals=(g.graphicsRefusals||0)+1;
+    if(g.graphicsRefusals>=2){
+      g.stopped=true;
+      return {stop:true,text:'Bridge graphics are switched off by the owner (Forgeworks rules §9) and graphics were requested again. Stopping this turn. Use a non-bridge artwork route or a standalone owner-PC kit.'};
+    }
+    return {stop:false,text:'Bridge graphics are switched off by the owner (Forgeworks rules §9). Do not retry, reroute or change configuration. Continue non-graphics work or use a non-bridge artwork route.'};
+  }
   // Successful mutations and unknown successful operations start a new window.
-  if(!failed && !/^(read|list|stat|search|grep|glob|find|workspace_(source|read|list|stat|search)|factorio_(campaign|find|regression|lua_tests|mod_check|mod_info|inventory|aio_inspect|dependencies))$/.test(tool)){
+  if(!failed && !/^(read|list|stat|search|grep|glob|find|forgeworks_status|workspace_(source|read|list|stat|search)|factorio_(campaign|find|regression|lua_tests|mod_check|mod_info|inventory|aio_inspect|dependencies|lookup|history|graphics|prototypes|stable_audit))$/.test(tool)){
     g.rows=[];g.warned=false;return;
   }
   const summary=String(p.summary||'').replace(/(UNTRUSTED EXTERNAL CONTENT )\w+/g,'$1');

@@ -17,6 +17,8 @@ const SEQUENCES: Record<string, Ev[]> = {
   "failing campaign calls": Array.from({ length: 6 }, (_, i) => call(i, "mcp.local.factorio_campaign", "error", `try ${i}`)).flat(),
   "edits between reads reset the window": Array.from({ length: 40 }, (_, i) => call(i, i % 5 === 4 ? "mcp.local.factorio_edit" : "os.fs.read", "ok", "x")).flat(),
   "different reads every time": Array.from({ length: 30 }, (_, i) => call(i, "os.fs.read", "ok", `file ${i}`, `{"path":"f${i}"}`)).flat(),
+  "graphics refused twice (rules §9)": Array.from({ length: 2 }, (_, i) => call(i, "mcp.local.blender_render", "error", "render_probe refused: bridge graphics are off (owner policy file). Forgeworks rules §9")).flat(),
+  "grouped read-only status calls keep the window": Array.from({ length: 30 }, (_, i) => call(i, "mcp.local.forgeworks_status", "error", "same")).flat(),
   "mixed failures across three tools": Array.from({ length: 30 }, (_, i) => call(i, ["os.fs.read", "mcp.local.factorio_find", "os.fs.grep"][i % 3], i % 4 ? "error" : "ok", `r${i}`)).flat(),
 };
 
@@ -67,5 +69,19 @@ describe("guardStep", () => {
     expect(actions.find((a) => a.kind === "note" && a.stop)).toMatchObject({ text: expect.stringMatching(/^Guard 9 TEST requested a stop after \d+ tool results/) });
     // Stopped: nothing more is observed, only recorded.
     expect(guardStep(rec, ...call(99, "os.fs.read", "ok")[1]).map((a) => a.kind)).toEqual(["record"]);
+  });
+});
+
+describe("Bridge 3 graphics switch (rules §9)", () => {
+  it("notes the first refusal and stops on the second", () => {
+    const g: any = {};
+    const refused = { tool: "mcp.local.blender_render", status: "error", summary: "render_probe refused: bridge graphics are off (owner policy file)" };
+    observe(g, "tool_progress", { call_id: "a", tool: refused.tool, label: "{}" });
+    const first: any = observe(g, "tool_result", { call_id: "a", ...refused });
+    expect(first?.stop).toBe(false);
+    expect(first?.text).toMatch(/rules §9/);
+    observe(g, "tool_progress", { call_id: "b", tool: refused.tool, label: "{}" });
+    const second: any = observe(g, "tool_result", { call_id: "b", ...refused });
+    expect(second?.stop).toBe(true);
   });
 });

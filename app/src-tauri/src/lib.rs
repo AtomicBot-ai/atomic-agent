@@ -481,16 +481,18 @@ async fn plugin_cli(args: Vec<String>) -> Result<Value, String> {
 
 /// Pick a plugin folder (`folder`) or a plugin `.zip` (`zip`); remembered for plugin_install.
 #[tauri::command]
-fn plugin_pick(kind: String, handle: AppHandle, app: State<'_, App>) -> Option<String> {
+// Async like every other dialog command: a synchronous command runs on the main thread, and a
+// blocking dialog there deadlocks on Linux (GTK needs that thread to show the picker), freezing the app.
+async fn plugin_pick(kind: String, handle: AppHandle, app: State<'_, App>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let d = handle.dialog().file().set_title(if kind == "zip" { "Plugin archive" } else { "Plugin folder" });
     let picked = if kind == "zip" { d.add_filter("Plugin archive", &["zip"]).blocking_pick_file() } else { d.blocking_pick_folder() };
-    let path = picked.and_then(|p| p.into_path().ok())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let mut inner = app.0.lock().unwrap();
     inner.picked_plugins.retain(|p| p != &path);
     inner.picked_plugins.push(path.clone());
     if inner.picked_plugins.len() > 20 { inner.picked_plugins.remove(0); }
-    Some(path.to_string_lossy().into_owned())
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// Install: `bundled` (Forgeworks Factorio), a picked folder or `.zip`, or `name@marketplace`.
