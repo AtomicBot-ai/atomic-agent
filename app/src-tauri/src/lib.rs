@@ -767,6 +767,15 @@ async fn verify_zip(session_id: String, path: String, turn_id: Option<String>, a
     checked(app.inner(), root, path, started).await
 }
 
+/// A text record a run wrote (a continuation or build record), for the viewer: Markdown, JSON or text
+/// under the chat's folder, or under its workspace's Factorio-Mods.
+#[tauri::command]
+async fn record_read(session_id: String, path: String, app: State<'_, App>) -> Result<String, String> {
+    let folder = chat_folder(app.inner(), Some(&session_id), None).await.ok_or("This chat has no working folder.")?;
+    tauri::async_runtime::spawn_blocking(move || development::record_text(&folder, std::path::Path::new(&path)))
+        .await.map_err(|e| e.to_string())?
+}
+
 async fn checked(app: &App, root: std::path::PathBuf, path: String, started: u128) -> Result<Delivery, String> {
     let file = tauri::async_runtime::spawn_blocking(move || zipcheck::verify(&root, std::path::Path::new(&path), started))
         .await.map_err(|e| e.to_string())??;
@@ -1071,7 +1080,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
-            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
+            projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, record_read, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
             attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, sources_add, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
             release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable,

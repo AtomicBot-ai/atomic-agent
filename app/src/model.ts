@@ -125,6 +125,10 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
     const l = out[out.length - 1];
     if (l?.kind === "assistant" && l.streaming) out[out.length - 1] = { ...l, streaming: false };
   };
+  // An error with no new question after it, followed by more work: the run recovered, so it is not a red error.
+  if (last?.kind === "notice" && last.tone === "error" && (ev.event === "tool_progress" || (ev.event === "delta" && d?.choices?.[0]?.delta?.content))) {
+    out[out.length - 1] = { ...last, tone: "info", text: /too long for the model/.test(last.text) ? "The chat filled the model's context; the run recovered and carried on." : `${last.text} The run recovered and carried on.` };
+  }
   switch (ev.event) {
     case "delta": {
       const text: string | undefined = d?.choices?.[0]?.delta?.content;
@@ -223,9 +227,15 @@ export function applyEvent(items: Item[], ev: ChatEvent): Item[] {
       if (last?.kind === "notice" && last.id.endsWith("-wait")) return items;
       out.push({ kind: "notice", id: `${ev.turnId}-wait`, text: `Waiting for the model: ${d.reason ?? "not reachable"}. Retrying.`, tone: "warn" });
       return out;
-    case "steer_applied":
-      out.push({ kind: "notice", id: `${ev.turnId}-st${out.length}`, text: "Your message was added to the running turn.", tone: "info" });
+    case "steer_applied": {
+      // Ends the draft before it, whose cursor would otherwise blink on. The Guard steers too: its message is not the person's.
+      endStream();
+      const since = out.slice(out.map((x) => x.kind).lastIndexOf("user") + 1);
+      const at = (t: RegExp) => since.map((x) => x.kind === "notice" && t.test(x.text)).lastIndexOf(true);
+      const guard = at(/^Recovery guidance queued/) > at(/added to the running turn/);
+      out.push({ kind: "notice", id: `${ev.turnId}-st${out.length}`, text: guard ? "The Guard's guidance was added to the running turn." : "Your message was added to the running turn.", tone: "info" });
       return out;
+    }
     case "error":
       endStream();
       settleSteps(out, "stopped");
@@ -283,9 +293,20 @@ export function hiddenTool(tool: string | undefined): boolean {
   return tool === "reply";
 }
 
-/** A call the agent's own Guard declined as a repeat ("Skipped a duplicate…"): not a failure. */
+/** Why a call the agent held back never ran, or null when it did run. A held call is not a failure. */
+export function skipReason(s: Step): string | null {
+  if (s.status !== "error") return null;
+  const text = cleanSummary(s.summary ?? "");
+  if (/^Skipped (a|an|the) /.test(text)) return "skipped, already done this turn";
+  if (/^Build deferred once for review\./.test(text)) return "held once for a review before building";
+  if (/^A ZIP already exists for this source this turn\./.test(text)) return "skipped, already built this turn";
+  if (/^Campaign already read this turn\./.test(text)) return "skipped, already read this turn";
+  if (/^not run: it came after `/.test(text)) return "not run, an earlier call in the batch stopped it";
+  return null;
+}
+
 export function skippedStep(s: Step): boolean {
-  return s.status === "error" && /^Skipped (a|an|the) /.test(cleanSummary(s.summary ?? ""));
+  return skipReason(s) !== null;
 }
 
 /** Tool output without the agent's untrusted-content wrapper lines. */

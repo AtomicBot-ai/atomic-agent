@@ -22,9 +22,12 @@ export function observe(rec: any, kind: string, p: any): { redirect?: boolean; s
   const tool=p.tool.split('.').pop();
   const failed=['error','denied','failed','blocked'].includes(p.status);
   g.calls=(g.calls||0)+1;
-  g.failures=(g.failures||0)+Number(failed);
+  // Calls the agent held back never ran; an edit answered NO CHANGE wrote nothing. Neither is a failure or an edit.
+  const held=failed && /(^|\n)(Skipped (a|an|the) |Build deferred once for review\.|A ZIP already exists for this source this turn\.|Campaign already read this turn\.|not run: it came after `)/.test(String(p.summary||''));
+  const unchanged=!failed && /NO CHANGE\. Nothing was written/.test(String(p.summary||''));
+  g.failures=(g.failures||0)+Number(failed && !held);
   g.factorio ||= tool.startsWith('factorio_');
-  if(!failed && /^(factorio_edit|workspace_write|write|edit|patch)$/.test(tool))g.edits=(g.edits||0)+1;
+  if(!failed && !unchanged && /^(factorio_edit|workspace_write|write|edit|patch)$/.test(tool))g.edits=(g.edits||0)+1;
   // Bridge 3: the owner's graphics switch (rules §9) refused this call. Never retry graphics through the bridge.
   if(failed && /GRAPHICS_DISABLED|refused: bridge graphics are (off|development)/.test(String(p.summary||''))){
     g.graphicsRefusals=(g.graphicsRefusals||0)+1;
@@ -35,7 +38,7 @@ export function observe(rec: any, kind: string, p: any): { redirect?: boolean; s
     return {stop:false,text:'Bridge graphics are switched off by the owner (Forgeworks rules §9). Do not retry, reroute or change configuration. Continue non-graphics work or use a non-bridge artwork route.'};
   }
   // Successful mutations and unknown successful operations start a new window.
-  if(!failed && !/^(read|list|stat|search|grep|glob|find|forgeworks_status|workspace_(source|read|list|stat|search)|factorio_(campaign|find|regression|lua_tests|mod_check|mod_info|inventory|aio_inspect|dependencies|lookup|history|graphics|prototypes|stable_audit))$/.test(tool)){
+  if(!failed && !unchanged && !/^(read|list|stat|search|grep|glob|find|forgeworks_status|workspace_(source|read|list|stat|search)|factorio_(campaign|find|regression|lua_tests|mod_check|mod_info|inventory|aio_inspect|dependencies|lookup|history|graphics|prototypes|stable_audit))$/.test(tool)){
     g.rows=[];g.warned=false;return;
   }
   const summary=String(p.summary||'').replace(/(UNTRUSTED EXTERNAL CONTENT )\w+/g,'$1');

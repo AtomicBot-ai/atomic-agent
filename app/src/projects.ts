@@ -6,7 +6,7 @@ export interface Project { id: string; name: string; folder: string; instruction
 export interface Projects { version: 1; projects: Project[]; chats: Record<string, string> }
 export interface SourceRow { name: string; linked: boolean; pinned: boolean; unavailable: boolean; bytes: number }
 export interface Sources { automatic: boolean; notes: string; files: SourceRow[]; lessons: number }
-export interface ObjectiveRecord { project: string; objectives: string[]; updatedAt: number; sha256: string }
+export interface ObjectiveRecord { project: string; objectives: string[]; updatedAt: number; sha256: string; mods?: string[] }
 
 export type ChatSort = "recent" | "oldest" | "name";
 

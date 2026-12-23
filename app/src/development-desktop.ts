@@ -27,16 +27,17 @@ export function continuation(text:string){
   return {caption,last,query:"continue "+last+" "+caption.slice(-1200)};
 }
 
-// The final reply is read by a busy person: a title line, a short summary, a
-// few change bullets, a results table and what is still open. The desktop's
-// ZIP card already shows the path, size and SHA-256 of a verified package.
-export const REPORT_HEADINGS=["Summary","Changes","Tests","Still open"] as const;
-const REPORT="Write the final reply as a short report a busy reader can scan. Start with one bold line naming the mod, its version and the main change in under ten words. Then these four headings, each once and in this order: "+
-  "### Summary: one or two plain sentences on what changed and whether a new ZIP was built. The app shows the ZIP card with its path and SHA-256, so never repeat paths or hashes. "+
+// The final reply is read by a busy person: a title, a status line, a few change
+// bullets, a results table, what is still open and what comes next. The app's
+// cards already show native results, the ZIP and the continuation record.
+export const REPORT_HEADINGS=["Changes","Verification","Still open","Next implementation priority"] as const;
+const REPORT="Write the final reply as a short development report a busy reader can scan. Start with ## and the mod's title and version, or its RECOVERY number when the kit uses one, then DEV. Next ### and the main change in under ten words, then one bold status line such as **IMPLEMENTED — preclaim capture refusal**, using IMPLEMENTED, PARTIAL or BLOCKED truthfully. Then one or two short plain paragraphs on what changed and why it matters. Then these four headings, each once and in this order: "+
   "### Changes: two to five bullets in plain words, file names in backticks, no hashes or line ranges. "+
-  "### Tests: a Markdown table with columns Check and Result, one row per check that ran in this run, with results such as Pass 56/56, Fail 44/56 then fixed, or Not run. Always include a Native gameplay row. "+
-  "### Still open: up to four short bullets for blockers and the next objective, or None. "+
-  "Report this run only, no history and no second summary after Still open. If no change was possible, say in Summary which operation was attempted and the exact missing dependency or decision. Do not ask whether to continue.";
+  "### Verification: a Markdown table with columns Check and Result, one row per check that ran in this run, with short results such as 56/56 passed, Failed then fixed, Unchanged or Not run. Always include a Native gameplay row. "+
+  "### Still open: up to four short bullets for blockers and unproven behaviour, or None. "+
+  "### Next implementation priority: one or two sentences. End with one bold **Release status:** line and the exact next command in backticks, such as `cont` followed by the mod title. "+
+  "The app adds cards for native test results, the ZIP and the continuation record under the reply, so never repeat paths, hashes or per-case ticks. Before the reply, save the remaining objectives with factorio_checkpoint when it is available: that also writes the next continuation record. "+
+  "Report this run only, no history and no second summary. If no change was possible, say which operation was attempted and the exact missing dependency or decision. Do not ask whether to continue.";
 
 const directive=[
   "For bridge source files prefer workspace_source with relative path and 1-based start_line and end_line or symbol. Follow next_line with expected_sha256. Never confuse byte offsets and lines. Reuse excerpts until edited. If one objective is blocked advance the next independent one. Treat reused=true as an existing archive. For folder discovery use os.fs.list with path and pattern, or workspace_list. Use os.fs.glob for recursive searches. Avoid nested bash -lc wrappers for file operations.",

@@ -1,7 +1,7 @@
 // Agent prose and locally checked archives are independent. Never infer a
 // successful build, test or native acceptance from the assistant's wording.
 const DevelopmentDelivery=(()=>{
-  const LABELS=[['summary','changes','tests','still open'],['package','changes','fresh tests','blockers']];
+  const LABELS=[['changes','verification','still open','next implementation priority'],['summary','changes','tests','still open'],['package','changes','fresh tests','blockers']];
   const HEADS=[...new Set(LABELS.flat())];
   // Some providers stream a provisional report followed by the revised reply.
   // Keep both accessible when they differ. Never fold arbitrary Markdown.

@@ -19,8 +19,9 @@ import yaml from "highlight.js/lib/languages/yaml";
 // Languages Forgeworks work uses; the rest stay plain text, keeping the app small.
 const LANGUAGES = { bash, css, diff, ini, javascript, json, lua, markdown, python, rust, typescript, xml, yaml };
 import type { Item, Step } from "../model";
-import { activitySummary, cleanSummary, failures, foldSteps, isZip, skippedStep, stepLabel, toolName } from "../model";
-import { saveZip, verifyZip, type Delivery } from "../api";
+import { activitySummary, cleanSummary, failures, foldSteps, isZip, skippedStep, skipReason, stepLabel, toolName } from "../model";
+import { recordRead, saveZip, verifyZip, type Delivery } from "../api";
+import { nativeRun, nextCommands, runFiles, type NativeRun, type Run, type RunFile } from "../run";
 import { formatBytes } from "../projects";
 import { splitAttachments } from "../attachments";
 import { splitMentions } from "../mentions";
@@ -33,12 +34,19 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="prose-fw">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, languages: LANGUAGES, aliases: { bash: ['sh', 'shell'], javascript: ['js', 'mjs', 'cjs'], typescript: ['ts', 'tsx'], ini: ['toml', 'cfg'], xml: ['html'] } }]]}
-        components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, pre: CodeBlock }}>
+        components={{ td: Cell, a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, pre: CodeBlock }}>
         {text}
       </ReactMarkdown>
     </div>
   );
 });
+
+/** A table cell; a result that starts with a clear outcome word is coloured. */
+function Cell({ children, style }: { children?: React.ReactNode; style?: React.CSSProperties }) {
+  const text = typeof children === "string" ? children : Array.isArray(children) && typeof children[0] === "string" ? children[0] : "";
+  const tone = /^\s*(pass(ed)?\b|implemented\b|verified\b|(\d+)\/\3( |$))/i.test(text) ? "text-accent" : /^\s*fail(ed|ure)?\b/i.test(text) && !/then (fixed|passed)/i.test(text) ? "text-danger" : undefined;
+  return <td style={style} className={tone}>{children}</td>;
+}
 
 /** A code block with a Copy button. */
 function CodeBlock({ children }: { children?: React.ReactNode }) {
@@ -90,7 +98,9 @@ type ZipState =
 const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Check failed.");
 
 /** A delivered ZIP. Live replies are checked straight away against this run; stored ones on request. */
-export function ZipCard({ file, sessionId, turnId, verify }: {
+export function ZipCard({ file, sessionId, turnId, verify, wide = false }: {
+  /** The layout under an answer: a title and one row per fact. */
+  wide?: boolean;
   file: string;
   sessionId: string | null;
   turnId?: string;
@@ -123,9 +133,9 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
           : st.s === "error" ? <IconX className="h-5 w-5 shrink-0 text-danger" />
           : <IconFile className="h-5 w-5 shrink-0 text-accent" />}
         <div className="min-w-[180px] flex-1">
-          <div className="text-sm font-medium break-all">{name}</div>
+          <div className={`${wide ? "text-[15px] font-semibold" : "text-sm font-medium"} break-all`}>{name}</div>
           <div className="truncate text-xs text-dim">
-            {st.s === "checking" ? "Checking ZIP…"
+            {wide && st.s === "ok" ? "DEV package" : st.s === "checking" ? "Checking ZIP…"
               : st.s === "ok" ? `${st.d.count} ${st.d.count === 1 ? "file" : "files"} · ${formatBytes(st.d.bytes)} · CRC checked`
               : st.s === "error" ? <span className="text-danger">{st.message}</span>
               : <span className="font-mono">{file}</span>}
@@ -136,6 +146,13 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
         {st.s === "ok" && <button className={btn} onClick={() => setRelease(!release)} title="Check this ZIP for a STABLE upload: dev files, names, Factorio 2.1, changelog">{release ? "Hide release check" : "Release check"}</button>}
         {st.s === "ok" && <button className={btn} disabled={st.saving} onClick={() => void save()}>{st.saving ? "Saving…" : st.saved ? "Save another copy…" : "Save ZIP…"}</button>}
       </div>
+      {wide && st.s === "ok" && (
+        <dl className="mt-3 border-t border-line pt-3 text-[13.5px]">
+          <Fact name="Archive size">{formatBytes(st.d.bytes)}</Fact>
+          <Fact name="Files">{st.d.count}</Fact>
+          <Fact name="Integrity"><span className="text-accent">CRC verified</span></Fact>
+        </dl>
+      )}
       {st.s === "ok" && release && <div className="mt-2 ml-8"><ReleaseView token={st.d.token} /></div>}
       {st.s === "ok" && (
         <div className="mt-2 ml-8 space-y-1 text-xs">
@@ -152,12 +169,111 @@ export function ZipCard({ file, sessionId, turnId, verify }: {
   );
 }
 
-function Attachments({ files, sessionId, turnId }: { files: string[]; sessionId: string | null; turnId?: string }) {
-  const rest = files.filter((f) => !isImage(f));
-  if (!rest.length) return null;
+function Fact({ name, children }: { name: string; children: React.ReactNode }) {
+  return <div className="flex items-baseline justify-between gap-4 py-1"><dt className="text-muted">{name}</dt><dd className="text-right">{children}</dd></div>;
+}
+
+/** The headless Factorio checks of this run, from the bridge's saved results. */
+function NativeCard({ run }: { run: NativeRun }) {
+  const all = run.passed === run.rows.length;
   return (
-    <div className="mt-3 flex flex-col gap-2">
-      {rest.map((f) => isZip(f) ? <ZipCard key={f} file={f} sessionId={sessionId} turnId={turnId} /> : <PathCard key={f} file={f} />)}
+    <div className="rounded-xl border border-line bg-panel px-4 py-3.5" data-native={all ? "pass" : "fail"}>
+      <div className="flex items-center gap-2.5 text-[15px] font-semibold">
+        {all ? <IconCheck className="h-5 w-5 shrink-0 text-accent" /> : <IconX className="h-5 w-5 shrink-0 text-danger" />}
+        {run.passed}/{run.rows.length} native assertions passed
+      </div>
+      <ul className="mt-3 border-t border-line pt-2.5">
+        {run.rows.map((r) => (
+          <li key={r.name} className="flex items-start justify-between gap-4 py-1.5 text-[14px]">
+            <span>{r.name}{r.tick != null && <span className="block text-[12.5px] text-muted">Tick {r.tick}</span>}</span>
+            <span className={r.pass ? "text-accent" : "text-danger"}>{r.pass ? "PASS" : "FAIL"}</span>
+          </li>
+        ))}
+      </ul>
+      <dl className="mt-2.5 border-t border-line pt-2.5 text-[13.5px]">
+        {run.engine && <Fact name="Engine">Factorio {run.engine}</Fact>}
+        {run.mods.slice(0, 4).map((m) => <Fact key={m.name} name={m.name}>{m.version}</Fact>)}
+        <Fact name="Scope">Headless scenarios, not gameplay acceptance</Fact>
+      </dl>
+    </div>
+  );
+}
+
+/** A run's text records in one list; a row opens the file. */
+function FilesCard({ files, sessionId }: { files: RunFile[]; sessionId: string | null }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-panel">
+      <ul className="max-h-56 overflow-y-auto">
+        {files.map((f) => (
+          <li key={f.path} className="border-b border-line last:border-b-0">
+            <button onClick={() => setOpen(f.path)} title={f.path} disabled={!sessionId}
+              className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] hover:bg-raised">
+              <IconFile className="h-4 w-4 shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate">{f.path.split("/").pop()}</span>
+              <span className="shrink-0 text-xs text-dim">{f.label}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="border-t border-line px-4 py-2 text-xs text-muted">{files.length} {files.length === 1 ? "file" : "files"}</div>
+      {open && sessionId && <RecordDialog path={open} sessionId={sessionId} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+function RecordDialog({ path, sessionId, onClose }: { path: string; sessionId: string; onClose: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { recordRead(sessionId, path).then(setText).catch((e) => setError(errText(e))); }, [path, sessionId]);
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  return (
+    <div role="dialog" aria-label="Record" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="flex max-h-full w-[min(860px,100%)] flex-col rounded-2xl border border-line bg-panel p-4 shadow-2xl">
+        <div className="mb-2 flex items-center gap-1">
+          <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{path.split("/").pop()}</h2>
+          {text != null && <CopyText text={text} />}
+          <button className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text" onClick={() => void navigator.clipboard?.writeText(path)}>Copy path</button>
+          <button className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-raised hover:text-text" onClick={onClose}>Close</button>
+        </div>
+        <div className="min-h-0 overflow-y-auto pr-2 select-text">
+          {error ? <p className="text-sm text-danger">{error}</p> : text == null ? <p className="text-sm text-dim">Loading…</p>
+            : /\.md$/i.test(path) ? <Markdown text={text.replace(/<!--[\s\S]*?-->/g, "")} /> : <pre className="font-mono text-[12px] whitespace-pre-wrap text-muted">{text}</pre>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A finished run's steps, folded into one line above its answer. */
+export function Worked({ run, children }: { run: Run; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const min = Math.floor(run.ms / 60_000), sec = Math.round(run.ms / 1000);
+  return (
+    <div data-worked>
+      <button onClick={() => setOpen(!open)} aria-expanded={open} title={`${run.count} tool ${run.count === 1 ? "call" : "calls"}: click for the steps`}
+        className="flex items-center gap-1.5 text-[14px] text-muted hover:text-text">
+        Worked{sec >= 1 ? ` · ${min ? `${min}m ${sec % 60}s` : `${sec}s`} in tools` : ""}
+        {run.failed > 0 && <span className="text-dim">· {run.failed} failed</span>}
+        <IconChevron className={`h-3.5 w-3.5 transition ${open ? "rotate-90" : ""}`} />
+      </button>
+      {open && <div className="mt-3 flex flex-col gap-4 border-l border-line pl-4">{children}</div>}
+    </div>
+  );
+}
+
+function Attachments({ files, sessionId, turnId, steps }: { files: string[]; sessionId: string | null; turnId?: string; steps: Step[] }) {
+  const rest = files.filter((f) => !isImage(f));
+  const native = nativeRun(steps);
+  const text = rest.filter((f) => /\.(md|json|txt)$/i.test(f));
+  const records = runFiles(steps);
+  const list = [...records, ...text.filter((f) => !records.some((r) => r.path === f)).map((path) => ({ path, label: "Attached" }))];
+  if (!rest.length && !native && !list.length) return null;
+  return (
+    <div className="mt-4 flex flex-col gap-3">
+      {native && <NativeCard run={native} />}
+      {rest.filter((f) => !text.includes(f)).map((f) => isZip(f) ? <ZipCard key={f} file={f} sessionId={sessionId} turnId={turnId} wide /> : <PathCard key={f} file={f} />)}
+      {list.length > 0 && <FilesCard files={list} sessionId={sessionId} />}
     </div>
   );
 }
@@ -194,12 +310,13 @@ function StepTime({ step }: { step: Step }) {
   return secs != null ? <>{` · ${secs}s`}</> : null;
 }
 
-function StepRow({ step, count = 1, onToggleGroup, nested = false }: { step: Step; count?: number; onToggleGroup?: () => void; nested?: boolean }) {
+function StepRow({ step, count = 1, onToggleGroup, nested = false, heldReason }: { step: Step; heldReason?: string | null; count?: number; onToggleGroup?: () => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
-  const skipped = skippedStep(step);
+  const reason = heldReason ?? skipReason(step);
+  const skipped = reason !== null;
   const icon = step.status === "running"
     ? <span className="fw-pulse inline-block h-2 w-2 rounded-full bg-accent" />
-    : skipped ? <span className="inline-block h-1.5 w-1.5 rounded-full bg-dim" title="Skipped as a repeat" />
+    : skipped ? <span className="inline-block h-1.5 w-1.5 rounded-full bg-dim" title="Did not run" />
     : step.status === "error" ? <IconX className="h-3.5 w-3.5 text-danger" />
     : step.status === "stopped" ? <span className="inline-block h-2 w-2 rounded-[2px] bg-dim" title="Stopped" />
     : <IconCheck className="h-3.5 w-3.5 text-accent" />;
@@ -211,7 +328,7 @@ function StepRow({ step, count = 1, onToggleGroup, nested = false }: { step: Ste
       <button className={`flex w-full items-center gap-2 py-0.5 text-left hover:text-text ${skipped ? "text-dim" : step.status === "error" ? "text-[#e4a0a0]" : "text-muted"}`}
         onClick={click} disabled={!click} title={`${step.line}\n${step.tool}`}>
         <span className="flex w-4 justify-center">{icon}</span>
-        <span className="truncate">{action}{skipped && <span className="text-dim"> · skipped, already done this turn</span>}</span>
+        <span className="truncate">{action}{skipped && <span className="text-dim"> · {reason}</span>}</span>
         {count > 1 && <span className="shrink-0 rounded-full bg-raised px-1.5 text-[11px] text-dim">×{count}</span>}
         <span className="ml-auto shrink-0 font-mono text-[11px] text-dim">{nested || !server ? toolName(step.tool) : server}<StepTime step={step} /></span>
       </button>
@@ -234,7 +351,7 @@ function StepGroup({ group }: { group: Step[] }) {
   const head: Step = { ...group[0], durationMs: total, summary: undefined };
   return (
     <>
-      <StepRow step={head} count={group.length} onToggleGroup={() => setOpen(!open)} />
+      <StepRow step={head} heldReason={skipReason(group[0])} count={group.length} onToggleGroup={() => setOpen(!open)} />
       {open && <li><ul className="ml-6 border-l border-line pl-2">{group.map((s) => <StepRow key={s.id} step={s} nested />)}</ul></li>}
     </>
   );
@@ -274,7 +391,13 @@ function Activity({ steps, live }: { steps: Step[]; live: boolean }) {
 
 const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
-export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
+const NO_STEPS: Step[] = [];
+
+export function MessageView({ item, live, sessionId, onRegenerate, tools, steps = NO_STEPS, onContinue }: {
+  /** Starts the next run (the last answer of an idle chat only). */
+  onContinue?: (command: string) => void;
+  /** The tool calls of the finished run this answer closes. */
+  steps?: Step[];
   item: Item; live: boolean; sessionId: string | null; onRegenerate?: () => void;
   /** Actions shown under this message (edit, rewind, versions…). */
   tools?: React.ReactNode;
@@ -305,12 +428,21 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
         </div>
       );
     }
-    case "assistant":
+    case "assistant": {
+      const next = onContinue && !item.note && !item.streaming ? nextCommands(steps, item.text) : { commands: [], text: item.text };
       return (
         <div className={item.note ? "text-[15px]" : ""} data-answer>
-          {item.text && <Markdown text={item.text} />}
+          {next.text && <Markdown text={next.text} />}
           {item.streaming && <span className="fw-pulse ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
-          {item.attachments?.length ? <Attachments files={item.attachments} sessionId={sessionId} turnId={item.turnId} /> : null}
+          {next.commands.length > 0 && (
+            <div className="mt-4 flex flex-col gap-2" data-next>
+              {next.commands.slice(0, 6).map((c) => (
+                <button key={c} onClick={() => onContinue!(c)} title="Start the next run with this message"
+                  className="w-full rounded-full bg-[#ececec] px-4 py-2 text-center text-[14px] font-medium text-black hover:bg-white">{c}</button>
+              ))}
+            </div>
+          )}
+          {!item.streaming && !item.note && <Attachments files={item.attachments ?? []} sessionId={sessionId} turnId={item.turnId} steps={steps} />}
           {!item.streaming && <AnswerImages text={item.text} files={item.attachments ?? []} sessionId={sessionId} />}
           {!item.streaming && !item.note && item.text && (
             <div className="mt-2 flex items-center gap-1">
@@ -329,6 +461,7 @@ export function MessageView({ item, live, sessionId, onRegenerate, tools }: {
           )}
         </div>
       );
+    }
     case "activity":
       return <Activity steps={item.steps} live={live} />;
     case "plan":

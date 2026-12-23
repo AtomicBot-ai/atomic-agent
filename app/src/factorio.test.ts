@@ -121,4 +121,14 @@ describe("checkpointBlock", () => {
     expect(b).not.toContain("empty");
     expect(checkpointBlock([])).toBe("");
   });
+  it("cont <mod> carries only that mod's checkpoint", () => {
+    const r = (project: string, mod: string, objectives = ["do " + mod]) => ({ project, objectives, updatedAt: 1, sha256: "a".repeat(64), mods: [mod] });
+    const all = [r("T/ric", "Real Industrial Chemistry"), r("T/foi", "Forgeworks: Orbital Industry"), r("T/fsf", "Stellar Foundry", [])];
+    const b = checkpointBlock(all, 1, "cont Forgeworks: Orbital Industry");
+    expect(b).toContain("T/foi"); expect(b).not.toContain("T/ric");
+    expect(checkpointBlock(all, 1, "note\ncont forgeworks orbital industry")).not.toContain("T/ric");
+    expect(checkpointBlock(all, 1, "cont Stellar Foundry")).toBe("");
+    expect(checkpointBlock(all, 1, "cont")).toContain("T/ric");
+    expect(checkpointBlock(all, 1, "cont Something Else")).toContain('The request says "Something Else"');
+  });
 });

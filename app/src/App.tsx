@@ -3,7 +3,8 @@ import * as api from "./api";
 import type { AgentStatus, Approval, CodingMode, ReasoningLevel, SessionRow } from "./api";
 import { applyEvent, displayedRequest, itemsFromSession, sessionTitle, type ChatEvent, type Item } from "./model";
 import { Sidebar } from "./components/Sidebar";
-import { MessageView } from "./components/Message";
+import { MessageView, Worked } from "./components/Message";
+import { finishedRuns } from "./run";
 import { ResumeCard } from "./components/ResumeCard";
 import { Composer } from "./components/Composer";
 import { ApprovalCard, StatusScreen } from "./components/Cards";
@@ -265,7 +266,7 @@ export default function App() {
         : buildTurn(text, ctx, current, session, mode === "plan");
       // Development turns carry the saved bridge checkpoint (on by default) and, opt-in per project, the native acceptance list.
       if (built.development && projectOfTurn && !isPrivate && (prefs.sendCheckpoint(projectOfTurn) || prefs.sendAcceptance(projectOfTurn))) {
-        const block = (prefs.sendCheckpoint(projectOfTurn) ? checkpointBlock(await api.projectObjectives(projectOfTurn).catch(() => [])) : "")
+        const block = (prefs.sendCheckpoint(projectOfTurn) ? checkpointBlock(await api.projectObjectives(projectOfTurn).catch(() => []), undefined, text) : "")
           + (prefs.sendAcceptance(projectOfTurn) ? acceptanceBlock(await api.acceptanceGet(projectOfTurn).catch(() => [])) : "");
         // Before the "User request:" line the prefix ends with, so the request stays last.
         const marker = "\n\nUser request:\n";
@@ -428,6 +429,7 @@ export default function App() {
   const elsewhere = approvals.length - mine.length;
   const page = !settings && !pluginsPage && projectPage ? projects.projects.find((p) => p.id === projectPage) ?? null : null;
   const chatView = !page && !settings && !pluginsPage;
+  const runs = finishedRuns(shown, busy);
   const lastAnswer = (() => { for (let i = shown.length - 1; i >= 0; i--) { if (shown[i].kind === "user") return -1; if (shown[i].kind === "assistant") return i; } return -1; })();
   const level = chatLevels[current ?? "new"] ?? "auto";
   const row = current ? allSessions.find((s) => s.id === current) : undefined;
@@ -495,8 +497,8 @@ export default function App() {
               </Select>
             )}
             <span className="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-muted" title={llama?.url ?? ""}>
-              <span className={`h-2 w-2 rounded-full ${llama?.reachable ? "bg-accent" : "bg-warn"}`} />
-              {llama?.reachable ? "Local model ready" : "Local model not reachable"}
+              <span title={llama?.reachable ? llama.url : [llama?.url, llama?.error].filter(Boolean).join(": ")} className={`h-2 w-2 rounded-full ${llama?.reachable ? "bg-accent" : "bg-warn"}`} />
+              <span title={llama?.reachable ? llama.url : [llama?.url, llama?.error].filter(Boolean).join(": ")}>{llama?.reachable ? "Local model ready" : "Local model not reachable"}</span>
             </span>
             {chatView && current && !busy && (
               <ChatMenu title={title} archived={!!row?.archived} pinned={!!current && pinned.includes(current)} onAction={(a, t) => void manage(a, t)} />
@@ -560,7 +562,7 @@ export default function App() {
                   <div className="mt-[18vh] text-center">
                     <h2 className="text-2xl font-semibold">{chatProject ? `New chat in ${chatProject.name}` : "What are we building?"}</h2>
                     <p className="mt-2 text-sm text-muted">{chatProject ? "It follows this project's instructions and works in its folder." : "Chats here use the same agent, tools and history as Forgeworks AI."}</p>
-                    {!current && chatProject && <ResumeCard projectId={chatProject.id} onResume={() => void send("cont")} />}
+                    {!current && chatProject && <ResumeCard projectId={chatProject.id} onResume={(cmd) => void send(cmd)} />}
                     {!current && chatProject && (
                       <div className="mx-auto mt-6 flex max-w-xl flex-wrap justify-center gap-2">
                         {prefs.starters(chatProject.id).map((st) => (
@@ -579,6 +581,11 @@ export default function App() {
                   </div>
                 )}
                 {shown.map((it, i) => {
+                  const run = runs.find((x) => i >= x.from && i <= x.answer);
+                  if (run && i > run.from && i < run.answer) return null;
+                  if (run && i === run.from) {
+                    return <Worked key={it.id} run={run}>{shown.slice(run.from, run.answer).map((x) => <MessageView key={x.id} item={x} sessionId={current} live={false} />)}</Worked>;
+                  }
                   let tools: React.ReactNode = null;
                   if (!busy && current && it.kind === "user" && !it.steered) {
                     const k = all.slice(0, hidden + i).filter((x) => x.kind === "user" && !x.steered).length;
@@ -589,7 +596,7 @@ export default function App() {
                     tools = <button className="rounded-lg px-2 py-1 text-xs text-dim hover:bg-raised hover:text-text" onClick={() => setDialog({ kind: "previous" })}>Earlier answers ({previous.length})</button>;
                   }
                   return (
-                    <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1} tools={tools}
+                    <MessageView key={it.id} item={it} sessionId={current} live={busy && i === shown.length - 1} tools={tools} steps={run?.steps} onContinue={!busy && current && i === lastAnswer ? (cmd) => void send(cmd) : undefined}
                       onRegenerate={!busy && it.kind === "assistant" && !it.note && i === lastAnswer ? () => void regenerate() : undefined} />
                   );
                 })}

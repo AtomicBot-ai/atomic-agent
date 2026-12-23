@@ -7,7 +7,7 @@ import type { TurnContext } from "./development";
 
 export type AgentStatus =
   | { state: "starting"; step: string }
-  | { state: "ready"; port: number; llama: { url?: string; reachable?: boolean } | null }
+  | { state: "ready"; port: number; llama: { url?: string; reachable?: boolean; error?: string | null } | null }
   | { state: "desktopOpen"; pid: number }
   | { state: "error"; message: string };
 
@@ -30,7 +30,7 @@ export interface Approval {
   commandShape?: string;
 }
 
-export const health = () => invoke<{ llama?: { url?: string; reachable?: boolean } }>("api_get", { path: "/health" });
+export const health = () => invoke<{ llama?: { url?: string; reachable?: boolean; error?: string | null } }>("api_get", { path: "/health" });
 export const agentStatus = () => invoke<AgentStatus | null>("agent_status");
 export const restartAgent = () => invoke<void>("agent_restart");
 export const newId = () => invoke<string>("new_id");
@@ -193,6 +193,8 @@ export interface Delivery {
 export const verifyZip = (sessionId: string, path: string, turnId?: string | null) =>
   invoke<Delivery>("verify_zip", { sessionId, path, turnId: turnId ?? null });
 /** Save a copy of a checked ZIP; resolves to the saved path, or null if the dialog was cancelled. */
+/** A run's text record (Markdown, JSON or text inside the chat folder or its workspace). */
+export const recordRead = (sessionId: string, path: string) => invoke<string>("record_read", { sessionId, path });
 export const saveZip = (token: string) => invoke<string | null>("save_zip", { token });
 
 /** A build in the bridge's Builds folder, checked with that folder as its root. */

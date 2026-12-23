@@ -58,6 +58,26 @@ describe("stored sessions", () => {
 describe("live turns", () => {
   const t = (event: string, data: unknown) => ({ turnId: "T", event, data });
 
+  it("a steer closes the draft before it and names who steered", () => {
+    let items = applyEvent([{ kind: "user", id: "u", text: "go" }], t("delta", { choices: [{ delta: { content: "Draft" } }] }));
+    items = applyEvent(items, t("steer_applied", {}));
+    expect(items[1]).toMatchObject({ kind: "assistant", streaming: false });
+    expect((items[2] as any).text).toMatch(/^Your message/);
+    items = applyEvent([...items, { kind: "notice", id: "g", text: "Recovery guidance queued.", tone: "warn" }], t("steer_applied", {}));
+    expect((items.at(-1) as any).text).toMatch(/^The Guard/);
+  });
+
+  it("an error the run recovered from is not left red; a final one is", () => {
+    const err = t("error", { failure: { phrase: "This chat is too long for the model." } });
+    const items = applyEvent([{ kind: "user", id: "u", text: "go" }], err);
+    expect(items.at(-1)).toMatchObject({ kind: "notice", tone: "error" });
+    expect(applyEvent(items, t("done", null)).at(-1)).toMatchObject({ tone: "error" });
+    const after = applyEvent(items, t("tool_progress", { call_id: "1", tool: "x.y", line: "y" }));
+    expect(after.map((i) => i.kind)).toEqual(["user", "notice", "activity"]);
+    expect(after[1]).toMatchObject({ tone: "info" });
+    expect(applyEvent([...items, { kind: "user", id: "u2", text: "cont" }], t("tool_progress", { call_id: "1", tool: "x.y", line: "y" }))[1]).toMatchObject({ tone: "error" });
+  });
+
   it("streams text, tools and attachments, then settles", () => {
     let items: Item[] = [{ kind: "user", id: "u", text: "go" }];
     items = applyEvent(items, t("delta", { choices: [{ delta: { content: "Look" } }] }));
@@ -157,6 +177,9 @@ describe("tool rows", () => {
     expect(sk(steps[2])).toBe(true);
     expect(fails(steps)).toBe(1);
     expect(fold(steps).map((g) => g.length)).toEqual([2, 1, 1, 1]);
+    const held = ["Build deferred once for review. No ZIP created. x", "A ZIP already exists for this source this turn. x", "Campaign already read this turn. x", "not run: it came after `mcp.b.factorio_edit` (call 1 of 2) in the same batch, and that call failed"];
+    expect(fails(held.map((t, i) => mk("h" + i, "b", "error", t)))).toBe(0);
+    expect(fails([mk("p", "b", "error", "Delivery paused after a failed check or build (x)"), mk("q", "b", "error", "EDIT REJECTED. Build deferred once for review.")])).toBe(2);
     expect(fold([mk("a", "read", "error", "x"), mk("b", "read", "error", "x"), mk("c", "read", "ok")]).map((g) => g.length)).toEqual([2, 1]);
   });
 });

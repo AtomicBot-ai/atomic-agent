@@ -318,6 +318,25 @@ pub struct Objectives {
     pub updated_at: u64,
     /// SHA-256 of the record file: the bridge's checkpoint revision (`expected_sha256` for an update).
     pub sha256: String,
+    /// Titles of the mods in that folder (its own info.json, or each modsrc mod), for `cont <title>`.
+    pub mods: Vec<String>,
+}
+
+/// The title in a mod folder's info.json, or its name when it has no title.
+fn mod_title(dir: &Path) -> Option<String> {
+    let file = dir.join("info.json");
+    if fs::metadata(&file).ok()?.len() > 256 * 1024 { return None; }
+    let v: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+    text("title").or_else(|| text("name"))
+}
+
+fn mod_titles(dir: &Path) -> Vec<String> {
+    if let Some(t) = mod_title(dir) { return vec![t]; }
+    let mut out: Vec<String> = fs::read_dir(dir.join("modsrc")).map(|e| e.flatten().take(50).filter_map(|e| mod_title(&e.path())).collect()).unwrap_or_default();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The bridge workspace holding this folder: the nearest ancestor (or itself) with `Factorio-Mods/Tests`.
@@ -349,7 +368,7 @@ pub fn objectives(p: &Project) -> Vec<Objectives> {
         if !ws.join(project).starts_with(folder) { continue; }
         let objectives = v["objectives"].as_array().map(|l| l.iter().filter_map(|o| o.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let updated_at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-        out.push(Objectives { project: project.into(), objectives, updated_at, sha256: sha256_hex(&raw) });
+        out.push(Objectives { project: project.into(), objectives, updated_at, sha256: sha256_hex(&raw), mods: mod_titles(&ws.join(project)) });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     out
@@ -379,6 +398,11 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].objectives, vec!["a", "b"]);
         assert_eq!(got[0].sha256, sha256_hex(body));
+        assert!(got[0].mods.is_empty());
+        let m = tests.join("kit/modsrc/foi_0.15.0");
+        fs::create_dir_all(&m).unwrap();
+        fs::write(m.join("info.json"), r#"{"name": "foi", "title": "Forgeworks:  Orbital Industry"}"#).unwrap();
+        assert_eq!(objectives(&p)[0].mods, vec!["Forgeworks: Orbital Industry"]);
     }
 
     #[test]

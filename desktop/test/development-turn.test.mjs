@@ -37,7 +37,7 @@ test('delivery instructions preserve project rules and respect agent length limi
     const original={name:'Mods',text:'x'.repeat(n)};
     const {instructions,fallback}=developmentInstructions(original,'Mods');
     assert.ok(instructions.text.startsWith(original.text)&&instructions.text.length<=16000);
-    for(const word of ['### Summary','### Changes','### Tests','### Still open','Check and Result','Native gameplay','attachments'])assert.ok((instructions.text+fallback).includes(word));
+    for(const word of ['### Changes','### Verification','### Still open','### Next implementation priority','Check and Result','Native gameplay','attachments'])assert.ok((instructions.text+fallback).includes(word));
     assert.ok(!fallback.includes('Fresh tests'));
   }
 });

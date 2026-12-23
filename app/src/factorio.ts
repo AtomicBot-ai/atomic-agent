@@ -177,13 +177,26 @@ export function historyByKit(runs: LuaRun[]): Array<{ kit: string; runs: LuaRun[
   }).sort((a, b) => (b.runs[b.runs.length - 1]?.at ?? 0) - (a.runs[a.runs.length - 1]?.at ?? 0));
 }
 
+/** What follows `cont` on a message's last line: `cont Forgeworks: Orbital Industry` → that title. */
+export function continuedMod(message: string): string | null {
+  return /^cont\s+(\S[^?\n]{0,179})$/i.exec(message.split(/\r?\n/).at(-1)?.trim() ?? "")?.[1].trim() ?? null;
+}
+
+const modKey = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export const sameMod = (a: string, b: string): boolean => modKey(a) !== "" && modKey(a) === modKey(b);
+
 /**
  * The project's saved bridge checkpoints for a development turn ("" when none): the newest record
  * first (at most 3), with the revision the model passes as expected_sha256 when it updates it.
  * A new or compacted chat resumes from these instead of starting over.
  */
-export function checkpointBlock(records: Array<{ project: string; objectives: string[]; updatedAt: number; sha256: string }>, now = Date.now()): string {
-  const usable = records.filter((r) => r.objectives.length > 0).slice(0, 3);
+export function checkpointBlock(records: Array<{ project: string; objectives: string[]; updatedAt: number; sha256: string; mods?: string[] }>, now = Date.now(), request = ""): string {
+  // `cont <mod title>`: only that mod's checkpoints; other mods' objectives would send the run off course.
+  const named = continuedMod(request);
+  const saved = records.filter((r) => r.objectives.length > 0);
+  const own = named ? saved.filter((r) => r.mods?.some((m) => sameMod(m, named))) : [];
+  const known = named !== null && records.some((r) => r.mods?.some((m) => sameMod(m, named)));
+  const usable = (own.length || known ? own : saved).slice(0, 3);
   if (!usable.length) return "";
   const age = (ms: number) => {
     const m = Math.max(0, Math.round((now - ms) / 60000));
@@ -194,6 +207,7 @@ export function checkpointBlock(records: Array<{ project: string; objectives: st
     parts.push(`${r.project} (revision ${r.sha256}, saved ${age(r.updatedAt)}):`);
     r.objectives.forEach((o) => parts.push(`- ${o}`));
   }
+  if (named && !own.length) parts.push(`The request says "${named}". If that names a mod, use only a checkpoint that belongs to it; none here is matched to it.`);
   parts.push("Continue the first open objective. When objectives change, save them with factorio_checkpoint using that path and expected_sha256 = the revision above.", "", "");
   return parts.join("\n");
 }

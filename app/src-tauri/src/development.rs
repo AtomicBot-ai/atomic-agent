@@ -424,8 +424,39 @@ pub fn builds_root(folder: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Reads a small text record below `folder` or its workspace's Factorio-Mods; links out of them are refused.
+pub fn record_text(folder: &Path, path: &Path) -> Result<String, String> {
+    const MAX: u64 = 2 * 1024 * 1024;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["md", "json", "txt"].contains(&ext.as_str()) { return Err("Only Markdown, JSON and text records open here.".into()); }
+    let full = std::fs::canonicalize(if path.is_absolute() { path.to_path_buf() } else { folder.join(path) }).map_err(|_| "The file is no longer there.".to_string())?;
+    let roots = [Some(folder.to_path_buf()), workspace_for(folder).map(|w| w.join("Factorio-Mods"))];
+    if !roots.into_iter().flatten().filter_map(|r| std::fs::canonicalize(r).ok()).any(|r| full.starts_with(r)) {
+        return Err("That file is outside this chat's folder.".into());
+    }
+    let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX { return Err("That file is too large to show here.".into()); }
+    String::from_utf8(std::fs::read(&full).map_err(|e| e.to_string())?).map_err(|_| "That file is not text.".into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn records_open_only_inside_the_chat_folder() {
+        let d = std::env::temp_dir().join(format!("fw-rec-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("kit")).unwrap();
+        std::fs::write(d.join("kit/A.md"), "# hi").unwrap();
+        std::fs::write(d.join("secret.md"), "no").unwrap();
+        std::fs::write(d.join("kit/run.sh"), "no").unwrap();
+        let kit = d.join("kit");
+        assert_eq!(super::record_text(&kit, &kit.join("A.md")).unwrap(), "# hi");
+        assert_eq!(super::record_text(&kit, std::path::Path::new("A.md")).unwrap(), "# hi");
+        for bad in ["../secret.md", "run.sh", "missing.md"] { assert!(super::record_text(&kit, std::path::Path::new(bad)).is_err(), "{bad}"); }
+        std::os::unix::fs::symlink(d.join("secret.md"), kit.join("link.md")).unwrap();
+        assert!(super::record_text(&kit, std::path::Path::new("link.md")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn changelog_helpers() {
         let d = std::env::temp_dir().join(format!("fw-cl-{}", std::process::id()));
