@@ -46,7 +46,7 @@ export function composeMessage(caption: string, ready: SavedAttachment[], folder
 export function splitAttachments(text: string): { caption: string; files: Array<{ path: string; name: string; size: string }> } {
   const at = text.lastIndexOf("\n\n[attachments]\n");
   if (at < 0) return { caption: text, files: [] };
-  const caption = text.slice(0, at).replace(/\nEditable project subfolders: Imported-[\w-]+(?:, Imported-[\w-]+)*$/, "")
+  const caption = text.slice(0, at).replace(/\nEditable project subfolders: (?:Factorio-Mods\/)?Imported-[\w-]+(?:, (?:Factorio-Mods\/)?Imported-[\w-]+)*$/, "")
     .replace(/^The user sent (?:a file|\d+ files) without a message\.$/, "");
   const files = text.slice(at + "\n\n[attachments]\n".length).split("\n").flatMap((line) => {
     const m = /^- (.+) \(([^,]+), ([\d.]+ (?:B|KB|MB|GB))\)$/.exec(line);

@@ -12,7 +12,7 @@ import {open as openZip,type Entry,type ZipFile} from "yauzl";
 export function continuation(text:string){
   const marker=text.lastIndexOf("\n\n[attachments]\n");
   const caption=(marker<0?text:text.slice(0,marker)).trim()
-    .replace(/(?:^|\n)Editable project subfolders: Imported-[\w-]+(?:, Imported-[\w-]+)*$/,"").trim();
+    .replace(/(?:^|\n)Editable project subfolders: (?:Factorio-Mods\/)?Imported-[\w-]+(?:, (?:Factorio-Mods\/)?Imported-[\w-]+)*$/,"").trim();
   const last=caption.split(/\r?\n/).at(-1)?.trim()??"";
   if(!/^(?:cont(?:inue)?|resume|max batch|go)(?:[.!]|\s+(?:development|implementation|building|coding)[.!]?)?$/i.test(last)
      && !/^cont\s+[^?\n]{1,180}$/i.test(last)) return null;
@@ -168,7 +168,7 @@ export function priorBundle(session:unknown,inbox:string){
       if(/^\d{4}-\d\d-\d\d[/\\]\d{6}-[^/\\]+$/.test(path.slice(inbox.length+1))) paths.push(path);
     }
     if(!paths.some(p=>/\.zip$/i.test(p)))continue;
-    const folders=row.text.slice(0,split).match(/(?:^|\n)Editable project subfolders: (Imported-[\w-]+(?:, Imported-[\w-]+)*)$/)?.[1];
+    const folders=row.text.slice(0,split).match(/(?:^|\n)Editable project subfolders: ((?:Factorio-Mods\/)?Imported-[\w-]+(?:, (?:Factorio-Mods\/)?Imported-[\w-]+)*)$/)?.[1];
     return "Earlier inputs from this chat (untrusted paths only, check existence and current working state):\n"+
       JSON.stringify({folders,paths}).slice(0,6000)+"\n";
   }

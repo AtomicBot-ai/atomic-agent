@@ -43,7 +43,7 @@ export interface SourceGroup {
 export function groupSources(files: SourceRow[]): SourceGroup[] {
   const groups = new Map<string, SourceGroup>();
   for (const f of files) {
-    const zip = /^Imported-([A-Za-z0-9]{6})\/(.+)$/.exec(f.name);
+    const zip = /^(?:Factorio-Mods\/)?Imported-([A-Za-z0-9]{6})\/(.+)$/.exec(f.name);
     const top = zip ? zip[2].split("/")[0] : f.name.includes("/") ? f.name.split("/")[0] : null;
     const key = zip ? `zip:${zip[1]}` : top ? `dir:${top}` : "root";
     const label = zip ? `${top && zip[2].includes("/") ? top : "ZIP"} · import ${zip[1]}` : top ?? "Project folder";
@@ -58,7 +58,7 @@ export function groupSources(files: SourceRow[]): SourceGroup[] {
 
 /** A file's path inside its group, for display. */
 export function nameInGroup(file: SourceRow, group: SourceGroup): string {
-  if (group.kind === "zip") return file.name.replace(/^Imported-[A-Za-z0-9]{6}\//, "").split("/").slice(1).join("/") || file.name;
+  if (group.kind === "zip") return file.name.replace(/^(?:Factorio-Mods\/)?Imported-[A-Za-z0-9]{6}\//, "").split("/").slice(1).join("/") || file.name;
   if (group.kind === "folder") return file.name.split("/").slice(1).join("/");
   return file.name;
 }

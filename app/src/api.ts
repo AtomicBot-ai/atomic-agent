@@ -108,6 +108,9 @@ export interface StoredSources {
 }
 export const sourcesGet = (projectId: string) => invoke<StoredSources>("sources_get", { projectId });
 export const sourcesSave = (projectId: string, data: StoredSources) => invoke<StoredSources>("sources_save", { projectId, data });
+/** Pick any files: ZIPs are unpacked, outside files copied in, text linked; null when cancelled. */
+export type AddedFiles = { linked: number; folders: string[]; copied: string[]; notes: string[] };
+export const sourcesAdd = (projectId: string) => invoke<AddedFiles | null>("sources_add", { projectId });
 export const sourcesLink = (projectId: string) => invoke<StoredSources["files"]>("sources_link", { projectId });
 export interface EditState { text: string; revision: string; history: Array<{ id: string; name: string; after: string; time: number }>; prior: string | null }
 export const sourceEdit = (projectId: string, name: string, opts: { revision?: string; text?: string; checkpoint?: string } = {}) =>

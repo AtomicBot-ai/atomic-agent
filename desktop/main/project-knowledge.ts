@@ -63,7 +63,7 @@ export function retrieve(data: Knowledge, query: string, included?:string[], lim
   const resume=/^\s*(cont|continue|resume|go|max batch)\b/i.test(query);
   // Extraction adds one random parent. Only shadow the identical relative
   // archive path, never a basename shared by two different mods.
-  const live=new Set(data.files.filter(f=>f.linked).map(f=>f.name.replace(/^Imported-[A-Za-z0-9]{6}\//,"")));
+  const live=new Set(data.files.filter(f=>f.linked).map(f=>f.name.replace(/^(?:Factorio-Mods\/)?Imported-[A-Za-z0-9]{6}\//,"")));
   const pinned=new Set(data.files.filter(f=>f.pinned).map(f=>f.name));
   const hits=[];
   for(const file of data.files){
@@ -71,7 +71,7 @@ export function retrieve(data: Knowledge, query: string, included?:string[], lim
     if(!file.text || file.unavailable || (!file.linked && live.has(file.name))) continue;
     const rules=/(^|\/)(updated-)?(forgeworks-)?(project-)?rules\.md$/.test(name);
     const state=/(^|\/)(forgeworks-project-state|project-spec|living-spec|checkpoint|handoff)\.md$/.test(name);
-    const inherited=file.linked && pinned.has(file.name.replace(/^Imported-[A-Za-z0-9]{6}\//,""));
+    const inherited=file.linked && pinned.has(file.name.replace(/^(?:Factorio-Mods\/)?Imported-[A-Za-z0-9]{6}\//,""));
     const priority=(file.pinned||inherited?100:0)+(rules?60:state?50:0);
     const boost=terms.filter(t=>name.includes(t)).length*4+
       (resume && /continuation|checkpoint|handoff|progress|readme|info\.json/.test(name)?3:0);

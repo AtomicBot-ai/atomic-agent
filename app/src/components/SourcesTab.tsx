@@ -28,6 +28,8 @@ export function SourcesTab({ project }: { project: Project }) {
   const [list, setList] = useState<Sources | null>(null);
   const [data, setData] = useState<StoredSources | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [added, setAdded] = useState<api.AddedFiles | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -57,15 +59,14 @@ export function SourcesTab({ project }: { project: Project }) {
   if (error && !data) return <p className="text-sm text-danger">{error}</p>;
   if (!list || !data) return <p className="text-sm text-dim">Loading sources…</p>;
 
-  const link = async () => {
-    setError(null);
+  const add = async () => {
+    setError(null); setAdded(null); setImporting(true);
     try {
-      const picked = await api.sourcesLink(project.id);
-      if (!picked.length) return;
-      const names = new Set(data.files.map((f) => f.name));
-      const added = picked.filter((f) => !names.has(f.name));
-      await save({ ...data, files: [...data.files, ...added] }, `Linked ${added.length} ${added.length === 1 ? "file" : "files"}`);
-    } catch (e) { setError(errText(e)); }
+      const r = await api.sourcesAdd(project.id);
+      if (!r) return;
+      const [l, d] = await Promise.all([api.projectSources(project.id), api.sourcesGet(project.id)]);
+      setList(l); setData(d); setAdded(r);
+    } catch (e) { setError(errText(e)); } finally { setImporting(false); }
   };
   const setFile = (name: string, change: "pin" | "unpin" | "remove") => {
     const files = change === "remove" ? data.files.filter((f) => f.name !== name)
@@ -103,9 +104,17 @@ export function SourcesTab({ project }: { project: Project }) {
         <div className="flex items-center gap-2">
           <h3 className="flex-1 text-sm text-muted">{data.files.length} {data.files.length === 1 ? "file" : "files"}</h3>
           {saved && <span className="text-xs text-accent">{saved}</span>}
-          <button className={btn} onClick={() => void link()}>Link files…</button>
+          <button className={btn} disabled={importing} onClick={() => void add()}>{importing ? "Adding…" : "Add files…"}</button>
         </div>
-        {groups.length === 0 && <p className="mt-4 text-center text-sm text-dim">No sources yet. Link files from the project folder, or attach a ZIP in a chat with "Unpack attached ZIPs" on.</p>}
+        {added && (
+          <div role="status" className="mt-2 rounded-lg border border-line bg-panel px-3 py-2 text-xs text-muted">
+            {added.folders.map((f) => <p key={f}>Unpacked into <span className="font-mono text-fg">{f}</span></p>)}
+            {added.copied.length > 0 && <p>Copied into the project: <span className="font-mono text-fg">{added.copied.join(", ")}</span></p>}
+            <p>{added.linked} {added.linked === 1 ? "file" : "files"} added to Sources</p>
+            {added.notes.map((n) => <p key={n} className="text-dim">{n}</p>)}
+          </div>
+        )}
+        {groups.length === 0 && <p className="mt-4 text-center text-sm text-dim">No sources yet. Add files from anywhere: ZIPs are unpacked and other files are copied into the project.</p>}
         <div className="mt-3 flex flex-col gap-2">
           {groups.map((g) => (
             <Group key={g.key} group={g} expanded={open.has(g.key)} onShow={show} onEdit={setEditing} onFile={setFile} onRemove={() => removeGroup(g)}

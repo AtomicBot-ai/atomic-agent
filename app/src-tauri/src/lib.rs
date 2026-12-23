@@ -428,6 +428,18 @@ async fn sources_link(project_id: String, handle: AppHandle) -> Result<Vec<Value
     tauri::async_runtime::spawn_blocking(move || sources::link_files(&p, &paths)).await.map_err(|e| e.to_string())?
 }
 
+/// Pick files from anywhere and put them where they belong in the project (None when cancelled).
+#[tauri::command]
+async fn sources_add(project_id: String, handle: AppHandle) -> Result<Option<sources::Added>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let state = state_dir()?;
+    let p = find_project(&state, &project_id)?;
+    let picked = handle.dialog().file().set_title("Add files to project").blocking_pick_files().unwrap_or_default();
+    let paths: Vec<_> = picked.into_iter().filter_map(|x| x.into_path().ok()).collect();
+    if paths.is_empty() { return Ok(None); }
+    tauri::async_runtime::spawn_blocking(move || sources::add_files(&state, &p, &paths)).await.map_err(|e| e.to_string())?.map(Some)
+}
+
 /// The source editor: open, read a checkpoint, or save (a checkpoint of the old text first).
 #[tauri::command]
 fn source_edit(project_id: String, name: String, revision: Option<String>, text: Option<String>, checkpoint: Option<String>) -> Result<sources::EditState, String> {
@@ -1061,7 +1073,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![agent_status, agent_restart, api_get, steer, resolve_approval, chat_send, chat_cancel, new_id,
             projects_list, project_save, project_delete, chat_assign, project_sources, project_source_text, project_objectives, folder_exists, verify_zip, save_zip,
             verify_build, turn_context, factorio_panel, api_call, guard_record, guard_memo, bridge_status, export_chat, quit_now,
-            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
+            attach_pick, attach_develop, attach_discard, sources_get, sources_save, sources_link, sources_add, source_edit, mcp_sign_in, models_cli, live_turns, app_info, attach_bytes, mention_list, mention_read,
             release_check, build_compare, acceptance_get, acceptance_save, update_check, open_url, reveal_build, release_stable,
             open_chat_window, changelog_targets, changelog_insert,
             plugin_cli, plugin_pick, plugin_install, plugin_bundled_version,

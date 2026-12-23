@@ -151,14 +151,25 @@ fn random_suffix() -> String {
     b.iter().map(|x| CHARS[*x as usize % CHARS.len()] as char).collect()
 }
 
+/// Where an unpacked ZIP belongs: `Factorio-Mods/` when the project has that folder and the ZIP holds mod
+/// files (the bridge's Factorio tools only work in there), otherwise the project folder itself.
+fn zip_home(zip: &Path, root: &Path) -> &'static str {
+    if !fs::symlink_metadata(root.join("Factorio-Mods")).is_ok_and(|m| m.is_dir()) { return ""; }
+    let Ok(f) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(zip) else { return "" };
+    let Ok(archive) = zip::ZipArchive::new(f) else { return "" };
+    let modlike = archive.file_names().flatten().any(|n| n.ends_with(".lua") || n.rsplit('/').next() == Some("info.json"));
+    if modlike { "Factorio-Mods/" } else { "" }
+}
+
 /// Unpack `zip` into a new `Imported-XXXXXX` folder of the project and return its text files as linked sources.
 fn develop_zip(zip: &Path, folder: &Path) -> Result<(String, Vec<Value>), String> {
     let root = fs::canonicalize(folder).map_err(|_| "The project folder is missing.".to_string())?;
     let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(zip).map_err(|_| "Could not open the ZIP.".to_string())?;
     let before = file.metadata().map_err(|e| e.to_string())?;
     if !before.is_file() || before.len() > 500 * 1024 * 1024 { return Err("Choose a regular ZIP up to 500 MiB.".into()); }
+    let home = zip_home(zip, &root);
     let (dest, dir_name) = loop {
-        let name = format!("Imported-{}", random_suffix());
+        let name = format!("{home}Imported-{}", random_suffix());
         let d = root.join(&name);
         match fs::DirBuilder::new().mode(0o700).create(&d) {
             Ok(()) => break (d, name),
@@ -220,8 +231,87 @@ fn develop_zip(zip: &Path, folder: &Path) -> Result<(String, Vec<Value>), String
 
 /// The desktop's `importAttachedZip`: only for a project with "extract" on.
 pub fn import_attached_zip(state: &Path, p: &Project, zip: &Path) -> Result<Option<Imported>, String> {
-    let prior = stored(state, p);
-    if prior["extract"] != json!(true) { return Ok(None); }
+    if stored(state, p)["extract"] != json!(true) { return Ok(None); }
+    import_zip(state, p, zip).map(Some)
+}
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Added { pub linked: usize, pub folders: Vec<String>, pub copied: Vec<String>, pub notes: Vec<String> }
+
+/// Copy an outside file into the project folder. Never overwrites: the same bytes reuse the file that is
+/// there, different bytes get `name (2).ext`. Returns the name inside the project.
+fn copy_in(path: &Path, root: &Path) -> Result<(String, bool), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !safe_name(&name) { return Err(format!("{name}: hidden, credential and build-folder names are not added to projects.")); }
+    let mut src = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).map_err(|e| format!("{name}: {e}"))?;
+    let meta = src.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > 500 * 1024 * 1024 { return Err(format!("{name}: choose a regular file up to 500 MiB.")); }
+    let (stem, ext) = match name.rsplit_once('.') { Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")), _ => (name.clone(), String::new()) };
+    for n in 1..=99 {
+        let candidate = if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") };
+        let dest = root.join(&candidate);
+        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&dest) {
+            Ok(mut out) => {
+                let done = std::io::copy(&mut src, &mut out).and_then(|c| if c == meta.len() { out.sync_all() } else { Err(std::io::Error::other("the file changed while it was copied")) });
+                if let Err(e) = done { let _ = fs::remove_file(&dest); return Err(format!("{name}: {e}")); }
+                return Ok((candidate, true));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let same = fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == meta.len())
+                    && fs::read(&dest).ok().zip(fs::read(path).ok()).is_some_and(|(a, b)| a == b);
+                if same { return Ok((candidate, false)); }
+            }
+            Err(e) => return Err(format!("{name}: {e}")),
+        }
+    }
+    Err(format!("{name}: too many copies of this name in the project."))
+}
+
+/// The Sources page's "Add files…": anything from anywhere, put where it belongs. ZIPs are unpacked, files
+/// from outside the project are copied in, text files are linked. One bad file does not stop the others.
+pub fn add_files(state: &Path, p: &Project, paths: &[PathBuf]) -> Result<Added, String> {
+    if paths.len() > 256 { return Err("Select at most 256 files.".into()); }
+    let root = fs::canonicalize(&p.folder).map_err(|_| "The project folder is missing.".to_string())?;
+    let mut r = Added::default();
+    for path in paths {
+        let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            match import_zip(state, p, path) {
+                Ok(i) => { r.linked += i.added; r.folders.push(i.directory); }
+                Err(e) => r.notes.push(format!("{shown}: {e}")),
+            }
+            continue;
+        }
+        let inside = path.strip_prefix(&root).ok().map(|x| x.to_string_lossy().into_owned());
+        let name = match inside {
+            Some(n) => n,
+            None => match copy_in(path, &root) {
+                Ok((n, new)) => { if new { r.copied.push(n.clone()); } n }
+                Err(e) => { r.notes.push(e); continue; }
+            },
+        };
+        let mut data = stored(state, p);
+        if data["files"].as_array().is_some_and(|l| l.iter().any(|f| f["name"] == json!(name))) { r.notes.push(format!("{name}: already in Sources.")); continue; }
+        let linked = link_files(p, &[root.join(&name)]).and_then(|mut one| {
+            let source = one.pop().ok_or("Nothing to link.")?;
+            let left = TEXT_LIMIT as i64 - serde_json::to_vec(&data).map(|v| v.len() as i64).unwrap_or(0) - 4;
+            let list = data["files"].as_array_mut().ok_or("Invalid project sources.")?;
+            if list.len() >= 256 || serde_json::to_vec(&source).map(|v| v.len() as i64).unwrap_or(i64::MAX) + 1 > left { return Err("Sources are full.".to_string()); }
+            list.push(source);
+            save(state, p, &data)
+        });
+        match linked {
+            Ok(_) => r.linked += 1,
+            Err(e) if e.contains("Binary content") || e.contains("Not UTF-8") => r.notes.push(format!("{name}: in the project folder; not text, so it is not quoted in chats.")),
+            Err(e) => r.notes.push(if e.starts_with(&name) { e } else { format!("{name}: {e}") }),
+        }
+    }
+    Ok(r)
+}
+
+/// Unpack a ZIP into a new `Imported-XXXXXX` folder and link its text files.
+pub fn import_zip(state: &Path, p: &Project, zip: &Path) -> Result<Imported, String> {
     let (directory, files) = develop_zip(zip, Path::new(&p.folder))?;
     let mut data = stored(state, p);
     let mut left = TEXT_LIMIT as i64 - serde_json::to_vec(&data).map(|v| v.len() as i64).unwrap_or(0) - 4;
@@ -235,7 +325,7 @@ pub fn import_attached_zip(state: &Path, p: &Project, zip: &Path) -> Result<Opti
         added += 1;
     }
     if added > 0 { save(state, p, &data)?; }
-    Ok(Some(Imported { directory, added }))
+    Ok(Imported { directory, added })
 }
 
 #[derive(Serialize, Debug)]
@@ -367,6 +457,9 @@ mod tests {
         }
         save(&state, &p, &json!({ "notes": "", "automatic": true, "files": [] })).unwrap();
         assert!(import_attached_zip(&state, &p, &zip_path).unwrap().is_none(), "extract off");
+        // the Sources page's Import ZIP… is an explicit choice: it works with "Unpack attached ZIPs" off
+        let direct = import_zip(&state, &p, &zip_path).unwrap();
+        assert_eq!(direct.added, 2);
         save(&state, &p, &json!({ "notes": "", "automatic": true, "extract": true, "files": [] })).unwrap();
         let got = import_attached_zip(&state, &p, &zip_path).unwrap().unwrap();
         assert!(got.directory.starts_with("Imported-") && got.directory.len() == 15, "{}", got.directory);
@@ -376,5 +469,42 @@ mod tests {
         assert!(!dir.join(".hidden").exists());
         let names: Vec<String> = stored(&state, &p)["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, vec![format!("{}/mod/info.json", got.directory), format!("{}/mod/control.lua", got.directory)]);
+    }
+
+    #[test]
+    fn add_files_puts_anything_where_it_belongs() {
+        let (root, state) = (temp("add"), temp("add-state"));
+        let folder = root.join("ws");
+        fs::create_dir_all(folder.join("Factorio-Mods")).unwrap();
+        let folder = fs::canonicalize(&folder).unwrap();
+        let p = project(&folder);
+        save(&state, &p, &json!({ "notes": "", "automatic": true, "files": [] })).unwrap();
+        let make = |name: &str, entries: &[(&str, &[u8])]| {
+            let path = root.join(name);
+            let mut z = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            for (n, b) in entries { z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap(); z.write_all(b).unwrap(); }
+            z.finish().unwrap();
+            path
+        };
+        let modzip = make("m_1.0.0.ZIP", &[("m_1.0.0/info.json", b"{}"), ("m_1.0.0/control.lua", b"--")]);
+        let docs = make("docs.zip", &[("docs/readme.md", b"hi")]);
+        fs::write(root.join("note.md"), "one").unwrap();
+        fs::write(root.join("pic.png"), b"\x89PNG\0").unwrap();
+        fs::write(root.join(".env"), "SECRET=1").unwrap();
+        fs::write(folder.join("here.txt"), "in project").unwrap();
+        let r = add_files(&state, &p, &[modzip, docs, root.join("note.md"), root.join("pic.png"), root.join(".env"), folder.join("here.txt")]).unwrap();
+        assert!(r.folders[0].starts_with("Factorio-Mods/Imported-"), "{:?}", r.folders);
+        assert!(r.folders[1].starts_with("Imported-"), "{:?}", r.folders);
+        assert!(folder.join(&r.folders[0]).join("m_1.0.0/control.lua").is_file());
+        assert_eq!(r.copied, ["note.md", "pic.png"]);
+        assert_eq!(r.linked, 5, "{r:?}");
+        assert_eq!(r.notes.len(), 2, "{:?}", r.notes);
+        assert!(!folder.join(".env").exists());
+        // the same file again is not duplicated; a changed one is kept beside the first, never over it
+        let again = add_files(&state, &p, &[root.join("note.md")]).unwrap();
+        assert!(again.copied.is_empty() && again.notes[0].contains("already"), "{again:?}");
+        fs::write(root.join("note.md"), "two").unwrap();
+        assert_eq!(add_files(&state, &p, &[root.join("note.md")]).unwrap().copied, ["note (2).md"]);
+        assert_eq!(fs::read_to_string(folder.join("note.md")).unwrap(), "one");
     }
 }

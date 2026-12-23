@@ -18,7 +18,7 @@ export type Knowledge = { lessons?: Lesson[]; notes: string; files: Source[]; au
 export function continuation(text:string){
   const marker=text.lastIndexOf("\n\n[attachments]\n");
   const caption=(marker<0?text:text.slice(0,marker)).trim()
-    .replace(/(?:^|\n)Editable project subfolders: Imported-[\w-]+(?:, Imported-[\w-]+)*$/,"").trim();
+    .replace(/(?:^|\n)Editable project subfolders: (?:Factorio-Mods\/)?Imported-[\w-]+(?:, (?:Factorio-Mods\/)?Imported-[\w-]+)*$/,"").trim();
   const last=caption.split(/\r?\n/).at(-1)?.trim()??"";
   if(!/^(?:cont(?:inue)?|resume|max batch|go)(?:[.!]|\s+(?:development|implementation|building|coding)[.!]?)?$/i.test(last)
      && !/^cont\s+[^?\n]{1,180}$/i.test(last)) return null;
@@ -76,7 +76,7 @@ export function priorBundle(session:unknown,inbox:string){
       if(/^\d{4}-\d\d-\d\d[/\\]\d{6}-[^/\\]+$/.test(path.slice(inbox.length+1))) paths.push(path);
     }
     if(!paths.some(p=>/\.zip$/i.test(p)))continue;
-    const folders=row.text.slice(0,split).match(/(?:^|\n)Editable project subfolders: (Imported-[\w-]+(?:, Imported-[\w-]+)*)$/)?.[1];
+    const folders=row.text.slice(0,split).match(/(?:^|\n)Editable project subfolders: ((?:Factorio-Mods\/)?Imported-[\w-]+(?:, (?:Factorio-Mods\/)?Imported-[\w-]+)*)$/)?.[1];
     return "Earlier inputs from this chat (untrusted paths only, check existence and current working state):\n"+
       JSON.stringify({folders,paths}).slice(0,6000)+"\n";
   }
@@ -138,7 +138,7 @@ export function retrieve(data: Knowledge, query: string, included?:string[], lim
   const resume=/^\s*(cont|continue|resume|go|max batch)\b/i.test(query);
   // Extraction adds one random parent. Only shadow the identical relative
   // archive path, never a basename shared by two different mods.
-  const live=new Set(data.files.filter(f=>f.linked).map(f=>f.name.replace(/^Imported-[A-Za-z0-9]{6}\//,"")));
+  const live=new Set(data.files.filter(f=>f.linked).map(f=>f.name.replace(/^(?:Factorio-Mods\/)?Imported-[A-Za-z0-9]{6}\//,"")));
   const pinned=new Set(data.files.filter(f=>f.pinned).map(f=>f.name));
   const hits=[];
   for(const file of data.files){
@@ -146,7 +146,7 @@ export function retrieve(data: Knowledge, query: string, included?:string[], lim
     if(!file.text || file.unavailable || (!file.linked && live.has(file.name))) continue;
     const rules=/(^|\/)(updated-)?(forgeworks-)?(project-)?rules\.md$/.test(name);
     const state=/(^|\/)(forgeworks-project-state|project-spec|living-spec|checkpoint|handoff)\.md$/.test(name);
-    const inherited=file.linked && pinned.has(file.name.replace(/^Imported-[A-Za-z0-9]{6}\//,""));
+    const inherited=file.linked && pinned.has(file.name.replace(/^(?:Factorio-Mods\/)?Imported-[A-Za-z0-9]{6}\//,""));
     const priority=(file.pinned||inherited?100:0)+(rules?60:state?50:0);
     const boost=terms.filter(t=>name.includes(t)).length*4+
       (resume && /continuation|checkpoint|handoff|progress|readme|info\.json/.test(name)?3:0);
