@@ -1,3 +1,9 @@
+import {basename} from "node:path";
+import {pinInputs,type InputProof} from "./evidence-inputs.js";
+import {checkRoot} from "./delivery.js";
+import { protectedTask } from "./operation-recovery.js";
+import type { Attempt } from "./worker-result.js";
+import { JudgeTrace } from "./judge-evidence.js";
 import type { ApprovalCategory } from "../../approval/approval-level.js";
 import {
   FUSION_WORKER_APPROVAL_REFUSED,
@@ -28,6 +34,7 @@ import {
   type ContractCheckRunner,
   type ContractReport,
 } from "./contract-checks.js";
+import { gate, outputsOf, snapshot } from "./advisor-verification.js";
 import { checksWithExamples } from "./contract-example.js";
 import {
   completedWaveNotes,
@@ -312,7 +319,7 @@ export function buildFusionDelegateTool(
   return {
     name: FUSION_DELEGATE_TOOL,
     description:
-      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
+      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
       // By depth, not by the id's prefix (ATO-1740): a subagent's session
@@ -359,6 +366,20 @@ export function buildFusionDelegateTool(
       const delegateArgs = resumedFrom?.args ?? rawArgs;
       const parsed = parseDelegateArgs(delegateArgs);
       if (!parsed.ok) return error(parsed.error, { field: "tasks" });
+      for(const task of parsed.tasks){
+        const issue=await checkRoot(ctx.workingDir,task);
+        if(issue)return error(issue,{field:"tasks",taskId:task.id,reason:"OUTPUT_PATH_MISMATCH"});
+      }
+      const protectedRun=parsed.tasks.some(protectedTask);
+      const inputPins=new Map<string,InputProof[]>();
+      for(const task of parsed.tasks){
+        if(!task.evidenceInputs && !task.reportFiles)continue;
+        if(ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || !deps.declaredInputs || protectedRun ||
+            mode.isolation==="worktree" || (task.evidenceInputs && (parsed.tasks.length!==1 || parsed.contract || resumeRequest)))
+          return error("Evidence requires a guarded Judge. Pinned inputs require a single, fresh file-only task.",{field:"tasks"});
+      }
+      if(protectedRun && (parsed.tasks.length!==1 || parsed.contract || mode.isolation==="worktree"))
+        return error("Protected operation requires one standalone task without contract or worktree",{field:"tasks"});
       // What the run spent before the restart counts toward this turn's
       // cap: a resume is the same run, not a fresh allowance.
       if (resume !== undefined && resume.carriedSpendUsd > 0) {
@@ -723,6 +744,10 @@ export function buildFusionDelegateTool(
           reason: "fan-out-denied",
         });
       }
+      for(const t of parsed.tasks)if(t.evidenceInputs){
+        try {inputPins.set(t.id,await pinInputs(ctx.workingDir,t.evidenceInputs));}
+        catch{return error("Evidence missing, unsafe, too large or invalid UTF-8",{field:"evidenceInputs",taskId:t.id});}
+      }
       const writeScope = asked.writeScope;
       const workersHoldScope = asked.workersHoldScope;
       // A quiet fan-out's workers hold no scope; a command they are
@@ -860,6 +885,7 @@ export function buildFusionDelegateTool(
           : {
               escalation: {
                 target: escalationTarget,
+                ...(deps.resolveWorkerPricing ? { resolvePricing: deps.resolveWorkerPricing } : {}),
                 ...(escalationPricing === undefined
                   ? {}
                   : { pricing: escalationPricing }),
@@ -881,8 +907,26 @@ export function buildFusionDelegateTool(
         deps.escalationComplete === undefined
           ? undefined
           : (call) => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId });
-      const workerDeps: FusionDelegateDeps =
-        sideComplete === undefined ? deps : { ...deps, escalationComplete: sideComplete };
+      const actionTraces = new Map<string,JudgeTrace>();
+      const v24 = !!mode.judge?.evidence && !!sideComplete;
+      const workerDeps: FusionDelegateDeps = sideComplete === undefined ? deps : {
+        ...deps, escalationComplete: sideComplete,
+        ...(v24 ? {observeJudgeAction:(id,dir,leg,event,info) => {
+          let trace = actionTraces.get(id);
+          if (!trace) { trace = new JudgeTrace(mode.judge?.evidence?.maxActions,parsed.tasks.find(t=>t.id===id)?.files); actionTraces.set(id, trace); }
+          trace.observe(ctx.workingDir,dir,leg,event,info);
+        }} : {}),
+      };
+      // The desktop renders the existing summary frame verbatim. Keep the
+      // worker counter and controls separate from independent Judge activity.
+      const notice = (id:string, line:string) => {
+        if (!v24) return;
+        deps.emitEvent(ctx.sessionId,{
+          type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
+          phase:"escalated",model:orchestratorModel,
+          summary:("Judge V2.14 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+        });
+      };
 
       // The judge's acceptance lists (ATO-944), built before any work so
       // every brief carries its own, read-only. Off: no list, no suffix.
@@ -893,7 +937,7 @@ export function buildFusionDelegateTool(
         judging
           ? parsed.tasks.map((t) => [
               t.id,
-              buildAcceptanceChecklist(t, parsed.contract),
+              buildAcceptanceChecklist(t, parsed.contract, v24),
             ])
           : [],
       );
@@ -1076,6 +1120,7 @@ export function buildFusionDelegateTool(
         briefSuffix: ((taskId: string) => string | undefined) | undefined,
         allowSplit = false,
       ): Promise<WorkerTaskResult[]> => {
+        if(protectedRun || tasks.some(t=>t.evidenceInputs || t.repairOnly)) allowSplit=false;
         if (mode.isolation !== "worktree") {
           return runAcrossLegs(tasks, contract, briefSuffix, undefined, allowSplit);
         }
@@ -1364,6 +1409,9 @@ export function buildFusionDelegateTool(
 
       // The fan-out's wall clock, for the critical-path line (ATO-1586).
       const fanoutStartedAt = Date.now();
+      const baseline = escalationTarget?.chain?.enabled || inputPins.size>0 || (v24 && protectedRun)
+        ? await snapshot(ctx.workingDir, parsed.tasks.flatMap(t => t.files ?? [])) : undefined;
+      let testedSnapshot: Awaited<ReturnType<typeof snapshot>> | undefined;
       let results: WorkerTaskResult[];
       try {
         // A resume starts with what finished before the restart, and with
@@ -1529,6 +1577,10 @@ export function buildFusionDelegateTool(
         // (ATO-1362). Examples come last so the judge's indices into
         // `contract.checks` still land on the declared ones.
         const allChecks = checksWithExamples(parsed.contract);
+        if (baseline && allChecks.length > 0) {
+          testedSnapshot = await snapshot(ctx.workingDir,
+            parsed.tasks.flatMap(t => outputsOf(t, allRows.find(r => t.id === r.id))));
+        }
         const checks = await runContractChecks(
           allChecks,
           deps.runChecks,
@@ -1564,6 +1616,8 @@ export function buildFusionDelegateTool(
       // red list is re-run once with the findings, and a list still red
       // after that is a failed task, item by item. Its spend counts
       // toward the turn's cap.
+      const history=new Map<string,JudgeVerdict[]>();
+      const judgeAttempts=new Map<string,Attempt[]>();
       let judgeSpendUsd = 0;
       if (judging && judgeTarget !== null) {
         const judgePricing = deps.resolveWorkerPricing?.(
@@ -1594,8 +1648,30 @@ export function buildFusionDelegateTool(
               });
               continue;
             }
+            const charge = (usd:number) => {
+              judgeSpendUsd += usd;
+              run?.addSpend(usd);
+              turnBudget.addWorkerSpend(ctx.sessionId, usd);
+            };
+            let judgeStart=Date.now();
+            const calls=judgeAttempts.get(row.id)??[];
+            judgeAttempts.set(row.id,calls);
+            const previous=calls.length;
+            const record=(usage?:Attempt["usage"])=>{
+              calls.push({id:row.id+"-judge-"+(calls.length+1),kind:"judge",provider:judgeTarget.providerId,
+                model:judgeTarget.model??judgeTarget.providerId,steps:0,durationMs:Date.now()-judgeStart,
+                status:"evidence requested",...(usage?{usage}:{})});
+              judgeStart=Date.now();
+            };
             const verdict = await judgeTask({
+              onJudgeUsage:record,
+              inputProofs:inputPins.get(task.id)??[],
               task,
+              execution: actionTraces.get(row.id)?.snapshot(),
+              trace: actionTraces.get(row.id)?.text() ?? "No tool trace available.",
+              canRecover: () => budgetStop() === undefined && !ctx.signal.aborted,
+              onCharge: charge,
+              onRecover: () => notice(row.id,"INSUFFICIENT EVIDENCE — reviewing evidence (no worker retry)"),
               items: acceptance.get(row.id) ?? [],
               facts: {
                 checkOutcomes,
@@ -1609,18 +1685,23 @@ export function buildFusionDelegateTool(
               complete: sideComplete!,
               signal: ctx.signal,
             });
-            if (verdict.costUsd !== null && verdict.costUsd > 0) {
-              judgeSpendUsd += verdict.costUsd;
-              run?.addSpend(verdict.costUsd);
-              turnBudget.addWorkerSpend(ctx.sessionId, verdict.costUsd);
-            }
+            if (!v24 && verdict.costUsd !== null && verdict.costUsd > 0) charge(verdict.costUsd);
+            const reason = verdict.unverified ?? redItems(verdict).map(v => v.id+" "+v.why).join(", ");
+            notice(row.id,verdict.unverified ?? ((verdict.decision ?? "UNVERIFIED")+(reason?" — "+reason:"")));
+            if(v24 && verdict.technical) notice(row.id,"technical "+verdict.technical+" | documentation "+(verdict.criteria?.documentation??"n.d.")+
+              " | procedure "+(verdict.criteria?.procedure??"n.d.")+" | integrity "+(verdict.integrity??"n.d."));
+            if(previous!==calls.length) calls.at(-1)!.status=verdict.decision??verdict.unverified??(verdict.green?"PASS":"FAIL");
             verdicts.set(row.id, verdict);
           }
+          for(const [id,v] of verdicts) history.set(id,[...(history.get(id)??[]),v]);
           return verdicts;
         };
         const first = await judgeRows(results);
         const red = [...first].filter(
-          ([, v]) => !v.green && v.unverified === undefined,
+          ([, v]) => !protectedRun && !v.green &&
+            // A confirmed historical procedure violation cannot be undone by another worker.
+            !v.items.some(i=>i.category==="procedure" && i.decision==="FAIL" && i.actionIds?.length) &&
+            v.unverified === undefined && (!v24 || v.decision === "FAIL"),
         );
         const retryIds = new Set(
           budgetStop() === undefined && !ctx.signal.aborted
@@ -1637,7 +1718,18 @@ export function buildFusionDelegateTool(
           );
           // The retry keeps the right to split: a task judged red for being
           // too big would only fail again in one piece.
-          const retryTasks = parsed.tasks.filter((t) => retryIds.has(t.id));
+          for (const id of retryIds) {
+            notice(id,"retry 1/1 — confirmed defect");
+            // The original first action remains evidence even when a repair follows.
+            actionTraces.get(id)?.retry();
+          }
+          const retryTasks = parsed.tasks.filter((t) => retryIds.has(t.id)).map(t=>{
+            const v=first.get(t.id)!;
+            if(!t.reportFiles || !v.items.some(i=>i.decision==="FAIL") ||
+                v.items.some(i=>i.decision==="FAIL" && i.category!=="documentation"))return t;
+            return {...t,repairOnly:t.reportFiles,files:t.reportFiles,requiredOutputs:t.reportFiles,
+              instructions:"Only correct the cited documentary discrepancies. Use existing evidence. Preserve code and all prior logs. Do not execute commands. Original brief for reference only:\n"+t.instructions};
+          });
           const retried = await expandWave(
             retryTasks,
             await runTasks(
@@ -1656,7 +1748,18 @@ export function buildFusionDelegateTool(
             // The first attempt's files stay changed in the folder: the
             // retry starts from them, so the card lists both (ATO-1700).
             const diffstats = sumDiffStats([r, again]);
-            return diffstats.length === 0 ? again : { ...again, diffstats };
+            const updated = {...again,...(diffstats.length?{diffstats}:{}),
+              ...(v24?{stepCount:r.stepCount+again.stepCount,durationMs:r.durationMs+again.durationMs,
+                queueWaitMs:(r.queueWaitMs??0)+(again.queueWaitMs??0)}:{}),
+              attempts:[...(r.attempts??[]),...(again.attempts??[])]};
+            if(v24 && r.replacedInputs?.length) {
+              // Preserve any real user-file warning across retry, even if the second run writes nothing.
+              updated.replacedInputs=[...r.replacedInputs,...(again.replacedInputs??[])];
+            }
+            return baseline ? { ...updated,
+              advisorPaths: [...new Set([...(r.advisorPaths ?? []), ...(again.advisorPaths ?? [])])],
+              advisorUnknown: r.advisorUnknown || again.advisorUnknown,
+            } : updated;
           });
           // The checkpoint keeps the same list (ATO-2488), or a resume
           // would report the retry's files alone.
@@ -1692,6 +1795,99 @@ export function buildFusionDelegateTool(
           return verdict === undefined ? r : applyJudgeVerdict(r, verdict, false);
         });
       }
+      // Final disk after merges and any Judge retry. A green reply or a
+      // previous check cannot override missing or stale verification.
+      if (baseline && !results.some(r=>r.recovery)) {
+        results = await gate(ctx.workingDir, parsed.tasks, results, baseline, testedSnapshot,
+          contract, ctx.signal);
+      }
+      for(const [id,pins] of inputPins){
+        let stable=false;
+        try{ stable=JSON.stringify(pins)===JSON.stringify(await pinInputs(ctx.workingDir,pins.map(p=>p.path))); }catch{}
+        if(!stable)results=results.map(row=>row.id!==id?row:{...row,status:"failed" as const,
+          error:"Read-only input changed or unavailable",
+          ...(row.advisorReport?{advisorReport:{...row.advisorReport,integrity:"UNVERIFIED" as const,
+            verdict:"FAILED" as const,fileVerdict:"FAILED" as const,issues:[...row.advisorReport.issues,"Read-only input changed or unavailable"]}}:{})});
+      }
+      results=results.map(row=>{
+        const attempts=[...(row.attempts??[]),...(judgeAttempts.get(row.id)??[])];
+        if(!attempts.length) return row;
+        const totals={buildAttempts:0,buildSteps:0,judgeMs:0,advisorMs:0,steps:0,workerMs:0,knownInput:0,knownOutput:0,knownCache:0,missingUsage:0};
+        for(const a of attempts) {
+          totals.steps+=a.steps;
+          if(a.kind==="worker"){totals.buildAttempts++;totals.buildSteps+=a.steps;}
+          if(a.kind==="judge")totals.judgeMs+=a.durationMs;
+          if(a.kind==="advisor"||a.kind==="operate")totals.advisorMs+=a.durationMs;
+          if(a.kind==="worker" || a.kind==="takeover") totals.workerMs+=a.durationMs;
+          if(!a.usage && a.kind!=="recovery") totals.missingUsage++;
+          totals.knownInput+=a.usage?.promptTokens??0;
+          totals.knownOutput+=a.usage?.completionTokens??0;
+          totals.knownCache+=a.usage?.cachedTokens??0;
+        }
+        if (v24 || attempts.some(a=>a.legs?.length)) for (const a of attempts) {
+          if (a.kind==="recovery") continue;
+          const items = a.legs?.length ? a.legs : [a];
+          for (const part of items) {
+            const phase = "phase" in part ? " "+part.phase : "";
+            const incomplete = "missingUsage" in part && part.missingUsage ? " (partial)" : "";
+            const usd = "costUsd" in part && part.costUsd != null ? "$"+part.costUsd.toFixed(5) : "n.d.";
+            const u=part.usage;
+            deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
+              title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
+              summary:("Consumi V2.14 | "+row.id+" | "+a.kind+phase+" "+a.model+
+                " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
+                " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
+                .replace(/[\x00-\x1f]/g," ").slice(0,440)});
+          }
+        }
+        if(v24 && totals.buildAttempts>1)notice(row.id,"Cumulative Build attempts "+totals.buildAttempts+
+          " | Build steps "+totals.buildSteps+" | worker/takeover "+totals.workerMs+" ms | Judge "+totals.judgeMs+
+          " ms | Advisor "+totals.advisorMs+" ms (overlap possible) | known input "+totals.knownInput+
+          " cache "+totals.knownCache+" out "+totals.knownOutput+" | missing usage "+totals.missingUsage);
+        const assessment = v24 && row.judge ? {
+          documentation:row.judge.criteria?.documentation??"NOT_ASSESSED",
+          technical:technicalStatus(row),
+          procedure:row.judge.criteria?.procedure??"NOT_ASSESSED",
+          integrity:row.advisorReport?.integrity??row.judge.integrity??"UNVERIFIED",
+          judge:row.judge.decision??"INSUFFICIENT_EVIDENCE",
+          judgeIntegrity:row.judge.integrity??"UNVERIFIED",
+          scopeVerdict:row.advisorReport?.scope?.verdict??"NOT_ASSESSED",
+          fileVerdict:row.advisorReport?.fileVerdict??"NOT_ASSESSED",
+          ...(row.advisorReport?.operation?{operation:row.advisorReport.operation}:{}),
+          disk:row.advisorReport?.verdict??"NOT_ASSESSED",
+        } : undefined;
+        const audit={attempts,totals,...(inputPins.has(row.id)?{inputProofs:inputPins.get(row.id)}:{}),...(row.delivery?{delivery:row.delivery}:{}),...(assessment?{assessment}:{}),judgeHistory:history.get(row.id)??[],
+          ...(v24 && !row.judge?.execution && actionTraces.has(row.id)
+            ? {actionEvidence:actionTraces.get(row.id)!.snapshot()}:{})};
+        run?.recordAudit(row.id,audit);
+        // Preserve the plain worker response contract. Audit data remains in the checkpoint.
+        if(!protectedRun && !v24 && !judging && attempts.length===1 && row.status==="ok"){
+          const {attempts:_attempts,...plain}=row;
+          return plain;
+        }
+        return {...row,...audit};
+      });
+      const audited = results.filter(r => r.advisorReport);
+      const label = v24 ? "V2.14" : "V2.2";
+      const outcomeLabel = (r:WorkerTaskResult) => {
+        if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
+        const disk=r.advisorReport?.verdict;
+        const judged=r.judge?.decision;
+        if(!v24)return disk;
+        if (judged==="FAIL") return "FAIL";
+        if (disk==="FAILED" && r.advisorReport?.files.some(f=>f.failed)) return "FAIL";
+        if (judged==="INSUFFICIENT_EVIDENCE" || r.judge?.unverified && !judged) return "INSUFFICIENT EVIDENCE";
+        if (disk==="FAILED") return "FAIL";
+        if (judged==="PARTIAL" || disk==="PARTIAL" || r.status!=="ok" || !judged) return "PARTIAL";
+        return "PASS";
+      };
+      const gateSummary = (v24 ? results : audited).map(r => r.id + " " + outcomeLabel(r)+
+        (v24&&r.judge?" [technical="+technicalStatus(r)+" documentation="+(r.judge.criteria?.documentation??"n.d.")+" procedure="+(r.judge.criteria?.procedure??"not assessed")+
+          " integrity="+(r.advisorReport?.integrity??r.judge.integrity??"unverified")+" files="+(r.advisorReport?.fileVerdict??"n.d.")+" scope="+(r.advisorReport?.scope?.verdict??"n.d.")+(r.advisorReport?.operation?" receipt="+r.advisorReport.operation.format+" operation="+(r.advisorReport.operation.technical??"unknown"):"")+" disk="+(r.advisorReport?.verdict??"not assessed")+"]":"")).join(", ").slice(0,360);
+      if(v24) for (const r of audited) {
+        const issues=r.advisorReport!.issues;
+        if(issues.length) notice(r.id,"disk verification — "+issues.join(", "));
+      }
       // Automatic replanning (ATO-941): what did not close, from the
       // facts above, with the attempts it has left. The planner's next
       // step is held to `fusion.delegate` by the loop while any task is
@@ -1703,12 +1899,13 @@ export function buildFusionDelegateTool(
         resume?.needsConfirmation.map((r) => r.id) ?? [],
       );
       const replan =
-        autoReplan > 0 &&
+        !protectedRun && !inputPins.size && autoReplan > 0 &&
         stoppedBy === undefined &&
         trips.length === 0 &&
         !ctx.signal.aborted
           ? describeReplan(
-              results.filter((r) => !awaitingYes.has(r.id)),
+              results.filter((r) => !awaitingYes.has(r.id) &&
+                (!v24 || r.judge?.decision==="FAIL")),
               (id) => turnBudget.attempts(ctx.sessionId, id),
               autoReplan,
             )
@@ -1853,7 +2050,7 @@ export function buildFusionDelegateTool(
         phase: "finished",
         role: "orchestrator",
         model: orchestratorModel,
-        summary: `${okCount}/${results.length} ok — merging`,
+        summary: okCount + "/" + results.length + " ok — " + (gateSummary ? label + " " + gateSummary : "merging"),
       });
 
       // When the pool is what held the fan-out down, the orchestrator is
@@ -1908,13 +2105,16 @@ export function buildFusionDelegateTool(
         {
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
-          output: `${formatDelegateOutput(results, deps.outputCharCap, {
+          output: (gateSummary ? "Advisor " + label + " " + gateSummary +
+            (v24 ? "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
+            "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n") : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
+               ? Math.min(3600,deps.outputCharCap) : deps.outputCharCap, {
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
           })}${hint}${fit.plannerNote ?? ""}${placed.plannerNote}${estimateNote}${
             escalationSpendUsd > 0
-              ? `\n\nEscalations to ${escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
+              ? `\n\nEscalations to ${escalationTarget?.chain ? "Advisor V2" : escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
               : ""
           }${
             judgeSpendUsd > 0
@@ -1926,6 +2126,7 @@ export function buildFusionDelegateTool(
               : ""
           }${sayModelMismatch()}${renderLegSpeedLine(turnBudget.speeds(ctx.sessionId))}${pathNote}${treeNote}${replan === undefined ? "" : renderReplanBlock(replan)}${renderMergeBlock(merges)}${resumeNote}${budgetNote}${breakerNote}`,
           details: {
+            ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
             outcome,
             maxWorkers,
@@ -2036,4 +2237,11 @@ function checkpointArgs(
   return Object.fromEntries(
     Object.entries(args).filter(([key]) => key !== "resume" && key !== "confirm"),
   );
+}
+
+function technicalStatus(row:WorkerTaskResult) {
+  const operation=row.advisorReport?.operation;
+  if(operation?.technical==="FAIL" || row.judge?.technical==="FAIL")return "FAIL";
+  if(operation && operation.format!=="VALID")return "INSUFFICIENT_EVIDENCE";
+  return row.judge?.technical??"INSUFFICIENT_EVIDENCE";
 }

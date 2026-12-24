@@ -66,6 +66,7 @@ import {
   type DelegateContract,
 } from "./contract.js";
 import { readContractInputs } from "./contract-inputs.js";
+import {validPin} from "./delivery.js";
 import { parseProvideExample } from "./contract-example.js";
 import { readOutputEstimate } from "./worker-fit.js";
 import {
@@ -117,6 +118,15 @@ export interface DelegateTask {
   outputLines?: number;
   /** Paths the worker should start from. */
   files?: string[];
+  /** Explicit deliverables for automatic, file-only continuation. */
+  requiredOutputs?: string[];
+  evidenceInputs?: string[];
+  reportFiles?: string[];
+  /** Internal allowlist for a targeted documentary repair, never parsed from the wire. */
+  repairOnly?: string[];
+  workspaceName?: string;
+  outputRoot?: string;
+  localDelivery?: boolean;
   /**
    * Step budget for THIS task, when the orchestrator judges it needs
    * more than the install's default. Clamped at the runner against a
@@ -627,6 +637,32 @@ export function parseDelegateArgs(
       );
     }
     const files = readFiles(entry.files, label, problems);
+    for (const key of ["workspaceName","outputRoot"] as const) {
+      if(entry[key] !== undefined && !validPin(entry[key]))problems.push("OUTPUT_PATH_MISMATCH "+label+"."+key+" must be a single directory name");
+    }
+    if(entry.localDelivery!==undefined && typeof entry.localDelivery!=="boolean")problems.push(label+".localDelivery must be boolean");
+    const evidenceInputs = readFiles(entry.evidenceInputs,label+".evidenceInputs",problems);
+    const reportFiles = readFiles(entry.reportFiles,label+".reportFiles",problems);
+    for(const [key,paths] of Object.entries({evidenceInputs,reportFiles})){
+      if(entry[key]==null)continue;
+      if(!paths.length || paths.length>12 || !files.length ||
+         new Set(paths.map(p=>p.toLowerCase())).size!==paths.length ||
+         [...paths,...files].some(p=>p.length>240 || p.split("/").some(part=>!validPin(part) ||
+             /^[.~]/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) ||
+         (key==="reportFiles" ? paths.some(p=>!files.includes(p)||!/\.(md|txt|rst)$/i.test(p)) :
+          paths.some(p=>!/\.(log|txt|md|json|jsonl|csv|rst)$/i.test(p) ||
+            /(?:^|\/)(?:config|settings|secrets?|credentials?|tokens?|passwords?|private|auth|node_modules)(?:[._\/-]|$)/i.test(p) ||
+            files.some(out=>out.toLowerCase()===p.toLowerCase()) ||
+            (validPin(entry.outputRoot) && !p.startsWith(entry.outputRoot+"/")))))
+        problems.push(label+" invalid "+key+" or output boundary");
+    }
+    const requiredOutputs = readFiles(entry.requiredOutputs, label + ".requiredOutputs", problems);
+    if (entry.requiredOutputs != null && (!requiredOutputs.length ||
+        new Set(requiredOutputs).size !== requiredOutputs.length ||
+        requiredOutputs.some(p => !files.includes(p) || /[\\:\x00-\x1f*?"<>|]/.test(p) ||
+          p.split("/").some(part => !part || part==="." || part===".." || /[ .]$/.test(part) || part.startsWith("~"))))) {
+      problems.push(label + ".requiredOutputs must be a non-empty subset of files with distinct relative slash paths");
+    }
     const deliverable = readString(entry.deliverable);
     const etaSeconds = readEtaSeconds(entry.etaSeconds);
     const outputEstimate = readOutputEstimate(entry, label, problems);
@@ -662,6 +698,12 @@ export function parseDelegateArgs(
       id,
       title: readString(entry.title) ?? humaniseTaskId(id),
       instructions,
+      ...(validPin(entry.workspaceName)?{workspaceName:entry.workspaceName}:{}),
+      ...(validPin(entry.outputRoot)?{outputRoot:entry.outputRoot}:{}),
+      ...(entry.localDelivery===true?{localDelivery:true}:{}),
+      ...(evidenceInputs.length?{evidenceInputs}:{}),
+      ...(reportFiles.length?{reportFiles}:{}),
+      ...(requiredOutputs.length ? {requiredOutputs} : {}),
       ...(deliverable === null ? {} : { deliverable }),
       ...(etaSeconds === null ? {} : { etaSeconds }),
       ...outputEstimate,

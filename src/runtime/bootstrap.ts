@@ -1147,8 +1147,8 @@ export async function createAgentRuntime(
       running: (parentSessionId: string) => fusionLiveWorkers.running(parentSessionId),
       stop: (parentSessionId: string, taskId: string) =>
         fusionLiveWorkers.stop(parentSessionId, taskId),
-      escalate: (parentSessionId: string, taskId: string) =>
-        fusionLiveWorkers.escalate(parentSessionId, taskId),
+      escalate: (parentSessionId: string, taskId: string, action?: string) =>
+        fusionLiveWorkers.escalate(parentSessionId, taskId, action),
       steer: (parentSessionId: string, taskId: string, text: string) =>
         fusionLiveWorkers.steer(parentSessionId, taskId, text),
     },

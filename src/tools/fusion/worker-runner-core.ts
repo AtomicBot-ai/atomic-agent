@@ -283,7 +283,7 @@ export interface FusionWorkerRunnerOptionsExtras {
    * Where a stuck worker may be escalated, and that model's price when
    * known (ATO-942). Absent: no escalation of any kind.
    */
-  escalation?: { target: FusionEscalationTarget; pricing?: WorkerPricing };
+  escalation?: { target: FusionEscalationTarget; resolvePricing?: (id: string, model: string) => WorkerPricing | undefined; pricing?: WorkerPricing };
   /** What an escalation cost, as it lands, for the turn's cap. */
   onEscalationSpend?: (taskId: string, usd: number) => void;
   /** The worker model's price, for the live $ on its row. Absent: tokens only. */

@@ -54,6 +54,8 @@ describe("config shape map (ATO-764)", () => {
       "llm.fallback",
       "llm.runMode",
       "llm.runMode.fusion",
+      "llm.runMode.fusion.judgeEvidence",
+      "llm.runMode.fusion.escalationChain",
       "llm.runMode.fusion.escalationTriggers",
     ]);
     const stale = [...FIXED_CONFIG_BRANCHES].filter((path) => !branches.has(path));
@@ -93,7 +95,9 @@ describe("config shape map (ATO-764)", () => {
       "workerProvider",
       "workerModel",
       "escalationProvider",
+      "escalationChain",
       "escalationTriggers",
+      "judgeEvidence",
       "judgeProvider",
       "roles",
     ]) {

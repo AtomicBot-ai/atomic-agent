@@ -80,6 +80,7 @@ export const osFsListTool: ToolDefinition = {
           total: entries.length,
           matched: matched.length,
           shown: shown.length,
+          rowsClipped: output.includes("not shown; narrow with pattern="),
           filter: {
             pattern: args.pattern,
             kind: args.kind,

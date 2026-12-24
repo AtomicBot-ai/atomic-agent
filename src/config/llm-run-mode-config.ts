@@ -29,6 +29,7 @@ export const FUSION_WORKER_MAX_OUTPUT_TOKENS_MAX = 1_000_000;
 export type FusionEscalationTriggers = {
   /** Steps without a successful non-read tool. Default 6, 0 disables. */
   readOnlySteps?: number;
+  resumeReadOnlySteps?: number;
   /** Identical consecutive step outcomes. Default 3, 0 disables. */
   sameResultSteps?: number;
   /** Consecutive tool steps without any success. Default 0 (off). */
@@ -43,7 +44,33 @@ export type FusionEscalationTriggers = {
   maxAutoAdvice?: number;
 };
 
+/** Optional portable Judge policy. Absence preserves V2.3 behavior. */
+export interface JudgeEvidenceConfig {
+  maxActions?: number;
+  fileChars: number;
+  totalChars: number;
+  instructionChars: number;
+  maxOutputTokens: number;
+  recover: boolean;
+}
+
+export type AdvisorStage = {
+  action: "advisor"; providerId: string; model: string;
+  /** No tool access unless explicitly opted in. */
+  mode?: "advice" | "operate";
+  maxSteps?: number;
+};
+export type AdvisorChain = {
+  enabled: boolean;
+  workerProvider: string;
+  workerModel: string;
+  stages: [AdvisorStage, AdvisorStage,
+    { action: "replace"; providerId: string; model: string; maxSteps: number; timeoutMs: number },
+    { action: "handBack" }];
+};
+
 export type UserLlmFusionConfig = {
+  escalationChain?: AdvisorChain;
   /**
    * The orchestrator leg. Must name a configured provider whose kind is
    * NOT `llama-server`. Default: the active provider when it is a cloud
@@ -178,6 +205,7 @@ export type UserLlmFusionConfig = {
    */
   judge?: "off" | "on";
   /** The judge's model: a configured provider. Default: the orchestrator leg. */
+  judgeEvidence?: JudgeEvidenceConfig;
   judgeProvider?: string;
   /**
    * Automatic replanning (ATO-941): how many times one task may be sent
@@ -598,6 +626,9 @@ function parseFusion(
     }
     out.escalation = obj.escalation as FusionEscalationMode;
   }
+  if (obj.escalationChain !== undefined) {
+    out.escalationChain = parseChain(obj.escalationChain, providers, `${field}.escalationChain`);
+  }
   if (obj.escalationTriggers !== undefined) {
     out.escalationTriggers = parseEscalationTriggers(
       obj.escalationTriggers, `${field}.escalationTriggers`,
@@ -632,6 +663,23 @@ function parseFusion(
       throw new ConfigValidationError(`${field}.judge`, "expected off|on");
     }
     out.judge = obj.judge;
+  }
+  if (obj.judgeEvidence !== undefined) {
+    const key = field + ".judgeEvidence";
+    const e = obj.judgeEvidence as Record<string, unknown>;
+    if (!e || typeof e !== "object" || Array.isArray(e) ||
+        Object.keys(e).some(k => !["fileChars","totalChars","instructionChars","maxOutputTokens","recover","maxActions"].includes(k)) ||
+        typeof e.recover !== "boolean") {
+      throw new ConfigValidationError(key, "invalid judge evidence options");
+    }
+    const fileChars = parseBoundedInt(e.fileChars, key+".fileChars", 512, 80000);
+    out.judgeEvidence = {
+      fileChars, totalChars: parseBoundedInt(e.totalChars, key+".totalChars", fileChars, 240000),
+      instructionChars: parseBoundedInt(e.instructionChars, key+".instructionChars", 512, 80000),
+      maxOutputTokens: parseBoundedInt(e.maxOutputTokens, key+".maxOutputTokens", 512, 8192),
+      recover:e.recover,
+      ...(e.maxActions===undefined?{}:{maxActions:parseBoundedInt(e.maxActions,key+".maxActions",16,256)}),
+    };
   }
   if (obj.judgeProvider !== undefined) {
     out.judgeProvider = parseLegProviderId(
@@ -768,13 +816,51 @@ function parseRoleModels(raw: unknown, field: string): FusionRoleModelPins {
   return out;
 }
 
+function parseChain(raw: unknown, providers: ReadonlyArray<RunModeProviderRef>, field: string): AdvisorChain {
+  const fail = (): never => { throw new ConfigValidationError(field, "expected pinned worker, two advisors, one bounded replacement and handBack"); };
+  const record = (value: unknown, keys: string[]): Record<string, unknown> => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) return fail();
+    return value as Record<string, unknown>;
+  };
+  const model = (value: unknown): string =>
+    typeof value === "string" && /^[a-zA-Z0-9._:/-]{1,160}$/.test(value) ? value : fail();
+  const c = record(raw, ["enabled", "workerProvider", "workerModel", "stages"]);
+  const stages = c.stages;
+  if (typeof c.enabled !== "boolean" || !Array.isArray(stages) || stages.length !== 4) return fail();
+  const workerProvider = parseLegProviderId(c.workerProvider, providers, field);
+  const pin = (s: Record<string, unknown>) => {
+    const providerId = parseLegProviderId(s.providerId, providers, field);
+    if (providerId === workerProvider) return fail();
+    return { providerId, model: model(s.model) };
+  };
+  const advisor = (n: number): AdvisorStage => {
+    const s = record(stages[n], ["action", "providerId", "model", "mode", "maxSteps"]);
+    if (s.action !== "advisor") return fail();
+    if (s.mode !== undefined && s.mode !== "advice" && s.mode !== "operate") return fail();
+    if (s.mode === "operate" && s.maxSteps === undefined) return fail();
+    return {
+      action: "advisor", ...pin(s),
+      ...(s.mode === undefined ? {} : { mode: s.mode }),
+      ...(s.maxSteps === undefined ? {} : { maxSteps: parseBoundedInt(s.maxSteps, field, 1, 30) }),
+    };
+  };
+  const r = record(stages[2], ["action", "providerId", "model", "maxSteps", "timeoutMs"]);
+  if (r.action !== "replace" || record(stages[3], ["action"]).action !== "handBack") return fail();
+  return { enabled: c.enabled, workerProvider, workerModel: model(c.workerModel), stages: [
+    advisor(0), advisor(1),
+    { action: "replace", ...pin(r), maxSteps: parseBoundedInt(r.maxSteps, field, 1, 60),
+      timeoutMs: parseBoundedInt(r.timeoutMs, field, 1000, 1800000) },
+    { action: "handBack" },
+  ] };
+}
+
 function parseEscalationTriggers(raw: unknown, field: string): FusionEscalationTriggers {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ConfigValidationError(field, "expected object");
   }
   const obj = raw as Record<string, unknown>;
   const out: FusionEscalationTriggers = {};
-  for (const key of ["readOnlySteps", "sameResultSteps", "noSuccessSteps", "noSuccessMs", "sameTestFailures"] as const) {
+  for (const key of ["readOnlySteps", "resumeReadOnlySteps", "sameResultSteps", "noSuccessSteps", "noSuccessMs", "sameTestFailures"] as const) {
     const value = obj[key];
     if (value === undefined) continue;
     const min = key === "sameResultSteps" ? 2 : key === "noSuccessMs" ? 1_000 : 1;
@@ -886,6 +972,7 @@ export function scrubRunModeProviderPins(
     roles,
     roleModels,
     escalationProvider,
+    escalationChain,
     judgeProvider,
     autoPlaceProvider,
     ...rest
@@ -912,6 +999,8 @@ export function scrubRunModeProviderPins(
             ([role]) => roles?.[role as FusionRole] !== removedId,
           ),
         ) as FusionRoleModelPins);
+  const keepChain = escalationChain?.workerProvider !== removedId &&
+    !escalationChain?.stages.some(s => s.action !== "handBack" && s.providerId === removedId);
   const keepEscalation = escalationProvider !== removedId;
   const keepJudge = judgeProvider !== removedId;
   // The auto-place target goes too (ATO-2813): unset, a task that does not
@@ -921,7 +1010,7 @@ export function scrubRunModeProviderPins(
     keepOrchestrator &&
     keepWorker &&
     !rolesChanged &&
-    keepEscalation &&
+    keepChain && keepEscalation &&
     keepJudge &&
     keepAutoPlace
   ) {
@@ -937,6 +1026,7 @@ export function scrubRunModeProviderPins(
       ...(keptRoleModels !== undefined && Object.keys(keptRoleModels).length > 0
         ? { roleModels: keptRoleModels }
         : {}),
+      ...(keepChain ? (escalationChain ? { escalationChain } : {}) : { escalation: "off" as const }),
       ...(escalationProvider && keepEscalation ? { escalationProvider } : {}),
       ...(judgeProvider && keepJudge ? { judgeProvider } : {}),
       ...(autoPlaceProvider && keepAutoPlace ? { autoPlaceProvider } : {}),

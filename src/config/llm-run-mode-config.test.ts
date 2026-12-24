@@ -504,3 +504,39 @@ describe("agentProfiles (ATO-1667)", () => {
     ).toThrow("llm.runMode.agentProfiles");
   });
 });
+
+describe("V2 chain validation",()=>{
+  const chain={enabled:true,workerProvider:"local-llama",workerModel:"small",stages:[
+    {action:"advisor",providerId:"openrouter",model:"sol"},
+    {action:"advisor",providerId:"claude-cli",model:"opus"},
+    {action:"replace",providerId:"openrouter",model:"astra",maxSteps:60,timeoutMs:1800000},
+    {action:"handBack"},
+  ]};
+  const parse=(c:unknown)=>parseLlmRunModeConfig({fusion:{escalationChain:c}},providers,"llm.runMode");
+  it("keeps per-advisor permissions and separate limits", () => {
+    const stages = chain.stages.map((s,i) => i>1 ? s :
+      {...s, mode:i===0 ? "operate" : "advice", maxSteps:i===0 ? 1 : 30});
+    expect(parse({...chain,stages}).fusion?.escalationChain?.stages).toEqual(stages);
+  });
+  it.each([{mode:"operate"}, {mode:"other"}, {maxSteps:0}, {maxSteps:31}, {maxSteps:1.5},
+    {mode:"operate",maxSteps:"3"}])("rejects malformed advisor %j", patch => {
+    expect(()=>parse({...chain,stages:chain.stages.map((s,i)=>i===1?{...s,...patch}:s)})).toThrow();
+  });
+  it("round trips and switches off when a provider disappears",()=>{
+    const r=parse(chain);
+    expect(r.fusion?.escalationChain).toEqual(chain);
+    expect(scrubRunModeProviderPins(r,"claude-cli")?.fusion).toEqual({escalation:"off"});
+  });
+  it.each([{maxSteps:61},{timeoutMs:0},{providerId:"missing"},{action:"agent"},{model:""},{unknown:123}])("rejects malformed replacement %j",patch=>{
+    expect(()=>parse({...chain,stages:chain.stages.map((s,i)=>i===2?{...s,...patch}:s)})).toThrow();
+  });
+});
+
+describe("V2.4 bounded Judge evidence",()=>{
+  const valid={fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true};
+  const parse=(patch:object)=>parseLlmRunModeConfig({fusion:{judgeEvidence:{...valid,...patch}}},providers,"llm.runMode");
+  it("preserves the independent settings",()=>expect(parse({}).fusion?.judgeEvidence).toEqual(valid));
+  it("accepts a bounded action window",()=>expect(parse({maxActions:128}).fusion?.judgeEvidence?.maxActions).toBe(128));
+  it.each([{maxActions:15},{maxActions:257},{maxActions:35.5},{fileChars:0},{totalChars:19999},{totalChars:240001},{instructionChars:100000},
+    {maxOutputTokens:512.5},{recover:1},{unsafe:true}])("rejects %j",p=>expect(()=>parse(p)).toThrow());
+});

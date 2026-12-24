@@ -166,7 +166,30 @@ export function delegateOutcome(
   return "partial";
 }
 
+export interface WorkerLeg {
+  id:string; phase:"initial"|"resume"; status:string; steps:number; durationMs:number;
+  usage?:Pick<CompletionUsage,"promptTokens"|"completionTokens"|"cachedTokens">;
+  calls:number; missingUsage:number; missingCache:number;
+}
+export interface Attempt {
+  /** Breakdown only. Parent usage already covers all legs. */
+  legs?:WorkerLeg[];
+  id:string; kind:"worker"|"advisor"|"operate"|"takeover"|"recovery"|"judge";
+  provider:string; model:string; status:string; steps:number; durationMs:number;
+  timeoutMs?:number; usage?:Pick<CompletionUsage,"promptTokens"|"completionTokens"|"cachedTokens">;
+  files?:readonly string[]; costUsd?:number|null; reason?:string;
+}
 export interface WorkerTaskResult {
+  delivery?:{incomplete:number; localResumes:number; readStalls:number; verified:string[]; mismatch?:string; initialLimit:number; resumeLimit:number};
+  beforeTakeover?:{steps:number;tools:WorkerToolStats};
+  takeoverStats?:{steps:number;tools:WorkerToolStats};
+  attempts?:Attempt[];
+  recovery?:import("./operation-recovery.js").Recovery;
+  judgeHistory?:import("./judge.js").JudgeVerdict[];
+  totals?:{buildAttempts?:number;buildSteps?:number;judgeMs?:number;advisorMs?:number;steps:number;workerMs:number;knownInput:number;knownOutput:number;knownCache:number;missingUsage:number};
+  advisorReport?: import("./advisor-verification.js").AdvisorReport;
+  advisorPaths?: string[];
+  advisorUnknown?: boolean;
   id: string;
   title: string;
   status: WorkerTaskStatus;
@@ -290,6 +313,8 @@ export function describeChecks(
  */
 export class WorkerRunCollector {
   private replyText = "";
+  terminalText(): string { return this.replyText; }
+  resetTerminal(): void { this.replyText = ""; }
   private approvalRefused = false;
   /** A refusal no fan-out can lift (`FUSION_WORKER_OPERATOR_ONLY_MARKER`). */
   private operatorOnlyRefused = false;

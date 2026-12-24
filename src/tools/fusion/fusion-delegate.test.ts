@@ -5,7 +5,7 @@ import {
 } from "../../approval/approval-gate.js";
 import { FanoutScopeRegistry } from "../../approval/fanout-scope.js";
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -2793,5 +2793,62 @@ describe("fusion.delegate refuses a worker by depth, not by name (ATO-1740)", ()
     expect(result.status).toBe("error");
     expect(result.details.reason).toBe("not-fusion");
     expect(runTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("V2.2 mandatory acceptance on the final workspace", () => {
+  const escalation: NonNullable<ResolvedRunMode["escalation"]> = {
+    providerId:"sub",model:"sol",auto:true,replace:false,maxUsd:1,
+    chain:{enabled:true,workerProvider:"local-llama",workerModel:"small",stages:[
+      {action:"advisor", providerId:"sub",model:"sol"},
+      {action:"advisor", providerId:"cli",model:"opus"},
+      {action:"replace",providerId:"sub",model:"astra",maxSteps:12,timeoutMs:30000},
+      {action:"handBack"},
+    ]},
+  };
+  it.each([
+    ["green","ok","VERIFIED"],["syntax","failed","FAILED"],["empty","failed","FAILED"],
+    ["missing","failed","FAILED"],["unchanged","no_changes","PARTIAL"],
+    ["no-test","needs_orchestrator","PARTIAL"],["red","failed","FAILED"],
+    ["global-red","failed","FAILED"],["skipped","needs_orchestrator","PARTIAL"],
+    ["stale","needs_orchestrator","PARTIAL"],["document","ok","VERIFIED"],
+    ["unknown","needs_orchestrator","PARTIAL"],["missing-symbol","failed","FAILED"],
+    ["sibling","failed","FAILED"],["time-ceiling","max_steps","PARTIAL"],
+    ["legacy","ok",undefined],["inspect","ok",undefined],
+  ])("%s",async(mode,status,verdict)=>{
+    const dir=mkdtempSync(join(tmpdir(),"advisor-"));
+    const file=mode==="document"?"notes.md":mode==="unknown"?"x.blob":"part.json";
+    const path=join(dir,file);
+    const logs:string[]=[];
+    const noTest=["legacy","document","no-test","inspect"].includes(mode!);
+    const runChecks=vi.fn(async()=>{
+      if(mode==="stale")writeFileSync(path,'{"late":true}');
+      if(mode==="skipped")throw Error("refused");
+      const ok=!mode!.includes("red");
+      return {ok,results:[{ok,summary:ok?"exit 0":"exit 1"}]};
+    });
+    try {
+      if(mode==="unchanged"){writeFileSync(path,"{}");utimesSync(path,1,1);}
+      const tool=buildFusionDelegateTool(deps({
+        workingDir:dir,resolveRunMode:()=>fusionMode(mode==="legacy"?{}:{escalation}),
+        emitEvent:(_id,e)=>{if(e.type==="fusion_worker"&&e.role==="orchestrator")logs.push(e.summary??"");},
+        runChecks,runTurn:async()=>{
+          if(!["missing","inspect","unchanged"].includes(mode!))
+            writeFileSync(path,mode==="empty"?"":mode==="syntax"?"{broken":'{"ok":1}');
+          if(mode==="sibling")writeFileSync(join(dir,"other.json"),"{bad");
+          return mode==="time-ceiling"?turnResult({reason:"max_steps",stopCause:"time_ceiling"}):turnResult();
+        },
+      }));
+      const r=await tool.run({tasks:[{...TASKS[0],...(mode==="inspect"?{}:{files:[file]})}],
+        ...(noTest?{}:{contract:{checks:[{...(mode==="global-red"?{}:{task:"t1"}),kind:"command",cmd:"node",args:["test.js"]}],
+          ...(mode==="missing-symbol"?{provides:[{task:"t1",kind:"symbol",name:"MissingSymbol",in:file}]}:{})}})},
+        ctx({workingDir:dir}));
+      const row=(r.details.tasks as WorkerTaskResult[])[0]!;
+      expect(row.status,JSON.stringify(row)).toBe(status);
+      expect(row.advisorReport?.verdict).toBe(verdict);
+      expect(runChecks).toHaveBeenCalledTimes(noTest?0:1);
+      if(verdict)expect(logs.at(-1)).toContain(verdict);
+      if(mode==="sibling")expect(row.advisorReport?.files.map(f=>f.name)).toContain("other.json");
+    }finally{rmSync(dir,{recursive:true,force:true});}
   });
 });

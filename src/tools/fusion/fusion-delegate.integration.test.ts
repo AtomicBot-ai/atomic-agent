@@ -270,7 +270,9 @@ describe("fusion.delegate end to end", () => {
       ).toEqual([
         ["tool", "orchestrator-model"],
         ["finished", "orchestrator-model"],
+        ["escalated", "fake"],
       ]);
+      expect(orchestratorLines[2]?.event.summary).toContain("Consumi V2.14 | orchestrator");
 
       // No worker row in the session store: ephemeral means ephemeral.
       const stored = runtime.sessionStore.listRecent(50).map((s) => s.id);

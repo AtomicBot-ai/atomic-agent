@@ -43,3 +43,19 @@ Read docs/contracts.md for tool additions/changes and ../agent/docs/batching.md 
 ## Validation
 
 `npx vitest run src/tools`; `npm run lint`; `npm run docs:check`. The production typecheck excludes tests; see [development checks](../../docs/development.md).
+
+## Portable Advisor 2.11
+
+Fusion tasks may opt into evidenceInputs (one file-only task with up to 12 explicit text inputs, 8 MiB total, protected writes, no worktree or shell). reportFiles separates documentary criteria for a subset of declared outputs. The Judge compares pinned SHA-256 values, labels actual read ranges and counts verbose unittest failures separately from failed methods. An incomplete trace cannot pass procedure. Retry of documentary defects alone limits worker writes to report paths. Existing contract checks still apply to contracted tasks.
+
+## Portable Advisor 2.12
+
+A protected, single-operation folder can use a read-only receipt check instead of the disallowed contract commands. The four core files plus at most one Markdown report must be new, bound by operation ID, nonce and digests, and agree with a single completed shell receipt. This does not grant tool permissions or qualify generic logs as successful tests. The final gate retains separate fields for the file checks, byte integrity, reported result, Judge procedure and overall outcome. Timeout recovery is a different, read-only path.
+
+## Portable Advisor 2.13
+
+Judge evidence retains a bounded projection of directory listings onto declared targets.
+Only a complete unfiltered observation proves absence. A UTF-8 SHA-256 binds the
+terminal event to the final reply. Controlled reply fields are claims, never process evidence.
+File checks and the bounded neighbouring-source scan have distinct coverage and verdicts.
+An incomplete supplementary scan keeps the overall decision partial.

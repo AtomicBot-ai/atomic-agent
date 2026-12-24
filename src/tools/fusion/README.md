@@ -77,3 +77,112 @@ What `fusion.delegate` and `subagent.run` share today (ATO-1671): the runner (`r
 Read [tool instructions](../AGENTS.md), [worker runner](worker-runner.ts), [worker policy](worker-tool-policy.ts), [delegate](fusion-delegate.ts), [wave planning](contract-waves.ts), [input contract](contract-inputs.ts), and [run modes](../../llm/run-mode/README.md). Run tools/fusion and runtime fusion seam tests.
 
 On a llama.cpp server that is not this agent's own (a `llama-server` entry whose `url` is not `localModels.url`), the worker rows are labelled with the model the server says it serves (`GET /props`, [served-model-label.ts](served-model-label.ts), ATO-1562). Such a server ignores the model a request names, so a `workerModel` pick that differs is reported once per session in the fan-out's result instead of shown as if it ran.
+
+### Portable Advisor V2.1
+
+The opt-in `llm.runMode.fusion.escalationChain` pins a worker provider and model.
+It includes two `advisor` stages, one `replace` stage and a terminal `handBack`.
+With automatic advice enabled, a fresh stall consumes the next unused advisor.
+Manual requests use the same two slots. A third stall or a manual transfer stops the
+first session before running the replacement in the same workspace. Its prompt
+includes bounded findings, file names, last failure and both hints. An unsuccessful
+replacement returns `needs_orchestrator`. Stop and the parent budget still apply.
+Explicitly pinned subscriptions without pricing can use the chain unless a monetary
+turn budget is set. Such calls still consume subscription quotas. Keep provider
+access and workspace permissions appropriate for the transfer. Legacy profiles
+without the chain retain their original behavior. The POST endpoint for escalation
+also accepts the optional action first, second, replace or handBack.
+
+With automatic advice active on the pinned chain, a served worker reaching its
+execution deadline can transfer once, even with no previous hints. A worker
+with at least two completed tool steps and no successful non-read activity can
+also transfer at a tool step boundary from 80% of its effective time allowance.
+A queued request, a tool's own timeout, step limit, approval refusal, manual stop
+or parent cancellation alone does not trigger a timeout transfer. Dispatch waits
+for the original turn to unwind and rechecks the budget. The replacement gets
+a fresh bounded clock and a reminder to inspect existing work and pending
+jobs before retrying. It cannot transfer recursively.
+
+### Portable Advisor V2.2
+
+An enabled chain activates the final acceptance gate in fusion.delegate.
+Declare exact output paths and authorized contract.checks. The gate uses
+the existing contract runner after merges and any Judge retry. It compares
+the files again with the pre-test snapshot. Failed or missing checks, changed
+test inputs, incomplete inventories and unsupported source syntax cannot
+contribute an ok row. It never promotes a failed or interrupted row.
+VERIFIED covers the submitted checks only. Text-only MD, TXT and RST outputs
+receive a nonempty text check. Read-only calls without writes, shell commands
+or outputs retain normal status. Shell jobs without outputs require review.
+A missing test means PARTIAL. The planner should request just the missing
+verification and preserve work in place.
+
+Before a configured takeover, [advisor-verification.ts](advisor-verification.ts)
+inspects declared outputs, observed write targets and changed source siblings.
+The handoff adds bounded paths, digest prefixes and diagnostics without adding
+source bodies. No test command is inferred from a trace. Limit 64 paths per
+snapshot and 4 MiB per file. No recursive project scan. Use one writer per
+directory. This guards the final verdict, not direct writes or branch merge.
+Existing worktree disposal and approval rules continue to apply.
+
+### Portable V2.3 operational handoffs
+
+For a pinned Fusion chain the two advisor stages independently accept mode "advice" (default, no tools) or "operate" (explicit maxSteps from 1 through 30). Manual and automatic requests consume the same slots. The read-only default for this chain is 16. An explicit trigger overrides the default. Repeat, failure and time triggers are independent.
+
+An operational stage pauses the worker and starts after its turn unwinds. It receives the task brief, bounded evidence and operator notes, inherits the original tool and approval restrictions and has a dedicated step limit within the original time limit. Its results go back to a fresh session of the original worker with the remaining worker steps. The worker must check the actual edits and finish the task. This also applies to an early reply, provider failure or an advisor step limit. A stop, denied approval, global limit, exhausted worker steps or deadline can prevent resumption. The automatic replacement and mandatory verification paths are unchanged. The original task deadline includes time spent in the operational stage.
+
+### Portable V2.4 Judge evidence
+
+The optional llm.runMode.fusion.judgeEvidence object is active when Judge is on. The kit supplies fileChars 20000, totalChars 80000, instructionChars 20000, maxOutputTokens 2400 and recover true. The text budgets refer to source excerpts, separate from the prompt envelope and task. A concise ordered tool trace omits commands, content and output. Only declared local regular text files within the verification bounds are shown. In exact-copy tasks a unique named file and one marked block (<<<INIZIO through FINE>>>) support a deterministic SHA-256 comparison after CRLF normalization and removal of one optional final newline.
+
+PASS requires affirmative evidence. FAIL requires a concrete fact or a defect with a matching quotation. An exact quotation only grounds the finding, its meaning still depends on the model. Incomplete work is PARTIAL. Missing evidence is INSUFFICIENT_EVIDENCE. One optional additional Judge call may use different windows of unchanged artifacts within the original limits. Only FAIL can trigger a single worker repair. Neither a positive model verdict nor the recovery path overrides the disk or contract checks. The desktop receives summaries through existing Fusion frames.
+
+## Portable Advisor 2.5
+Use a single standalone task with files named <operationId>/operation.lock, operation.log,
+result.json and exit_code.txt in the same fresh directory. Create the JSON lock exclusively.
+Include operationId in every JSON/JSONL object. End the log with the same status as the result.
+Write the integer exit code last and use synchronous operations only. No shell is exposed
+to recovery. A recovered result is handed back for review. It never approves the whole task.
+Run atomic-agent advisor status --json and atomic-agent advisor test --json for T01.
+
+### Portable Advisor V2.6
+
+With judgeEvidence active, declared files have distinct content and procedure items.
+The judge receives a bounded, masked worker reply alongside file excerpts.
+Only selected direct executable names and safe argument forms are disclosed.
+Process exit is taken from completed shell results. Unavailable metadata stays null.
+The terminal reply and finish calls count separately from operations.
+Judge rounds retain per-item decisions. A second excerpt is local and read-only.
+Each judged file is hashed again after evaluation, including when the escalation chain is off.
+Inspect judge.criteria, judge.items, judge.integrity, judge.execution and judge.rounds.
+The separate Advisor gate also records advisorReport.integrity for declared files.
+
+### Portable Advisor V2.13
+
+The V2.13 audit supersedes the shared 64-path budget above. Declared outputs
+keep their own 64 slots. The scan of adjacent sources uses a separate bounded
+budget. The gate reports fileVerdict, scope and the overall verdict independently.
+A limited scan cannot erase declared-file proofs or promote the overall verdict.
+The worker trace only projects os.fs.list results onto children leading to task.files.
+No arbitrary neighbour names or reply prose are copied into procedure proofs.
+The reply hash covers the exact committed UTF-8 text. Its length is measured
+in UTF-16 units. Recognised labels can report shell status, exit and first issue.
+These are statements by the worker. Only the tool receipt proves the shell result.
+
+### Portable Advisor V2.14
+
+For one shell result add [ATOMIC_SHELL_RECEIPT_V1] to the delegated
+instructions. Older briefs with os.shell.run and all three literal assignments
+also opt in. With judgeEvidence enabled, begin the reply with three lines in
+this order, e.g. SHELL=PASS, EXIT=0, FIRST_ISSUE=NONE. The other status
+values are FAIL and REPORTED. Use a decimal process exit code. The receipt
+must precede any narrative. Agreeing repetitions are counted. A descriptive
+Esito shell: paragraph after that header is distinct from a declaration.
+Conflicting field values remain invalid. Free-form prose still needs review.
+
+The execution.terminalCheck decision binds the full terminal and task reply
+to one shell in the same session. A positive model response cannot override a
+missing field, incomplete evidence, a conflicting exit or a changed digest.
+A match only proves the receipt is consistent. It does not approve files.
+The offline advisor test exercises two positive and four negative fixtures
+through the collector and Judge using synthetic events and model responses.

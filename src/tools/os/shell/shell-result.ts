@@ -58,6 +58,9 @@ function shellCompressOptions(overflow: "head" | "tail"): CompressorOptions {
 
 /** What a result says about the command, fixed when it was started. */
 export interface ShellCommandFacts {
+  /** Requested value and the policy resolved before starting this command. */
+  requestedTimeoutMs?:number|null;
+  timeout?:ResolvedShellTimeout;
   cmd: string;
   /** The argv that ran (globs expanded on the direct-exec path). */
   args: string[];
@@ -122,6 +125,8 @@ export function renderShellResult(input: ShellResultInput): CompressedToolResult
         rawArgs: facts.rawArgs,
         cwd: facts.cwd,
         shell: facts.shell,
+        ...(facts.timeout ? {timeoutMs:facts.timeout.timeoutMs,timeoutSource:facts.timeout.source,
+          requestedTimeoutMs:facts.requestedTimeoutMs??null}:{}),
         ...input.details,
         ...(left === null || left.paths.length === 0 ? {} : { newProtectedPaths: left.paths }),
         ...(left?.incomplete === true ? { protectedScanIncomplete: true } : {}),

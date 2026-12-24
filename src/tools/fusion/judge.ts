@@ -1,3 +1,4 @@
+import { evidenceJudge, type Decision } from "./judge-evidence.js";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { estimateUsageCostUsd } from "../../llm/provider/usage-cost.js";
@@ -32,7 +33,7 @@ import type { WorkerPricing, WorkerTaskResult } from "./worker-result.js";
  *     The judge can only add red: it never turns a failed fact green.
  *     An item it gives no verdict for is red. An answer that cannot be
  *     read leaves the node unverified, never green.
- *  3. A red list re-runs the task once with the judge's findings; a list
+ *  3. Without judgeEvidence, a red list re-runs the task once with the judge's findings; a list
  *     still red after that is reported as failed, item by item.
  */
 
@@ -40,6 +41,7 @@ export type AcceptanceItemKind =
   | "check"
   | "provide"
   | "file"
+  | "report"
   | "deliverable"
   | "instructions";
 
@@ -67,6 +69,7 @@ export const JUDGE_MAX_OUTPUT_TOKENS = 1_200;
 export function buildAcceptanceChecklist(
   task: DelegateTask,
   contract: DelegateContract | undefined,
+  separate = false,
 ): AcceptanceItem[] {
   const items: AcceptanceItem[] = [];
   const next = (): string => `a${items.length + 1}`;
@@ -108,6 +111,15 @@ export function buildAcceptanceChecklist(
       judged: true,
     });
   }
+  if (separate && task.files?.length && !task.deliverable?.trim()) {
+    items.push({id:next(), kind:"deliverable", judged:true,
+      text:"Check actual file content against all requested output criteria. Report concrete values when requested."});
+  }
+  if(separate && task.reportFiles?.length){
+    const technical=items.find(i=>i.kind==="deliverable");
+    if(technical)technical.text="Technical result only. Assess the implementation or test evidence, leaving report accuracy to its own ID. "+technical.text;
+    items.push({id:next(),kind:"report",judged:true,text:"Check the accuracy, completeness and consistency of the report against primary evidence: "+JSON.stringify(task.reportFiles)});
+  }
   const instructions = task.instructions.replace(/\s+/g, " ").trim();
   items.push({
     id: next(),
@@ -127,6 +139,9 @@ export function renderAcceptanceBlock(items: readonly AcceptanceItem[]): string 
 }
 
 export interface ItemVerdict {
+  actionIds?:string[];
+  category?: "procedure"|"content"|"fact"|"documentation";
+  decision?: Decision;
   id: string;
   pass: boolean;
   why: string;
@@ -139,6 +154,15 @@ export interface ItemVerdict {
 }
 
 export interface JudgeVerdict {
+  decision?: Decision;
+  recovered?: boolean;
+  execution?: import("./judge-evidence.js").ExecutionEvidence;
+  integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
+  evidenceFiles?: {path:string; digest:string}[];
+  rounds?: {id:string;decision:Decision}[][];
+  criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
+  technical?:Decision;
+  procedureReview?:boolean;
   /** Every item green. */
   green: boolean;
   items: ItemVerdict[];
@@ -191,8 +215,8 @@ async function factVerdict(
       return info.isFile() && info.size > 0
         ? { id: item.id, pass: true, why: `${info.size} bytes`, by: "fact" }
         : { id: item.id, pass: false, why: "empty or not a file", by: "fact" };
-    } catch {
-      return { id: item.id, pass: false, why: "missing", by: "fact" };
+    } catch (error) {
+      return { id:item.id, pass:false, why:(error as NodeJS.ErrnoException).code==="ENOENT"?"missing":"unreadable",by:"fact" };
     }
   }
   return undefined;
@@ -304,6 +328,7 @@ export function parseJudgeAnswer(
 }
 
 export interface JudgeTarget {
+  evidence?: import("../../config/llm-run-mode-config.js").JudgeEvidenceConfig;
   providerId: string;
   model: string | null;
   /** The model asked for on the wire, when not the entry's own (ATO-1560). */
@@ -315,6 +340,13 @@ export interface JudgeTarget {
  * answer leaves the task unverified, which is not green.
  */
 export async function judgeTask(input: {
+  inputProofs?:readonly import("./evidence-inputs.js").InputProof[];
+  trace?: string;
+  execution?: import("./judge-evidence.js").ExecutionEvidence | undefined;
+  canRecover?: () => boolean;
+  onCharge?: (usd: number) => void;
+  onRecover?: () => void;
+  onJudgeUsage?:(usage:import("../../llm/provider/completion-types.js").CompletionUsage|undefined)=>void;
   task: DelegateTask;
   items: readonly AcceptanceItem[];
   facts: JudgeFacts;
@@ -334,6 +366,9 @@ export async function judgeTask(input: {
   const needsJudge = input.items.filter(
     (item) => !factVerdicts.some((fact) => fact.id === item.id),
   );
+  if (input.target.evidence) {
+    return evidenceJudge(input, input.target.evidence, factVerdicts, needsJudge);
+  }
   // A red fact makes the list red whatever the judge would say, so the
   // judge is not paid to say it; its items are listed as not judged.
   if (needsJudge.length === 0 || factVerdicts.some((v) => !v.pass)) {
@@ -375,6 +410,7 @@ export async function judgeTask(input: {
       signal: input.signal,
     });
     content = answer.content;
+    input.onJudgeUsage?.(answer.usage);
     if (input.pricing !== undefined && answer.usage !== undefined) {
       costUsd = estimateUsageCostUsd(answer.usage, input.pricing);
     }
@@ -427,11 +463,23 @@ export function renderRetryFindings(
       const item = items.find((i) => i.id === v.id);
       return `- [${v.id}] ${item?.text ?? ""} — ${v.why}`;
     }),
-    "Fix exactly these. The files from the previous attempt are on disk; change them rather than starting over.",
+    ...(verdict.decision ? [
+      "Preserve all satisfied criteria: "+verdict.items.filter(v=>v.pass).map(v=>v.id).join(", ")+". Do not repeat work or checks already completed.",
+      "Repair only the listed, evidenced defects. Keep passing outputs intact. A first-action instruction for creating a new file belongs to the original attempt only. Never rewrite a correct file solely to reproduce a trace.",
+    ] : ["Fix exactly these. The files from the previous attempt are on disk; change them rather than starting over."]),
   ].join("\n");
 }
 
 export interface JudgeSummary {
+  decision?: Decision;
+  recovered?: boolean;
+  execution?: import("./judge-evidence.js").ExecutionEvidence;
+  integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
+  evidenceFiles?: {path:string; digest:string}[];
+  rounds?: {id:string;decision:Decision}[][];
+  criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
+  technical?:Decision;
+  procedureReview?:boolean;
   green: boolean;
   total: number;
   failed: number;
@@ -449,6 +497,10 @@ export function applyJudgeVerdict(
 ): WorkerTaskResult {
   const red = redItems(verdict);
   const summary: JudgeSummary = {
+    ...(verdict.decision ? { decision:verdict.decision, recovered:!!verdict.recovered,
+      ...(verdict.technical?{technical:verdict.technical,procedureReview:!!verdict.procedureReview}:{}),
+      ...(verdict.rounds?{rounds:verdict.rounds}:{}), ...(verdict.integrity?{integrity:verdict.integrity}:{}), ...(verdict.criteria?{criteria:verdict.criteria}:{}), ...(verdict.execution?{execution:verdict.execution}:{}),
+      ...(verdict.evidenceFiles?{evidenceFiles:verdict.evidenceFiles}:{}) } : {}),
     green: verdict.green,
     total: verdict.items.length,
     failed: red.length,

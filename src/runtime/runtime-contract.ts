@@ -355,7 +355,7 @@ export interface AgentRuntime {
   readonly fusionWorkers: {
     running(parentSessionId: string): string[];
     stop(parentSessionId: string, taskId: string): boolean;
-    escalate(parentSessionId: string, taskId: string): Promise<string | null>;
+    escalate(parentSessionId: string, taskId: string, action?: string): Promise<string | null>;
     steer(parentSessionId: string, taskId: string, text: string): boolean;
   };
   /**

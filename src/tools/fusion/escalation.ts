@@ -186,7 +186,7 @@ export function formatCost(usd: number | null): string {
 export interface LiveWorkerControls {
   stop(): void;
   /** Resolves with what happened, in one line for the feed. */
-  escalate(): Promise<string>;
+  escalate(action?: string): Promise<string>;
   /**
    * Queue the person's note for this worker alone (ATO-568). It reaches
    * the worker at its next step boundary, the same point the session's
@@ -227,10 +227,11 @@ export class FusionLiveWorkers {
   async escalate(
     parentSessionId: string,
     taskId: string,
+    action?: string,
   ): Promise<string | null> {
     const worker = this.workers.get(this.key(parentSessionId, taskId));
     if (worker === undefined) return null;
-    return worker.escalate();
+    return action === undefined ? worker.escalate() : worker.escalate(action);
   }
 
   /**
