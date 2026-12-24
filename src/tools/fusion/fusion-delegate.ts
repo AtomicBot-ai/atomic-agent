@@ -373,6 +373,8 @@ export function buildFusionDelegateTool(
       const protectedRun=parsed.tasks.some(protectedTask);
       const inputPins=new Map<string,InputProof[]>();
       for(const task of parsed.tasks){
+        if(task.listingPrerequisites && (ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || mode.isolation==="worktree"))
+          return error("Listing prerequisites require a guarded Judge and a shared workspace",{field:"listingPrerequisites"});
         if(!task.evidenceInputs && !task.reportFiles)continue;
         if(ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || !deps.declaredInputs || protectedRun ||
             mode.isolation==="worktree" || (task.evidenceInputs && (parsed.tasks.length!==1 || parsed.contract || resumeRequest)))
@@ -913,7 +915,11 @@ export function buildFusionDelegateTool(
         ...deps, escalationComplete: sideComplete,
         ...(v24 ? {observeJudgeAction:(id,dir,leg,event,info) => {
           let trace = actionTraces.get(id);
-          if (!trace) { trace = new JudgeTrace(mode.judge?.evidence?.maxActions,parsed.tasks.find(t=>t.id===id)?.files); actionTraces.set(id, trace); }
+          if (!trace) {
+            const task=parsed.tasks.find(t=>t.id===id);
+            trace = new JudgeTrace(mode.judge?.evidence?.maxActions,task?.files,task?.listingPrerequisites);
+            actionTraces.set(id, trace);
+          }
           trace.observe(ctx.workingDir,dir,leg,event,info);
         }} : {}),
       };
@@ -924,7 +930,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.14 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.17 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1834,7 +1840,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.14 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.17 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1868,7 +1874,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.14" : "V2.2";
+      const label = v24 ? "V2.17" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;

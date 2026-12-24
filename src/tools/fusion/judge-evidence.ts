@@ -1,3 +1,4 @@
+import {checkListings,type ListingCheck} from "./listing-prerequisites.js";
 import {checkTerminal, requiresReceipt, type TerminalCheck} from "./terminal-contract.js";
 import {listingProof, type ListingProof} from "./procedure-proof.js";
 import {parseReadCoverage} from "../os/fs/fs-read-coverage.js";
@@ -69,6 +70,7 @@ type Action = Pick<LegInfo,"sessionId"|"phase"> & {
 };
 export type ExecutionEvidence = Partial<ReturnType<SessionEvidence["snapshot"]>> & {operations:number; terminalCalls:number; shellCalls:number;
   terminalCheck?:TerminalCheck;
+  listingCheck?:ListingCheck;
   finalReplyMatch?:boolean|null;
   limit?:number; omittedActions?:number; shells:ReturnType<typeof shellEvidence>[]; omitted:boolean; actions?:Action[]; errors?:number};
 
@@ -91,7 +93,7 @@ function codeFor(details:Record<string,unknown>, summary:string) {
 
 export class JudgeTrace {
   private readonly limit:number;
-  constructor(limit=128, private readonly outputs: readonly string[]=[]){
+  constructor(limit=128, private readonly outputs: readonly string[]=[], private readonly prerequisites: readonly string[]=[]) {
     this.limit=Number.isInteger(limit)&&limit>=16&&limit<=256?limit:128;
   }
   private entries:Action[]=[];
@@ -165,7 +167,7 @@ export class JudgeTrace {
     const a:Action={id:"E"+(++this.total),sessionId,phase,step:(this.steps.get(sid)??0)+1,
       tool:compact(safeText(r.tool),80),status:r.status,cwd:matched?.cwd??"-",path:matched?.path??"-",terminal};
     if(r.tool==="os.fs.list" && r.status==="ok" && matched && sessionId!=="unavailable"){
-      const proof=listingProof(root,matched.path,this.outputs,details,r.truncated===true || details.rowsClipped!==false);
+      const proof=listingProof(root,matched.path,this.outputs,details,r.truncated===true || details.rowsClipped!==false,this.prerequisites);
       if(proof)a.listingProof=proof;
     }
     if(r.tool==="os.fs.read"){
@@ -349,9 +351,11 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
     input.task.reportFiles?.length?"Keep technical correctness separate from documentary accuracy and procedure. Technical ID assesses implementation/test evidence alone. Report ID checks the report itself. A wrong report must fail the report ID even when technical checks passed. Do not accept a missing proof.":"",
     "Use the full task excerpt below for instructions. The checklist's short text is only a label.",
     "For content FAIL cite an exact contiguous quote of 8+ characters from a shown file (or the final reply if no files). For procedure FAIL based on observed actions return actionIds listing the relevant E numbers, including boundary events for order violations. Explain the specific defect. Never invent IDs. File or reply quotes only establish defects in that text.",
+    procedure && input.execution?.listingCheck?
+      "Declared prerequisites (workspace paths) "+JSON.stringify(input.task.listingPrerequisites)+" must be present in complete opening listings. Local check "+JSON.stringify(input.execution.listingCheck):"",
     procedure && input.execution?.terminalCheck?
-      "Mandatory shell receipt. First three lines are structured. A subsequent Esito shell: paragraph may describe the operation. Matching repeats are allowed. Check the rest of the procedure independently. Local check: "+JSON.stringify(input.execution.terminalCheck):"",
-    procedure?"listingProof describes only children leading to declared outputs. ABSENT requires a complete unfiltered listing at this action. UNKNOWN cannot prove absence. committedReply.sha256 hashes the complete UTF-8 reply. length counts UTF-16 units. finalReplyMatch="+String(input.execution?.finalReplyMatch??null)+". A match binds the task reply to that event. fields are literal labeled claims extracted from the complete reply, even outside the excerpt. They establish what was reported only. Cross-check them with actual shell results. Ambiguous or null fields cannot prove a claim. Withheld exact means literal text unavailable, not missing fields.":"",
+      "Mandatory shell receipt. Only the exact first three lines form the header. Check terminalCheck and committedReply together. A corroborating EXIT followed by an explanation or an Esito shell: description is permitted. Conflicting assertions still fail. Use headerFields for the three claims. Later prose can describe counts, percentages and parenthesized results. Explicit contradictions still fail. diagnostics lists distinct line, field and reason combinations. diagnostic is the primary reason. A MATCH proves consistency only. Check the rest of the procedure independently. Local check: "+JSON.stringify(input.execution.terminalCheck):"",
+    procedure?"listingProof.targets covers children leading to outputs. listingProof.prerequisites covers only declared direct children at this event. PRESENT and kind prove existence and observed type only. ABSENT requires a complete unfiltered listing at this action. UNKNOWN cannot prove absence. committedReply.sha256 hashes the complete UTF-8 reply. length counts UTF-16 units. finalReplyMatch="+String(input.execution?.finalReplyMatch??null)+". A match binds the task reply to that event. fields are literal labeled claims extracted from the complete reply, even outside the excerpt. They establish what was reported only. Cross-check them with actual shell results. Ambiguous or null fields cannot prove a claim. Withheld exact means literal text unavailable, not missing fields.":"",
     procedure?"Use runtime startup signal, provider/model, completion IDs and recorded actions. A committedReply.exact is the complete, case-sensitive terminal text at that event. A non-null readArgs is the complete parsed argument set. Null or withheld is unknown. A named route is not proof of network traffic. In shell receipts actionId identifies the action. requestedTimeoutMs is the supplied value and timeoutMs the resolved command limit, not the worker budget. Missing metadata is unknown. A verified receipt cannot excuse a procedural violation.":"",
     "Use the phase and session ID on every event. Count terminal responses separately. A recovered read error is not automatically a failure, but an explicitly prohibited call or an explicit zero-error rule still applies. Never infer a violation only from an error count.",
     "Use INSUFFICIENT_EVIDENCE for hidden, clipped, missing, unreadable or uncertain evidence. PARTIAL means demonstrably unfinished work. Never infer a defect from clipping.",
@@ -419,9 +423,11 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
 
 export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:ItemVerdict[],needs:AcceptanceItem[]):Promise<JudgeVerdict>{
   const required=requiresReceipt(input.task.instructions);
-  if(input.execution || required){
+  if(input.execution || required || input.task.listingPrerequisites?.length){
     const execution:ExecutionEvidence=input.execution?{...input.execution,finalReplyMatch:compareReply(input.execution,input.reply)}:
       {operations:0,terminalCalls:0,shellCalls:0,shells:[],omitted:true,finalReplyMatch:null};
+    if(input.task.listingPrerequisites?.length)execution.listingCheck=checkListings(input.task.listingPrerequisites,execution);
+    else delete execution.listingCheck;
     if(required)execution.terminalCheck=checkTerminal(input.reply,execution);
     else delete execution.terminalCheck;
     input={...input,execution};
@@ -514,11 +520,14 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
     if(!parsed)return uncertain("Invalid Judge JSON or conflicting item IDs");
     // A model can reject a valid receipt for other reasons. It cannot
     // approve a contradicted or missing mandatory proof on either round.
-    const control=input.execution?.terminalCheck;
+    const controls=[input.execution?.terminalCheck,input.execution?.listingCheck];
+    const control=controls.find(c=>c?.decision==="FAIL")??controls.find(c=>c?.decision==="INSUFFICIENT_EVIDENCE");
     if(control && control.decision!=="PASS"){
       questions.forEach((q,i)=>{
         if(q.kind!=="instructions")return;
-        parsed[i]={status:control.decision,why:"Terminal receipt: "+control.code,actionIds:control.actionIds};
+        if(parsed[i]?.status==="FAIL" && control.decision!=="FAIL")return;
+        const label=control===input.execution?.listingCheck?"Listing prerequisites: ":"Terminal receipt: ";
+        parsed[i]={status:control.decision,why:label+control.code+("diagnostic" in control && control.diagnostic?" "+JSON.stringify(control.diagnostic):""),actionIds:control.actionIds};
       });
     }
     rounds.push(questions.map((q,i)=>({id:q.id,decision:parsed[i]!.status})));

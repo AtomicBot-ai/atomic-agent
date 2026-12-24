@@ -66,6 +66,7 @@ import {
   type DelegateContract,
 } from "./contract.js";
 import { readContractInputs } from "./contract-inputs.js";
+import {validPrerequisites} from "./listing-prerequisites.js";
 import {validPin} from "./delivery.js";
 import { parseProvideExample } from "./contract-example.js";
 import { readOutputEstimate } from "./worker-fit.js";
@@ -120,6 +121,7 @@ export interface DelegateTask {
   files?: string[];
   /** Explicit deliverables for automatic, file-only continuation. */
   requiredOutputs?: string[];
+  listingPrerequisites?: string[];
   evidenceInputs?: string[];
   reportFiles?: string[];
   /** Internal allowlist for a targeted documentary repair, never parsed from the wire. */
@@ -641,6 +643,10 @@ export function parseDelegateArgs(
       if(entry[key] !== undefined && !validPin(entry[key]))problems.push("OUTPUT_PATH_MISMATCH "+label+"."+key+" must be a single directory name");
     }
     if(entry.localDelivery!==undefined && typeof entry.localDelivery!=="boolean")problems.push(label+".localDelivery must be boolean");
+    const listingPrerequisites = validPrerequisites(entry.listingPrerequisites,files,
+      validPin(entry.outputRoot)?entry.outputRoot:undefined) ? entry.listingPrerequisites : undefined;
+    if(entry.listingPrerequisites!==undefined && !listingPrerequisites)
+      problems.push(label+".listingPrerequisites must contain 1-12 distinct safe workspace paths separate from outputs");
     const evidenceInputs = readFiles(entry.evidenceInputs,label+".evidenceInputs",problems);
     const reportFiles = readFiles(entry.reportFiles,label+".reportFiles",problems);
     for(const [key,paths] of Object.entries({evidenceInputs,reportFiles})){
@@ -701,6 +707,7 @@ export function parseDelegateArgs(
       ...(validPin(entry.workspaceName)?{workspaceName:entry.workspaceName}:{}),
       ...(validPin(entry.outputRoot)?{outputRoot:entry.outputRoot}:{}),
       ...(entry.localDelivery===true?{localDelivery:true}:{}),
+      ...(listingPrerequisites?{listingPrerequisites}:{}),
       ...(evidenceInputs.length?{evidenceInputs}:{}),
       ...(reportFiles.length?{reportFiles}:{}),
       ...(requiredOutputs.length ? {requiredOutputs} : {}),

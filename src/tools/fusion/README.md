@@ -169,20 +169,96 @@ The reply hash covers the exact committed UTF-8 text. Its length is measured
 in UTF-16 units. Recognised labels can report shell status, exit and first issue.
 These are statements by the worker. Only the tool receipt proves the shell result.
 
-### Portable Advisor V2.14
+### Advisor evidence for a shared workspace
 
-For one shell result add [ATOMIC_SHELL_RECEIPT_V1] to the delegated
-instructions. Older briefs with os.shell.run and all three literal assignments
-also opt in. With judgeEvidence enabled, begin the reply with three lines in
-this order, e.g. SHELL=PASS, EXIT=0, FIRST_ISSUE=NONE. The other status
-values are FAIL and REPORTED. Use a decimal process exit code. The receipt
-must precede any narrative. Agreeing repetitions are counted. A descriptive
-Esito shell: paragraph after that header is distinct from a declaration.
-Conflicting field values remain invalid. Free-form prose still needs review.
+The Judge can check two independent claims about an operation. The initial
+worker saw its prerequisites before starting, and its final reply agrees
+with the recorded shell result. Both checks use captured actions. They
+grant no extra filesystem or execution privileges.
 
-The execution.terminalCheck decision binds the full terminal and task reply
-to one shell in the same session. A positive model response cannot override a
-missing field, incomplete evidence, a conflicting exit or a changed digest.
-A match only proves the receipt is consistent. It does not approve files.
-The offline advisor test exercises two positive and four negative fixtures
-through the collector and Judge using synthetic events and model responses.
+#### Declaring prerequisites (V2.15)
+
+With Judge evidence enabled, a guarded shared-workspace task can include
+these fields in its delegation.
+
+```json
+{
+  "outputRoot": "out",
+  "files": ["out/new/result.json"],
+  "listingPrerequisites": ["out/kit", "out/report.zip"]
+}
+```
+
+Declare 1–12 distinct, non-sensitive workspace-relative paths using
+forward slashes. Stay inside the optional output root. Paths must be
+disjoint from the outputs, including ancestor and descendant paths.
+Guest and worktree runs cannot request this check.
+
+Start the initial worker session with complete, unfiltered `os.fs.list`
+calls for the relevant parent directories. The example needs one listing
+of `out`. The action retains `listingProof.targets` for outputs and
+`listingProof.prerequisites` for the requested direct children, with
+name, presence and observed kind when available. That projection omits
+file contents and unrelated siblings. Tasks without this field retain
+the earlier listing behavior.
+
+| Opening evidence | `execution.listingCheck` |
+| --- | --- |
+| All declared entries observed as files or directories | `PASS / MATCH` |
+| A complete listing proves a declared entry absent | `FAIL / ABSENT` |
+| Evidence missing, truncated or inconclusive | `INSUFFICIENT_EVIDENCE / INCOMPLETE` |
+
+A later listing after another tool or a session change cannot supply
+the missing observation. The Judge checks this condition at review time.
+The runner remains responsible for checking kind, identity, contents
+and safe paths before use, and for acquiring any exclusive lock.
+
+#### Reporting a single shell result (V2.14–V2.17)
+
+Include `[ATOMIC_SHELL_RECEIPT_V1]` in the worker instructions. Existing
+briefs naming `os.shell.run` with all three literal assignments also
+opt in. Start the terminal reply with exactly three unformatted lines
+in this order. A successful example with an optional explanation follows.
+
+```text
+SHELL=PASS
+EXIT=0
+FIRST_ISSUE=NONE
+Checked 12/12 files (exit 0).
+```
+
+Use a decimal process exit code. A nonzero exit requires `SHELL=FAIL`.
+Use `FIRST_ISSUE=REPORTED` for a nonzero exit or recorded tool errors.
+`execution.terminalCheck` compares the header with one completed shell
+call in the same session and binds the terminal to the task reply by
+UTF-8 SHA-256 and length in UTF-16 code units. The binding covers the
+entire reply, including fenced text. File checks remain separate.
+
+V2.16 added explanations after a repeated code, a redacted primary
+diagnostic and the local [receipt CLI](../../cli/README.md).
+V2.17 records the authoritative header separately in
+`replyProof.headerFields` and checks subsequent assertions for conflicts.
+Inline descriptions, closing punctuation, ratios and percentages can
+now accompany the result. Prose cannot repair an incomplete header.
+The Judge still assesses free text.
+
+| Evidence with the example header | Procedural result |
+| --- | --- |
+| Matching shell and reply, including the 12/12 count | `PASS / MATCH` |
+| Additional assertion `EXIT=2` | `FAIL / CONFLICT` |
+| Ambiguous alternative `EXIT=0 or 2` | `INSUFFICIENT_EVIDENCE / AMBIGUOUS` |
+| Shell actually exited with 2 | `FAIL / EXIT_MISMATCH` |
+| Reply changed after the terminal action | `FAIL / REPLY_MISMATCH` |
+
+The parser records distinct `{line, field, reason}` findings in
+`diagnostics` in discovery order, without excerpts. Lines start at one
+when known. The singular `diagnostic` gives priority to conflicts.
+The gate recomputes the proof, including secondary findings. Missing
+mandatory proof blocks a procedural pass even with a positive model vote.
+
+Run `atomic-agent advisor test --json` for synthetic collector and Judge
+checks, including six positive and eight negative terminal cases.
+To inspect one stored reply offline, pipe its original UTF-8 bytes to
+`atomic-agent advisor receipt --json`. A successful CLI exit means it
+parsed the input. Inspect the returned fields and diagnostics. This
+command neither runs a task nor revises a historical verdict.

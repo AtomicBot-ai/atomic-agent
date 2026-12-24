@@ -1794,6 +1794,7 @@ async function runOneTask(
   let previousSteps = 0;
   try {
     let message = brief +
+      (task.listingPrerequisites?.length?"\nProve these workspace entries exist with complete unfiltered os.fs.list of their parents first. Stop if missing or uncertain. "+JSON.stringify(task.listingPrerequisites):"")+
       (task.evidenceInputs?.length?"\nRead-only evidence (no shell): "+JSON.stringify(task.evidenceInputs):"")+
       (task.repairOnly?"\nRepair only these report files: "+JSON.stringify(task.repairOnly)+". No shell or rerun.":"")+
       (task.requiredOutputs?.length ?
@@ -2477,7 +2478,7 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.14 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.17 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};

@@ -106,6 +106,7 @@ describe("default tool argsJsonSchema map", () => {
         "deliverable",
         "files",
         "requiredOutputs",
+        "listingPrerequisites",
         "evidenceInputs",
         "reportFiles",
         "etaSeconds",

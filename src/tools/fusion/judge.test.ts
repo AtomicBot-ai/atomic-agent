@@ -413,7 +413,7 @@ describe("a node closes only on a green list (ATO-944)", () => {
   });
 });
 
-describe("Portable Judge V2.14",()=>{
+describe("Portable Judge V2.17",()=>{
   const evidence={fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true};
   const target={...TARGET,evidence};
   const context=(dir:string)=>({workingDir:dir,sessionId:"s-p",stepIndex:0,signal:new AbortController().signal});
@@ -431,7 +431,7 @@ describe("Portable Judge V2.14",()=>{
     target,pricing:undefined,complete,signal:new AbortController().signal,
   });
   const a=TASK[0]!;
-  it.each([false,true])("V2.14 binds the complete reply and listing across Judge rounds, mismatch %s",mismatch=>temp(async dir=>{
+  it.each([false,true])("V2.17 binds the complete reply and listing across Judge rounds, mismatch %s",mismatch=>temp(async dir=>{
     const reply="x".repeat(1500)+"\nSHELL=PASS\nEXIT=0\nFIRST_ISSUE=NONE\n"+"y".repeat(1800);
     const hash=createHash("sha256").update(reply).digest("hex");
     const prompts:string[]=[];
@@ -447,8 +447,8 @@ describe("Portable Judge V2.14",()=>{
       const emit=(event:unknown)=>o.eventHook?.({type:"llm_event",event} as never);
       emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.list",args:{path:"."}}});
       emit({type:"tool_call_executed",batchIndex:0,result:{tool:"os.fs.list",status:"ok",truncated:false,
-        summary:"1 entry",details:{path:dir,total:1,shown:1,matched:1,rowsClipped:false,
-          entries:[{name:"other-unrelated.md"}],filter:{pattern:null,kind:null,extensions:null}}}});
+        summary:"1 entry",details:{path:dir,total:2,shown:2,matched:2,rowsClipped:false,
+          entries:[{name:"kit",kind:"dir"},{name:"other-unrelated.md",kind:"file"}],filter:{pattern:null,kind:null,extensions:null}}}});
       const step=await old(s,m,o);
       emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"reply",args:{}}});
       emit({type:"tool_call_executed",batchIndex:0,result:{tool:"reply",status:"ok",summary:"ok",details:{}}});
@@ -456,21 +456,40 @@ describe("Portable Judge V2.14",()=>{
       if(mismatch)emit({type:"assistant_reply",text:reply.replace("y","z")});
       return step;
     };
-    const res=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    const res=await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,listingPrerequisites:["kit"]}))},context(dir));
     expect(prompts).toHaveLength(2);
     for(const text of prompts){
       expect(text).toContain('"name":"a.txt","state":"ABSENT"');
       expect(text).toContain('"firstIssue":"NONE"');
       expect(text).toContain(hash);
+      expect(text).toContain('"name":"kit","state":"PRESENT","kind":"dir"');
       expect(text).not.toContain("other-unrelated");
       expect(text).toContain("finalReplyMatch="+String(!mismatch));
     }
     expect(d.briefs.length).toBe(1);
     expect(res.details.tasks).toMatchObject([{judge:{recovered:true,
-      decision:mismatch?"INSUFFICIENT_EVIDENCE":"PASS",execution:{finalReplyMatch:!mismatch}}}]);
+      decision:mismatch?"INSUFFICIENT_EVIDENCE":"PASS",execution:{listingCheck:{decision:"PASS"},finalReplyMatch:!mismatch}}}]);
   }));
 
-  it.each([true,false])("V2.14 Fusion receipt and independent procedural decision, conforming %s",ok=>temp(async dir=>{
+  it.each([false,true])("does not accept an unproved prerequisite despite a positive model answer, clipped %s",clipped=>temp(async dir=>{
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[
+      {id:"a2",verdict:"PASS",why:"file checked"},{id:"a3",verdict:"PASS",why:"ok"}
+    ]})}),{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const emit=(event:unknown)=>o.eventHook?.({type:"llm_event",event} as never);
+      emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.list",args:{path:"."}}});
+      emit({type:"tool_call_executed",batchIndex:0,result:{tool:"os.fs.list",status:"ok",truncated:clipped,
+        summary:"empty",details:{path:dir,total:0,shown:0,matched:0,rowsClipped:clipped,
+          entries:[],filter:{pattern:null,kind:null,extensions:null}}}});
+      return old(s,m,o);
+    };
+    const res=await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,listingPrerequisites:["kit"]}))},context(dir));
+    const decision=clipped?"INSUFFICIENT_EVIDENCE":"FAIL";
+    expect(res.details.tasks).toMatchObject([{judge:{decision,execution:{listingCheck:{decision}}}}]);
+  }));
+
+  it.each([true,false])("V2.17 Fusion receipt and independent procedural decision, conforming %s",ok=>temp(async dir=>{
     const id="sample_op", folder=join(dir,id);
     const files=["operation.lock","operation.log","exit_code.txt","result.json","report.md"].map(n=>id+"/"+n);
     const task={id,title:"Test",files,instructions:"Run one direct shell command and reply. No listing."};
@@ -713,7 +732,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     expect(d.briefs.length).toBe(kind==="real"?2:1);
     expect(row.status).toBe(kind==="pass"?"ok":"needs_orchestrator");
     expect(row.judge.decision).toBe(kind==="pass"?"PASS":kind==="partial"?"PARTIAL":"INSUFFICIENT_EVIDENCE");
-    expect(lines.join("\n")).toContain("V2.14");
+    expect(lines.join("\n")).toContain("V2.17");
     if(kind==="real") {
       expect(lines.join("\n")).toContain("retry 1/1");
       expect(row).toMatchObject({judgeHistory:[{decision:"FAIL"},{decision:"INSUFFICIENT_EVIDENCE"}]});
@@ -776,7 +795,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     };
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect([calls,attempts]).toEqual([2,1]);
-    expect(result.summary).toContain("V2.14 t PASS");
+    expect(result.summary).toContain("V2.17 t PASS");
   }));
   it("keeps a failed contractual check red even if the model would pass it",()=>temp(async dir=>{
     let paid=0;
@@ -792,10 +811,10 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect(d.briefs.length).toBe(2);
     expect(d.briefs[1]).toContain("Never rewrite a correct file");
-    expect(result.summary).toContain("V2.14 t PASS");
+    expect(result.summary).toContain("V2.17 t PASS");
   }));
 
-  it.each(["pass","missing","mutated"])("V2.14 T05B through Fusion: %s",scenario=>temp(async dir=>{
+  it.each(["pass","missing","mutated"])("V2.17 T05B through Fusion: %s",scenario=>temp(async dir=>{
     const prompts:string[]=[];
     const d=deps(dir,async o=>{
       prompts.push(o.prompt);
