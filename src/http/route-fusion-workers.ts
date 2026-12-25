@@ -116,13 +116,27 @@ export function createSteerFusionWorkerHandler(): HttpHandler {
  * `200 {line}`, or `404` when the worker is not running.
  */
 export function createEscalateFusionWorkerHandler(): HttpHandler {
-  return async (_req, res, ctx) => {
+  return async (req, res, ctx) => {
     const { id, taskId } = ctx.params;
     if (!id || !taskId) {
       sendError(res, 400, openaiError("session id and task id are required"));
       return;
     }
-    const line = await ctx.runtime.fusionWorkers.escalate(id, taskId);
+    let action: unknown;
+    if (Number(req.headers?.["content-length"]) > 0 || req.headers?.["transfer-encoding"]) {
+      try {
+        action = (await readJsonBody<Record<string, unknown>>(req)).action;
+      } catch {
+        sendError(res, 400, openaiError("invalid advisor body"));
+        return;
+      }
+    }
+    if (action !== undefined && (typeof action !== "string" || !["first","second","replace","handBack"].includes(action))) {
+      sendError(res, 400, openaiError("invalid advisor action"));
+      return;
+    }
+    const line = action === undefined ? await ctx.runtime.fusionWorkers.escalate(id, taskId)
+      : await ctx.runtime.fusionWorkers.escalate(id, taskId, action);
     if (line === null) {
       sendError(res, 404, openaiError(`no fusion worker ${taskId} is running in session ${id}`));
       return;

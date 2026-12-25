@@ -1,3 +1,4 @@
+import {assertOutputPath} from "./fs-declared-inputs.js";
 import { OS_FS_EDIT_CONTRACT, parseEditArgs as parseArgs } from "./fs-edit-contract.js";
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -54,6 +55,7 @@ export function buildOsFsEditTool(
     async run(rawArgs, ctx) {
       const args = parseArgs(rawArgs);
       const absolute = resolveUserPath(args.path, ctx.workingDir);
+      await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,absolute);
       // Asked before the file is read for the edit: did it change since
       // the model last read it (ATO-659)? Either way the edit proceeds;
       // the answer only adds a notice to the result or the error.

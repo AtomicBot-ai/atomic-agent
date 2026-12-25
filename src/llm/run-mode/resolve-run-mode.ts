@@ -1,4 +1,5 @@
 import type {
+  FusionEscalationTriggers,
   FusionRole,
   FusionWorkerReasoning,
   RunModeName,
@@ -104,7 +105,8 @@ export type ResolvedRunMode = {
    * The judge's model when `llm.runMode.fusion.judge` is `"on"` (ATO-944);
    * `null` when it is off or no provider resolves. Optional for fixtures.
    */
-  judge?: { providerId: string; model: string | null; turnModel?: string } | null;
+  judge?: { providerId: string; model: string | null; turnModel?: string;
+    evidence?: import("../../config/llm-run-mode-config.js").JudgeEvidenceConfig } | null;
   /**
    * Models by role (ATO-943), present only when `llm.runMode.fusion.roles`
    * names at least one provider that exists. Optional for fixtures.
@@ -150,6 +152,8 @@ export type ResolvedRunMode = {
 };
 
 export type FusionEscalationTarget = {
+  chain?: import("../../config/llm-run-mode-config.js").AdvisorChain;
+  unpricedSubscriptions?: string[];
   providerId: string;
   /** Display and pricing label; `null` when the entry names no model. */
   model: string | null;
@@ -157,6 +161,7 @@ export type FusionEscalationTarget = {
   turnModel?: string;
   /** Automatic advisor escalation on stuck triggers. */
   auto: boolean;
+  triggers?: FusionEscalationTriggers;
   /** The replacement path (`escalationReplace`). */
   replace: boolean;
   maxUsd: number;
@@ -450,6 +455,7 @@ export function resolveRunMode(
     fusion?.judge !== "on" || judgeEntry === undefined
       ? null
       : {
+          ...(fusion.judgeEvidence ? {evidence:fusion.judgeEvidence} : {}),
           providerId: judgeEntry.id,
           model: judgeModel,
           ...(judgeTurnModel === undefined ? {} : { turnModel: judgeTurnModel }),
@@ -476,7 +482,7 @@ export function resolveRunMode(
     escalationEntry !== undefined &&
     escalationEntry.id === workerProviderId &&
     (isLocalKind(escalationEntry) || escalationModel === workerModelLabel);
-  const escalation: FusionEscalationTarget | null =
+  let escalation: FusionEscalationTarget | null =
     escalationEntry === undefined || escalationIsWorkerLeg
       ? null
       : {
@@ -484,9 +490,24 @@ export function resolveRunMode(
           model: escalationModel,
           ...(escalationTurnModel === undefined ? {} : { turnModel: escalationTurnModel }),
           auto: fusion?.escalation === "advisor",
+          ...(fusion?.escalationTriggers === undefined ? {} : { triggers: fusion.escalationTriggers }),
           replace: fusion?.escalationReplace === true,
           maxUsd: fusion?.escalationMaxUsd ?? DEFAULT_FUSION_ESCALATION_MAX_USD,
         };
+
+  const chain = fusion?.escalationChain;
+  if (chain?.enabled) {
+    const first = chain.stages[0];
+    const unpricedSubscriptions = resolved.providers.filter(p =>
+      p.kind === "subscription-cli" || p.kind === "subscription-oauth").map(p => p.id);
+    escalation = {
+      providerId: first.providerId, model: first.model, turnModel: first.model,
+      auto: fusion?.escalation === "advisor", replace: false, chain,
+      ...(!fusion?.turnBudgetUsd ? { unpricedSubscriptions } : {}),
+      ...(fusion?.escalationTriggers === undefined ? {} : { triggers: fusion.escalationTriggers }),
+      maxUsd: fusion?.escalationMaxUsd ?? DEFAULT_FUSION_ESCALATION_MAX_USD,
+    };
+  }
 
   // Auto-place goes only where the operator pointed it (ATO-2813): no
   // fallback to the escalation model, a role or the orchestrator.

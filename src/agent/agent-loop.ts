@@ -158,6 +158,8 @@ export class AgentLoop {
     state = await refreshMemoryContext(this.deps, state, options);
     await preparedTurn.profileSynced;
     const policies = prepareTurnPolicies(session.id, options, this.deps);
+    let delegated = false;
+    const plannerUsage = new Map<string,{input:number;cache?:number;output:number;missing:number}>();
     const { fusionOrchestratorTurn, toolRole, claimEvidence, linkEvidence, progressNotes, unknownTools } = policies;
     let { fusionState, reviewStall, replan } = policies;
     const turn = createTurnLoopState();
@@ -729,6 +731,7 @@ export class AgentLoop {
                 !isRefusedResult(event.result)
               ) {
                 toolsRan.push(event.result.tool);
+                if (fusionOrchestratorTurn && event.result.tool==="fusion.delegate") delegated = true;
               }
               // Every completion the provider bills is priced (ATO-1108),
               // not only the one a step commits: a repair attempt, an
@@ -737,6 +740,17 @@ export class AgentLoop {
               // all cost money, and they are the runaway cases the
               // spend ceiling exists for.
               if (event.type === "llm_completed") {
+                if (fusionOrchestratorTurn) {
+                  const name=event.completion.modelId || turnModel || contextProviderId || "n.d.";
+                  const p=plannerUsage.get(name)??{input:0,output:0,missing:0};
+                  const u=event.completion.usage;
+                  if (u) {
+                    p.input+=u.promptTokens;
+                    p.output+=u.completionTokens;
+                    if (u.cachedTokens!==undefined) p.cache=(p.cache??0)+u.cachedTokens;
+                  } else p.missing++;
+                  plannerUsage.set(name,p);
+                }
                 const spendBefore = turn.spendUsd;
                 recordStepSpend(turn, event.completion, contextProviderId, this.deps.priceCompletion);
                 completionSpendUsd += turn.spendUsd - spendBefore;
@@ -1352,6 +1366,12 @@ export class AgentLoop {
       }
     }
 
+    if (delegated) for (const [model,p] of plannerUsage) {
+      this.deps.onEvent?.({type:"fusion_worker",taskId:"fusion.delegate",title:"Fusion",
+        role:"orchestrator",phase:"escalated",model,
+        summary:"Consumi V2.18 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
+          " out "+p.output+(p.missing?" (partial)":"")});
+    }
     return finalizeAgentTurn({
       state, options, reason: turn.reason, stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt,
       taskStartedAt, stepCeiling, stopCause: turn.stopCause, creditStop: turn.creditStop, endedOnFinalizationStep: turn.endedOnFinalizationStep,

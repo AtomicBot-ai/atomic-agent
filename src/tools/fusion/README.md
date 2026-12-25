@@ -22,7 +22,25 @@ Worker spend is priced per completion with the prompt-cache discount (`estimateU
 
 [critical-path.ts](critical-path.ts) closes every result with the fan-out's critical path (ATO-1586), as Kimi reports it: the longest chain through the contract's `requires → provides` dependencies, each task weighted by its working time (duration minus queue wait); the sum of all tasks' working time; and on a local leg the idle slot time (slots in use × wall time, minus the local tasks' work). "Critical path 14m (tasks a → c → f), total work 31m, idle local slot 6m." Also in `details.criticalPath`. Report only; tasks carried over by a resume are left out.
 
-[escalation.ts](escalation.ts) escalates a stuck worker (ATO-942): with `escalation: "advisor"`, the first stall or cut first answer asks `ResolvedRunMode.escalation` (a configured provider other than the worker leg) for a hint at most `ADVISOR_MAX_OUTPUT_TOKENS` long, refused when its worst case is over `escalationMaxUsd`, and steers the worker with it. A later stall re-runs the task on that model only with `escalationReplace`. `FusionLiveWorkers` exposes the person's stop / escalate / steer per running worker (ATO-66, ATO-568), keyed by parent session and task id; a person's note rides the shared steering inbox under the worker's ephemeral session id and is read at its next step boundary. `src/http/route-fusion-workers.ts` puts the same three calls on HTTP for the desktop. Escalation spend is added to the turn's cap and reported per row and per fan-out.
+The optional `llm.runMode.fusion.escalationTriggers` object tunes automatic advice. Each rule works independently. A zero numeric threshold disables its rule. Existing configurations retain the following defaults.
+
+| Field | Default | Condition |
+| --- | --- | --- |
+| `readOnlySteps` | 6 | Consecutive completed steps with no successful non-read tool (1–1000). |
+| `sameResultSteps` | 3 | Consecutive identical step outcome fingerprints (2–1000). |
+| `noSuccessSteps` | 0 | Tool-bearing steps in a row without an OK result (1–1000). |
+| `noSuccessMs` | 0 | Milliseconds since first service or the latest successful step, checked after a failed tool step (1000–86400000). |
+| `sameTestFailures` | 0 | Completed failures of the same verification command or recognized shell test (1–1000). |
+| `firstAnswerCut` | true | The first answer reaches the output cap calculated from the time budget. |
+| `maxAutoAdvice` | 1 | Automatic advice attempt limit per worker (1 or 2). Two enables progressive hand-back. |
+
+A successful read resets both no-success counters. Steps without tools leave the failure count unchanged and skip the elapsed time check. Queue time is excluded. The no-success threshold is checked at step boundaries. The hard worker deadline, early hand-back thresholds and orchestrator review limits keep their own rules.
+
+`sameTestFailures` uses the resolved working directory, command and argument list (including test selectors), plus assertions for `verify.run` command checks. It counts completed runs and ignores timeouts, detached jobs, cancelled runs and checks that never started. A pass of that command resets its count. A new advice window clears the counts. Shell detection covers direct calls to runners such as unittest, pytest, Vitest and npm test, with simple inline commands supported. Results with different error output can count toward the same test.
+
+With `maxAutoAdvice: 2` and `escalation: "advisor"`, the worker may receive two hints. The second request includes the previous delivered hint and recent tool results. Each attempt starts a fresh observation window when it ends. Simultaneous thresholds trigger one request. Manual advice uses the same two-attempt allowance, and a failed advice request consumes an attempt. After two attempts, a fresh stall hands the task back as `needs_orchestrator` with the worker's findings. In this mode the hand-back takes precedence over `escalationReplace`. Leaving `maxAutoAdvice` unset or setting it to `1` preserves the original automatic advice and replacement policy.
+
+[escalation.ts](escalation.ts) asks `ResolvedRunMode.escalation` (a configured provider other than the worker leg) for a hint at most `ADVISOR_MAX_OUTPUT_TOKENS` long. It refuses a call when its worst case is over `escalationMaxUsd` and steers the worker with the hint it receives. `FusionLiveWorkers` exposes the person's stop / escalate / steer per running worker (ATO-66, ATO-568), keyed by parent session and task id. A person's note goes to the worker's steering inbox and is read at its next step boundary. `src/http/route-fusion-workers.ts` puts the same three calls on HTTP for the desktop. Escalation spend is added to the turn's cap and reported per row and per fan-out.
 
 [contract-example.ts](contract-example.ts) runs a provide's optional `example` (ATO-1362): `{ call, expect, page? }` becomes one more `verify.run` spec after the declared `checks` (a page probe for browser code, else `node` loading `in`), attributed to the provide's task, so a result that does not match what the contract declared fails that task at acceptance. No example, no extra run; one with nowhere to run is a contract warning.
 
@@ -59,3 +77,221 @@ What `fusion.delegate` and `subagent.run` share today (ATO-1671): the runner (`r
 Read [tool instructions](../AGENTS.md), [worker runner](worker-runner.ts), [worker policy](worker-tool-policy.ts), [delegate](fusion-delegate.ts), [wave planning](contract-waves.ts), [input contract](contract-inputs.ts), and [run modes](../../llm/run-mode/README.md). Run tools/fusion and runtime fusion seam tests.
 
 On a llama.cpp server that is not this agent's own (a `llama-server` entry whose `url` is not `localModels.url`), the worker rows are labelled with the model the server says it serves (`GET /props`, [served-model-label.ts](served-model-label.ts), ATO-1562). Such a server ignores the model a request names, so a `workerModel` pick that differs is reported once per session in the fan-out's result instead of shown as if it ran.
+
+### Portable Advisor V2.1
+
+The opt-in `llm.runMode.fusion.escalationChain` pins a worker provider and model.
+It includes two `advisor` stages, one `replace` stage and a terminal `handBack`.
+With automatic advice enabled, a fresh stall consumes the next unused advisor.
+Manual requests use the same two slots. A third stall or a manual transfer stops the
+first session before running the replacement in the same workspace. Its prompt
+includes bounded findings, file names, last failure and both hints. An unsuccessful
+replacement returns `needs_orchestrator`. Stop and the parent budget still apply.
+Explicitly pinned subscriptions without pricing can use the chain unless a monetary
+turn budget is set. Such calls still consume subscription quotas. Keep provider
+access and workspace permissions appropriate for the transfer. Legacy profiles
+without the chain retain their original behavior. The POST endpoint for escalation
+also accepts the optional action first, second, replace or handBack.
+
+With automatic advice active on the pinned chain, a served worker reaching its
+execution deadline can transfer once, even with no previous hints. A worker
+with at least two completed tool steps and no successful non-read activity can
+also transfer at a tool step boundary from 80% of its effective time allowance.
+A queued request, a tool's own timeout, step limit, approval refusal, manual stop
+or parent cancellation alone does not trigger a timeout transfer. Dispatch waits
+for the original turn to unwind and rechecks the budget. The replacement gets
+a fresh bounded clock and a reminder to inspect existing work and pending
+jobs before retrying. It cannot transfer recursively.
+
+### Portable Advisor V2.2
+
+An enabled chain activates the final acceptance gate in fusion.delegate.
+Declare exact output paths and authorized contract.checks. The gate uses
+the existing contract runner after merges and any Judge retry. It compares
+the files again with the pre-test snapshot. Failed or missing checks, changed
+test inputs, incomplete inventories and unsupported source syntax cannot
+contribute an ok row. It never promotes a failed or interrupted row.
+VERIFIED covers the submitted checks only. Text-only MD, TXT and RST outputs
+receive a nonempty text check. Read-only calls without writes, shell commands
+or outputs retain normal status. Shell jobs without outputs require review.
+A missing test means PARTIAL. The planner should request just the missing
+verification and preserve work in place.
+
+Before a configured takeover, [advisor-verification.ts](advisor-verification.ts)
+inspects declared outputs, observed write targets and changed source siblings.
+The handoff adds bounded paths, digest prefixes and diagnostics without adding
+source bodies. No test command is inferred from a trace. Limit 64 paths per
+snapshot and 4 MiB per file. No recursive project scan. Use one writer per
+directory. This guards the final verdict, not direct writes or branch merge.
+Existing worktree disposal and approval rules continue to apply.
+
+### Portable V2.3 operational handoffs
+
+For a pinned Fusion chain the two advisor stages independently accept mode "advice" (default, no tools) or "operate" (explicit maxSteps from 1 through 30). Manual and automatic requests consume the same slots. The read-only default for this chain is 16. An explicit trigger overrides the default. Repeat, failure and time triggers are independent.
+
+An operational stage pauses the worker and starts after its turn unwinds. It receives the task brief, bounded evidence and operator notes, inherits the original tool and approval restrictions and has a dedicated step limit within the original time limit. Its results go back to a fresh session of the original worker with the remaining worker steps. The worker must check the actual edits and finish the task. This also applies to an early reply, provider failure or an advisor step limit. A stop, denied approval, global limit, exhausted worker steps or deadline can prevent resumption. The automatic replacement and mandatory verification paths are unchanged. The original task deadline includes time spent in the operational stage.
+
+### Portable V2.4 Judge evidence
+
+The optional llm.runMode.fusion.judgeEvidence object is active when Judge is on. The kit supplies fileChars 20000, totalChars 80000, instructionChars 20000, maxOutputTokens 2400 and recover true. The text budgets refer to source excerpts, separate from the prompt envelope and task. A concise ordered tool trace omits commands, content and output. Only declared local regular text files within the verification bounds are shown. In exact-copy tasks a unique named file and one marked block (<<<INIZIO through FINE>>>) support a deterministic SHA-256 comparison after CRLF normalization and removal of one optional final newline.
+
+PASS requires affirmative evidence. FAIL requires a concrete fact or a defect with a matching quotation. An exact quotation only grounds the finding, its meaning still depends on the model. Incomplete work is PARTIAL. Missing evidence is INSUFFICIENT_EVIDENCE. One optional additional Judge call may use different windows of unchanged artifacts within the original limits. Only FAIL can trigger a single worker repair. Neither a positive model verdict nor the recovery path overrides the disk or contract checks. The desktop receives summaries through existing Fusion frames.
+
+## Portable Advisor 2.5
+Use a single standalone task with files named <operationId>/operation.lock, operation.log,
+result.json and exit_code.txt in the same fresh directory. Create the JSON lock exclusively.
+Include operationId in every JSON/JSONL object. End the log with the same status as the result.
+Write the integer exit code last and use synchronous operations only. No shell is exposed
+to recovery. A recovered result is handed back for review. It never approves the whole task.
+Run atomic-agent advisor status --json and atomic-agent advisor test --json for T01.
+
+### Portable Advisor V2.6
+
+With judgeEvidence active, declared files have distinct content and procedure items.
+The judge receives a bounded, masked worker reply alongside file excerpts.
+Only selected direct executable names and safe argument forms are disclosed.
+Process exit is taken from completed shell results. Unavailable metadata stays null.
+The terminal reply and finish calls count separately from operations.
+Judge rounds retain per-item decisions. A second excerpt is local and read-only.
+Each judged file is hashed again after evaluation, including when the escalation chain is off.
+Inspect judge.criteria, judge.items, judge.integrity, judge.execution and judge.rounds.
+The separate Advisor gate also records advisorReport.integrity for declared files.
+
+### Portable Advisor V2.13
+
+The V2.13 audit supersedes the shared 64-path budget above. Declared outputs
+keep their own 64 slots. The scan of adjacent sources uses a separate bounded
+budget. The gate reports fileVerdict, scope and the overall verdict independently.
+A limited scan cannot erase declared-file proofs or promote the overall verdict.
+The worker trace only projects os.fs.list results onto children leading to task.files.
+No arbitrary neighbour names or reply prose are copied into procedure proofs.
+The reply hash covers the exact committed UTF-8 text. Its length is measured
+in UTF-16 units. Recognised labels can report shell status, exit and first issue.
+These are statements by the worker. Only the tool receipt proves the shell result.
+
+### Advisor evidence for a shared workspace
+
+The Judge can check two independent claims about an operation. The initial
+worker saw its prerequisites before starting, and its final reply agrees
+with the recorded shell result. Both checks use captured actions. They
+grant no extra filesystem or execution privileges.
+
+#### Declaring prerequisites (V2.15)
+
+With Judge evidence enabled, a guarded shared-workspace task can include
+these fields in its delegation.
+
+```json
+{
+  "outputRoot": "out",
+  "files": ["out/new/result.json"],
+  "listingPrerequisites": ["out/kit", "out/report.zip"]
+}
+```
+
+Declare 1–12 distinct, non-sensitive workspace-relative paths using
+forward slashes. Stay inside the optional output root. Paths must be
+disjoint from the outputs, including ancestor and descendant paths.
+Guest and worktree runs cannot request this check.
+
+Start the initial worker session with complete, unfiltered `os.fs.list`
+calls for the relevant parent directories. The example needs one listing
+of `out`. The action retains `listingProof.targets` for outputs and
+`listingProof.prerequisites` for the requested direct children, with
+name, presence and observed kind when available. That projection omits
+file contents and unrelated siblings. Tasks without this field retain
+the earlier listing behavior.
+
+| Opening evidence | `execution.listingCheck` |
+| --- | --- |
+| All declared entries observed as files or directories | `PASS / MATCH` |
+| A complete listing proves a declared entry absent | `FAIL / ABSENT` |
+| Evidence missing, truncated or inconclusive | `INSUFFICIENT_EVIDENCE / INCOMPLETE` |
+
+A later listing after another tool or a session change cannot supply
+the missing observation. The Judge checks this condition at review time.
+The runner remains responsible for checking kind, identity, contents
+and safe paths before use, and for acquiring any exclusive lock.
+
+#### Reporting a single shell result (V2.14–V2.17)
+
+Include `[ATOMIC_SHELL_RECEIPT_V1]` in the worker instructions. Existing
+briefs naming `os.shell.run` with all three literal assignments also
+opt in. Start the terminal reply with exactly three unformatted lines
+in this order. A successful example with an optional explanation follows.
+
+```text
+SHELL=PASS
+EXIT=0
+FIRST_ISSUE=NONE
+Checked 12/12 files (exit 0).
+```
+
+Use a decimal process exit code. A nonzero exit requires `SHELL=FAIL`.
+Use `FIRST_ISSUE=REPORTED` for a nonzero exit or recorded tool errors.
+`execution.terminalCheck` compares the header with one completed shell
+call in the same session and binds the terminal to the task reply by
+UTF-8 SHA-256 and length in UTF-16 code units. The binding covers the
+entire reply, including fenced text. File checks remain separate.
+
+V2.16 added explanations after a repeated code, a redacted primary
+diagnostic and the local [receipt CLI](../../cli/README.md).
+V2.17 records the authoritative header separately in
+`replyProof.headerFields` and checks subsequent assertions for conflicts.
+Inline descriptions, closing punctuation, ratios and percentages can
+now accompany the result. Prose cannot repair an incomplete header.
+The Judge still assesses free text.
+
+| Evidence with the example header | Procedural result |
+| --- | --- |
+| Matching shell and reply, including the 12/12 count | `PASS / MATCH` |
+| Additional assertion `EXIT=2` | `FAIL / CONFLICT` |
+| Ambiguous alternative `EXIT=0 or 2` | `INSUFFICIENT_EVIDENCE / AMBIGUOUS` |
+| Shell actually exited with 2 | `FAIL / EXIT_MISMATCH` |
+| Reply changed after the terminal action | `FAIL / REPLY_MISMATCH` |
+
+The parser records distinct `{line, field, reason}` findings in
+`diagnostics` in discovery order, without excerpts. Lines start at one
+when known. The singular `diagnostic` gives priority to conflicts.
+The gate recomputes the proof, including secondary findings. Missing
+mandatory proof blocks a procedural pass even with a positive model vote.
+
+Run `atomic-agent advisor test --json` for synthetic collector and Judge
+checks, including six positive and eight negative terminal cases.
+To inspect one stored reply offline, pipe its original UTF-8 bytes to
+`atomic-agent advisor receipt --json`. A successful CLI exit means it
+parsed the input. Inspect the returned fields and diagnostics. This
+command neither runs a task nor revises a historical verdict.
+
+#### Isolated Python argument evidence (V2.18)
+
+For a direct `os.shell.run` call, the Judge can compare the argument
+array in `judge.execution.shells` with the required invocation. For
+example, a Python process using UTF-8 mode may produce this evidence.
+
+```json
+["-I", "-B", "-X", "utf8", "outputs/demo/kit-alpha/Probe.py", "--sonda"]
+```
+
+The collector takes the array from the executed tool result. It copies
+the strings in order, preserving path separators. The planned call,
+worker reply and process output cannot fill missing arguments.
+
+The isolated Python rule requires a recognized interpreter, `shell: false`
+and a working directory within the workspace. It accepts `-I` and `-B`
+in that order, then optionally the two separate arguments `-X` and `utf8`.
+The next argument must be a short relative script path of the form
+`outputs/<group>/kit-<name>/<script>.py`. The existing path and
+sensitive-name filters still apply. The script may be followed by one
+of `--preflight`, `--verifica`, `--audit-offline`, `--sonda` or
+`--prova-a` through `--prova-d`.
+
+The general argument filter is unchanged. If neither rule accepts the
+array, the collector records `args: null`. A known exit code can still
+establish process status. An exact-arguments requirement remains
+unproven. Historical records retain their original evidence.
+
+These rules govern metadata only. Tool approvals and execution are
+unchanged. The Judge receives no raw stdout or environment through
+this field. The [offline self-test](../../cli/README.md#advisor-diagnostics)
+exercises both accepted and withheld arrays without starting Python.

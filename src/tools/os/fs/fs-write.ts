@@ -1,3 +1,4 @@
+import {assertOutputPath} from "./fs-declared-inputs.js";
 import { OS_FS_WRITE_CONTRACT, parseWriteArgs } from "./fs-write-contract.js";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -64,6 +65,8 @@ export function buildOsFsWriteTool(
       // model's own target before the operator is asked, so no prompt is
       // raised for a write that will not run; a target the operator
       // moves the write to from the prompt is their choice.
+      const bytesWritten = Buffer.byteLength(content,"utf8");
+      await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,absolute);
       const existing = await readPriorFile(absolute);
       // A `[redacted:…]` marker the model copied out of masked tool
       // output must not land over the real secret (ATO-1077).
@@ -106,6 +109,7 @@ export function buildOsFsWriteTool(
       let target = absolute;
       let redirects = 0;
       for (;;) {
+        await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,target);
         const outcome = await requireFsApproval(
           options,
           {
@@ -113,7 +117,7 @@ export function buildOsFsWriteTool(
             paths: [target],
             sessionId: ctx.sessionId,
             tool: "os.fs.write",
-            reason: `${mode} ${content.length} bytes into ${target}`,
+            reason: `${mode} ${bytesWritten} bytes into ${target}`,
             preview,
             affectedResources: [target],
             redirectablePath: target,
@@ -150,6 +154,7 @@ export function buildOsFsWriteTool(
             `os.fs.write: refusing to redirect into the agent's own config: ${next}`,
           );
         }
+        await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,next);
         target = next;
         if (nextCategory === outcome.category) break;
       }
@@ -217,11 +222,11 @@ export function buildOsFsWriteTool(
             status: "ok",
             output:
               target === absolute
-                ? `wrote ${content.length} bytes to ${target} (${wording})`
-                : `wrote ${content.length} bytes to ${target} (${wording}); the operator moved this write from ${absolute}`,
+                ? `wrote ${bytesWritten} bytes to ${target} (${wording})`
+                : `wrote ${bytesWritten} bytes to ${target} (${wording}); the operator moved this write from ${absolute}`,
             details: {
               path: target,
-              bytes: content.length,
+              bytes: bytesWritten,
               mode,
               lines: linesAfter,
               existed: prior !== null,

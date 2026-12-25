@@ -57,6 +57,7 @@ export function renderAdvisorPrompt(input: {
   brief: string;
   trigger: EscalationTrigger;
   findings: string;
+  previousHint?: string;
 }): string {
   const brief =
     input.brief.length > ADVISOR_BRIEF_CHARS
@@ -71,6 +72,12 @@ export function renderAdvisorPrompt(input: {
     "",
     "## Why it looks stuck",
     describeTrigger(input.trigger),
+    ...(input.previousHint === undefined ? [] : [
+      "",
+      "## Advice already sent to the worker",
+      input.previousHint.slice(0, ADVISOR_BRIEF_CHARS),
+      "Use the latest tool results below to assess what the worker tried since that advice. Give one concrete next action and how to verify it. If the results do not show whether the earlier advice was tried, say so.",
+    ]),
     "",
     "## What it has done so far",
     input.findings,
@@ -179,7 +186,7 @@ export function formatCost(usd: number | null): string {
 export interface LiveWorkerControls {
   stop(): void;
   /** Resolves with what happened, in one line for the feed. */
-  escalate(): Promise<string>;
+  escalate(action?: string): Promise<string>;
   /**
    * Queue the person's note for this worker alone (ATO-568). It reaches
    * the worker at its next step boundary, the same point the session's
@@ -220,10 +227,11 @@ export class FusionLiveWorkers {
   async escalate(
     parentSessionId: string,
     taskId: string,
+    action?: string,
   ): Promise<string | null> {
     const worker = this.workers.get(this.key(parentSessionId, taskId));
     if (worker === undefined) return null;
-    return worker.escalate();
+    return action === undefined ? worker.escalate() : worker.escalate(action);
   }
 
   /**

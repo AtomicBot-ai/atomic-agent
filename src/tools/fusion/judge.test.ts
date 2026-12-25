@@ -1,5 +1,8 @@
+import {DeclaredInputsRegistry} from "../os/fs/fs-declared-inputs.js";
+import {createHash} from "node:crypto";
+import { JudgeTrace } from "./judge-evidence.js";
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FanoutScopeRegistry } from "../../approval/fanout-scope.js";
@@ -407,5 +410,478 @@ describe("a node closes only on a green list (ATO-944)", () => {
     expect(d.briefs[0]).not.toContain("ACCEPTANCE CHECKLIST");
     expect((result.details.tasks as Array<{ status: string }>)[0]!.status).toBe("ok");
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("Portable Judge V2.18",()=>{
+  const evidence={fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true};
+  const target={...TARGET,evidence};
+  const context=(dir:string)=>({workingDir:dir,sessionId:"s-p",stepIndex:0,signal:new AbortController().signal});
+  const response=(id:string,verdict:string,quote="")=>({content:JSON.stringify({items:[{id,verdict,why:"measured",quote}]})});
+  const fileResponse=(verdict:string,quote="")=>({content:JSON.stringify({items:[
+    {id:"a2",verdict,why:"measured",quote},{id:"a3",verdict:"PASS",why:"procedure checked"}
+  ]})});
+  const temp=async(fn:(dir:string)=>Promise<void>)=>{
+    const dir=mkdtempSync(join(tmpdir(),"judge24-"));
+    try{await fn(dir);}finally{rmSync(dir,{recursive:true,force:true});}
+  };
+  const make=(dir:string,task:DelegateTask,complete:EscalationComplete)=>({
+    task,items:buildAcceptanceChecklist(task,undefined),facts:{checkOutcomes:[],findings:[]},
+    reply:"do not substitute this for file evidence",contract:undefined,workingDir:dir,
+    target,pricing:undefined,complete,signal:new AbortController().signal,
+  });
+  const a=TASK[0]!;
+  it.each([false,true])("V2.18 binds the complete reply and listing across Judge rounds, mismatch %s",mismatch=>temp(async dir=>{
+    const reply="x".repeat(1500)+"\nSHELL=PASS\nEXIT=0\nFIRST_ISSUE=NONE\n"+"y".repeat(1800);
+    const hash=createHash("sha256").update(reply).digest("hex");
+    const prompts:string[]=[];
+    const d=deps(dir,async o=>{
+      prompts.push(o.prompt);
+      return {content:JSON.stringify({items:[
+        ...(prompts.length===1?[{id:"a2",verdict:"PASS",why:"file checked"}]:[]),
+        {id:"a3",verdict:prompts.length===1?"INSUFFICIENT_EVIDENCE":"PASS",why:"check events"}
+      ]})};
+    },{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const emit=(event:unknown)=>o.eventHook?.({type:"llm_event",event} as never);
+      emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.list",args:{path:"."}}});
+      emit({type:"tool_call_executed",batchIndex:0,result:{tool:"os.fs.list",status:"ok",truncated:false,
+        summary:"1 entry",details:{path:dir,total:2,shown:2,matched:2,rowsClipped:false,
+          entries:[{name:"kit",kind:"dir"},{name:"other-unrelated.md",kind:"file"}],filter:{pattern:null,kind:null,extensions:null}}}});
+      const step=await old(s,m,o);
+      emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"reply",args:{}}});
+      emit({type:"tool_call_executed",batchIndex:0,result:{tool:"reply",status:"ok",summary:"ok",details:{}}});
+      emit({type:"assistant_reply",text:reply});
+      if(mismatch)emit({type:"assistant_reply",text:reply.replace("y","z")});
+      return step;
+    };
+    const res=await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,listingPrerequisites:["kit"]}))},context(dir));
+    expect(prompts).toHaveLength(2);
+    for(const text of prompts){
+      expect(text).toContain('"name":"a.txt","state":"ABSENT"');
+      expect(text).toContain('"firstIssue":"NONE"');
+      expect(text).toContain(hash);
+      expect(text).toContain('"name":"kit","state":"PRESENT","kind":"dir"');
+      expect(text).not.toContain("other-unrelated");
+      expect(text).toContain("finalReplyMatch="+String(!mismatch));
+    }
+    expect(d.briefs.length).toBe(1);
+    expect(res.details.tasks).toMatchObject([{judge:{recovered:true,
+      decision:mismatch?"INSUFFICIENT_EVIDENCE":"PASS",execution:{listingCheck:{decision:"PASS"},finalReplyMatch:!mismatch}}}]);
+  }));
+
+  it.each([false,true])("does not accept an unproved prerequisite despite a positive model answer, clipped %s",clipped=>temp(async dir=>{
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[
+      {id:"a2",verdict:"PASS",why:"file checked"},{id:"a3",verdict:"PASS",why:"ok"}
+    ]})}),{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const emit=(event:unknown)=>o.eventHook?.({type:"llm_event",event} as never);
+      emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.list",args:{path:"."}}});
+      emit({type:"tool_call_executed",batchIndex:0,result:{tool:"os.fs.list",status:"ok",truncated:clipped,
+        summary:"empty",details:{path:dir,total:0,shown:0,matched:0,rowsClipped:clipped,
+          entries:[],filter:{pattern:null,kind:null,extensions:null}}}});
+      return old(s,m,o);
+    };
+    const res=await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,listingPrerequisites:["kit"]}))},context(dir));
+    const decision=clipped?"INSUFFICIENT_EVIDENCE":"FAIL";
+    expect(res.details.tasks).toMatchObject([{judge:{decision,execution:{listingCheck:{decision}}}}]);
+  }));
+
+  it.each([true,false])("V2.18 Fusion receipt and independent procedural decision, conforming %s",ok=>temp(async dir=>{
+    const id="sample_op", folder=join(dir,id);
+    const files=["operation.lock","operation.log","exit_code.txt","result.json","report.md"].map(n=>id+"/"+n);
+    const task={id,title:"Test",files,instructions:"Run one direct shell command and reply. No listing."};
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[
+      {id:"a6",verdict:"PASS",why:"consistent report"},
+      ok?{id:"a7",verdict:"PASS",why:"one shell and reply"}:
+        {id:"a7",verdict:"FAIL",why:"extra directory listing",actionIds:["E2"]}
+    ]})}),{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const step=await old(s,m,o);
+      mkdirSync(folder);
+      const head={operationId:id,nonce:"xyz"};
+      const lock=JSON.stringify(head);
+      const tail={...head,exitCode:0,status:"PASS"};
+      const log=JSON.stringify({...head,event:"start"})+"\n"+JSON.stringify({...tail,event:"finish"})+"\n";
+      const sha=(v:string)=>createHash("sha256").update(v).digest("hex");
+      const report="Valid workflow receipt";
+      const result=JSON.stringify({...tail,reportSha256:sha(report),logSha256:sha(log),lockSha256:sha(lock)});
+      [lock,log,"0",result,report].forEach((value,i)=>writeFileSync(join(dir,files[i]!),value));
+      for(const tool of ok?["os.shell.run","reply"]:["os.shell.run","os.fs.list","reply"]) {
+        o.eventHook?.({type:"llm_event",event:{type:"tool_call_executed",batchIndex:1,
+          result:{tool,status:"ok",summary:"ok",details:tool==="os.shell.run"?{
+            cmd:"python.exe",args:["-I","-B","producer.py"],cwd:dir,shell:false,exitCode:0,timedOut:false,
+            requestedTimeoutMs:1000,timeoutMs:1000,timeoutSource:"explicit"}:{}}}} as never);
+      }
+      return step;
+    };
+    const res=await buildFusionDelegateTool(d).run({tasks:[task]},context(dir));
+    expect(d.briefs.length).toBe(1);
+    expect(res.details.tasks).toMatchObject([{status:ok?"ok":"failed",
+      assessment:{technical:"PASS",procedure:ok?"PASS":"FAIL",integrity:"MATCH",fileVerdict:"VERIFIED"},
+      advisorReport:{verdict:ok?"VERIFIED":"FAILED",operation:{format:"VALID",technical:"PASS"}}}]);
+  }));
+  it.each(["pass","tamper","doc","absent"])("V211 guarded evidence task %s",scenario=>temp(async dir=>{
+    if(scenario!=="absent")writeFileSync(join(dir,"proof.log"),"Primary fact, 47 pass, no errors");
+    let calls=0;
+    const d=deps(dir,async o=>{
+      calls++;
+      expect(o.prompt).toContain("READ-ONLY INPUT");
+      expect(o.prompt).toContain("Primary fact, 47 pass, no errors");
+      if(scenario==="tamper")writeFileSync(join(dir,"proof.log"),"changed");
+      return {content:JSON.stringify({items:[
+        {id:"a2",verdict:"PASS",why:"47 pass"},
+        scenario==="doc" && calls===1?{id:"a3",verdict:"FAIL",why:"report missing values",quote:"attempt 1"}:
+          {id:"a3",verdict:"PASS",why:"report verified"},
+        {id:"a4",verdict:"PASS",why:"action verified"}]})};
+    },{resolveRunMode:()=>mode({judge:target}),declaredInputs:new DeclaredInputsRegistry()});
+    const old=d.runTurn;
+    let restricted=false;
+    d.runTurn=async (s,m,o)=>{
+      restricted=!!o?.toolFilter && !o.toolFilter("os.shell.run") && !o.toolFilter("os.fs.patch") && o.toolFilter("os.fs.write");
+      return old(s,m,o);
+    };
+    const r=await buildFusionDelegateTool(d).run({tasks:[{...a,evidenceInputs:["proof.log"],reportFiles:["a.txt"]}]},context(dir));
+    if(scenario==="absent"){expect(d.briefs.length).toBe(0);expect(r.status).toBe("error");return;}
+    expect(restricted).toBe(true);
+    const row=(r.details.tasks as Array<{judgeHistory:unknown[]}>)[0]!;
+    if(scenario==="tamper"){expect(row).toMatchObject({status:"failed",judge:{integrity:"CHANGED"}});return;}
+    expect(row).toMatchObject({status:"ok",judge:{decision:"PASS",criteria:{documentation:"PASS",content:"PASS",procedure:"PASS"}},inputProofs:[{path:"proof.log"}]});
+    expect(calls).toBe(scenario==="doc"?2:1);
+    if(scenario==="doc"){
+      expect(row.judgeHistory[0]).toMatchObject({technical:"PASS",criteria:{documentation:"FAIL"}});
+      expect(row).toMatchObject({totals:{buildAttempts:2,buildSteps:2},stepCount:2});
+      expect(d.briefs[1]).toContain("Repair only these report files");
+    }
+  }));
+
+function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate"|"takeover",
+    tool:string, path:string, code?:string) {
+    const meta={sessionId:id,phase};
+    for (const e of [
+      {type:"tool_call_parsed",batchIndex:1,call:{tool,args:{path}}},
+      {type:"tool_call_executed",batchIndex:1,result:{tool,status:code?"error":"ok",
+        summary:"hidden PRIVATE",details:{errorCode:code,password:"PRIVATE"}}}
+    ]) trace.observe(tmpdir(),tmpdir(),"worker",{type:"llm_event",event:e} as never,meta);
+    trace.observe(tmpdir(),tmpdir(),"worker",{type:"step_finished"} as never,meta);
+  }
+  it("V28 keeps identities, local step numbers and snapshots across hand-offs",()=>{
+    const tr=new JudgeTrace();
+    exercise(tr,"s-1","initial","os.fs.read","a","ENOENT");
+    const before=tr.snapshot();
+    exercise(tr,"s-1","initial","os.fs.read","a");
+    exercise(tr,"s-2","operate","os.fs.write","b");
+    exercise(tr,"s-3","resume","os.fs.read","b");
+    exercise(tr,"s-4","takeover","reply","-");
+    expect(before.actions![0]).toMatchObject({classification:"blocking"});
+    expect(tr.snapshot().actions).toMatchObject([
+      {sessionId:"s-1",step:1,classification:"recovered",resolvedBy:"E2"},
+      {step:2},{phase:"operate",step:1},{phase:"resume",step:1},{phase:"takeover",terminal:true}]);
+    expect(tr.text()).not.toContain("PRIVATE");
+    tr.retry();expect(tr.snapshot().actions).toHaveLength(0);
+  });
+  it.each(["wrong path","separate session","write","denied","unknown"])("V28 never clears %s",kind=>{
+    const tr=new JudgeTrace(),tool=kind==="write"?"os.fs.write":"os.fs.read";
+    exercise(tr,"s-1","initial",tool,"a",kind==="denied"?"EPERM":kind==="unknown"?"PRIVATE":"ENOENT");
+    exercise(tr,kind==="separate session"?"s-2":"s-1","initial",tool,kind==="wrong path"?"b":"a");
+    expect(tr.snapshot().actions![0]!.classification).toBe(kind==="denied"?"violation":"blocking");
+    expect(JSON.stringify(tr.snapshot())).not.toContain("PRIVATE");
+  });
+  it.each(["recheck","disabled","budget","invalid","duplicate","persistent","mutated","cited","recovered","denied","blocking","truncated","missing-event"])("V28 procedure %s",scenario=>temp(async dir=>{
+    writeFileSync(join(dir,"a.txt"),"independent content");
+    const tr=new JudgeTrace();
+    exercise(tr,"s-1","initial","os.fs.read","a.txt",scenario==="denied"?"EPERM":
+      ["blocking","recovered"].includes(scenario)?"ENOENT":undefined);
+    if(scenario==="recovered")exercise(tr,"s-1","initial","os.fs.read","a.txt");
+    exercise(tr,"s-1","initial","reply","-");
+    exercise(tr,"s-2","resume","os.fs.write","b.txt");
+    if(scenario==="truncated")for(let i=0;i<130;i++)exercise(tr,"s-2","resume","os.fs.read","b.txt");
+    const prompts:string[]=[];
+    const input=make(dir,{...a,deliverable:"final content"},async o=>{
+      prompts.push(o.prompt);
+      if(scenario==="mutated")writeFileSync(join(dir,"a.txt"),"mutated");
+      const defect=["cited","duplicate","invalid","missing-event"].includes(scenario);
+      const pass=["recovered","denied","blocking","truncated"].includes(scenario) || scenario==="recheck"&&prompts.length===2;
+      return {content:JSON.stringify({items:[
+        ...(prompts.length===1?[{id:"a2",verdict:"PASS",why:"content correct"}]:[]),
+        {id:"a3",verdict:defect?"FAIL":pass?"PASS":"INSUFFICIENT_EVIDENCE",
+          why:defect?"initial read before terminal":pass?"session checked":"uncertain sequence",
+          ...(defect?{actionIds:scenario==="invalid"?["E0"]:scenario==="duplicate"?["E1","E1"]:["E1","E2"]}:{})}
+      ]})};
+    });
+    const v=await judgeTask({...input,items:buildAcceptanceChecklist(input.task,undefined,true),
+      execution:tr.snapshot(),trace:scenario==="missing-event"?"unavailable":tr.text(),
+      canRecover:()=>scenario!=="budget",target:{...target,evidence:{...evidence,recover:scenario!=="disabled"}}});
+    expect(v.decision).toBe(scenario==="cited"?"FAIL":["recheck","recovered"].includes(scenario)?"PASS":"INSUFFICIENT_EVIDENCE");
+    expect(prompts.length).toBe(["cited","disabled","budget","mutated","recovered","truncated"].includes(scenario)?1:2);
+    if(scenario==="cited")expect(v.items.find(i=>i.id==="a3")?.actionIds).toEqual(["E1","E2"]);
+    if(scenario==="mutated")expect(v.integrity).toBe("CHANGED");
+    if(prompts.length===2){
+      expect(v.procedureReview).toBe(true);
+      expect(prompts[1]).toContain("Second view by actual session");
+      expect(prompts[1]).not.toContain("a2 deliverable");
+    }
+  }));
+  it("V28 accepts a verified procedure citation without re-running a worker to erase history",()=>temp(async dir=>{
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[
+      {id:"a2",verdict:"PASS",why:"artifact exists"},
+      {id:"a3",verdict:"FAIL",why:"prohibited early read",actionIds:["E1"]}]})}),
+      {resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=(s,m,o)=>{
+      o.eventHook?.({type:"llm_event",event:{type:"tool_call_executed",batchIndex:0,
+        result:{tool:"os.fs.read",status:"ok",summary:"read",details:{}}}} as never);
+      return old(s,m,o);
+    };
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect(d.briefs.length).toBe(1);
+    expect((result.details.tasks as unknown[])[0]).toMatchObject({judge:{decision:"FAIL",technical:"PASS",
+      retried:false,criteria:{procedure:"FAIL"}}});
+  }));
+
+
+  it.each(["verbatim","different","CRLF"])("exact block + 2 long logs + appended checkpoint: %s",kind=>temp(async dir=>{
+    const code="def test():\n"+"    pass\n".repeat(1020);
+    const task={...a,files:["mock.py","test.log","all.log","status.md"],
+      instructions:"PRIMA AZIONE: os.fs.write del file nuovo tests/mock.py con ESATTAMENTE il contenuto fra i marcatori.\n<<<INIZIO\n"+code+"FINE>>>\nCHECK BOTH LOGS."};
+    task.instructions=task.instructions.replace("tests/mock.py","mock.py");
+    writeFileSync(join(dir,"mock.py"),kind==="different"?code+"x":kind==="CRLF"?code.replace(/\n/g,"\r\n"):code);
+    writeFileSync(join(dir,"test.log"),"TARGETED\n"+"a".repeat(34000)+"\nexit=0");
+    writeFileSync(join(dir,"all.log"),"REGRESSION\n"+"b".repeat(175000)+"\ndiff_check_exit=0");
+    writeFileSync(join(dir,"status.md"),"c".repeat(22000)+"\n## Mock 2/2");
+    let prompt="",cap=0;
+    const verdict=await judgeTask(make(dir,task,async o=>{
+      prompt=o.prompt;cap=o.maxOutputTokens;return response("a5","PASS");
+    }));
+    if(kind==="different"){
+      expect(verdict.decision).toBe("FAIL");
+      expect(verdict.items.at(-1)?.why).toContain("MISMATCH");
+      expect(prompt).toBe("");
+    }else{
+      expect(verdict.decision).toBe("PASS");
+      for(const token of ["SHA-256 MATCH","FINE>>>","CHECK BOTH LOGS","TARGETED","REGRESSION","exit=0","diff_check_exit=0","## Mock 2/2"])expect(prompt).toContain(token);
+      expect(prompt).toContain("do not substitute");
+      expect(cap).toBe(2400);
+    }
+  }));
+  it.each(["recover","changed","budget","cancel","disable","unresolved"])("recovers once with no worker actions: %s",scenario=>temp(async dir=>{
+    const path=join(dir,"a.txt");
+    writeFileSync(path,"x".repeat(20000)+"needle"+"y".repeat(20000));
+    const prompts:string[]=[],charges:number[]=[];
+    const ctl=new AbortController();
+    const input=make(dir,{...a,deliverable:"file"},async o=>{
+      prompts.push(o.prompt);
+      if(scenario==="cancel")ctl.abort();
+      if(scenario==="changed")writeFileSync(path,"changed");
+      return {content:JSON.stringify({items:[
+        ...(prompts.length===1?[{id:"a2",verdict:"PASS",why:"ok"}]:[]),
+        {id:"a3",verdict:scenario==="recover"&&o.prompt.includes("needle")?"PASS":"INSUFFICIENT_EVIDENCE",why:"gap"},
+      ]}),usage:{promptTokens:1000,completionTokens:20,totalTokens:1020}};
+    });
+    const v=await judgeTask({...input,signal:ctl.signal,canRecover:()=>scenario!=="budget",
+      target:{...target,evidence:{...evidence,recover:scenario!=="disable"}},pricing:{input:1,output:4},
+      onCharge:usd=>charges.push(usd)});
+    expect(prompts).toHaveLength(["recover","unresolved"].includes(scenario)?2:1);
+    expect(charges.length).toBe(prompts.length);
+    expect(charges.reduce((x,y)=>x+y,0)).toEqual(v.costUsd);
+    expect(prompts[0]).not.toContain("needle");
+    if(prompts[1]){
+      expect(prompts[1]).toContain("needle");
+      expect(prompts[1]).not.toContain("a2 the deliverable");
+    }
+    expect(v.decision).toBe(scenario==="recover"?"PASS":"INSUFFICIENT_EVIDENCE");
+  }));
+  it("protected deadline through fusion.delegate never pays a Judge or runs a second worker",()=>temp(async dir=>{
+    let count=0,judge=0;
+    const d=deps(dir,async()=>{judge++;return {content:"{}"};},{
+      resolveRunMode:()=>mode({judge:target,workerTimeoutMs:500}),
+      runTurn:async (session,_text,options)=>{
+        count++;
+        options.eventHook?.({type:"step_finished",stepIndex:0,summary:"",durationMs:1});
+        mkdirSync(join(dir,"op"));
+        for(const n of files)writeFileSync(join(dir,n),n.endsWith(".txt")?"0":JSON.stringify({operationId:"op",status:"PASS"}),{flag:"wx"});
+        await new Promise<void>((ok,fail)=>{
+          const guard=setTimeout(()=>fail(Error("no timeout")),5000);
+          options.signal!.addEventListener("abort",()=>{clearTimeout(guard);ok();},{once:true});
+        });
+        return {session,stepCount:1,reason:"cancelled"};
+      },
+    });
+    const files=["operation.lock","operation.log","result.json","exit_code.txt"].map(n=>"op/"+n);
+    const tool=buildFusionDelegateTool(d);
+    const task={tasks:[{id:"protected",instructions:"Execute once",files}]};
+    const result=await tool.run(task,context(dir));
+    expect(result.details.tasks).toMatchObject([{status:"needs_orchestrator",recovery:{recovered:true,technicalResult:"PASS"}}]);
+    await tool.run(task,context(dir));
+    expect(count).toBe(1);
+    expect(judge).toBe(0);
+  }),10000);
+  it.each(["unverified","partial","malformed","invented","real","legacy","pass"])("end to end worker retry policy: %s",kind=>temp(async dir=>{
+    const lines:string[]=[];
+    const d=deps(dir,async()=>{
+      if(kind==="malformed")return {content:"{}"};
+      if(kind==="legacy")return {content:'{"items":[{"id":"a2","pass":false,"why":"file clipped"}]}'};
+      if(kind==="real" || kind==="invented")return fileResponse("FAIL",kind==="real"?"attempt 1":"invented quote");
+      return fileResponse(kind==="partial"?"PARTIAL":kind==="pass"?"PASS":"INSUFFICIENT_EVIDENCE");
+    },{resolveRunMode:()=>mode({judge:target}),emitEvent:(_s,e)=>{if(e.type==="fusion_worker")lines.push(e.summary??"");}});
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    const row=(result.details.tasks as Array<{status:string;judge:{decision:string}}>)[0]!;
+    expect(d.briefs.length).toBe(kind==="real"?2:1);
+    expect(row.status).toBe(kind==="pass"?"ok":"needs_orchestrator");
+    expect(row.judge.decision).toBe(kind==="pass"?"PASS":kind==="partial"?"PARTIAL":"INSUFFICIENT_EVIDENCE");
+    expect(lines.join("\n")).toContain("V2.18");
+    if(kind==="real") {
+      expect(lines.join("\n")).toContain("retry 1/1");
+      expect(row).toMatchObject({judgeHistory:[{decision:"FAIL"},{decision:"INSUFFICIENT_EVIDENCE"}]});
+      expect((row as unknown as {attempts:{kind:string}[]}).attempts.filter(a=>a.kind==="worker")).toHaveLength(2);
+    }
+  }));
+  it("denies undeclared external reads and never treats inaccessible evidence as an empty file",()=>temp(async dir=>{
+    let calls=0;
+    const v=await judgeTask(make(dir,{...a,files:[join(process.cwd(),"package.json")]},async()=>{
+      calls++;return response("a2","PASS");
+    }));
+    expect(v.decision).toBe("INSUFFICIENT_EVIDENCE");
+    expect(calls).toBe(0);
+  }));
+  it("does not retry a check that never ran",()=>temp(async dir=>{
+    const args=make(dir,a,async()=>response("a2","PASS"));
+    const v=await judgeTask({...args,items:[{id:"a1",kind:"check",checkIndex:0,text:"check",judged:false}]});
+    expect(v.decision).toBe("INSUFFICIENT_EVIDENCE");
+    expect(v.unverified).toBeTruthy();
+  }));
+  it("tracks the first tool, path, status and cwd without leaking shell contents",()=>temp(async dir=>{
+    let prompt="";
+    const d=deps(dir,async o=>{prompt=o.prompt;return response("a2","PASS");},{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=(s,m,o)=>{
+      for(const tool of ["os.fs.write","os.shell.run"]){
+        o.eventHook?.({type:"llm_event",event:{type:"tool_call_parsed",batchIndex:1,
+          call:{tool,args:{path:"a.txt",cwd:"sub",cmd:"SECRET_COMMAND",content:"SECRET_CONTENT"}}}} as never);
+        o.eventHook?.({type:"llm_event",event:{type:"tool_call_executed",batchIndex:1,
+          result:{tool,status:"ok",summary:"SECRET_REPLY",details:{}}}} as never);
+      }
+      return old(s,m,o);
+    };
+    await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect(prompt).toMatch(/E1 initial \S+ step=1 os\.fs\.write ok cwd="sub" path="a\.txt"/);
+    expect(prompt).toMatch(/E2 initial \S+ step=1 os\.shell\.run ok/);
+    expect(prompt).not.toContain("SECRET_");
+  }));
+
+  it("does not rewrite a successful output just because its tail was not seen",()=>temp(async dir=>{
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[{
+      id:"a2",verdict:"FAIL",why:"log clipped before the checkpoint",quote:"attempt 1"
+    }]})}),{resolveRunMode:()=>mode({judge:target})});
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect(d.briefs.length).toBe(1);
+    expect(result.summary).toContain("INSUFFICIENT EVIDENCE");
+  }));
+  it("rechecks the missing middle only, without re-running a worker",()=>temp(async dir=>{
+    let attempts=0,calls=0;
+    const d=deps(dir,async o=>{
+      calls++;
+      return calls===1?fileResponse("INSUFFICIENT_EVIDENCE"):response("a2",o.prompt.includes("extra-proof")?"PASS":"INSUFFICIENT_EVIDENCE");
+    },{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const r=await old(s,m,o);
+      attempts++;
+      writeFileSync(join(dir,"a.txt"),"x".repeat(22000)+"extra-proof"+"x".repeat(22000));
+      return r;
+    };
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect([calls,attempts]).toEqual([2,1]);
+    expect(result.summary).toContain("V2.18 t PASS");
+  }));
+  it("keeps a failed contractual check red even if the model would pass it",()=>temp(async dir=>{
+    let paid=0;
+    const input=make(dir,a,async()=>{paid++;return response("a2","PASS");});
+    const verdict=await judgeTask({...input,items:[{id:"a1",kind:"check",checkIndex:0,text:"check",judged:false}],
+      facts:{findings:[],checkOutcomes:[{task:"t",ok:false,detail:"exit 1"}]}});
+    expect(verdict.decision).toBe("FAIL");
+    expect(paid).toBe(0);
+  }));
+  it("accepts a specific repair only after rechecking the file",()=>temp(async dir=>{
+    const d=deps(dir,async o=>o.prompt.includes("attempt 2")?fileResponse("PASS"):
+      fileResponse("FAIL","attempt 1"),{resolveRunMode:()=>mode({judge:target})});
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect(d.briefs.length).toBe(2);
+    expect(d.briefs[1]).toContain("Never rewrite a correct file");
+    expect(result.summary).toContain("V2.18 t PASS");
+  }));
+
+  it.each(["pass","missing","mutated"])("V2.18 T05B through Fusion: %s",scenario=>temp(async dir=>{
+    const prompts:string[]=[];
+    const d=deps(dir,async o=>{
+      prompts.push(o.prompt);
+      if(prompts.length===1)return fileResponse("INSUFFICIENT_EVIDENCE");
+      if(scenario==="mutated")writeFileSync(join(dir,"a.txt"),"different content");
+      return response("a2","PASS");
+    },{resolveRunMode:()=>mode({judge:target})});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const result=await old(s,m,o);
+      const shell={cmd:"python.exe",args:["-I","-B","producer.py"],cwd:join(dir,"prova"),shell:false,
+        timedOut:false,durationMs:21,...(scenario==="missing"?{}:{exitCode:0})};
+      for(const tool of ["os.shell.run","reply"]){
+        o.eventHook?.({type:"llm_event",event:{type:"tool_call_executed",batchIndex:1,
+          result:{tool,status:"ok",summary:"PRIVATE_OUTPUT",details:tool==="reply"?{}:shell}}} as never);
+      }
+      o.eventHook?.({type:"llm_event",event:{type:"assistant_reply",text:"T05B_CREATED\npassword=unsafe_value"}});
+      writeFileSync(join(dir,"a.txt"),"a".repeat(54990)+"SAMPLE_CC7235"+"z".repeat(54997));
+      return result;
+    };
+    if(scenario==="missing")d.escalationComplete=async o=>{
+      prompts.push(o.prompt);
+      return {content:JSON.stringify({items:[
+        ...(prompts.length===1?[{id:"a3",verdict:"INSUFFICIENT_EVIDENCE",why:"missing process exit"}]:[{id:"a3",verdict:"INSUFFICIENT_EVIDENCE",why:"still missing process exit"}]),
+        {id:"a2",verdict:prompts.length===1?"INSUFFICIENT_EVIDENCE":"PASS",why:"sample"}
+      ]})};
+    };
+    const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
+    expect(d.briefs.length).toBe(1);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain("SAMPLE_CC7235");
+    expect(prompts[1]).toContain("SAMPLE_CC7235");
+    for(const text of prompts){
+      expect(text).toContain('"args":["-I","-B","producer.py"]');
+      expect(text).toContain("operations=1 terminal=1");
+      expect(text).toContain("T05B_CREATED");
+      expect(text).not.toContain("unsafe_value");
+      expect(text).not.toContain("PRIVATE_OUTPUT");
+      expect(text).toContain(scenario==="missing"?'"exitCode":null':'"exitCode":0');
+    }
+    const rows=result.details.tasks as Array<{judge:{unverified?:string}}>;
+    expect(rows[0]).toMatchObject({status:scenario==="pass"?"ok":"needs_orchestrator",
+      judge:{recovered:true,retried:false,criteria:{content:"PASS",procedure:scenario==="missing"?"INSUFFICIENT_EVIDENCE":"PASS",fact:"PASS"},
+        execution:{operations:1,terminalCalls:1,shellCalls:1,shells:[{cmd:"python.exe",cwd:"prova"}]},
+        integrity:scenario==="mutated"?"CHANGED":"MATCH"}});
+    expect(rows[0]).toMatchObject({judge:{rounds:[
+      [{id:"a2",decision:"INSUFFICIENT_EVIDENCE"},{id:"a3",decision:scenario==="missing"?"INSUFFICIENT_EVIDENCE":"PASS"}],
+      [{id:"a2",decision:"PASS"},...(scenario==="missing"?[{id:"a3",decision:"INSUFFICIENT_EVIDENCE"}]:[])]
+    ]}});
+    if(scenario==="missing")expect(rows[0]?.judge.unverified).toContain("a3 still missing process exit");
+  }));
+  it("does not use a worker statement to prove a defect in the file",()=>temp(async dir=>{
+    writeFileSync(join(dir,"a.txt"),"independent content");
+    const input=make(dir,{...a,deliverable:"artifact"},async()=>fileResponse("FAIL","do not substitute"));
+    const v=await judgeTask(input);
+    expect(v.decision).toBe("INSUFFICIENT_EVIDENCE");
+    expect(v.criteria).toMatchObject({content:"INSUFFICIENT_EVIDENCE",procedure:"PASS"});
+  }));
+  it.each(["secret","timeout","detached","inline","signal","denied"])("protects shell details: %s",kind=>{
+    const trace=new JudgeTrace();
+    const details={cmd:"python.exe",args:["-c","credential=PRIVATE"],shell:kind==="inline",cwd:tmpdir(),
+      timedOut:kind==="timeout",detached:kind==="detached",signal:kind==="signal"?"SIGTERM":null,
+      ...(kind==="denied"?{}:{exitCode:2}),stdout:"PRIVATE",env:{secret:"PRIVATE"}};
+    trace.observe(tmpdir(),tmpdir(),"worker",{type:"llm_event",event:{type:"tool_call_executed",
+      batchIndex:0,result:{tool:"os.shell.run",status:"error",details}}} as never);
+    expect(trace.text()).not.toContain("PRIVATE");
+    expect(trace.snapshot().shells[0]).toMatchObject({args:null,cmd:kind==="inline"?null:"python.exe",
+      exitCode:["secret","inline"].includes(kind)?2:null});
   });
 });

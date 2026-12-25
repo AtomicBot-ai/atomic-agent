@@ -533,7 +533,7 @@ export function buildToolCallRepairPrompt(
       "Do not repeat the invalid shape.",
       "",
       "### respond",
-      "Respond now.",
+      "Make the corrected native tool call now.",
     );
   } else {
     lines.push(
@@ -542,7 +542,7 @@ export function buildToolCallRepairPrompt(
       "Do not repeat the invalid batch shape.",
       "",
       "### respond",
-      "Respond now.",
+      "Return the corrected tool-call array now.",
     );
   }
   const openReasoning = promptCarriedPrefill

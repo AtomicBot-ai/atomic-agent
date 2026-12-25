@@ -80,6 +80,13 @@ const SKILLS: SkillCatalogEntry[] = [
 ];
 
 describe("buildPrompt", () => {
+  it("uses an actionable next-step prompt for workers only",()=>{
+    const input={session:mkSession(),toolDescriptors:TOOLS,capabilities:CAPS,skillCatalog:SKILLS};
+    const worker=buildPrompt({...input,toolRole:"builder"}).text;
+    expect(worker).toContain("continue with a tool");
+    expect(worker).not.toContain("Respond now.");
+    expect(buildPrompt(input).text).toContain("Respond now.");
+  });
   it("renders `### lessons` after `### conversation`, with `### profile` (phase 5)", () => {
     const session = mkSession({
       profileFacts: [],

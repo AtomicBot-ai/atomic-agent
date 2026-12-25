@@ -981,6 +981,10 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
               instructions: stringSchema,
               deliverable: stringSchema,
               files: { ...stringArraySchema, maxItems: 32 },
+              listingPrerequisites: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              evidenceInputs: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              reportFiles: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              requiredOutputs: { ...stringArraySchema, minItems: 1, maxItems: 32 },
               // The planner's time estimate (ATO-1363). Lower bound only,
               // like the budgets: `readEtaSeconds` drops an estimate over
               // a day silently, and a schema maximum would turn that
