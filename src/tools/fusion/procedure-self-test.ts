@@ -1,3 +1,4 @@
+import { testShellArguments } from "./shell-arguments-self-test.js";
 import {testTerminalContract} from "./terminal-self-test.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { JudgeTrace } from "./judge-evidence.js";
 
 // Deterministic exercise of the shipped collector. No model or shell is called.
 export async function testEvidence(root: string) {
-  const dir = join(root, "evidence-217");
+  const dir = join(root, "evidence-218");
   mkdirSync(dir);
   const target = "receipt.md";
   for (let i=0;i<80;i++) writeFileSync(join(dir,"fixture"+i+".py"),"# fixture\n",{flag:"wx"});
@@ -40,7 +41,9 @@ export async function testEvidence(root: string) {
   const audit=row?.advisorReport;
   const terminal=await testTerminalContract(root);
   const prerequisites=actions.slice(0,3).map(a=>a.listingProof?.prerequisites);
+  const shellArguments = testShellArguments(root);
   const checks={
+    shellArguments: shellArguments.passed,
     prerequisites:prerequisites[0]?.[0]?.state==="PRESENT" && prerequisites[0]?.[0]?.kind==="file" &&
       prerequisites[0]?.[1]?.state==="ABSENT" && prerequisites[1]?.[1]?.state==="UNKNOWN",
     terminal:terminal.passed,
@@ -51,6 +54,6 @@ export async function testEvidence(root: string) {
     scope:audit?.scope?.initial===80 && audit.scope.final===80 && audit.scope.verdict==="VERIFIED" &&
       audit.fileVerdict==="VERIFIED" && audit.verdict==="VERIFIED",
   };
-  return {version:"2.17",fixture:"synthetic events, real fs.list and gate",checks,states,proof,prerequisites,
-    scope:audit?.scope,terminal,passed:Object.values(checks).every(Boolean)};
+  return {version:"2.18",fixture:"synthetic events, real fs.list and gate",checks,states,proof,prerequisites,
+    scope:audit?.scope,terminal,shellArguments,passed:Object.values(checks).every(Boolean)};
 }

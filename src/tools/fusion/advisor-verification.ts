@@ -314,7 +314,7 @@ export async function gate(
     if (signal.aborted) issues.push("cancelled");
     if(row.delivery?.mismatch)issues.unshift(row.delivery.mismatch);
     const verdict = error ? "FAILED" : issues.length ? "PARTIAL" : "VERIFIED";
-    const note = (row.judge?.decision || row.delivery ? "V2.17 disk " : "Advisor V2.2 ") + verdict + " | declared "+fileVerdict+" | scope "+scope.verdict+(operation?" | files "+fileVerdict+" | receipt "+operation.format+" | operation "+(operation.technical??"unknown"):"") + " | " + checks.length + " checks | " +
+    const note = (row.judge?.decision || row.delivery ? "V2.18 disk " : "Advisor V2.2 ") + verdict + " | declared "+fileVerdict+" | scope "+scope.verdict+(operation?" | files "+fileVerdict+" | receipt "+operation.format+" | operation "+(operation.technical??"unknown"):"") + " | " + checks.length + " checks | " +
       issues.join(", ") + " | " + evidenceText(files);
     out.push({
       ...row,

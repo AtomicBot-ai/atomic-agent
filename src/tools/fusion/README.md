@@ -262,3 +262,36 @@ To inspect one stored reply offline, pipe its original UTF-8 bytes to
 `atomic-agent advisor receipt --json`. A successful CLI exit means it
 parsed the input. Inspect the returned fields and diagnostics. This
 command neither runs a task nor revises a historical verdict.
+
+#### Isolated Python argument evidence (V2.18)
+
+For a direct `os.shell.run` call, the Judge can compare the argument
+array in `judge.execution.shells` with the required invocation. For
+example, a Python process using UTF-8 mode may produce this evidence.
+
+```json
+["-I", "-B", "-X", "utf8", "outputs/demo/kit-alpha/Probe.py", "--sonda"]
+```
+
+The collector takes the array from the executed tool result. It copies
+the strings in order, preserving path separators. The planned call,
+worker reply and process output cannot fill missing arguments.
+
+The isolated Python rule requires a recognized interpreter, `shell: false`
+and a working directory within the workspace. It accepts `-I` and `-B`
+in that order, then optionally the two separate arguments `-X` and `utf8`.
+The next argument must be a short relative script path of the form
+`outputs/<group>/kit-<name>/<script>.py`. The existing path and
+sensitive-name filters still apply. The script may be followed by one
+of `--preflight`, `--verifica`, `--audit-offline`, `--sonda` or
+`--prova-a` through `--prova-d`.
+
+The general argument filter is unchanged. If neither rule accepts the
+array, the collector records `args: null`. A known exit code can still
+establish process status. An exact-arguments requirement remains
+unproven. Historical records retain their original evidence.
+
+These rules govern metadata only. Tool approvals and execution are
+unchanged. The Judge receives no raw stdout or environment through
+this field. The [offline self-test](../../cli/README.md#advisor-diagnostics)
+exercises both accepted and withheld arrays without starting Python.

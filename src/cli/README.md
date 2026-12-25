@@ -143,6 +143,13 @@ Over HTTP, `serve` answers the same read-only set on `/mcp` (MCP Streamable HTTP
 - `atomic-agent advisor test --json` runs the offline self-test in a temporary directory.
 - `atomic-agent advisor receipt --json` reads one UTF-8 reply from stdin and emits a [receipt proof](../tools/fusion/README.md#reporting-a-single-shell-result-v214v217) with its digest and redacted diagnostics. It does not run the operation or change the task verdict.
 
+V2.18 reports `shellArgvUtf8` and `shellSondaEvidence` in the status
+output. To check [isolated Python argument evidence](../tools/fusion/README.md#isolated-python-argument-evidence-v218),
+inspect `evidence.shellArguments` in the test output. Its four positive
+and sixteen negative cases use synthetic tool events. They cover
+argument order, missing metadata, path restrictions and privacy.
+To check a particular run, inspect its recorded shell action.
+
 Pipe the original bytes without rewrapping the reply. The CLI rejects more
 than 512 KiB with exit code 2. Above 131,072 UTF-16 code units within that
 byte limit, the parser returns a `LIMIT` diagnostic. An exit code of zero

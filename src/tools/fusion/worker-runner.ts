@@ -2478,7 +2478,7 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.17 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.18 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};

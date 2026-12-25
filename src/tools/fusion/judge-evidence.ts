@@ -27,14 +27,21 @@ function safeText(value:string) {
 }
 // Finite transcript vocabulary only. Never grant a new command permission here.
 function isolatedPython(args:unknown[]):boolean {
-  if(args.length!==3 && args.length!==4 || args[0]!=="-I" || args[1]!=="-B")return false;
-  const path=args[2];
+  if (args[0] !== "-I" || args[1] !== "-B") return false;
+  // Accept one exact interpreter option pair. Never split, trim, or infer argv.
+  const at = args[2] === "-X" && args[3] === "utf8" ? 4 : 2;
+  if (args.length !== at + 1 && args.length !== at + 2) return false;
+  const path = args[at];
   if(typeof path!=="string" || path.length>180 || safeText(path)!==path || /[\x00-\x20\x7f]/.test(path))return false;
   const script=norm(path);
   // Only short, structured public fixture identifiers in the receipt. No arbitrary paths.
   if(!/^outputs\/[a-z][a-z0-9-]{0,40}\/kit-[a-z0-9-]{1,36}\/[A-Za-z][A-Za-z0-9_-]{0,46}\.py$/.test(script)
       || /secret|passwd|key|token|password|credential|private|bearer/i.test(path))return false;
-  return args.length===3 || ["--prova-a","--prova-b","--prova-c","--prova-d","--preflight","--verifica","--audit-offline"].includes(String(args[3])) && typeof args[3]==="string";
+  if (args.length === at + 1) return true;
+  const mode = args[at + 1];
+  return typeof mode === "string" && [
+    "--prova-a", "--prova-b", "--prova-c", "--prova-d", "--preflight", "--verifica", "--audit-offline", "--sonda",
+  ].includes(mode);
 }
 function shellEvidence(details:Record<string,unknown>, root:string, dir:string, actionId:string) {
   const cmd=details.cmd;
