@@ -75,7 +75,7 @@ describe("built-in MCP catalog data", () => {
 
   it("carries the Web & growth shelf (ATO-1133)", () => {
     const web = listMcpCatalog().filter((e) => e.shelf === "web-growth").map((e) => e.id);
-    expect(web).toEqual(["exa", "firecrawl", "apify", "brightdata", "tavily", "brave-search", "monid"]);
+    expect(web).toEqual(["tinyfish", "exa", "firecrawl", "apify", "brightdata", "tavily", "brave-search", "monid"]);
   });
 
   it("Monid signs in through the browser and takes no key", () => {

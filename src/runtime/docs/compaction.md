@@ -240,6 +240,12 @@ every user request in the covered records verbatim (over 1200 characters, the
 middle is cut), one line per tool step with its target and outcome (`read X`,
 `edited Y`, ``ran `cmd` → exit N: first error line``), assistant replies trimmed
 to 600 characters, files changed and read, URLs, and the first line of each error.
+A tool outside `os.*` (an MCP server, say) also keeps its short identifying
+arguments (`tests=[a.lua,b.lua] module=x`) and the key top-level fields of a JSON
+result (`ok`, `status`, `passed`, `failed`, `diagnostic`, …); a JSON result that
+reports `"ok": false`, `"validation_error": true` or a failing `status` is listed
+as an error. Without these, every such step read `tool path → ok` and the model
+repeated calls it could no longer tell apart.
 Tool output bodies, written content and reasoning are dropped. The previous
 checkpoint is carried as a bounded block. Sections have fixed shares of
 `summaryMaxTokens` and keep the newest entries when the share binds, so the text

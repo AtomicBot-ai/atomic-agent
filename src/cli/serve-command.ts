@@ -19,6 +19,12 @@ import { modelShareNotice } from "./serve-model-share-notice.js";
 import { readModelShareSettings } from "../http/model-share-settings.js";
 import { createServeModelShare, type ServeModelShare } from "./serve-model-share.js";
 import { resolveServeApiKey, serveApiKeyNotice } from "./serve-api-key.js";
+import {
+  MEMORY_GUARD_EXIT_CODE,
+  memoryGuardDisabled,
+  startServeMemoryGuard,
+  type ServeMemoryGuard,
+} from "./serve-memory-guard.js";
 import { givenServeApiKey } from "./serve-api-key-stdin.js";
 import { watchForOrphaning } from "./serve-orphan-guard.js";
 import {
@@ -133,9 +139,12 @@ export async function serveCommand(args: string[]): Promise<number> {
   const metricsRegistry = new PrometheusRegistry();
 
   let runtime: AgentRuntime | null = null;
+  // ATO-1419: the memory guard ended this serve; its task runs are left as crashed.
+  let crashedShutdown = false;
   let handle: HttpServerHandle | null = null;
   let releaseRecord: (() => void) | null = null;
   let orphanWatch: OrphanWatch | null = null;
+  let memoryGuard: ServeMemoryGuard | null = null;
   let tunnel: WebhookTunnel | null = null;
   let modelShare: ServeModelShare | null = null;
   try {
@@ -276,19 +285,34 @@ export async function serveCommand(args: string[]): Promise<number> {
           parsed.parentPid ?? undefined,
         );
 
+    // ATO-1111: end through the teardown below, with its own exit code,
+    // before the OS refuses memory (Windows 0xC000009A) and kills it mid-write.
+    memoryGuard = memoryGuardDisabled()
+      ? null
+      : startServeMemoryGuard({
+          isBusy: () => liveRuntime.turnController.busySessionIds().length > 0,
+          // A daemon has no supervisor to start it again: it only reports the line.
+          exitAllowed: !(parsed.noParentExit || process.ppid <= 1),
+        });
+    let exitCode = 0;
     await Promise.race([
       waitForShutdownSignal().then((signal) => {
         process.stderr.write(`[atomic-agent] ${signal} received, closing\n`);
       }),
       orphanWatch?.orphaned ?? new Promise<void>(() => {}),
+      memoryGuard?.exhausted.then(() => {
+        exitCode = MEMORY_GUARD_EXIT_CODE;
+        crashedShutdown = true;
+      }) ?? new Promise<void>(() => {}),
     ]);
-    return 0;
+    return exitCode;
   } catch (err) {
     const message =
       err instanceof Error ? (err.stack ?? err.message) : String(err);
     process.stderr.write(`serve failed: ${message}\n`);
     return 1;
   } finally {
+    memoryGuard?.stop();
     orphanWatch?.stop();
     // ATO-1688: before the connections drop and abort their turns, so a
     // turn the stop cuts off is recorded as interrupted, not as a Stop.
@@ -298,7 +322,7 @@ export async function serveCommand(args: string[]): Promise<number> {
     if (tunnel) await tunnel.stop().catch(() => {});
     if (modelShare) await modelShare.stop().catch(() => {});
     if (handle) await handle.close();
-    if (runtime) await runtime.shutdown();
+    if (runtime) await runtime.shutdown(crashedShutdown ? { crashed: true } : undefined);
     // Released last, and only once the port and the databases are
     // actually let go. A teardown that wedges must stay on record:
     // a process still holding its port with no record is precisely the

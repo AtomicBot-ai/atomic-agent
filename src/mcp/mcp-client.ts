@@ -227,6 +227,11 @@ export class McpClient {
     return this.config.name;
   }
 
+  get forgeworksLocal(): boolean {
+    const t = this.config.transport;
+    return t.kind === "streamable_http" && t.url === "http://127.0.0.1:8001/mcp";
+  }
+
   get isConnected(): boolean {
     return this.client !== null;
   }

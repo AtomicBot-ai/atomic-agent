@@ -61,7 +61,7 @@ import { clipLocalPathRules, localPathRulesBudget, renderLocalPathRules } from "
  * client caps the text at 16k characters; a small local window gets the
  * start of it, the cloud prompt (its own `project` section) all of it.
  */
-export const PROJECT_SECTION_MAX_TOKENS = 1_500;
+export const PROJECT_SECTION_MAX_TOKENS = 4_096;
 
 export type {
   BuildPromptInput,

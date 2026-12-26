@@ -1,0 +1,603 @@
+/* ============================================================
+   Window shell — Soft Tactile.
+   Toolbar, floating sidebar (workspace chip, Tasks, Chats, Settings), content
+   column, floating inspector, console drawer, download card, the rail and the
+   narrow layouts. Screens SH-01…09, SH-17, SH-23, CH-23.
+   Loaded after styles.css (tokens + kit). Colours come from tokens only.
+
+   Geometry the smoke measures and this file keeps:
+   - #sidebar is 260px wide open and 52px as a rail (a narrow window's drawer
+     is 260px too, over the content). The floating panel is
+     painted by #sidebar::before inside that box (8px gutter on the window
+     side), so the box widths stay what the checks read.
+   - Sidebar rows are one line; the row's dot is a 6px ring with a 1px border.
+   - `.sesrow:hover .sesmore,.sesrow:focus-within .sesmore` carries exactly
+     `visibility:visible` — the smoke compares that rule's text (ATO-165).
+   ============================================================ */
+
+/* ---------------- desktop + window ---------------- */
+#desktop{height:100vh;display:flex;flex-direction:column;min-height:0}
+
+/* The prototype's page-level menu bar (browser preview only; Electron hides it). */
+#menubar{
+  height:26px;flex:none;display:flex;align-items:center;gap:2px;padding:0 10px;
+  background:var(--well);position:relative;z-index:30;
+}
+.mb-item{padding:0 8px;height:20px;display:flex;align-items:center;border-radius:var(--r-kbd);font-size:var(--fs-cap);color:var(--ink)}
+.mb-item.brand{font-weight:600}
+.mb-item:hover{background:var(--hover)}
+.mb-item.open{background:var(--brand);color:var(--on-strong)}
+#mb-clock{margin-left:auto;color:var(--ink-2);font-size:var(--fs-micro)}
+
+#stage{flex:1;min-height:0;display:flex;align-items:stretch;justify-content:center;padding:14px 16px 18px}
+#window{
+  width:min(1280px,100%);max-height:100%;flex:1;
+  background:var(--well);border-radius:var(--r-pop);box-shadow:var(--sh-pop);
+  display:flex;flex-direction:column;overflow:hidden;position:relative;min-width:0;
+}
+
+/* ---------------- toolbar (52px) ---------------- */
+#toolbar{
+  height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;
+  background:var(--well);min-width:0;
+}
+/* macOS draws the real close/minimise/zoom buttons over this corner
+   (titleBarStyle hiddenInset, trafficLightPosition 20,20). The page only owes
+   them their room; body.electron hides this spacer and pads the toolbar. */
+.lights{width:98px;flex:none}
+#toolbar .sidebtn{width:32px}
+#toolbar .iconbtn svg,.sb-top .iconbtn svg{width:16px;height:16px}
+#toolbar .iconbtn[disabled]{color:var(--ink-3);cursor:default}
+#toolbar .iconbtn[disabled]:hover{background:transparent;color:var(--ink-3)}
+/* 13.10: while the sidebar is expanded it reaches up into this band (see
+   .sb-top below), so the toolbar's controls start past its 260px box and the
+   lights' room is the sidebar's. */
+#toolbar.sb-open{padding-left:272px}
+#toolbar.sb-open .lights{display:none}
+
+/* Title block: "Chat" and the session line on one baseline. */
+.tb-title{display:flex;align-items:baseline;gap:10px;min-width:0;margin-left:4px;flex:0 1 auto}
+.tb-title b{font-size:var(--fs-ui);line-height:20px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:56ch;color:var(--ink)}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+
+/* Search: since 13.10 a 32px icon button (.chromesearch) beside the sidebar
+   toggle — the same .iconbtn as the toggle; the ⌘K chord is its tooltip.
+   The lifted "Search" pill at the right of the toolbar is gone. */
+
+#main{flex:1;min-height:0;min-width:0;display:flex}
+
+/* ---------------- sidebar: a floating panel ---------------- */
+/* The box is 260px with an 8px gutter on the window side; ::before paints the
+   lifted panel (252px, radius 16) inside it. Padding = gutter + panel inset. */
+/* 13.10 (owner's review, the Atomic Chat layout): expanded, the sidebar
+   reaches up through the 52px toolbar band (margin-top:-52px; it is
+   positioned, so it paints over the toolbar's left end) and the panel starts
+   6px under the window's top edge. Its first row, .sb-top, is that band: the
+   macOS traffic lights (trafficLightPosition 20,20) sit on its left, Search
+   and the sidebar toggle on its right. #main still starts at the toolbar's
+   bottom, so nothing measured against it moves. The rail and the narrow
+   window keep the old geometry — the sidebar under the band, the two buttons
+   back in the toolbar next to the lights. */
+#sidebar{
+  width:260px;flex:none;display:flex;flex-direction:column;min-height:0;min-width:0;
+  position:relative;isolation:isolate;padding:0 8px 18px 16px;margin-top:-52px;
+}
+#sidebar::before{
+  content:"";position:absolute;z-index:-1;top:6px;right:0;bottom:8px;left:8px;
+  background:var(--lift);border-radius:var(--r-panel);box-shadow:var(--sh-card);pointer-events:none;
+}
+/* Items centre on y≈27, the traffic lights' own centre; the buttons keep 5px
+   clear of the panel's top edge. */
+.sb-top{flex:none;height:52px;padding-top:2px;display:flex;align-items:center;justify-content:flex-end;gap:2px;min-width:0}
+
+/* Workspace chip: app mark · path in mono · chevron, on the well. The mark is
+   the head row's own glyph laid over the chip, so the whole pill is the
+   button and the head row carries no second control. */
+.sb-head{flex:none;position:relative;display:flex;align-items:center;min-width:0;height:40px}
+.sb-head > svg{position:absolute;left:9px;top:9px;width:22px;height:22px;z-index:1;pointer-events:none}
+.wschip{
+  flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:40px;padding:0 12px 0 40px;
+  border-radius:var(--r-row);background:var(--well);color:var(--ink);
+  transition:background var(--t-state) var(--ease);
+}
+.wschip:hover{background:var(--panel-2)}
+.wschip span{flex:1;min-width:0;font:600 var(--fs-cap)/18px var(--font-ui);letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wschip svg{width:14px;height:14px;color:var(--ink-2)}
+
+/* New chat: a quiet full-width row under the workspace chip — plus, word. */
+.sb-new{
+  flex:none;display:flex;align-items:center;gap:9px;width:100%;height:34px;margin-top:8px;padding:0 12px 0 11px;
+  border-radius:var(--r-pill);color:var(--ink);font-size:var(--fs-ui);font-weight:500;text-align:left;
+  transition:background var(--t-state) var(--ease);
+}
+.sb-new:hover{background:var(--hover)}
+.sb-new:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.sb-new-ic{display:flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--ink-2)}
+.sb-new-ic svg{width:15px;height:15px}
+.sb-new-lb{flex:1;min-width:0}
+/* ATO-457: the standing rows under New chat (renderer.js sidebarNavHTML).
+   W2: Studio, Cron jobs, Skills, Plugins. Same row as New chat; the one whose
+   Settings tab is open is lit. Lucide glyphs (sidebar-nav.js lucideIcon) keep
+   their thin 1.5 stroke, in the muted icon colour. */
+.sb-nav{display:flex;flex-direction:column;gap:1px;margin-top:2px}
+.sb-new-ic svg.lucide{width:16px;height:16px}
+.sb-list-head .sb-add svg.lucide{width:15px;height:15px}
+.sb-nav .sb-nav-row{margin-top:0}
+.sb-nav-row.on{background:var(--brand-wash);color:var(--blue)}
+.sb-nav-row.on .sb-new-ic{color:var(--blue)}
+
+.sb-lists{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px}
+.sb-list{display:flex;flex-direction:column;gap:1px}
+/* Group header: sentence case, bold, with the running count and the plus. */
+.sb-list-head{
+  height:30px;flex:none;display:flex;align-items:center;gap:6px;margin-top:10px;padding:0 4px 0 10px;
+  font:600 var(--fs-label)/16px var(--font-ui);letter-spacing:0;color:var(--ink-3);text-transform:none;
+}
+.sb-list-head > span:first-child{flex:1;min-width:0}
+.sb-list-head .ct{font:500 var(--fs-label)/16px var(--font-ui);color:var(--ink-2)}
+.sb-list-head .sb-add{width:26px;height:26px;color:var(--ink-2)}
+.sb-list-head .sb-add svg{width:14px;height:14px}
+.sb-empty{padding:4px 12px 6px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-3)}
+/* ATO-1034: a folder — a header row (chevron, folder, name, count, "…") over
+   its chats, indented one step. The header and the "Chats" heading light up
+   as a chat is dragged over them (chat-folders.js). In the rail a folder is
+   only its chats: the header has nothing to show at 52px. */
+.sb-folder{display:flex;flex-direction:column;gap:1px}
+.sb-fhead{display:flex;align-items:center;gap:6px;width:100%;height:30px;flex:none;padding:0 5px 0 8px;
+  border-radius:var(--r-pill);text-align:left;color:var(--ink-2);font-size:var(--fs-cap);font-weight:500;
+  transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.sb-fhead:hover{background:var(--hover);color:var(--ink)}
+.sb-fhead:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.sb-fhead svg{width:14px;height:14px;flex:none}
+.sb-fchev{display:inline-flex;color:var(--ink-3)}
+.sb-fic{display:inline-flex;color:var(--ink-3)}
+.sb-fname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sb-fhead .ct{font:500 var(--fs-label)/16px var(--font-ui);color:var(--ink-3)}
+.sb-fhead .sesmore{visibility:hidden}
+.sb-fhead:hover .sesmore,.sb-fhead:focus-within .sesmore{visibility:visible}
+.sb-folder > .sesrow{padding-left:30px}
+.sb-fempty{padding-left:30px}
+.sb-fhead.fdrop-on,.sb-list-head.fdrop-on{background:var(--brand-wash);color:var(--blue)}
+#sidebar.rail .sb-fhead,#sidebar.rail .sb-folders > .sb-list-head,#sidebar.rail [data-list="chats"] > .sb-list-head{display:none}
+/* W2: the Projects header is drawn with no projects too (its New project button); the rail has nothing to show for it. */
+#sidebar.rail .sb-projects-empty{display:none}
+@media (max-width:1000px){#sidebar:not(.drawer) .sb-projects-empty{display:none}}
+#sidebar.rail .sb-folder > .sesrow{padding-left:0}
+/* ATO-1150: the chat search field over the lists (chat-search.js), the same
+   pill as the rows; and the folded "Archived" section under Chats, whose
+   header is a folder header. Neither is drawn in the rail. */
+.sb-search{flex:none;position:relative;display:flex;align-items:center;height:32px;margin-top:8px}
+.sb-search-ic{position:absolute;left:11px;top:8px;display:flex;color:var(--ink-3);pointer-events:none}
+.sb-search-ic svg{width:15px;height:15px}
+#chat-search{flex:1;min-width:0;height:32px;padding:0 30px 0 34px;border:0;border-radius:var(--r-pill);
+  background:var(--well);color:var(--ink);font:500 var(--fs-ui)/18px var(--font-ui);outline:none}
+#chat-search::placeholder{color:var(--ink-3)}
+#chat-search:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.sb-search-x{position:absolute;right:3px;top:3px;width:26px;height:26px;color:var(--ink-2)}
+.sb-search-x svg{width:13px;height:13px}
+[data-list="archived"]{margin-top:10px}
+.sb-archived[data-list="archived"] > .sesrow{padding-left:30px}
+#sidebar.rail .sb-search,#sidebar.rail [data-list="archived"]{display:none}
+/* ATO-900: nor in the narrow window's rail (the media query, no .rail class). */
+@media (max-width:1000px){#sidebar:not(.drawer) .sb-search,#sidebar:not(.drawer) [data-list="archived"]{display:none}}
+
+/* Rows: 34px pills — dot · title · right meta (tasks) or the hover controls
+   (chats). The meta rides a data attribute so the row's children stay dot,
+   title and the two controls the row-shape check allows. */
+.sesrow{
+  position:relative;display:flex;align-items:center;gap:9px;width:100%;height:34px;flex:none;
+  padding:0 5px 0 12px;border-radius:var(--r-pill);min-width:0;text-align:left;
+  color:var(--ink-2);font-size:var(--fs-ui);font-weight:500;
+  transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease);
+}
+.sesrow:hover{background:var(--hover);color:var(--ink)}
+.sesrow.on{background:var(--brand-wash);color:var(--blue)}
+.sesrow.on:hover{background:var(--brand-wash-2);color:var(--blue)}
+.sesrow:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.sesrow .t1{flex:1;min-width:0;font-size:var(--fs-ui);line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sesrow[data-m]::after{
+  content:attr(data-m);flex:none;max-width:88px;padding-right:5px;
+  font:400 var(--fs-micro)/16px var(--font-mono);letter-spacing:0;color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.sesrow.on[data-m]::after{color:var(--blue)}
+/* ATO-1032: a chat's age is quieter than a queued count, and gives way to the "…" control on hover. */
+.sesrow[data-age]::after{font-family:var(--font-ui);color:var(--ink-3)}
+.sesrow[data-age]:hover::after,.sesrow[data-age].on::after,.sesrow[data-age]:focus-within::after{display:none}
+/* ATO-1032: New chat shows its chord, drawn from data-kbd so the row's text stays "New chat". */
+.sb-new[data-kbd]::after{content:attr(data-kbd);margin-left:auto;padding-left:8px;font:400 var(--fs-label)/1 var(--font-ui);color:var(--ink-3)}
+#sidebar.rail .sb-new::after{display:none}
+
+/* The dot. Empty ring = read, filled brand = finished and not read, pulsing
+   brand = running; tone classes carry waiting-for-you (amber) and failed
+   (red). The nudge is `top`, never `transform`: sdot-pulse owns the paint and
+   a transform nudge would be lost for the whole animation. It seats the 6px
+   dot on the label's optical centre (cap and x midpoints). */
+.sdot{width:6px;height:6px;border-radius:50%;flex:none;box-sizing:border-box;border:1px solid var(--ink-3);background:transparent;position:relative}
+/* Item 1: on the label's optical centre (midway between cap and x height). Figtree 500 at 14px on a 34px row
+   sits that centre 0.3px under the row's flex centre; 1px was measured on the old face and overshot by 0.7px. */
+.sesrow .sdot{top:.5px}
+.sdot.filled{background:var(--brand);border-color:var(--brand)}
+.sdot.filled.tone-amber{background:var(--amber);border-color:var(--amber)}
+.sdot.filled.tone-red{background:var(--critical);border-color:var(--critical)}
+/* The halo is not decoration: reduced motion kills the pulse, so a running dot
+   has to differ from a filled one without it (heavier ring below). */
+.sdot.running{background:var(--brand);border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-wash-2);animation:sdot-pulse 1.6s var(--ease) infinite}
+@keyframes sdot-pulse{0%,100%{opacity:1}50%{opacity:.4}}
+@media (prefers-reduced-motion:reduce){.sdot.running{box-shadow:0 0 0 2.5px color-mix(in srgb, var(--brand) 42%, transparent)}}
+
+/* ATO-165: the row's "…" control (it opens the row menu: Pin / Unpin, Mark as
+   read / unread, Delete…). Always in the flow, revealed on hover, keyboard
+   focus, on the open chat's row and while its menu is up, so nothing shifts.
+   A span with role="button" — the row itself is the button. */
+.sesmore{
+  width:24px;height:24px;flex:none;visibility:hidden;display:flex;align-items:center;justify-content:center;
+  border-radius:50%;color:var(--ink-3);background:transparent;
+}
+.sesmore svg{width:14px;height:14px}
+.sesrow:hover .sesmore,.sesrow:focus-within .sesmore{visibility:visible}
+.sesrow.on .sesmore,.sesmore[aria-expanded="true"]{visibility:visible}
+/* A menu just closed hands its focus back to this control even on a row that is not hovered or open (chatMenuFocusBack). */
+.sesmore.focusback{visibility:visible}
+.sesmore:hover,.sesmore[aria-expanded="true"]{background:var(--press);color:var(--ink)}
+.sesmore:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.sesrow.on .sesmore{color:var(--blue)}
+
+.loadmore{
+  align-self:flex-start;height:28px;margin-top:2px;padding:0 10px;border-radius:var(--r-pill);
+  font:600 var(--fs-label)/1 var(--font-ui);color:var(--blue);text-align:left;
+}
+.loadmore:hover{background:var(--brand-wash)}
+
+/* ATO-1467: the interview invite, a quiet card above Settings. Never in the rail. */
+.sb-invite{flex:none;margin:8px 4px 0;padding:10px 12px;border-radius:10px;background:var(--hover);color:var(--ink)}
+.sb-invite-t{font-weight:600}
+.sb-invite-d{margin-top:2px;font-size:var(--fs-label);color:var(--ink-2);line-height:1.35}
+.sb-invite-row{display:flex;gap:6px;margin-top:8px}
+.sb-invite-go,.sb-invite-later{height:26px;padding:0 10px}
+.sb-invite-never{margin-top:6px;padding:0;background:none;font-size:var(--fs-label);color:var(--ink-2);text-decoration:underline}
+#sidebar.rail .sb-invite{display:none}
+@media (max-width:1000px){#sidebar:not(.drawer) .sb-invite{display:none}}
+
+/* Footer: a quiet full-width Settings row; the ⌘ , chord is its tooltip. */
+.sb-footwrap{flex:none;padding-top:8px;display:flex;align-items:center;gap:4px}
+.sb-footwrap .sb-settings{width:auto;flex:1;min-width:0}
+/* Join Discord sits beside Settings as a quiet icon of the same weight: the
+   gear's 16px box, a thinner stroke and pin-dot eyes (the shared glyph's eyes
+   are stroked discs that read as a heavy filled mark at this size), the muted
+   ink, and only the hover wash Settings has. */
+.sb-discord{flex:none;width:34px;height:34px;background:transparent;color:var(--ink-2)}
+.sb-discord:hover{background:var(--hover);color:var(--ink)}
+.sb-discord svg{width:16px;height:16px;stroke-width:1.5}
+.sb-discord svg circle{r:1px;stroke:none;fill:currentColor}
+.sb-settings{width:100%;height:34px;justify-content:flex-start;gap:9px;padding:0 8px 0 12px;background:transparent;color:var(--ink);font-weight:500}
+.sb-settings:hover{background:var(--hover)}
+.sb-settings-ic{display:flex;align-items:center;justify-content:center}
+.sb-settings-ic svg{width:16px;height:16px}
+.sb-settings-lb{flex:1;min-width:0;text-align:left}
+
+/* ---------------- the rail (52px) ---------------- */
+/* Icons and glyph discs only, no text label (ATO-900); names stay in the
+   rows' tooltips. The
+   panel is inset 4px each side so everything centres on the 52px box. The
+   same rules apply without the class below 1000px. */
+#sidebar.rail{width:52px;padding:10px 10px 18px;margin-top:0}
+#sidebar.rail::before{top:0;left:4px;right:4px}
+#sidebar.rail .sb-top{display:none}
+#sidebar.rail .wschip,#sidebar.rail .sesrow .t1,#sidebar.rail .sesmore,
+#sidebar.rail .loadmore,#sidebar.rail .sb-empty,#sidebar.rail .sb-settings-lb,#sidebar.rail .sb-new-lb{display:none}
+#sidebar.rail .sb-head{justify-content:center;height:36px}
+#sidebar.rail .sb-head > svg{position:static}
+#sidebar.rail .sb-list-head{justify-content:center;padding:0;margin-top:6px}
+#sidebar.rail .sb-list-head > span{display:none}
+#sidebar.rail .sb-list + .sb-list::before{content:"";flex:none;width:24px;height:1px;margin:6px auto 0;background:var(--bd)}
+/* An empty Projects block draws nothing in the rail, so the list after it has no list above to divide from. */
+#sidebar.rail .sb-projects-empty:first-child + .sb-list::before{display:none}
+/* ATO-900: a rail row is the same 32px cell as New chat, the section rows,
+   Studio and the gear, on the same centre line, so the column reads as one
+   set of controls; a header with no plus (Chats, Pinned) gives the rail
+   nothing to show and folds away, the hairline between lists stays. */
+#sidebar.rail .sb-list-head:not(:has(button)){display:none}
+#sidebar.rail .sb-list{gap:2px}
+#sidebar.rail .sesrow{justify-content:center;align-self:center;width:32px;height:32px;padding:0}
+#sidebar.rail .sesrow::after{display:none}
+#sidebar.rail .sb-lists{scrollbar-width:none}
+#sidebar.rail .sb-footwrap{display:flex;flex-direction:column;justify-content:center}
+#sidebar.rail .sb-discord{width:32px;height:32px}
+#sidebar.rail .sb-settings{width:32px;height:32px;padding:0;justify-content:center}
+#sidebar.rail .sb-new{width:32px;height:32px;padding:0;justify-content:center;align-self:center}
+/* ATO-538 (U-106): a rail row is no longer an anonymous dot. It paints its
+   title's first letter or emoji (data-g, renderer.js railGlyph) in a small
+   disc, the status dot riding its top-right corner as a badge; the name stays
+   in the tooltip. A row with no glyph keeps the plain dot. */
+#sidebar.rail .sesrow[data-g]::before{
+  content:attr(data-g);display:flex;align-items:center;justify-content:center;width:24px;height:24px;
+  border-radius:50%;background:var(--well);color:var(--ink-2);font:600 var(--fs-label)/1 var(--font-ui);
+}
+#sidebar.rail .sesrow.on[data-g]::before{background:transparent;color:var(--blue)}
+#sidebar.rail .sesrow[data-g] .sdot{position:absolute;top:3px;right:3px}
+/* The responsive rail: the same rules below 1000px, unless the toggle opened
+   the sidebar as a drawer (ATO-538): then it is the full 260px sidebar laid
+   over the content. Its flow width stays 52px (the negative margin), so the
+   content does not move under it. */
+@media (max-width:1000px){
+  #sidebar:not(.drawer){width:52px;padding:10px 10px 18px;margin-top:0}
+  #sidebar:not(.drawer)::before{top:0;left:4px;right:4px}
+  #sidebar:not(.drawer) .sb-top{display:none}
+  #sidebar:not(.drawer) .wschip,#sidebar:not(.drawer) .sesrow .t1,#sidebar:not(.drawer) .sesmore,
+  #sidebar:not(.drawer) .loadmore,#sidebar:not(.drawer) .sb-empty,#sidebar:not(.drawer) .sb-settings-lb,#sidebar:not(.drawer) .sb-new-lb{display:none}
+  #sidebar:not(.drawer) .sb-head{justify-content:center;height:36px}
+  #sidebar:not(.drawer) .sb-head > svg{position:static}
+  #sidebar:not(.drawer) .sb-list-head{justify-content:center;padding:0;margin-top:6px}
+  #sidebar:not(.drawer) .sb-list-head > span{display:none}
+  #sidebar:not(.drawer) .sb-list + .sb-list::before{content:"";flex:none;width:24px;height:1px;margin:6px auto 0;background:var(--bd)}
+  #sidebar:not(.drawer) .sb-projects-empty:first-child + .sb-list::before{display:none}
+  #sidebar:not(.drawer) .sb-list-head:not(:has(button)){display:none}
+  #sidebar:not(.drawer) .sb-list{gap:2px}
+  #sidebar:not(.drawer) .sesrow{justify-content:center;align-self:center;width:32px;height:32px;padding:0}
+  #sidebar:not(.drawer) .sesrow::after{display:none}
+  #sidebar:not(.drawer) .sb-fhead,#sidebar:not(.drawer) .sb-folders > .sb-list-head,#sidebar:not(.drawer) [data-list="chats"] > .sb-list-head{display:none}
+  #sidebar:not(.drawer) .sb-folder > .sesrow{padding-left:0}
+  #sidebar:not(.drawer) .sb-lists{scrollbar-width:none}
+  #sidebar:not(.drawer) .sb-footwrap{display:flex;flex-direction:column;justify-content:center}
+  #sidebar:not(.drawer) .sb-discord{width:32px;height:32px}
+  #sidebar:not(.drawer) .sb-settings{width:32px;height:32px;padding:0;justify-content:center}
+  #sidebar:not(.drawer) .sb-new{width:32px;height:32px;padding:0;justify-content:center;align-self:center}
+  #sidebar:not(.drawer) .sb-new::after{display:none}
+  #sidebar:not(.drawer) .sesrow[data-g]::before{
+    content:attr(data-g);display:flex;align-items:center;justify-content:center;width:24px;height:24px;
+    border-radius:50%;background:var(--well);color:var(--ink-2);font:600 var(--fs-label)/1 var(--font-ui);
+  }
+  #sidebar:not(.drawer) .sesrow.on[data-g]::before{background:transparent;color:var(--blue)}
+  #sidebar:not(.drawer) .sesrow[data-g] .sdot{position:absolute;top:3px;right:3px}
+  #sidebar.drawer{width:260px;margin-right:-208px;margin-top:0;padding:10px 8px 18px 16px;z-index:17}
+  #sidebar.drawer::before{top:0;box-shadow:var(--sh-pop)}
+  /* The drawer sits under the toolbar band, so its top row (just the chat search magnifier) is a plain 36px row. */
+  #sidebar.drawer .sb-top{height:36px;padding-top:0}
+}
+
+/* ---------------- content ---------------- */
+#content{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--well)}
+.chead{height:44px;flex:none;display:flex;align-items:center;gap:12px;padding:0 24px}
+.chead .grow{flex:1}
+.scroller{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+.pad{padding:24px}
+.col720{max-width:720px;margin:0 auto;padding:24px 24px 8px}
+
+/* ---------------- inspector: a floating panel ---------------- */
+#inspector{
+  width:292px;flex:none;display:flex;flex-direction:column;min-height:0;margin:0 8px 8px 0;
+  background:var(--lift);border-radius:var(--r-panel);box-shadow:var(--sh-card);overflow:hidden;
+}
+.insphead{flex:none;padding:10px 10px 6px}
+/* Every tab stays reachable (renderer.js inspTabsFit): the tabs take their own
+   width with tighter padding and share what is left; if they still do not
+   fit, the strip scrolls sideways with no scrollbar and fades at the clipped
+   edge. */
+.insphead .seg{display:flex;width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+.insphead .seg::-webkit-scrollbar{display:none}
+.insphead .seg button{flex:1 0 auto;padding:0 9px}
+.insphead .seg.fade-r{-webkit-mask-image:linear-gradient(to right,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to right,var(--black) calc(100% - 20px),transparent)}
+.insphead .seg.fade-l{-webkit-mask-image:linear-gradient(to left,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to left,var(--black) calc(100% - 20px),transparent)}
+.insphead .seg.fade-l.fade-r{-webkit-mask-image:linear-gradient(to right,transparent,var(--black) 20px,var(--black) calc(100% - 20px),transparent);mask-image:linear-gradient(to right,transparent,var(--black) 20px,var(--black) calc(100% - 20px),transparent)}
+.inspbody{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:4px 6px 10px}
+.inspbody > .cap{margin:0;padding:8px 10px;font-size:var(--fs-cap);line-height:18px;color:var(--ink-2)}
+
+/* Steps: 38px rows — index · tool name · duration, all mono. */
+.step{
+  display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:0 10px;border-radius:var(--r-well);
+  color:var(--ink);text-align:left;min-width:0;transition:background var(--t-state) var(--ease);
+}
+.step + .step{margin-top:1px}
+/* ATO-1249: the order switch above Steps and Reasoning. */
+.insp-order{display:flex;justify-content:flex-end;padding:0 6px 4px}
+.insp-orderbtn{padding:2px 6px;border-radius:var(--r-well);font:400 var(--fs-micro)/16px var(--font-ui);color:var(--ink-2)}
+.insp-orderbtn:hover{background:var(--hover);color:var(--ink)}
+.insp-orderbtn:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.step:hover{background:var(--hover)}
+.step:active{background:var(--brand-wash)}
+.step:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.step .ix{width:18px;flex:none;font:400 var(--fs-micro)/1 var(--font-mono);color:var(--ink-3)}
+.step .nm{flex:1;min-width:0;font:400 var(--fs-label)/16px var(--font-mono);letter-spacing:0;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step .hstack{flex:none;gap:0}
+.step .hstack .mono{display:flex;align-items:center;font-size:var(--fs-micro);line-height:16px;color:var(--ink-2)}
+.step .tk-spin{display:block;width:11px;height:11px;border-width:1.5px}
+
+/* Reasoning: labelled steps over mono wells. */
+.insp-rs{display:grid;gap:5px;padding:4px 10px}
+.insp-rs + .insp-rs{margin-top:8px}
+.insp-lbl{font:700 var(--fs-label)/16px var(--font-ui);color:var(--ink-2)}
+.insp-rs .tk-out{font-size:var(--fs-label);line-height:1.6}
+
+/* World: a data plate, label over value, so long paths read in 292px. */
+.inspbody .insp-world{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:6px 10px}
+.inspbody .insp-world dt{font:700 var(--fs-label)/16px var(--font-ui);color:var(--ink-2)}
+.inspbody .insp-world dt:not(:first-child){margin-top:10px}
+.inspbody .insp-world dd{font:400 var(--fs-label)/1.6 var(--font-mono);color:var(--ink);overflow-wrap:anywhere}
+
+/* ---------------- console drawer ---------------- */
+#console{
+  height:210px;flex:none;display:flex;flex-direction:column;min-height:0;margin:0 8px 8px;
+  background:var(--lift);border-radius:var(--r-panel);box-shadow:var(--sh-card);overflow:hidden;
+}
+.conhead{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 6px 10px;min-width:0}
+.conhead .grow{flex:1;min-width:0}
+.conhead .btn svg{width:14px;height:14px}
+.conbody{flex:1;min-height:0;overflow:auto;padding:2px 0 8px}
+.logrow{
+  display:grid;grid-template-columns:62px 42px minmax(0,1fr);gap:10px;align-items:center;padding:0 16px;
+  font:400 var(--fs-label)/20px var(--font-mono);letter-spacing:0;white-space:nowrap;
+}
+.logrow > span{min-width:0}
+.logrow > span:last-child{overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.logrow .ter{color:var(--ink-3)}
+.logrow .lvl{font:inherit;text-transform:none;letter-spacing:0;color:var(--ink-2)}
+.logrow .lvl.warn{color:var(--amber-text)}
+.logrow .lvl.error{color:var(--critical)}
+.conbody > .tk-empty{height:100%;padding:12px 20px;gap:6px}
+.conbody > .tk-empty h4{font-size:var(--fs-ui)}
+.conbody > .tk-empty p{font-size:var(--fs-cap)}
+
+/* ---------------- download card (backlog 18) ---------------- */
+/* Atomic Chat's DownloadPanel, as the popover of the downloads icon in the
+   sidebar header (ATO-1185, Jan's pattern). A lifted card over the window,
+   so nothing under it moves (the #dlbar strip it replaced was a flex child
+   and pushed the chat down). The renderer sets `left` and `top`
+   (dlCardPlace, dl-indicator.js) so it hangs under the header, or beside the
+   icon rail, and --dlc-room to what is left down to the window's bottom; the
+   list scrolls inside that. 288px: DLI_POP_W. z 15: under #overlays (20) and
+   the toasts (29). */
+#dlcard{position:absolute;left:16px;top:96px;z-index:15;width:min(var(--dlc-w,288px),calc(100% - 32px));
+  display:flex;flex-direction:column;align-items:flex-start;pointer-events:none;-webkit-app-region:no-drag}
+#dlcard[hidden]{display:none}
+#dlcard > *{pointer-events:auto}
+.dlc{align-self:stretch;display:flex;flex-direction:column;min-height:0;max-height:var(--dlc-room,60vh);
+  background:var(--lift);border-radius:var(--r-pop);box-shadow:var(--sh-pop);overflow:hidden;
+  color:var(--ink);user-select:none}
+.dlc-head{flex:none;display:flex;align-items:center;gap:8px;padding:8px 8px 4px 14px}
+.dlc-ttl{flex:1;min-width:0;display:flex;align-items:center;gap:7px;font:600 var(--fs-cap)/18px var(--font-ui);color:var(--ink)}
+.dlc-ttl > svg{width:14px;height:14px;flex:none;color:var(--blue)}
+.dlc-ttl.is-failed > svg{color:var(--critical)}
+.dlc-ttl.is-done > svg{color:var(--success)}
+.dlc-ttl > span:first-of-type{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlc-count{flex:none;min-width:20px;height:18px;padding:0 6px;border-radius:var(--r-badge);background:var(--hover);
+  font:600 var(--fs-micro)/18px var(--font-ui);text-align:center;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.dlc-fold svg,.dlc-x svg{width:14px;height:14px}
+/* ATO-1503: Pause / Resume beside the ×; a paused bar stays where it stopped, dimmed. */
+.dlc-pause svg,.dlc-resume svg{width:14px;height:14px}
+.dlc-row.is-paused .dlc-bar > i{opacity:.45}
+.dlc-list{list-style:none;margin:0;padding:2px 8px 8px;display:flex;flex-direction:column;gap:6px;
+  overflow-y:auto;min-height:0}
+/* One download: a well inside the card — name and its controls, a 6px bar,
+   one line of figures that never wraps (an overlong one loses its end). */
+.dlc-row{flex:none;display:grid;gap:7px;padding:8px 6px 9px 12px;border-radius:var(--r-well);background:var(--well)}
+.dlc-top{display:flex;align-items:center;gap:4px;min-width:0;min-height:26px}
+.dlc-name{flex:1;min-width:0;font:600 var(--fs-cap)/18px var(--font-ui);color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlc-bar{flex:none;height:6px;margin-right:6px}
+.dlc-line{margin:0 6px 0 0;font-size:var(--fs-label);line-height:16px;color:var(--ink-2);font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlc-row.is-failed{background:color-mix(in srgb, var(--critical) 8%, var(--well))}
+.dlc-row.is-failed .dlc-line{color:var(--critical);white-space:normal;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}   /* ATO-1371: the projector's line runs to three */
+.dlc-retry{height:24px;padding:0 9px}
+.dlc-retry svg{width:12px;height:12px}
+/* A model that landed while the agent was on another one: done, so green,
+   with Switch as the one thing left to decide. */
+.dlc-row.is-ready{background:color-mix(in srgb, var(--success) 8%, var(--well))}
+.dlc-row.is-ready .dlc-line{white-space:normal;overflow-wrap:anywhere}
+.dlc-switch{height:24px;padding:0 11px}
+.dlc-x:focus-visible,.dlc-fold:focus-visible,.dlc-pause:focus-visible,.dlc-resume:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+/* The setup screen's cloud offer, now a quiet link under the rows. */
+.dlc-cloud{flex:none;align-self:flex-start;margin:0 8px 10px;padding:4px 6px;border-radius:var(--r-pill);
+  font:500 var(--fs-cap)/16px var(--font-ui);color:var(--blue);text-align:left;
+  transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.dlc-cloud:hover{background:var(--brand-wash);color:var(--blue-deep)}
+.dlc-cloud:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+/* ATO-1185: the downloads icon in the sidebar header, right of the
+   workspace chip — a 32px icon button that is still a live count: brand, or
+   red once a download in it has failed. On the icon rail it sits on the
+   mark's corner. Empty (no downloads), its slot takes no room. */
+.sb-dl{flex:none;display:flex;align-items:center}
+.sb-dl:empty{display:none}
+.sb-head .sb-dl{margin-left:4px}
+#sidebar.rail .sb-dl{position:absolute;top:-6px;right:-8px;z-index:2;margin:0}
+@media (max-width:1000px){#sidebar:not(.drawer) .sb-dl{position:absolute;top:-6px;right:-8px;z-index:2;margin:0}}
+.dlc-badge{position:relative;width:32px;height:32px;flex:none;border-radius:var(--r-row);display:grid;place-items:center;
+  color:var(--ink-2);transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.dlc-badge:hover,.dlc-badge[aria-expanded="true"]{background:var(--hover);color:var(--ink)}
+.dlc-badge.is-moving > svg{color:var(--blue)}
+.dlc-badge:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.dlc-badge > svg{width:16px;height:16px}
+.dlc-n{position:absolute;top:0;right:-2px;min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-pill);
+  background:var(--brand);color:var(--on-strong);font:700 var(--fs-micro)/16px var(--font-ui);text-align:center;
+  font-variant-numeric:tabular-nums}
+.dlc-badge.has-failed .dlc-n{background:var(--critical);color:var(--on-fill)}
+#sidebar.rail .dlc-badge{width:24px;height:24px;background:var(--lift);box-shadow:var(--sh-pop)}
+@media (max-width:1000px){#sidebar:not(.drawer) .dlc-badge{width:24px;height:24px;background:var(--lift);box-shadow:var(--sh-pop)}}
+
+/* ---------------- responsive ---------------- */
+@media (max-width:1180px){#inspector{display:none!important}}
+@media (max-width:1000px){#stage{padding:8px}}
+@media (max-width:820px){
+  #menubar .mb-item:not(.brand){display:none}
+  #console{display:none!important}
+  .lights{margin-right:12px}
+  .col720{padding:16px}
+  #toolbar{padding:0 8px 0 12px;gap:6px}
+  #stage{padding:6px}
+}
+
+/* ============================================================
+   Running inside Electron: no page menu bar, no painted lights, no
+   floating window — the OS draws those. The toolbar is the drag region.
+   ============================================================ */
+body.electron #menubar{display:none}
+body.electron .lights{display:none}
+body.electron #stage{padding:0}
+body.electron #window{width:100%;max-height:none;border-radius:0;box-shadow:none}
+/* The traffic lights sit at x=20 and end at x≈70; 96px leaves a clear gap
+   before our first control. */
+body.electron #toolbar{padding-left:96px;-webkit-app-region:drag}
+body.electron #toolbar button,
+body.electron #toolbar input{-webkit-app-region:no-drag}
+/* ATO-455: a double-click on the open chat's name renames it, so the name is
+   not a drag handle (a drag region swallows the dblclick for the window's
+   zoom). The rest of the band still drags. */
+body.electron #toolbar .tb-title b{-webkit-app-region:no-drag;cursor:default}
+/* 13.10: expanded, the lights are the sidebar's (.sb-top) and the toolbar
+   starts past the sidebar. The sidebar's top row is the drag handle over its
+   part of the band; its buttons are not. */
+body.electron #toolbar.sb-open{padding-left:272px}
+body.electron .sb-top{-webkit-app-region:drag}
+body.electron .sb-top button{-webkit-app-region:no-drag}
+/* The sidebar sits under the toolbar and must not swallow drags. */
+body.electron .sb-head{-webkit-app-region:no-drag}
+
+/* ---------------- window chrome off macOS ----------------
+   The preload puts the platform on <body> (platform-darwin / -win32 /
+   -linux). The 96px above is room for the macOS traffic lights and stays
+   theirs alone.
+   Windows: no lights on the left; the system's minimise / maximise / close
+   are overlaid on the RIGHT end of this 52px band (titleBarOverlay), so the
+   toolbar keeps its controls clear of them. `titlebar-area-width` is the
+   band minus those buttons; the fallback is three 46px caption buttons.
+   Linux: a normal frame draws the controls above the page, so the toolbar
+   only drops the lights' room. */
+body.electron.platform-win32 #toolbar{
+  padding-left:20px;
+  padding-right:calc(100vw - env(titlebar-area-width, calc(100vw - 138px)) + 12px);
+}
+body.electron.platform-linux #toolbar{padding-left:20px}
+/* 13.10: on every platform the expanded sidebar owns the band's left end. */
+body.electron.platform-win32 #toolbar.sb-open,
+body.electron.platform-linux #toolbar.sb-open{padding-left:272px}
+
+.fw-sources{margin:12px 0;padding:10px 12px;border:1px solid #8885;border-radius:10px}
+.fw-sources summary{cursor:pointer;font-weight:550;overflow-wrap:anywhere}
+.fw-sources fieldset{border:0;margin:8px 0 0;padding:0;min-width:0}
+.fw-sources textarea,.fw-sources input[type=file]{width:100%;margin:6px 0}
+.fw-sources pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.fw-sources .fw-file{border-top:1px solid #8884;padding:8px 0;overflow-wrap:anywhere}
+.fw-sources .fw-file button{float:right}
+
+.fw-sources .fw-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}
+.fw-sources .fw-actions input[type=search]{flex:1;min-width:140px}
+.fw-sources fieldset>label.sd-cap{display:block}
+.fw-sources .fw-group{padding:8px 0;border-top:1px solid #8884}
+.fw-sources .fw-group>summary{padding:5px 0}
+.fw-sources #fw-list{max-height:35vh;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.fw-sources .fw-file{display:flow-root}
+.fw-sources .fw-file label{display:block;overflow-wrap:anywhere}
+.fw-sources input[hidden]{display:none}
+.sheet.sheet-project:has(.fw-sources[open]){width:min(740px,93vw);max-width:93vw}
+.fw-editor{background:#202225;color:#eee;width:min(900px,94vw);max-height:90vh;overflow:auto;overflow-wrap:anywhere;border:1px solid #777;border-radius:14px;padding:18px}
+.fw-editor::backdrop{background:#0009}
+.fw-editor textarea,.fw-editor pre{box-sizing:border-box;display:block;width:100%;font:14px/1.45 monospace;background:#121315;color:#eee;padding:12px;white-space:pre;overflow:auto;user-select:text}
+.fw-editor textarea{height:42vh;margin:10px 0}
+.fw-editor pre{max-height:22vh}
+.fw-editor pre[hidden]{display:none}
+.fw-download{padding:14px 16px;margin:10px 0 16px;border:1px solid #8886;border-radius:12px;overflow-wrap:anywhere;line-height:1.6;display:flow-root}
+.fw-download [data-fw-save]{float:right;margin:0 0 8px 12px}
+.fw-download summary{cursor:pointer}
+.fw-download code{user-select:all;white-space:normal}

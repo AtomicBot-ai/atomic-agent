@@ -1,0 +1,37 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "forgeworks-factorio",
+  "version": "0.2.1",
+  "description": "Factorio 2.1 mod development through the Forgeworks Local Bridge: modding rules, the continuation report, STABLE release checks and sprite rendering.",
+  "author": {
+    "name": "Szentigrade",
+    "url": "https://github.com/szentigrad3/forgeworks-ai"
+  },
+  "homepage": "https://github.com/szentigrad3/forgeworks-ai",
+  "repository": "https://github.com/szentigrad3/forgeworks-ai",
+  "license": "MIT",
+  "keywords": [
+    "factorio",
+    "modding",
+    "factorio-2.1",
+    "lua",
+    "mcp"
+  ],
+  "mcpServers": "./mcp.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Forgeworks Factorio",
+        "shortDescription": "Factorio 2.1 mod work through the Local Bridge",
+        "longDescription": "Edits, tests, checks and builds Factorio 2.1 mods through the Forgeworks Local Bridge, reports with the Forgeworks layout (host tests are never native acceptance), prepares STABLE releases and renders sprites with factorio_render.",
+        "developerName": "Szentigrade",
+        "category": "Developer Tools",
+        "websiteURL": "https://github.com/szentigrad3/forgeworks-ai",
+        "defaultPrompt": "Continue the Factorio mod development from the last checkpoint.",
+        "brandColor": "#22c55e",
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/logo.png"
+      }
+    }
+  }
+}

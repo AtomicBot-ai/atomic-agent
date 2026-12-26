@@ -192,13 +192,13 @@ import {
   followDownloadJob,
 } from "./models-downloads.js";
 
-export async function runLocalModelsList(): Promise<number> {
+export async function runLocalModelsList(write: (text: string) => void = (t) => { process.stdout.write(t); }): Promise<number> {
   const cfg = getConfig();
   const dataDir = cfg.paths.localModelsDataDir;
   // ATO-2503: models on an unplugged disk are not "not downloaded".
   const offDisk = unreachableModelsDir();
   if (offDisk !== null) process.stderr.write(`note: ${modelsDirUnreachableMessage(offDisk)}\n`);
-  process.stdout.write(
+  write(
     "ID                   | FAMILY   | SIZE   | CONTEXT | DL  | ACTIVE\n",
   );
   // Curated catalog plus the operator's own Hugging Face additions —
@@ -219,7 +219,7 @@ export async function runLocalModelsList(): Promise<number> {
     const external = cfg.localModels.mode === "external";
     if (!external && !isOfferedOnEngine(m, engineTag, downloaded || active === "*")) continue;
     const note = external ? engineRequirementNote(m) : undefined;
-    process.stdout.write(
+    write(
       `${m.id.padEnd(20)} | ${m.family.padEnd(8)} | ${m.sizeLabel.padEnd(6)} | ${m.contextLabel.padEnd(7)} | ${dl.padEnd(3)} | ${active}${note ? ` (${note})` : ""}\n`,
     );
   }
@@ -550,10 +550,10 @@ function describeComputeBackend(installed: string | undefined): string {
   return `${installed} — this machine warrants ${want}; run 'models update'`;
 }
 
-export async function runLocalModelsStatus(): Promise<number> {
+export async function runLocalModelsStatus(write: (text: string) => void = (t) => { process.stdout.write(t); }): Promise<number> {
   const cfg = getConfig();
   if (cfg.localModels.mode === "external") {
-    process.stdout.write(
+    write(
       `mode:           external\nurl:            ${cfg.localModels.url}\n`,
     );
     return 0;
@@ -571,30 +571,30 @@ export async function runLocalModelsStatus(): Promise<number> {
   }
   const st = await getDaemonStatus(dataDir, cfg.localModels.managed.port);
   const health = st.healthy ? "ok" : st.authMismatch ? "key rejected" : st.loading ? "loading" : "down";
-  process.stdout.write(`mode:           managed\n`);
-  process.stdout.write(`data dir:       ${dataDir}\n`);
-  process.stdout.write(
+  write(`mode:           managed\n`);
+  write(`data dir:       ${dataDir}\n`);
+  write(
     `backend:        ${ver?.tag ?? "(none)"} (installed ${ver?.downloadedAt ?? "n/a"}), binary ${binOk ? "ok" : "missing"}\n`,
   );
-  process.stdout.write(
+  write(
     `compute:        ${cfg.localModels.managed.engine === "atomic-core" ? (ver?.asset ?? "not installed") + " (selected by Atomic Core)" : describeComputeBackend(ver?.asset)}\n`,
   );
-  process.stdout.write(`active model:   ${modelLine}\n`);
-  process.stdout.write(
+  write(`active model:   ${modelLine}\n`);
+  write(
     `daemon:         ${st.running ? `running (pid ${st.pid})` : "stopped"}  ${cfg.localModels.url}\n`,
   );
-  process.stdout.write(`health:         ${health}\n`);
+  write(`health:         ${health}\n`);
   const contextLine = formatStatusContextLine(
     st.running ? readLaunchRecord(dataDir, st.pid) : null,
   );
-  if (contextLine) process.stdout.write(contextLine);
+  if (contextLine) write(contextLine);
   if (st.authMismatch) {
-    process.stdout.write(
+    write(
       "note:           a model server answers on this port but rejects the running model's key, so every request would fail. Run 'atomic-agent models stop', then 'models start'.\n",
     );
   }
   if (st.coreOrphaned) {
-    process.stdout.write(
+    write(
       "note:           Atomic Chat's engine stopped unexpectedly; this model is still running without it. 'atomic-agent models stop' or 'models start' restarts the engine and cleans it up.\n",
     );
   }
@@ -612,7 +612,7 @@ export async function runLocalModelsStatus(): Promise<number> {
   }
   const fault = describeServerFault(logText);
   if (fault) {
-    process.stdout.write(`fault:          ${fault.summary}\n`);
+    write(`fault:          ${fault.summary}\n`);
   }
   return 0;
 }
@@ -1532,10 +1532,10 @@ export async function runLocalModelsUseEmbedding(
  * download / enabled / active status. Mirrors `runLocalModelsList`
  * with the embedding-specific columns.
  */
-export async function runLocalModelsListEmbeddings(): Promise<number> {
+export async function runLocalModelsListEmbeddings(write: (text: string) => void = (t) => { process.stdout.write(t); }): Promise<number> {
   const cfg = getConfig();
   const dataDir = cfg.paths.localModelsDataDir;
-  process.stdout.write(
+  write(
     "ID                       | SIZE   | DIM | POOLING | DL  | ACTIVE\n",
   );
   for (const m of EMBEDDING_MODELS_CATALOG) {
@@ -1545,7 +1545,7 @@ export async function runLocalModelsListEmbeddings(): Promise<number> {
       cfg.localModels.embeddings.enabled
         ? "*"
         : " ";
-    process.stdout.write(
+    write(
       `${m.id.padEnd(24)} | ${m.sizeLabel.padEnd(6)} | ${String(m.dim).padEnd(3)} | ${m.pooling.padEnd(7)} | ${dl.padEnd(3)} | ${active}\n`,
     );
   }
@@ -1553,7 +1553,7 @@ export async function runLocalModelsListEmbeddings(): Promise<number> {
   // confirm "is the embedding daemon up?" without an extra round-trip.
   const embPort = cfg.localModels.embeddings.port;
   const st = await getEmbeddingDaemonStatus(dataDir, embPort);
-  process.stdout.write(
+  write(
     `\nembedding daemon: ${st.running ? `running (pid ${st.pid})` : "stopped"} on port ${st.port}, health: ${
       st.healthy ? "ok" : st.authMismatch ? "key rejected" : st.loading ? "loading" : "down"
     }\n`,

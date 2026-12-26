@@ -186,6 +186,9 @@ export function buildUpdateInvocation(params: {
 export async function runAppUpdate(
   opts?: RunAppUpdateOptions,
 ): Promise<RunAppUpdateResult> {
+  if (process.env.FORGEWORKS_MANAGED_RELEASE === "1") {
+    throw new AppUpdateError("Update Forgeworks AI using its release package, not the upstream runtime installer.");
+  }
   if (!canSelfUpdate()) {
     throw new AppUpdateError(
       "self-update is only supported for the installed binary; " +

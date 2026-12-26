@@ -172,6 +172,16 @@ export const MCP_CATALOG_DATA: McpCatalogData =
       ]
     },
     {
+       "id": "tinyfish",
+      "title": "TinyFish",
+      "description": "Search and fetch public web pages or automate a browser.",
+      "shelf": "web-growth",
+      "homepage": "https://github.com/tinyfish-io/tinyfish-mcp-server",
+      "server": { "url": "https://agent.tinyfish.ai/mcp" },
+      "inputs": [],
+      "note": "External service. Sign in to connect. Use public queries only. Browser tasks may incur charges."
+    },
+    {
       "id": "exa",
       "title": "Exa",
       "description": "Web search and page fetching built for AI agents.",

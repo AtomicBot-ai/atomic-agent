@@ -1,0 +1,343 @@
+/* ============================================================
+   Settings tab — LLM: run mode, local models, cloud providers, external
+   endpoint, fallback chain. Screens ST-20…27 (the llama-server log, ST-26,
+   is Settings › Diagnostics' now).
+   Loaded after css/settings.css (frame, nav, Tasks, Skills, Privacy).
+
+   Two contracts shape this file:
+   1. model-picks.drive.mjs reads a local model row's first line off innerText
+      ("gemma-4-e4b remote ★ best fit for this machine"). Every child of a flex
+      or grid box starts a new innerText line, so the id and its chips are laid
+      out inline or inline-block (.llm-ib); the route card's label and value
+      (.llm-kv) keep the same inline layout.
+   2. Rules here outrank the 0.5.5 LLM rules that css/settings.css may still
+      carry (.tuirow 24px lines, #llm-filter underline, .llmmode) — every
+      selector is scoped under .llm-pane, and the two ids keep their id.
+   ============================================================ */
+
+.llm-pane{display:flex;flex-direction:column;gap:14px;min-width:0;position:relative;
+  font:400 var(--fs-ui)/1.45 var(--font-ui);letter-spacing:-.003em;color:var(--ink);white-space:normal;padding-bottom:4px;
+  container:llmpane / inline-size}
+
+.llm-pane .llm-status{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:var(--fs-cap);color:var(--ink-2)}
+.llm-pane .llm-status .tk-spin{width:12px;height:12px}
+
+/* ---- Notices the pane raises ---- */
+.llm-pane .tk-notice{align-items:flex-start;overflow-wrap:anywhere}
+.llm-pane .tk-notice > svg,.llm-pane .tk-notice > .tk-spin{margin-top:2px}
+.llm-pane .tk-notice > .logo{margin-top:-2px}
+.llm-pane .llm-msg{background:var(--well);box-shadow:none}
+.llm-pane .llm-msg > svg{color:var(--ink-2)}
+.llm-pane .llm-note{font-size:var(--fs-cap);line-height:1.45;color:var(--ink-2);margin:0}
+.llm-pane .llm-start .grow,.llm-pane .llm-dl-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.llm-pane .llm-start b,.llm-pane .llm-dl-body b{font-size:var(--fs-ui);font-weight:600}
+.llm-pane .llm-dl .tk-ico{margin-top:-2px}
+.llm-pane .llm-dl .btn{margin:-4px -2px 0 0}
+.llm-pane .llm-dl-prog{flex:none;width:100%;margin:8px 0 4px}
+.llm-pane .llm-dl-meta{font-variant-numeric:tabular-nums}
+.llm-pane .llm-dl-file{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.llm-pane .llm-dl-file:empty{display:none}
+
+/* ---- Route card: what answers now ---- */
+.llm-pane .llm-route{display:flex;flex-direction:column;gap:3px;min-width:0;padding:13px 18px 14px;border-radius:var(--r-block);background:var(--well)}
+.llm-pane .llm-kv{display:block;min-width:0;padding-left:136px;text-indent:-136px;font-size:var(--fs-cap);line-height:24px;color:var(--ink);overflow-wrap:anywhere}
+.llm-pane .llm-k{display:inline-block;width:136px;text-indent:0;color:var(--ink-2);vertical-align:top}
+.llm-pane .llm-kv .mono{font-size:var(--fs-label);line-height:24px}
+.llm-pane .llm-kv b.mono{font-weight:500}
+.llm-pane .llm-kv .logo,.llm-pane .llm-kv .tk-ico{vertical-align:middle;margin:-3px 6px 0 0;text-indent:0}
+.llm-pane .llm-slash{color:var(--ink-3);padding:0 2px}
+/* Each value's Copy (Д56): quiet until hovered, on the value's own line. */
+.llm-pane .llm-kv .llm-copybtn{display:inline-flex;vertical-align:middle;width:22px;height:22px;margin:-2px 0 0 6px;text-indent:0;color:var(--ink-3)}
+.llm-pane .llm-kv .llm-copybtn:hover{color:var(--ink)}
+.llm-pane .llm-kv .llm-copybtn svg{width:13px;height:13px}
+
+/* ---- Sections and lists ---- */
+.llm-pane .llm-section{display:flex;flex-direction:column;gap:8px;min-width:0;margin:0}
+.llm-pane .llm-sh{min-height:30px;padding:0 2px;gap:10px;color:var(--ink);font-size:var(--fs-ui)}
+.llm-pane .llm-sh-t{font-weight:600;color:var(--ink);white-space:nowrap}
+.llm-pane .llm-sh .btn .logo{margin-left:-4px}
+.llm-pane .llm-ram{margin:-6px 2px 2px;font-size:var(--fs-cap);line-height:1.45;color:var(--ink-2)}
+/* A section's one line under its header, on the header's left edge. */
+.llm-pane .llm-sec-note{margin:-4px 2px 2px}
+/* 13.11: the Add buttons of an empty section (the apps you run, the popular
+   cloud providers): one row of equal tiles, an icon and a name each, that
+   wraps on a narrow window. */
+.llm-pane .llm-tiles{display:grid;grid-template-columns:repeat(auto-fill, minmax(176px, 1fr));gap:8px;margin:0 2px}
+.llm-pane .llm-tile{justify-content:flex-start;gap:9px;height:40px;min-width:0;padding:0 12px;border-radius:var(--r-row);
+  font:500 var(--fs-cap)/1.2 var(--font-ui);text-align:left}
+.llm-pane .llm-tile > span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.llm-pane .llm-tile > :is(.logo, .tk-ico){flex:none}
+.llm-pane .llm-tile > svg{flex:none;width:15px;height:15px;color:var(--ink-2)}
+.llm-pane .llm-tile--more{color:var(--ink-2)}
+/* What a card that is not ready needs, at the top of its setup. */
+.llm-pane .llm-need{margin:0}
+/* Models found on this computer: a row with its own Use button (the row itself is not a button). */
+.llm-pane .llm-found-row{cursor:default}
+.llm-pane .llm-found-row .btn{flex:none}
+.llm-pane .llm-found-row .btn .tk-spin{width:12px;height:12px}
+/* ATO-2489: model servers found running here (local-servers.js). */
+.llm-pane .lsv-row{cursor:default}
+.llm-pane .lsv-row .btn{flex:none}
+.llm-pane .lsv-row .lsv-on{margin-left:6px}
+.llm-pane .lsv-row .lsv-models{color:var(--ink-3, var(--ink-2))}
+.llm-pane .lsv-note .tk-spin{width:12px;height:12px;margin-right:6px;vertical-align:-2px}
+.llm-pane .llm-fz-need{display:flex;flex-direction:column;align-items:flex-start;gap:0}
+.llm-pane .llm-fusion > .llm-empty-acts{margin:0 2px}
+.llm-pane .llm-list{padding:4px}
+.llm-pane .llm-empty{padding:14px 16px;border-radius:var(--r-card);background:var(--well);color:var(--ink-2);font-size:var(--fs-cap);font-weight:400;white-space:normal}
+.llm-pane .llm-empty.is-strong{color:var(--ink);font-weight:500}
+.llm-pane .llm-empty-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.llm-pane .llm-empty-acts .btn .logo{margin-left:-4px}
+.llm-pane .llm-counter{margin:0;padding:0 6px;font:400 var(--fs-label)/1.5 var(--font-mono);color:var(--ink-2)}
+/* ATO-318: the caption over a model list that is the app's built-in one, not the provider's live list. */
+.llm-pane .llm-stale{font:400 var(--fs-label)/1.5 var(--font-ui)}
+.llm-pane .llm-loading{display:flex;align-items:center;gap:8px;padding:6px 6px;font-size:var(--fs-cap);color:var(--ink-2)}
+
+/* ---- Rows ---- */
+.llm-pane .tuirow.llm-row{display:flex;align-items:center;gap:12px;width:100%;height:auto;min-height:46px;margin:0;padding:8px 12px;
+  border-radius:var(--r-row);background:transparent;color:var(--ink);text-align:left;
+  font:400 var(--fs-ui)/1.35 var(--font-ui);letter-spacing:-.003em;white-space:normal;overflow:visible;text-overflow:clip}
+.llm-pane .tuirow.llm-row:hover{background:var(--hover)}
+.llm-pane .tuirow.llm-row.on{background:var(--brand-wash);color:var(--ink)}
+.llm-pane .tuirow.llm-model{align-items:flex-start;padding:10px 12px}
+.llm-pane .llm-model .tk-radio{margin-top:6px}
+.llm-pane .llm-model > .logo,.llm-pane .llm-model > .tk-ico{margin-top:1px}
+.llm-pane .llm-row .body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.llm-pane .llm-row .t{display:block;white-space:normal;overflow:visible;font-size:var(--fs-ui);font-weight:500;line-height:24px;color:var(--ink)}
+.llm-pane .llm-row.on .t{color:var(--ink)}
+.llm-pane .llm-id{font-size:var(--fs-cap);line-height:20px;font-weight:500;color:var(--ink)}
+.llm-pane .llm-size{font:400 var(--fs-label)/1 var(--font-mono);color:var(--ink-2);white-space:nowrap}
+.llm-pane .llm-k2{font-size:var(--fs-label);color:var(--ink-2)}
+.llm-pane .llm-ib{display:inline-block;line-height:22px;vertical-align:1px;white-space:nowrap}
+.llm-pane .llm-row .t .tk-chip{margin-left:2px}
+.llm-pane .llm-row .d{display:block;font-size:var(--fs-cap);line-height:1.45;color:var(--ink-2);white-space:normal;overflow:visible;text-overflow:clip}
+/* The blurb line is prose now, not a mono TUI line with a 2ch indent. The
+   fit verdict is a badge on the first line (Д32: Fits well / Tight fit / Too
+   big / Installed, the shared chip, its reasons in the tooltip), so every
+   model row keeps one height. */
+.llm-pane .llm-row .llm-sub{font-family:var(--font-ui);padding-left:0}
+/* ATO-2511: the sign-in row's error line and its Details text (subscription-oauth-row.js). */
+.llm-pane .llm-row .llm-sub.is-err{color:var(--critical)}
+.llm-pane .llm-row .llm-sub.mono{font-family:var(--font-mono);font-size:var(--fs-cap);word-break:break-all}
+/* ATO-491: why the best-fit chip is on this row, one plain line under the blurb. */
+.llm-pane .llm-row .llm-best-why{display:block;font:400 var(--fs-cap)/1.45 var(--font-ui);color:var(--ink-2);white-space:normal}
+/* Calm (S5): a row's action is a quiet pill in the UI face ("Download 5.3 GB",
+   "Use"). The row is the button. */
+.llm-pane .llm-effect{flex:none;display:inline-flex;align-items:center;gap:6px;height:26px;margin-left:auto;padding:0 11px;border-radius:var(--r-pill);
+  box-shadow:inset 0 0 0 1px var(--bd);font:500 var(--fs-cap)/1 var(--font-ui);color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* Backlog 37: the hover fill is for a pill that does something. "In use" and
+   "Downloading…" are labels — plain words, no fill behind them on any row,
+   the selected (brand-wash) one included, where a --lift fill read as a
+   dark stain in the dark theme and a white blob in the light one. */
+.llm-pane .llm-row:hover .llm-effect:not(.llm-effect--current):not(.llm-effect--downloading){background:var(--lift)}
+.llm-pane .llm-model .llm-effect{margin-top:1px}
+.llm-pane .llm-effect--current{box-shadow:none;padding:0 2px;background:none;color:var(--success)}
+/* The External row's "Edit address" is a verb, so it stays a pill. */
+.llm-pane .llm-row[data-llm-row="external-url"] .llm-effect--current{padding:0 11px;box-shadow:inset 0 0 0 1px var(--bd);color:var(--ink)}
+.llm-pane .llm-row[data-llm-row="external-url"]:hover .llm-effect--current{background:var(--lift)}
+.llm-pane .llm-effect--downloading{box-shadow:none;background:none;color:var(--ink-2)}
+.llm-pane .llm-effect--download{color:var(--blue)}
+/* ATO-507: a download with no room for it on this disk: greyed, the reason under the blurb. */
+.llm-pane .llm-effect--download.llm-effect--nodisk{color:var(--ink-3)}
+.llm-pane .llm-row:hover .llm-effect.llm-effect--nodisk:not(.llm-effect--current):not(.llm-effect--downloading){background:none}
+.llm-pane .llm-effect .tk-spin{width:12px;height:12px}
+/* ATO-900: the memory model's card says its own state: a chip beside its name, a line under it, a red line for a failure. */
+.llm-pane .llm-memst .tk-spin{width:11px;height:11px;border-width:1.5px;margin-right:2px}
+.llm-pane .llm-row .llm-memline--failed,.llm-pane .llm-row .llm-memline--engine{color:var(--critical)}
+/* A second verb on a row (Remove, Edit): quiet text, a fill on hover. */
+.llm-pane .llm-rowact{flex:none;display:inline-flex;align-items:center;height:26px;padding:0 9px;border-radius:var(--r-pill);
+  font:500 var(--fs-cap)/1 var(--font-ui);color:var(--ink-2);cursor:pointer;transition:background-color var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.llm-pane .llm-rowact:hover{background:var(--hover);color:var(--ink)}
+.llm-pane .llm-name{font-size:var(--fs-ui);line-height:20px;font-weight:600;color:var(--ink)}
+.llm-pane .llm-name + .llm-id{font-size:var(--fs-label);font-weight:400;color:var(--ink-2)}
+
+/* ---- Where the agent runs (ST-20, ST-22; Д30; 13.11: the pane's one switch) ----
+   Three cards, a title and a line each. The card whose setup is shown under
+   them wears the brand ring (.is-open); the one chats run on says so on its
+   line, after a green dot (.on). A card not ready yet reads "Needs setup",
+   muted. Side by side on a wide window, one under another on a narrow one. */
+.llm-pane .llm-runmode{gap:10px}
+.llm-pane .llm-rm-head{min-height:30px}
+.llm-pane .llm-rm-head .iconbtn{margin-right:-4px}
+.llm-pane .llm-rm-grid{display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:8px}
+@container llmpane (max-width:520px){.llm-pane .llm-rm-grid{grid-template-columns:minmax(0, 1fr)}}
+.llm-pane .llm-rm{display:flex;align-items:flex-start;gap:10px;min-width:0;padding:11px 12px;border-radius:var(--r-row);text-align:left;
+  background:transparent;box-shadow:inset 0 0 0 1px var(--bd);color:var(--ink);font:400 var(--fs-cap)/1.35 var(--font-ui);
+  transition:background-color var(--t-state) var(--ease),box-shadow var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.llm-pane .llm-rm-ico{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--hover);color:var(--ink-2)}
+.llm-pane .llm-rm-ico > svg{width:15px;height:15px}
+.llm-pane .llm-rm-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.llm-pane .llm-rm-t{font-size:var(--fs-ui);font-weight:600;line-height:1.3;color:var(--ink)}
+.llm-pane .llm-rm-d{font-size:var(--fs-label);line-height:1.35;color:var(--ink-2);overflow:hidden;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.llm-pane .llm-rm-d .tk-dot{display:inline-block;width:6px;height:6px;margin:0 6px 1px 0;vertical-align:middle}
+.llm-pane .llm-rm.on .llm-rm-d{color:var(--ink)}
+.llm-pane .llm-rm:hover{background:var(--hover)}
+.llm-pane .llm-rm.is-open{background:var(--lift);box-shadow:0 0 0 1.5px var(--brand)}
+.llm-pane .llm-rm.is-open .llm-rm-ico{background:var(--brand-wash);color:var(--blue)}
+.llm-pane .llm-rm:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.llm-pane .llm-rm.blocked .llm-rm-d{color:var(--ink-3)}
+.llm-pane .llm-now{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:30px;margin:0;font-size:var(--fs-cap);line-height:1.45;color:var(--ink-2)}
+.llm-pane .llm-now b{font-weight:600;color:var(--ink)}
+.llm-pane .llm-nowst{display:inline-flex;align-items:center;gap:6px;margin-left:4px;color:var(--ink-2)}
+.llm-pane .llm-nowst .tk-dot{width:7px;height:7px}
+/* ATO-125: the server runs another model than the one picked. */
+.llm-pane .llm-nowpick{color:var(--amber-text)}
+.llm-pane .llm-nowbtn{height:26px;margin-left:6px;padding:0 10px}
+/* ATO-852: the server refuses the model's key: why, on its own line under the Restart model button. */
+.llm-pane .llm-keyrej{flex-basis:100%;color:var(--amber-text)}
+.llm-pane .llm-nowbtn svg{width:13px;height:13px}
+.llm-pane .llm-workers{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;padding:2px 0 0}
+.llm-pane .llm-workers .tk-help{flex:1;min-width:220px}
+.llm-pane .llm-workerseg button{min-width:34px;padding:0 10px}
+/* /runmode status, only around Fusion — machine text. */
+.llm-pane .llm-rm-status{margin:0;font:400 var(--fs-label)/1.45 var(--font-mono);letter-spacing:0;color:var(--ink-2);overflow-wrap:anywhere}
+
+/* ---- Advanced (Calm S5; Д35): the Engine card, the local models' knobs,
+   and the route's internals folded under Details ---- */
+.llm-pane .llm-adv{border-top:1px solid var(--divider);padding-top:10px}
+.llm-pane :is(.llm-adv, .llm-details) > summary{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 6px;border-radius:var(--r-pill);
+  list-style:none;cursor:pointer;font-size:var(--fs-cap);font-weight:500;color:var(--ink-2);transition:background-color var(--t-state) var(--ease)}
+.llm-pane :is(.llm-adv, .llm-details) > summary::-webkit-details-marker{display:none}
+.llm-pane :is(.llm-adv, .llm-details) > summary:hover{background:var(--hover);color:var(--ink)}
+.llm-pane :is(.llm-adv, .llm-details) > summary > svg{width:14px;height:14px;transition:transform var(--t-state) var(--ease)}
+.llm-pane :is(.llm-adv, .llm-details)[open] > summary > svg{transform:rotate(90deg)}
+.llm-pane .llm-adv-body{display:flex;flex-direction:column;gap:10px;padding:10px 0 4px}
+.llm-pane .llm-adv-h{font-size:var(--fs-cap);font-weight:600;color:var(--ink-2)}
+.llm-pane .llm-details > summary{font-size:var(--fs-cap)}
+.llm-pane .llm-details > .llm-route{margin-top:8px}
+
+/* ---- Cloud: provider, filter, price facet ---- */
+.llm-pane .llm-prov{min-width:0;font-size:var(--fs-cap);color:var(--ink-2)}
+.llm-pane .llm-prov .logo,.llm-pane .llm-prov .tk-ico{vertical-align:middle;margin:-2px 5px 0 2px}
+.llm-pane .llm-prov b{font-weight:500;color:var(--ink)}
+.llm-pane .llm-filter{flex:1;min-width:200px}
+.llm-pane .llm-filterbox{display:inline-flex;width:100%;height:36px;vertical-align:middle}
+.llm-pane .llm-filterbox > svg{width:15px;height:15px;color:var(--ink-3)}
+.llm-pane #llm-filter{flex:1;width:auto;min-width:0;height:100%;padding:0;border:0;border-radius:0;background:transparent;outline:none;
+  color:var(--ink);font:400 var(--fs-ui)/1 var(--font-ui)}
+.llm-pane #llm-filter::placeholder{color:var(--ink-3)}
+.llm-pane .btn.llm-ib{display:inline-block;line-height:26px;text-align:center}
+
+/* ---- External ---- */
+.llm-pane .llm-back{margin:0;padding:0 4px;font-size:var(--fs-cap);color:var(--ink-2)}
+.llm-pane .llm-link{display:inline-block;color:var(--blue);font-weight:600;font-size:inherit;text-decoration:underline;text-underline-offset:2px}
+.llm-pane .llm-link:hover{color:var(--blue-deep)}
+
+/* ---- Fallback (ST-25) ---- */
+.llm-pane .llm-idx{display:inline-block;width:24px;height:24px;margin-right:10px;border-radius:50%;background:var(--hover);
+  font:500 var(--fs-label)/24px var(--font-mono);color:var(--ink-2);text-align:center;vertical-align:middle}
+.llm-pane .llm-fb-row .t .logo,.llm-pane .llm-fb-row .t .tk-ico{vertical-align:middle;margin:-2px 8px 0 0}
+/* A mark inside a line of text (the route card's "aimlapi / gpt-5.5",
+   "provider: aimlapi", a fallback link): an atomic inline that holds a
+   block-level image — a grid item, or the kit's svg{display:block} — breaks
+   the line around it. Inline-block box, inline image, centred by margin,
+   keeps the line whole. */
+.llm-pane .llm-kv :is(.logo,.tk-ico),.llm-pane .llm-prov :is(.logo,.tk-ico),.llm-pane .llm-fb-row .t :is(.logo,.tk-ico){display:inline-block;line-height:0;text-align:center}
+.llm-pane .llm-kv .logo img,.llm-pane .llm-prov .logo img,.llm-pane .llm-fb-row .t .logo img{display:inline;vertical-align:top;margin-top:13%}
+.llm-pane .llm-kv .tk-ico svg,.llm-pane .llm-prov .tk-ico svg,.llm-pane .llm-fb-row .t .tk-ico svg{display:inline;vertical-align:top;margin-top:calc(50% - 6.5px)}
+.llm-pane .llm-fb-row .d{padding-left:66px}
+.llm-pane .llm-mvs{display:flex;align-items:center;justify-content:flex-end;gap:2px;flex:none;width:56px}
+.llm-pane .llm-mv.is-off{color:var(--ink-3);cursor:default;background:transparent}
+.llm-pane .llm-lock{display:grid;place-items:center;width:26px;height:26px;color:var(--ink-3)}
+.llm-pane .llm-fbl{display:flex;align-items:center;gap:10px;min-height:44px;padding:2px 4px}
+.llm-pane .llm-fbl-t{font-size:var(--fs-ui);color:var(--ink)}
+.llm-pane .llm-fbl-t b{font-weight:600}
+
+/* ---- Confirms and prompts float over the inert pane (ST-24, ST-27) ---- */
+.llm-pane .llm-modal-layer{position:sticky;top:0;z-index:5;height:0;display:flex;align-items:flex-start;justify-content:center;overflow:visible}
+.llm-pane .llm-modal-layer > .llm-modal{flex:none;width:min(480px, calc(100% - 32px));margin-top:clamp(36px, 12vh, 132px)}
+.llm-pane .llm-behind{display:flex;flex-direction:column;gap:14px;min-width:0;opacity:.42;filter:blur(2px) saturate(.7);pointer-events:none;user-select:none}
+.llm-pane .llm-modal{gap:12px;padding:20px 20px 16px;border-radius:var(--r-sheet)}
+.llm-pane .llm-modal-h{display:flex;align-items:center;gap:10px}
+.llm-pane .llm-modal-h h4{font-size:var(--fs-sub);line-height:1.3;overflow-wrap:anywhere}
+.llm-pane .llm-modal p .mono{font-size:var(--fs-cap)}
+.llm-pane .llm-modal .tk-help{margin:0}
+.llm-pane .llm-modal .acts .kc{margin-left:4px}
+.llm-pane .llm-working{display:flex;align-items:center;gap:8px;margin:0;font-size:var(--fs-cap);color:var(--ink-2)}
+.llm-pane .llm-modal #llm-url{width:100%;height:40px;padding:0 15px;border:1px solid transparent;border-radius:var(--r-pill);outline:none;
+  background:var(--well);color:var(--ink);font:400 var(--fs-cap)/1 var(--font-mono)}
+.llm-pane .llm-modal #llm-url:focus{background:var(--lift);border-color:var(--brand);box-shadow:var(--focus-ring)}
+.llm-pane .llm-modal #llm-url.is-error{background:var(--lift);border-color:var(--critical);box-shadow:0 0 0 4px var(--critical-wash)}
+
+/* ---- Hugging Face branch ---- */
+.llm-pane .llm-hf{display:flex;flex-direction:column;gap:12px;min-width:0}
+.llm-pane .llm-hf-card{display:flex;flex-direction:column;gap:14px;padding:18px 18px 16px;border-radius:var(--r-block);background:var(--well)}
+.llm-pane .llm-hf-head{display:flex;align-items:flex-start;gap:14px}
+.llm-pane .llm-hf-title{min-width:0}
+.llm-pane .llm-h{margin:2px 0 0;font-size:var(--fs-sub);font-weight:600;line-height:1.3;letter-spacing:-.02em;color:var(--ink)}
+.llm-pane .llm-h-tail{font-size:var(--fs-ui);font-weight:400;letter-spacing:-.003em;color:var(--ink-2)}
+.llm-pane .llm-hf-ex{margin:4px 0 0;font:400 var(--fs-label)/1.5 var(--font-mono);color:var(--ink-2);overflow-wrap:anywhere}
+.llm-pane .llm-hf-row{display:flex;align-items:center;gap:8px}
+.llm-pane .llm-hf-inp{flex:1;height:44px;background:var(--lift)}
+.llm-pane .llm-hf-inp > svg{width:15px;height:15px;color:var(--ink-3)}
+.llm-pane .llm-hf-inp input{width:auto;max-width:none;height:100%;padding:0;border:0;border-radius:0;background:transparent;color:var(--ink);font:400 var(--fs-ui)/1 var(--font-mono)}
+.llm-pane .llm-hf-inp input:disabled{color:var(--ink-3)}
+.llm-pane .llm-hf-err .grow{white-space:pre-wrap}
+.llm-pane .llm-hf-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.llm-pane .llm-hf-repo{gap:8px}
+.llm-pane .llm-hf-file .llm-id{font-size:var(--fs-cap)}
+.llm-pane .llm-mmproj{display:flex;align-items:center;gap:8px}
+.llm-pane .llm-mmproj > svg{width:15px;height:15px;color:var(--ink-2)}
+
+/* ---- Hugging Face mirror (hf-mirror.js): under the Hugging Face card here, and on the wizard's Hugging Face step ---- */
+.hfm{display:flex;flex-direction:column;gap:8px;min-width:0}
+.hfm-fold{min-width:0}
+.llm-pane .hfm-fold{padding-top:14px;border-top:1px solid var(--bd)}
+#onboarding .hfm-fold{width:100%;max-width:var(--ob-col);margin-top:18px}
+.hfm-sum{cursor:pointer;width:max-content;font-size:var(--fs-cap);font-weight:600;color:var(--ink-2);user-select:none}
+/* ATO-728: the same turning chevron as the Models pane's Advanced fold, not the system triangle. */
+.hfm-sum{display:inline-flex;align-items:center;gap:6px;list-style:none}
+.hfm-sum::-webkit-details-marker{display:none}
+.hfm-sum > svg{width:14px;height:14px;transition:transform var(--t-state) var(--ease)}
+.hfm-fold[open] > .hfm-sum > svg{transform:rotate(90deg)}
+.hfm-sum:hover,.hfm-fold[open] .hfm-sum{color:var(--ink)}
+.llm-pane .hfm{padding-top:14px;border-top:1px solid var(--bd)}
+#onboarding .hfm{width:100%;max-width:var(--ob-col);margin-top:18px}
+/* Inside the Advanced fold the fold carries the rule and the column width. */
+.llm-pane .hfm-fold .hfm,#onboarding .hfm-fold .hfm{margin-top:10px;padding-top:0;border-top:0}
+.hfm-lbl{font-size:var(--fs-cap);font-weight:600;color:var(--ink)}
+.hfm-row{display:flex;align-items:center;gap:8px}
+.hfm-inp{flex:1;min-width:0;background:var(--lift)}
+.hfm-inp input{font:400 var(--fs-cap)/1 var(--font-mono)}
+.hfm-inp input:disabled{color:var(--ink-3)}
+.hfm-note{margin:0;font-size:var(--fs-cap);line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere}
+.hfm-err .grow{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ---- Thinking (gap 11): three knobs, a title and one help line each, the choice on the right ---- */
+.llm-pane .llm-tune-card{display:flex;flex-direction:column;border-radius:var(--r-block);background:var(--lift);box-shadow:inset 0 0 0 1px var(--bd)}
+.llm-pane .llm-tune-row{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;min-height:46px;padding:10px 12px 10px 16px}
+.llm-pane .llm-tune-row + .llm-tune-row{box-shadow:inset 0 1px 0 var(--bd)}
+.llm-pane .llm-tune-body{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px}
+.llm-pane .llm-tune-t{font-size:var(--fs-ui);font-weight:600;line-height:1.3}
+.llm-pane .llm-tuneseg button{min-width:44px;padding:0 10px}
+.llm-pane .llm-tune .tk-sh .tk-spin{width:12px;height:12px;margin-left:8px}
+
+/* `fault:` from atag models status (tui-parity.js). */
+.llm-pane .llm-fault{margin-top:8px;align-items:flex-start}
+.llm-pane .llm-fault .grow{font-size:var(--fs-cap);line-height:1.45}
+/* The local engine is not ready (engfCardHTML): title, the plain why, the agent's own line, then Download again. */
+.llm-pane .llm-engfail .grow{display:flex;flex-direction:column;gap:2px;min-width:0}
+.llm-pane .llm-engfail b{font-size:var(--fs-ui);font-weight:600}
+.llm-pane .llm-engfail-detail{overflow-wrap:anywhere;opacity:.8}
+.llm-pane .llm-engfail-acts{display:flex;gap:6px;flex:none;align-self:center}
+/* ATO-492: the "what for" chip (one colour per purpose) and the grey tech chips after the blurb. */
+.llm-pane .tk-chip--use-everyday{background:var(--success-tint);color:var(--success)}
+.llm-pane .tk-chip--use-vision{background:var(--brand-wash);color:var(--blue)}
+.llm-pane .tk-chip--use-coding{background:color-mix(in srgb,var(--indigo) 14%,transparent);color:color-mix(in srgb,var(--indigo) 55%,var(--ink))}
+.llm-pane .tk-chip--use-reasoning{background:color-mix(in srgb,var(--reasoning) 14%,transparent);color:var(--reasoning)}
+.llm-pane .llm-techchip{display:inline-block;margin-left:6px;padding:0 5px;line-height:16px;border-radius:var(--r-badge);
+  background:var(--hover);color:var(--ink-3);font-size:var(--fs-micro);vertical-align:1px;cursor:help}
+/* ATO-2490: Manage on an Ollama / LM Studio row (renderer/local-servers.js) */
+.llm-pane .lsv-manage{display:flex;flex-direction:column;gap:6px;margin:2px 8px 8px 40px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.llm-pane .lsv-manage-h{display:flex;align-items:center;gap:8px;font-weight:600}
+.llm-pane .lsv-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px}
+.llm-pane .lsv-model-n{flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
+.llm-pane .lsv-acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.llm-pane .lsv-ask{color:var(--ink-2)}
+.llm-pane .lsv-pull{display:flex;gap:6px;align-items:center}
+.llm-pane .lsv-pull .lsv-pull-in{flex:1;min-width:0}
+.llm-pane .lsv-pull .tk-spin,.llm-pane .lsv-manage .btn .tk-spin,.llm-pane .lsv-start .btn .tk-spin{width:12px;height:12px;margin-right:6px;vertical-align:-2px}
+.llm-pane .lsv-start{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 4px 0}
+.llm-pane .lsv-detail summary{cursor:pointer;margin-top:4px}
+.llm-pane .lsv-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;font-size:var(--fs-label)}

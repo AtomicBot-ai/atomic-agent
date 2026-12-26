@@ -1,0 +1,723 @@
+/* ============================================================
+   Transcript — empty chat plate, user bubble, prose and markdown, reasoning, tool cards and folded runs, approval block, plan hand-off, system rows, Saved to strip, message actions. Screens CH-01…26, SY-*.
+   Loaded after styles.css (tokens + kit) and css/shell.css. Colours come from tokens only.
+   Soft Tactile: floating lift cards on the well ground, pills, the brand user
+   bubble and the indigo decision block (components.md §13).
+   ============================================================ */
+
+/* ---------------- column ----------------
+   The renderer owns the transcript's scroll position (repaintEntry /
+   afterChat(keep) in renderer.js); Chromium's own anchoring would stack on top
+   of the explicit drift correction and is lost anyway whenever #scroller is
+   rebuilt.
+
+   Nadya, 06.10 (it undoes chat review Д19): the column is TOP-anchored, as
+   ChatGPT and Claude lay a conversation out: the first message stands at the
+   top and the turn grows down from it. Д19 had it sit on the composer
+   (`margin-top:auto`), and with the download card open its lift
+   (--dlcard-chat, below) raised a one-message chat to the middle of the
+   window, the bubble alone in mid-air with "Working…" under it. The empty
+   chat is not this column: its greeting still stands in the middle
+   (.emptychat). A long transcript lays out and scrolls as before, and
+   folding a card in a short one moves nothing above it.
+
+   The top fade is a mask on the scroller's own box, so it never moves content
+   or changes a measurement; the column's top padding is taller than the fade,
+   so nothing is faded at scrollTop 0. */
+.scroller{overflow-anchor:none}
+#scroller{display:flex;flex-direction:column;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,var(--on-strong) 18px);
+  mask-image:linear-gradient(to bottom,transparent 0,var(--on-strong) 18px)}
+#scroller > .col720{flex:none;width:100%;max-width:720px;margin:0 auto;padding:22px 28px 16px;display:flex;flex-direction:column;gap:14px}
+/* Backlog 18 review: room under the column's end for a card over it,
+   --dlcard-chat (renderer dlCardPublish). ATO-1185: the download card hangs
+   from the sidebar header now and covers no conversation, so it stays 0. */
+#scroller > .col720{padding-bottom:max(16px, var(--dlcard-chat, 0px))}
+#scroller > .col720 > *{min-width:0}
+
+/* Rows. `.turn` keeps its two-track grid with an EMPTY first cell (r4-ui
+   item 3, asserted by __turnShape) — the track is 0 wide now, so the content
+   column starts at the column edge the way the reference draws it. The second
+   track is what __overflow reads, so it must stay a real track.
+   item 4: a grid cell's automatic minimum is its min-content width, so a long
+   nowrap preview or an unbroken token would widen the whole transcript column. */
+.turn{display:grid;grid-template-columns:0 minmax(0,1fr);gap:0;margin:0}
+.turn>*,.sysrow>*{min-width:0}
+.tk-asst{min-width:0}
+
+/* ---------------- empty chat (CH-01) ----------------
+   r4-ui item 1: renamed from `.empty`. The sidebar dot emits `sdot empty` as its
+   state class, so a container rule of that name floored the 8px dot at its
+   padding. __emptyChatProbe asserts `display:flex` here.
+   Chat review (Д13): it fills the scroller and stands in the middle of it, in
+   a column no wider than the transcript's, so a large window no longer leaves
+   it spread out along the composer. The extra bottom padding lifts it a little
+   above the true middle, where the eye expects a page's centre. */
+.emptychat{flex:1 0 auto;min-height:100%;width:100%;max-width:720px;margin:0 auto;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:22px;padding:24px 28px 64px}
+/* ATO-416 (C16): the one-time "already set up in the terminal" notice, above
+   the greeting, no wider than it. The kit's .tk-notice draws the blue. */
+.emptychat .shared-setup{width:min(560px,100%);text-align:left}
+/* Calm (S3): a greeting and one quiet line, on the page — no card, no rows. */
+.emptyplate{width:min(560px,100%);display:grid;justify-items:center;gap:8px;text-align:center}
+/* 13.10 (owner's review): 1.3× — 26px type and a 39px mark (was 20 / 30).
+   The mark and the gap are in em so they stay in proportion with the type;
+   the type clamps down to the old 20px on a narrow column, and the line may
+   wrap (balanced) rather than overflow. */
+.emptyhead{display:flex;align-items:center;gap:.6em;font-size:clamp(20px,3.4vw,26px);line-height:1.25;letter-spacing:-.02em;color:var(--ink);min-width:0;max-width:100%}
+.emptyhead b{font-weight:600;min-width:0;text-wrap:balance}
+.emptyhead svg{width:1.5em;height:1.5em;flex:none}
+.emptymeta{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px 8px;min-width:0;
+  font-size:var(--fs-cap);line-height:20px;color:var(--ink-2)}
+.emptymeta .em-it{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.emptymeta .em-it > span{min-width:0;overflow-wrap:anywhere}
+.emptymeta .em-it > svg{width:14px;height:14px;flex:none;color:var(--ink-3)}
+.emptymeta .em-sep{color:var(--ink-3)}
+/* The starter cards (renderer.js EMPTY_STARTERS): 2x2, one row of four once
+   the column has the room, as ChatGPT and Claude draw their empty state. A
+   thin outline icon, a short title and a muted hint; a hairline border and a
+   hover wash, no fill at rest. */
+.emptychat{container-type:inline-size}
+.ghost{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:min(560px,100%)}
+@container (min-width:640px){.ghost{grid-template-columns:repeat(4,minmax(0,1fr));width:100%}}
+.ghostchip{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;padding:14px 14px 13px;
+  border:0;border-radius:var(--r-well);background:transparent;box-shadow:inset 0 0 0 1px var(--bd);
+  color:var(--ink);font:inherit;text-align:left;cursor:pointer;
+  transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease),transform var(--t-state) var(--ease)}
+.ghostchip:hover{background:var(--hover)}
+.ghostchip .gc-ic{display:flex;margin-bottom:8px;color:var(--ink-2)}
+.ghostchip .gc-ic svg{width:20px;height:20px}
+.ghostchip:hover .gc-ic{color:var(--ink)}
+.ghostchip .gc-t{max-width:100%;font-size:var(--fs-ui);line-height:20px;font-weight:500;color:var(--ink)}
+.ghostchip .gc-d{max-width:100%;font-size:var(--fs-label);line-height:16px;color:var(--ink-2)}
+/* ATO-4751: in the two-column grid (a narrow column, e.g. with the Files
+   panel open) a long title or hint wrapped to a second line, the cards grew
+   taller and the empty chat, opened at the bottom, cut its heading off. There
+   each line stays one line and ends in an ellipsis; the button's title holds
+   the full text. The four-column row on a wide column wraps as before. */
+@container (max-width:639.98px){
+  .ghostchip .gc-t, .ghostchip .gc-d{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+
+/* ---------------- user bubble ----------------
+   "Messages from user should be sticky to the right side of the dialogue
+   screen, and they should be placed inside chat boxes" — the user's words. The
+   user row leaves the grid (`display:block`, asserted by __bubbleBox) so the
+   bubble can size to its text: `width:fit-content` + `margin-left:auto` sticks
+   it to the column's right edge. `overflow-wrap:anywhere` on top of the
+   inherited pre-wrap means a single unbroken 400-character token still cannot
+   widen the transcript. The bottom-right corner is the tightened one: the
+   outgoing-tail convention without drawing a tail.
+   Chat review (Д19): nothing in a message may carry the bubble past the
+   column's edge — a path, a link or a token with no break in it wraps inside,
+   and the row itself never outgrows the column (t46 measures it with the
+   side panel open, narrowing the column). */
+.turn.usr{display:block;max-width:100%}
+.prose.usr.bubble{width:fit-content;max-width:74%;min-width:0;margin-left:auto;padding:10px 15px;
+  border-radius:22px 22px 6px 22px;background:var(--brand);color:var(--on-strong);
+  font-size:var(--fs-body);line-height:1.5;overflow-wrap:anywhere;word-break:break-word}
+
+/* ---------------- assistant prose and markdown ----------------
+   A model writes markdown and renderMarkdown turns it into tags of its own,
+   joined by newlines — which `pre-wrap` keeps as line breaks. Block pieces are
+   therefore inline-blocks spanning the line: a block box would turn the newline
+   on either side of it into an empty line. Machine text — code spans and
+   fences — is mono; prose is not. */
+.prose{font-size:var(--fs-body);line-height:1.62;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+.prose.tk-ph{color:var(--ink-2)}
+.prose .mdh{display:inline-block;width:100%;vertical-align:top;margin:4px 0 2px;font-weight:600;line-height:1.3;letter-spacing:-.015em;color:var(--ink)}
+.prose h1.mdh{font-size:var(--fs-title);letter-spacing:-.02em}
+.prose h2.mdh{font-size:var(--fs-sub)}
+.prose h3.mdh{font-size:var(--fs-lead)}
+.prose .mdlist{display:inline-block;width:100%;vertical-align:top;margin:0;padding-left:22px;white-space:normal}
+.prose .mdlist li{margin:2px 0;white-space:pre-wrap}
+.prose .mdlist li::marker{color:var(--ink-2)}
+.prose .mdquote{display:inline-block;width:100%;vertical-align:top;margin:2px 0;padding:0 0 0 14px;
+  border-left:2px solid var(--bd-2);color:var(--ink-2)}
+.prose .mdhr{display:inline-block;width:100%;vertical-align:middle;border:0;height:1px;background:var(--bd);margin:6px 0}
+.prose .mdcode{font-family:var(--font-mono);font-size:.86em;background:var(--panel-2);padding:1px 6px;border-radius:7px}
+.prose .mdpre{display:inline-block;width:100%;vertical-align:top;margin:4px 0;padding:10px 12px;
+  background:var(--panel-2);border-radius:var(--r-well);overflow-x:auto;white-space:pre;font-size:var(--fs-label);line-height:1.6}
+.prose .mdpre code{font:400 var(--fs-label)/1.6 var(--font-mono);white-space:pre}
+/* ATO-430: the fence's language, as a small label above the code. */
+.prose .mdpre[data-lang]::before{content:attr(data-lang);display:block;margin-bottom:4px;font:500 var(--fs-micro)/16px var(--font-ui);color:var(--ink-3)}
+/* ATO-163: markdown tables. One line of markup, so the wrapper sets white-space back to normal;
+   it scrolls sideways rather than widening the reply. Cells wrap; the header row is the quiet one. */
+.prose .mdtbl{display:inline-block;width:100%;vertical-align:top;margin:4px 0;overflow-x:auto;white-space:normal}
+.prose .mdtbl table{border-collapse:collapse;font-size:var(--fs-ui);line-height:1.45;min-width:60%}
+.prose .mdtbl th,.prose .mdtbl td{padding:6px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--divider);
+  word-break:normal;overflow-wrap:break-word}   /* .prose's break-word would squeeze a wide table letter by letter instead of letting it scroll */
+.prose .mdtbl th{font-weight:600;color:var(--ink-2);border-bottom-color:var(--bd)}
+.prose .mdtbl tr:last-child td{border-bottom:0}
+/* ATO-666: a fenced block in a frame: a header with the language and Copy, then the code.
+   The frame carries the well; the <pre> inside keeps only its padding and scroll. */
+.prose .mdblock{display:inline-block;width:100%;vertical-align:top;margin:4px 0;background:var(--panel-2);
+  border-radius:var(--r-well);overflow:hidden;white-space:normal}
+.prose .mdblock > .mdpre{display:block;margin:0;border-radius:0;padding-top:4px}
+.prose .mdblock .mdpre[data-lang]::before{content:none}   /* the header names the language */
+.prose .mdbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 0 12px;
+  font:500 var(--fs-micro)/16px var(--font-ui);color:var(--ink-3);user-select:none}
+.prose .mdcopy{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:0;border-radius:6px;
+  background:none;color:inherit;font:inherit;cursor:pointer}
+.prose .mdcopy svg{width:12px;height:12px}
+.prose .mdcopy:hover{background:var(--hover);color:var(--ink-2)}
+.prose .mdbar .mdterm{margin-left:auto}   /* ATO-1426: sits right next to Copy, not mid-bar */
+/* ATO-1025: code colour (code-highlight.js), from the theme's own tokens so both themes carry it. */
+.prose .mdpre .hl-k{color:var(--reasoning)}
+.prose .mdpre .hl-s{color:var(--success)}
+.prose .mdpre .hl-n{color:var(--amber-text)}
+.prose .mdpre .hl-p{color:var(--accent)}
+.prose .mdpre .hl-c{color:var(--ink-3);font-style:italic}
+.prose strong{font-weight:600}
+/* ---------------- ATO-1251: typed blocks in a reply (md-render.js) ----------------
+   Same rules as the blocks above: inline-blocks spanning the line, one line of
+   markup each, white-space set back to normal inside, colours from the theme. */
+.prose h1.mdh,.prose h2.mdh{margin-top:8px}
+.prose h4.mdh{font-size:var(--fs-body);color:var(--ink-2)}
+/* tables: a quiet frame with Copy (TSV) and Markdown; the bar is always there, so nothing moves when it shows */
+.prose .mdtblx{display:inline-block;width:100%;vertical-align:top;margin:4px 0;white-space:normal;
+  border-radius:var(--r-well);box-shadow:inset 0 0 0 1px var(--divider);overflow:hidden}
+.prose .mdtblx > .mdbar{padding:3px 6px 3px 12px;background:var(--panel-2)}
+.prose .mdtblx .mdtools{display:inline-flex;gap:2px;opacity:0;transition:opacity var(--t-state) var(--ease)}
+.prose .mdtblx:hover .mdtools,.prose .mdtblx .mdtools:focus-within{opacity:1}
+.prose .mdtblx > .mdtbl{display:block;margin:0}
+.prose .mdtblx .mdtbl table{width:100%}
+.prose .mdtblx .mdtbl tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--panel-2) 55%, transparent)}
+.prose .mdtbl .mdnum{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.prose .mdtbl td.mdyes{color:var(--success)}
+.prose .mdtbl td.mdno{color:var(--danger)}
+/* checklists */
+.prose .mdlist li.mdtask{list-style:none;position:relative;margin-left:-20px;padding-left:24px}
+.prose .mdchk{position:absolute;left:0;top:.3em;width:15px;height:15px;border-radius:4px;box-sizing:border-box;
+  box-shadow:inset 0 0 0 1.5px var(--bd-2);font:700 var(--fs-micro)/15px var(--font-ui);text-align:center;color:var(--on-strong)}
+.prose .mdtask.done .mdchk{background:var(--success);box-shadow:none}
+.prose .mdtask.done > .mdtask-t{color:var(--ink-2)}
+/* steps: numbered items that each lead with a bold name */
+.prose .mdlist.mdsteps{list-style:none;padding-left:0;counter-reset:mdstep}
+.prose .mdsteps > li{counter-increment:mdstep;position:relative;padding-left:32px;margin:0 0 6px;min-height:22px}
+.prose .mdsteps > li::before{content:counter(mdstep);position:absolute;left:0;top:1px;width:22px;height:22px;border-radius:50%;
+  background:var(--accent-wash);color:var(--accent-text);font:600 var(--fs-label)/22px var(--font-ui);text-align:center}
+.prose .mdsteps > li:not(:last-child)::after{content:'';position:absolute;left:11px;top:27px;bottom:-4px;width:1px;background:var(--divider)}
+/* key / value fields */
+.prose .mdkv{display:inline-grid;width:100%;vertical-align:top;box-sizing:border-box;grid-template-columns:minmax(72px,max-content) 1fr;
+  column-gap:0;margin:4px 0;padding:2px 12px;white-space:normal;border-radius:var(--r-well);box-shadow:inset 0 0 0 1px var(--divider)}
+.prose .mdkv-r{display:contents}
+.prose .mdkv dt,.prose .mdkv dd{margin:0;padding:6px 0;border-bottom:1px solid var(--divider);min-width:0;overflow-wrap:anywhere}
+.prose .mdkv dt{color:var(--ink-2);font-weight:500;max-width:22ch;padding-right:16px}
+.prose .mdkv-r:last-child > *{border-bottom:0}
+/* callouts: > [!NOTE], **Warning:** … */
+.prose .mdcallout{display:inline-block;width:100%;vertical-align:top;box-sizing:border-box;margin:4px 0;padding:8px 12px 8px 13px;
+  border-radius:var(--r-well);white-space:normal;background:var(--panel-2);box-shadow:inset 3px 0 0 var(--mdc, var(--blue))}
+.prose .mdcallout-t{font:600 var(--fs-label)/18px var(--font-ui);color:var(--mdc, var(--blue))}
+.prose .mdcallout-b{white-space:pre-wrap;color:var(--ink)}
+.prose .mdcallout.mdc-tip{--mdc:var(--success);background:var(--success-wash)}
+.prose .mdcallout.mdc-important{--mdc:var(--reasoning)}
+.prose .mdcallout.mdc-warning{--mdc:var(--warn);background:var(--warn-wash)}
+.prose .mdcallout.mdc-caution{--mdc:var(--danger);background:var(--danger-wash)}
+/* Pros / Cons, side by side (stacked when the column is narrow) */
+.prose .mdcmp{display:inline-grid;width:100%;vertical-align:top;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:4px 0;white-space:normal}
+.prose .mdcmp-c{padding:8px 12px;border-radius:var(--r-well);box-shadow:inset 0 0 0 1px var(--divider);min-width:0}
+.prose .mdcmp-t{font:600 var(--fs-label)/18px var(--font-ui);margin-bottom:2px}
+.prose .mdcmp-c.pro .mdcmp-t{color:var(--success)}
+.prose .mdcmp-c.con .mdcmp-t{color:var(--danger)}
+.prose .mdcmp-c.pro .mdcmp-t::before{content:'✓ '}
+.prose .mdcmp-c.con .mdcmp-t::before{content:'✕ '}
+.prose .mdcmp .mdlist{padding-left:18px}
+/* a link alone on its line: a card with the site's name */
+.prose .msglink.mdcard{display:inline-flex;align-items:center;gap:10px;max-width:100%;box-sizing:border-box;margin:2px 0;padding:7px 12px 7px 8px;
+  vertical-align:top;border-radius:var(--r-well);background:var(--panel-2);box-shadow:inset 0 0 0 1px var(--bd);
+  color:var(--ink);text-decoration:none;white-space:normal;transition:background var(--t-state) var(--ease)}
+.prose .msglink.mdcard:hover{background:var(--hover);color:var(--ink)}
+.prose .mdcard-ic{flex:none;width:26px;height:26px;border-radius:7px;background:var(--lift);color:var(--blue);font:600 var(--fs-cap)/26px var(--font-ui);text-align:center}
+.prose .mdcard-tx{display:flex;flex-direction:column;min-width:0}
+.prose .mdcard-t{font:600 var(--fs-cap)/18px var(--font-ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prose .mdcard-h{font:400 var(--fs-micro)/16px var(--font-ui);color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* a path alone on its line: the file chip, drawn as a card with its folder under the name */
+.prose .mdsolo .filechip{display:inline-grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;height:auto;padding:7px 12px 7px 9px;
+  border-radius:var(--r-well);text-align:left;font-size:var(--fs-cap);line-height:18px}
+.prose .mdsolo .filechip svg{grid-row:1 / span 2;width:18px;height:18px}
+.prose .mdsolo .filechip::after{content:attr(title);grid-column:2;font:400 var(--fs-micro)/16px var(--font-ui);color:var(--ink-3);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+/* ATO-664: footnotes — the mark in the text, the notes in a quiet list at the reply's end */
+.prose .mdfn{font-size:.72em;line-height:0;vertical-align:super;color:var(--blue);font-weight:600;padding:0 1px}
+.prose .mdfoot{margin-top:6px;padding-top:6px;border-top:1px solid var(--divider);font-size:var(--fs-cap);color:var(--ink-2)}
+.prose.usr .mdcode{background:var(--glass-18)}
+
+/* files and links inside replies — the chip keeps `.filechip` + data-file, so
+   the click (open) and right-click (native file menu) handlers are unchanged */
+/* ATO-903: the chip sits on the line it is in. 24px tall at -6px it was
+   taller than the reply's line (14.5px × 1.62 ≈ 23.5px) and pushed it apart
+   and off its baseline; at 20px, centred on the lowercase letters
+   (vertical-align:middle), it fits inside the line box. */
+.filechip{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:20px;padding:0 8px 0 6px;vertical-align:middle;
+  border-radius:var(--r-pill);background:var(--lift);box-shadow:inset 0 0 0 1px var(--bd);
+  font:600 var(--fs-cap)/1 var(--font-ui);color:var(--ink);white-space:nowrap;
+  transition:background var(--t-state) var(--ease)}
+.filechip svg{width:13px;height:13px;color:var(--blue)}
+.filechip span{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.filechip:hover{background:var(--brand-wash)}
+.msglink{color:var(--blue);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
+.msglink:hover{color:var(--blue-deep)}
+
+/* ---------------- work lines: reasoning, tool calls, folded runs ----------------
+   Calm (S3). The steps of a turn are quiet one-line rows on the page, not
+   lifted cards: an icon in the muted ink, a plain sentence, and status and
+   time small on the right. Consecutive steps sit close together, so a turn
+   reads as "what it did" then the reply. The chevron of the reasoning line
+   sits where a tool line's icon sits, so the column of steps lines up. */
+#scroller > .col720 > .tk-step + .tk-step{margin-top:-10px}
+
+/* reasoning disclosure — closed by default, the one word "Reasoning" (chat
+   review Д16: the step count beside it was noise), or "Thought for 12 s" once
+   the window timed it (ATO-467, reasonLabel) */
+.disc{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 12px 0 10px;border-radius:var(--r-row);
+  font-size:var(--fs-ui);color:var(--ink-3);transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.disc svg{width:14px;height:14px}
+.disc:hover{background:var(--hover);color:var(--ink-2)}
+.disc[aria-expanded="true"]{color:var(--ink-2)}
+.discbody{margin:2px 0 4px 16px;padding:2px 0 2px 16px;border-left:2px solid var(--bd-2);
+  color:var(--ink-2);font-size:var(--fs-cap);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* a finished turn folded into one line (ATO-464, turn-summary.js): the
+   reasoning line's box and ink, so the line reads as one more quiet step,
+   the failures in red words and the time small, as on a tool line. */
+.turnsum{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:32px;padding:0 12px 0 10px;border-radius:var(--r-row);
+  font-size:var(--fs-ui);color:var(--ink-3);white-space:nowrap;transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.turnsum svg{flex:none;width:14px;height:14px}
+.turnsum:hover{background:var(--hover);color:var(--ink-2)}
+.turnsum[aria-expanded="true"]{color:var(--ink-2)}
+.turnsum .ts-l{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.turnsum .ts-sep{flex:none}
+.turnsum .ts-bad{flex:none;color:var(--critical)}
+.turnsum .ts-du{flex:none;font-size:var(--fs-label);font-variant-numeric:tabular-nums}
+/* ATO-1145: "Auto-approved N actions" under the line, its list in the reasoning body's box. */
+.ts-autolist{white-space:normal}
+.ts-autowhy{color:var(--ink-3)}
+
+/* "Working…" (0.6.7 item 10) — from the send to the turn's first step or word
+   (workingRowHTML). It takes the reasoning line's box: the height, inset, gap
+   and type of `.disc`, the spinner in the chevron's 14px slot, so the
+   Reasoning line or tool step that replaces it lands where it stood. The word
+   sits in the secondary ink (ATO-1025: it shimmered once), and the seconds
+   count in tabular figures. Reduced motion: the word is plain text in the secondary
+   ink, and the spinner keeps the kit's slower turn (styles.css). */
+.tk-work{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 12px 0 10px;
+  font-size:var(--fs-ui);color:var(--ink-3);white-space:nowrap}
+.tk-work .tk-spin{width:12px;height:12px;margin:0 1px;border-width:1.5px}
+.tk-work-t{color:var(--ink-2)}   /* ATO-1025: no shimmer; the spinner and the seconds already say it is alive */
+/* ATO-2005: the dim line over a real answer written after the loop guard's stop (stopped-reply.js). */
+.tk-stopnote-t{font-size:var(--fs-label);line-height:1.4;color:var(--ink-3)}
+.tk-work-n{font-variant-numeric:tabular-nums}
+
+/* tool calls and folded runs — `.card` / `.cardhead` / `.cardbody` / `.cardsum`
+   / `.du` / `.nm` are what the smoke and drivers read. At rest a row has no
+   surface of its own; hover fills it; open, it becomes a quiet panel with the
+   raw id, the arguments and the output. A failure keeps a faint red wash, the
+   red alert and its error line, without being opened. */
+.turn .card{background:transparent;border-radius:var(--r-row);overflow:hidden;min-width:0;
+  transition:background var(--t-state) var(--ease),box-shadow var(--t-state) var(--ease)}
+.turn .card.open{background:var(--lift);box-shadow:inset 0 0 0 1px var(--bd)}
+.turn .card.err{background:color-mix(in srgb, var(--critical) 6%, transparent)}
+.turn .card.flash{animation:chat-cardflash .6s var(--ease)}
+@keyframes chat-cardflash{30%{box-shadow:0 0 0 3px color-mix(in srgb, var(--brand) 45%, transparent)}}
+.cardhead{display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:32px;padding:0 10px;text-align:left;
+  border-radius:var(--r-row);transition:background var(--t-state) var(--ease)}
+.cardhead:hover{background:var(--hover)}
+.cardhead:focus-visible{outline-offset:-2px}
+.cardhead .tl-ic{flex:none;display:flex;color:var(--ink-3)}
+.cardhead .tl-ic svg{width:14px;height:14px}
+.cardhead .nm{flex:1 1 auto;min-width:0;font:400 var(--fs-ui)/1.45 var(--font-ui);color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cardhead .tl-m{font:400 var(--fs-cap)/1 var(--font-mono);color:var(--ink)}
+.turn .card.err .nm{color:var(--ink)}
+.cardhead .du{flex:none;font-size:var(--fs-label);line-height:1.3;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+.cardhead .du:empty{display:none}
+.tl-bad{flex:none;font-size:var(--fs-label);line-height:1.3;color:var(--critical)}
+.tl-st{flex:none;width:16px;height:16px;display:grid;place-items:center}
+.tl-st svg{width:13px;height:13px;stroke-width:2.2}
+.tl-st.ok{color:var(--ink-3)}
+.tl-st.err{color:var(--critical)}
+/* ATO-1257: a failure the agent went on from — no wash, no red: the alert and its line in the muted ink */
+.tl-st.soft{color:var(--ink-3)}
+.tl-soft{flex:none;font-size:var(--fs-label);line-height:1.3;color:var(--ink-3)}
+.tl-st.unk{color:var(--ink-3)}
+/* ATO-197: denied by the person, and not run because the turn ended first */
+.tl-st.deny{color:var(--ink-2)}
+.tl-st.skip{color:var(--ink-3)}
+.tl-st.held{color:var(--ink-3)}
+.tl-st .tk-spin{width:12px;height:12px;border-width:1.5px}
+.cardhead .chev{flex:none;display:flex;color:var(--ink-3)}
+.cardhead .chev svg{width:14px;height:14px}
+/* the error line of a failed call, under its sentence (text column: 10 + 14 + 8) */
+.cardsum{padding:0 12px 9px 32px;font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2);overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.cardsum.bad{color:var(--critical)}
+/* a long call's progress (video.generate, tool_update): a thin bar and "About 42% · 2 min" */
+.cardsum.tl-prog{display:flex;align-items:center;gap:10px;color:var(--ink-3);font-size:var(--fs-label)}
+.tl-prog-bar{flex:0 1 160px;height:4px;border-radius:2px;background:var(--well);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line-hair)}
+.tl-prog-bar i{display:block;height:100%;background:var(--brand);border-radius:2px;transition:width .4s ease}
+.cardbody{padding:2px 10px 10px;display:grid;gap:6px;min-width:0}
+.tl-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:0 2px 2px;font-size:var(--fs-label);line-height:18px;color:var(--ink-3)}
+.tl-meta .mono{color:var(--ink-2);font-size:var(--fs-label)}
+.tl-meta .tnum{font-variant-numeric:tabular-nums}
+.cardbody .micro{padding:4px 2px 0;font-size:var(--fs-label);line-height:16px;font-weight:500;color:var(--ink-3)}
+.cardbody pre{margin:0;max-height:240px;max-width:100%;font-size:var(--fs-label)}
+
+/* ---------------- approval: a lifted card with an indigo accent ----------------
+   Inline, never a modal. `.appr` / `#apprcard` (the card y/n/Esc answer,
+   ATO-209: the only one with the id) / `.badge` / `[data-appr]` /
+   `.apprdeny` are what scenario 05, drive.mjs and harness.mjs read.
+   Calm (S4): the solid indigo slab became a lifted card on the page's own
+   ground, so the decision reads as the one important thing without
+   shouting. Soft Tactile's indigo stays as the accent: the shield disc and
+   the Allow once fill (white on indigo is ≥ 8:1 in both themes). A
+   trust_config request swaps the accent for the critical red. */
+.appr{display:grid;gap:12px;padding:14px 16px 12px;border-radius:var(--r-card);background:var(--lift);color:var(--ink);
+  box-shadow:var(--sh-card),0 0 0 1px color-mix(in srgb, var(--blue) 26%, transparent);min-width:0}
+.appr.danger{box-shadow:var(--sh-card),0 0 0 1px color-mix(in srgb, var(--critical) 38%, transparent)}
+.apprhead{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.apprico{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--indigo);color:var(--on-strong)}
+.apprico svg{width:15px;height:15px}
+.appr.danger .apprico{background:var(--critical-wash);color:var(--critical)}
+.apprmain{display:grid;gap:4px;min-width:0;padding-top:4px}
+.appr .ttl{font-size:var(--fs-lead);line-height:1.4;font-weight:600;letter-spacing:-.01em;color:var(--ink);overflow-wrap:anywhere}
+.appr .ttl code,.apprwhy code{padding:1px 6px;border-radius:var(--r-kbd);background:var(--hover);font:500 .9em/1.4 var(--font-mono);color:var(--ink)}
+.apprwhy{font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2);overflow-wrap:anywhere}
+/* ATO-1268: smart approval's verdict, "Risk check: medium. …"; high in the critical red */
+.apprrisk{font-size:var(--fs-cap);line-height:1.5;font-weight:500;color:var(--amber-text);overflow-wrap:anywhere}
+.apprrisk.high{color:var(--critical)}
+.apprres{padding-top:4px}
+.pathchip{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 6px;max-width:100%;min-height:24px;padding:2px 10px 2px 8px;
+  border-radius:var(--r-pill);background:var(--hover);color:var(--ink-2);font-size:var(--fs-label);line-height:1.4}
+.pathchip svg{width:13px;height:13px;color:var(--ink-3)}
+.pathchip b{font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.pathchip .cap{font:400 var(--fs-label)/1.4 var(--font-mono);color:var(--ink-2);overflow-wrap:anywhere}
+/* the answers, under the words, aligned with them (30px disc + 12px gap) */
+.apprbtns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-left:42px}
+.appr .appr-yes{background:var(--indigo);color:var(--on-strong)}
+.appr .appr-yes:hover{background:color-mix(in srgb, var(--indigo) 86%, var(--black));color:var(--on-strong)}
+.appr.danger .appr-yes{background:var(--critical);color:var(--on-fill)}
+.appr.danger .appr-yes:hover{background:color-mix(in srgb, var(--critical) 88%, var(--black));color:var(--on-fill)}
+.appr .apprabort{margin-left:auto;color:var(--ink-2)}
+/* ATO-209, 05.10: no card takes the focus on its own (afterChat); a person
+   who tabs to the card or a button sees where it is. */
+.appr:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.appr .apprdeny:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+/* 05.10: the keys that answer the card on screen, named on its buttons (⌘↩, ⌘.). */
+.appr .apprkbd{margin-left:6px;font:500 var(--fs-micro)/1 var(--font-mono);opacity:.72}
+.apprfoot{padding-left:42px;font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2)}
+/* Details: the engineer's view, closed until asked */
+.apprdet{margin-left:42px;min-width:0}
+.apprdet > summary{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px 0 4px;margin-left:-4px;border-radius:var(--r-pill);
+  list-style:none;cursor:pointer;font-size:var(--fs-cap);color:var(--ink-2);transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease)}
+.apprdet > summary::-webkit-details-marker{display:none}
+.apprdet > summary:hover{background:var(--hover);color:var(--ink)}
+.apprdet > summary svg{width:12px;height:12px;transition:transform var(--t-state) var(--ease)}
+.apprdet[open] > summary svg{transform:rotate(90deg)}
+.aplate{display:grid;grid-template-columns:76px minmax(0,1fr);gap:6px 12px;margin:8px 0 0;font-size:var(--fs-cap);line-height:1.45}
+.aplate dt{margin:0;color:var(--ink-3)}
+.aplate dd{margin:0;min-width:0;color:var(--ink);overflow-wrap:anywhere}
+.aplate .mono{font-size:var(--fs-label)}
+.appr .cap{color:var(--ink-2)}
+.appr .badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--r-badge);
+  box-shadow:inset 0 0 0 1px var(--bd-2);color:var(--ink-2);font-size:var(--fs-label);font-weight:500;white-space:nowrap}
+.previewblk{max-height:200px;overflow:auto;padding:8px 10px;border-radius:var(--r-well);background:var(--well);
+  color:var(--ink);font:400 var(--fs-label)/1.55 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.apprmode{margin-top:8px;font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2)}
+.apprlink{display:inline;color:var(--blue);text-decoration:underline;text-underline-offset:2px}
+.apprlink:hover{color:var(--blue-deep)}
+
+/* resolved: a quiet note under the step it answered (ATO-475). No lift, no
+   shadow, no chip: the record of who allowed it and when stays, at the
+   weight of a step line, its text in line with the step's name. */
+.appr.done{display:flex;align-items:center;gap:8px;max-width:100%;min-height:24px;margin-top:-6px;padding:0 10px;
+  background:none;box-shadow:none;border-radius:0;color:var(--ink-3);font-size:var(--fs-cap);line-height:1.45}
+.appr.done .tk-gly{flex:none;display:flex;color:var(--ink-3)}
+.appr.done .tk-gly svg{width:14px;height:14px}
+.appr.done .tk-gly--err{color:var(--critical)}
+.appr.done .tk-gly--warn{color:var(--amber-text)}
+.appr.done .apprlbl{min-width:0;color:var(--ink-3)}
+.appr.done .apprlbl b{font-weight:400;color:var(--ink-2)}
+.appr.done .apprlbl .mono{font:inherit;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+.appr.done .badge{height:auto;margin-left:0;padding:0;background:none;box-shadow:none;border-radius:0;
+  color:var(--ink-3);font-size:var(--fs-cap);font-weight:400}
+.appr.done .badge::before{content:"\00b7";margin-right:8px}
+
+/* ---------------- the message actions ----------------
+   Chat review (Д18): the end mark — the small Atomic glyph under the last
+   reply, r4-ui's full stop for a finished turn — is gone. It read as a stray
+   icon, not as "done"; the composer's loader stopping already says the turn
+   ended.
+
+   --- item 4: hover actions on a message ---
+   The row always occupies its 22px box and only its paint changes, so revealing
+   it on hover cannot move a pixel of the transcript. The box is reserved for
+   the whole turn, not from the moment it ends: msgActs emits an EMPTY .msgacts
+   while a reply is streaming, so the 22px + 8px never materialises mid-view.
+   Chat review (Д17): 8px above the row (it was 2px), so copy and retry stand
+   clear of the bubble and the reply instead of touching them.
+   Right-aligned on both kinds — "a copy icon at its end" — which puts it at the
+   user bubble's right edge and at the right edge of the agent's content column,
+   with the red retry immediately to copy's left on a user message.
+   Hidden with `opacity`, NOT `visibility:hidden`: a visibility-hidden element
+   cannot take focus in Chromium, so `:focus-within` could never fire and the
+   buttons would be unreachable by keyboard — which is exactly what the suite
+   caught. `pointer-events` is what keeps an invisible row from swallowing a
+   click; the moment the turn is hovered both come back. No transition, so what
+   the row is at any instant is unambiguous. The hover-less media query pins
+   them open on a touch surface, where there is no hover to reveal them with.
+   The smoke reads the reveal rule's own text — keep it exactly as written.
+   ATO-463: the last reply's row is the one exception, shown at rest (below). */
+.msgacts{display:flex;align-items:center;justify-content:flex-end;gap:2px;height:22px;margin-top:8px;opacity:0;pointer-events:none}
+.turn:hover .msgacts,.msgacts:focus-within{opacity:1;pointer-events:auto}
+@media (hover:none){.msgacts{opacity:1;pointer-events:auto}}
+/* ATO-463: the last reply's row is always shown (msgActs adds the class). */
+.msgacts.msgacts-last{opacity:1;pointer-events:auto}
+.msgact{width:24px;height:24px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:var(--r-pill);color:var(--ink-2);
+  transition:background var(--t-state) var(--ease),color var(--t-state) var(--ease),transform var(--t-state) var(--ease)}
+.msgact svg{width:14px;height:14px}
+.msgact:hover{background:var(--hover);color:var(--ink)}
+.msgact.danger{color:var(--critical)}
+.msgact.danger:hover{background:var(--critical-wash);color:var(--critical-text)}
+/* ATO-862: under the last reply of a turn that acted, a greyed retry icon whose
+   tooltip says why it does nothing (msgActs). Same muted look as a greyed
+   .micbtn; hover keeps it grey and adds no wash, so it never reads as live.
+   ATO-900: the tooltip is drawn here from data-tip, not left to a native
+   title (msgActs says why). The fade sits on the icon, not the button, so
+   the tooltip inside the button is not faded with it. It opens above the
+   icon, left-aligned with it (the row starts at the reply's left edge), and
+   takes no pointer events, so it never covers a click on the reply. */
+.msgact.msgact-off,.msgact.msgact-off:hover{position:relative;color:var(--ink-3);background:none;cursor:default}
+.msgact.msgact-off svg{opacity:.55}
+.msgact-off[data-tip]::after{content:attr(data-tip);position:absolute;left:0;bottom:calc(100% + 6px);z-index:5;
+  width:max-content;max-width:280px;white-space:normal;text-align:left;padding:5px 10px;border-radius:var(--r-kbd);background:var(--lift);box-shadow:var(--sh-pop);
+  color:var(--ink);font:400 var(--fs-label)/16px var(--font-ui);letter-spacing:0;opacity:0;pointer-events:none;
+  transition:opacity var(--t-state) var(--ease)}
+.msgact-off[data-tip]:hover::after{opacity:1;transition-delay:300ms}
+/* ATO-901: under the user's bubble the row sits at the right edge, so the sentence opens leftwards. */
+.turn.usr .msgact-off[data-tip]::after{left:auto;right:0}
+/* ATO-168: on a reply the actions start at the LEFT, under the text they copy
+   (Danya: on the right "it flies off who knows where"); the user bubble keeps
+   them at its right edge. The last reply's dot (replyDot) is a zero-height
+   element right before the row: its circle is drawn in the row's own 22px box
+   (8px margin + half of 22px = 19px down), always visible, while the buttons
+   keep their hover reveal. */
+.tk-asst .msgacts{justify-content:flex-start}
+.enddot{display:block;position:relative;height:0}
+.enddot::before{content:'';position:absolute;left:4px;top:15px;width:8px;height:8px;border-radius:50%;background:var(--brand)}
+.enddot + .msgacts{padding-left:20px}
+.enddot.live::before{animation:enddot-pulse 1.2s ease-in-out infinite}
+@keyframes enddot-pulse{0%,100%{opacity:.35;transform:scale(.75)}50%{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.enddot.live::before{animation:none}}
+/* Calm (S3): no permanently shown row — the last message reveals its
+   actions like every other (the old labelled row is gone; the names are the
+   buttons' tooltips). */
+
+/* ---------------- Saved to strip (item 5) ---------------- */
+.attach{margin-top:10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.attach-label{font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2);overflow-wrap:anywhere;word-break:break-word}
+.attach-label .mono{font-size:var(--fs-label);line-height:1.5;color:var(--ink-2)}
+.attach-more{color:var(--ink-2)}
+.attach-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;min-width:0}
+.attach .filechip{vertical-align:0}
+
+/* ---------------- ATO-1187: Changed files card, and the Results tab ----------------
+   One row per file the turn wrote or edited, its lines added and removed on
+   the right. The rows are .filechip buttons, so a click previews or opens. */
+.cf-card{margin-top:10px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.cf-head{font-size:var(--fs-cap);line-height:1.5;color:var(--ink-2)}
+.cf-list{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cf-row{display:flex;align-items:center;gap:6px;max-width:100%;min-width:0;text-align:left}
+.cf-row .cf-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* ATO-2753: two files of the same name show their folder, dimmed, right after the name (VS Code's tabs). */
+.cf-row .cf-name:has(+ .cf-dir){flex:0 1 auto}
+.cf-row .cf-dir{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-3);font-size:var(--fs-label)}
+.cf-counts{flex:none;font-size:var(--fs-label)}
+.cf-add{color:var(--success)}
+.cf-del{color:var(--critical)}
+.cf-none{color:var(--ink-2)}
+/* ATO-2409: an Office file's badge where its counts would be. */
+.cf-tag{color:var(--ink-2)}
+.cf-created{color:var(--success)}
+.cf-pane .cf-list{padding:0 6px}
+
+/* ---------------- plan hand-off (item 1) ----------------
+   Under the last assistant message of a finished plan turn, below its action
+   row. The button text is compared verbatim by the smoke (`▶ run it · auto`),
+   so the chord keycaps are drawn with ::after and stay out of textContent.
+   Tones: amber tint for auto, critical tint for bypass, neutral for dismiss. */
+.planbar{margin-top:12px;display:grid;gap:10px;padding:12px 12px 12px 16px;border-radius:var(--r-card);
+  background:var(--lift);box-shadow:var(--sh-card)}
+.planbtns{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.planrun.warn{background:color-mix(in srgb, var(--amber) 20%, transparent);color:var(--amber-text)}
+.planrun.warn:hover{background:color-mix(in srgb, var(--amber) 30%, transparent);color:var(--amber-text)}
+.planrun.bad{background:var(--critical-wash);color:var(--critical-text)}
+.planrun.bad:hover{background:var(--critical-wash-2);color:var(--critical-text)}
+.planbar [data-plan]::after{min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;
+  margin-left:2px;border-radius:var(--r-kbd);box-shadow:inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
+  font:400 var(--fs-micro)/1 var(--font-mono);opacity:.85}
+.planbar [data-plan="auto"]::after{content:"⌃Y"}
+.planbar [data-plan="bypass"]::after{content:"⌃B"}
+.planbar [data-plan="dismiss"]::after{content:"⌃D"}
+.planbar .btn[disabled]::after{opacity:.5}
+.planhint{margin:0}
+
+/* ---------------- system rows and notices ----------------
+   Calm (S4): one shape for everything the app says in the transcript — a
+   failure, a pause, a stop, a steer, a restart. A 16px glyph column, the
+   sentence in the secondary ink, then its actions as quiet buttons
+   (`.sysact` — failure-line.drive reads it). The glyph carries the tone:
+   red for a failure, amber for a pause or a warning, muted otherwise. */
+.sysrow{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:start;padding:0 4px;
+  font-size:var(--fs-cap);line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere;white-space:normal}
+/* ATO-903: a system row's sentence wraps whatever it sits in ("Allowed in this chat…" was cut at the edge). */
+.sysrow .sys-tx{min-width:0;white-space:normal}
+.sysrow .sys-ic{display:grid;place-items:center;height:20px;color:var(--ink-3)}
+.sysrow .sys-ic svg{width:14px;height:14px}
+.sysrow .sys-ic.err{color:var(--critical)}
+.sysrow .sys-ic.warn,.sysrow .sys-ic.pause{color:var(--amber-text)}
+.sysrow.err .sys-tx{color:var(--ink)}
+.sysrow .sys-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:-3px}
+.sysrow .sys-acts .btn{height:26px}
+.sysrow .sys-acts .btn svg{width:12px;height:12px}
+/* ATO-772: the dead-engine row's wait on the app's own restart, in place of its button. */
+.sysrow .sys-acts .sys-note{font-size:var(--fs-label);color:var(--ink-3)}
+.sysrow code{font:400 var(--fs-label) var(--font-mono);color:var(--ink)}
+/* Fusion's first-switch intro (fusion-intro.ts): the tree mark, then paragraphs. */
+.sysrow.sys-block{grid-template-columns:0 minmax(0,1fr);column-gap:0}
+.sysrow .fz-intro{display:flex;flex-direction:column;gap:8px;padding:6px 0 4px;max-width:72ch}
+.sysrow .fz-mark{display:block;white-space:pre;overflow-x:auto;font:400 var(--fs-label)/1.35 var(--font-mono);letter-spacing:0;color:var(--ink)}
+.sysrow .fz-p{display:block}
+.sysrow .tk-spin{display:inline-block;width:13px;height:13px}
+/* a repeated warning is one row with a count, not a wall */
+.sysrow .sysrep{display:inline-flex;align-items:center;height:18px;margin-left:6px;padding:0 7px;border-radius:var(--r-badge);
+  font-size:var(--fs-micro);font-variant-numeric:tabular-nums;background:var(--hover);color:var(--ink-2);vertical-align:1px}
+/* a system row that is a notice (the session model stamp) */
+.sysrow.tk-sysnotice{padding:0;grid-template-columns:0 minmax(0,1fr);column-gap:0}
+.tk-sysnotice .tk-notice{align-items:flex-start}
+.tk-sysnotice .tk-notice > svg{width:16px;height:16px;margin-top:2px}
+.tk-sysnotice .grow{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;line-height:1.5}
+.tk-stampcap{grid-column:1;font-size:var(--fs-label);line-height:1.5;color:var(--ink-2)}
+.tk-stampbtn{grid-column:2;grid-row:1 / span 2;align-self:center}
+
+@media (max-width:820px){
+  #scroller > .col720{padding:18px 16px 12px}
+  .emptychat{padding:16px}
+}
+
+/* ---------------- progress note (B1) ----------------
+   Words the agent sent while its turn went on (`progress_note`). Calm (S3):
+   prose on the page like the reply, in the secondary ink and a hair smaller,
+   so it reads as running commentary between the work lines; the final reply
+   below it stays the turn's message. */
+.tk-interim{padding:0}
+.tk-interim .prose{font-size:var(--fs-ui);line-height:1.6;color:var(--ink-2)}
+
+/* ---------------- paused task (B5) ----------------
+   Calm (S4): a paused task is a `.sysrow.pause` (chat.css system rows);
+   Continue and, for a credit pause, Switch provider are its quiet buttons. */
+
+/* ---------------- steered message (B4) ----------------
+   Caption under a bubble that was folded into the running turn. */
+.turn.usr .usrcap{margin:4px 4px 0 auto;width:fit-content;max-width:74%;font-size:var(--fs-label);line-height:1.4;color:var(--ink-2);text-align:right}
+/* Providers the fallback chain tried, under a failed turn's row (tui-parity.js). */
+.sysrow .sys-tried{display:block;margin-top:4px}
+.sysrow .sys-tried-t{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--ink-3);font:inherit;font-size:var(--fs-label);cursor:pointer}
+.sysrow .sys-tried-t:hover{color:var(--ink)}
+.sysrow .sys-tried-t svg{width:12px;height:12px}
+.sysrow .sys-tried-l{display:flex;flex-direction:column;gap:2px;margin:4px 0 0 16px;font-size:var(--fs-label);color:var(--ink-3)}
+.sysrow .sys-tried-i b{font-weight:600;color:var(--ink)}
+/* ATO-380: a failed turn's Details (sysDetailHTML). Folded, the text is
+   clipped, not removed, so copying the row still copies it. */
+.sysrow .sys-det{display:block;position:relative;margin-top:4px}
+.sysrow .sys-det-t{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--ink-3);font:inherit;font-size:var(--fs-label);cursor:pointer}
+.sysrow .sys-det-t:hover{color:var(--ink)}
+.sysrow .sys-det-t svg{width:12px;height:12px}
+.sysrow .sys-det-x{display:block;margin:4px 0 0 16px;font:400 var(--fs-label)/1.45 var(--font-mono);color:var(--ink-3);white-space:pre-wrap;overflow-wrap:anywhere}
+.sysrow .sys-det-x.shut{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* ATO-1754: a Fusion worker's started line opens onto what it was told (fusion-brief.js).
+   Same quiet toggle as Details; the brief scrolls inside its own box so a long one never pushes the chat away. */
+.sysrow .fzb{display:block;margin-top:4px}
+.sysrow .fzb-t{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--ink-3);font:inherit;font-size:var(--fs-label);cursor:pointer}
+.sysrow .fzb-t:hover{color:var(--ink)}
+.sysrow .fzb-t svg{width:12px;height:12px}
+.sysrow .fzb-x{display:flex;flex-direction:column;gap:4px;margin:6px 0 2px 16px}
+.sysrow .fzb-k{font-size:var(--fs-label);color:var(--ink-2)}
+.sysrow .fzb-note{color:var(--amber-text)}
+.sysrow .fzb-pre{display:block;max-height:320px;overflow:auto;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+  font:400 var(--fs-label)/1.45 var(--font-mono);color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+
+/* ---------------- a reply's own files (ATO-408) ----------------
+   Pictures the reply delivers, up to 320px tall, a click opens the viewer;
+   other files are the usual chips. The <img> is put in by the renderer
+   (hydrateChatImages), so the button is sized by it once it is there. */
+.replyfiles{margin-top:10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.replyfiles-pics{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.chat-img{display:block;padding:0;border:0;background:var(--well);border-radius:var(--r-well);
+  overflow:hidden;cursor:zoom-in;max-width:100%;line-height:0;box-shadow:inset 0 0 0 1px var(--line-hair)}
+.chat-img.loading{width:240px;height:160px}
+.chat-img-pic{display:block;max-width:100%;max-height:320px;width:auto;height:auto}
+.chat-img:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+/* ATO-1258: a screenshot under the call that took it: small, the viewer a click away */
+.tl-shot{padding:0 12px 9px 32px}
+.chat-img.chat-img-sm.loading{width:180px;height:112px}
+.chat-img-sm .chat-img-pic{max-height:160px}
+/* a reply's video (chat-media.js puts the one <video> in) */
+.chat-vid{display:block;max-width:min(100%,560px);border-radius:var(--r-well);overflow:hidden;background:var(--well);
+  line-height:0;box-shadow:inset 0 0 0 1px var(--line-hair)}
+.chat-vid:empty{width:320px;height:180px}
+.chat-vid-player{display:block;width:100%;max-height:360px;background:var(--black)}
+/* ATO-1166: Save As… / Show in Finder under the clip */
+.chat-vid-box{display:flex;flex-direction:column;gap:6px;max-width:min(100%,560px);min-width:0}
+.chat-vid-acts{display:flex;flex-wrap:wrap;gap:6px}
+/* ATO-1136: a page the reply runs in a sandboxed frame (chat-artifact.js puts the one <iframe> in) */
+.replyfiles-arts{display:flex;flex-direction:column;gap:8px;min-width:0}
+.chat-art{display:flex;flex-direction:column;min-width:0;border-radius:var(--r-well);overflow:hidden;
+  background:var(--well);box-shadow:inset 0 0 0 1px var(--line-hair)}
+.mdblock .chat-art{margin:0 8px 8px}
+.chat-art-bar{display:flex;align-items:center;gap:6px;min-width:0;padding:6px 10px;color:var(--ink-2);font-size:var(--fs-label)}
+.chat-art-bar svg{flex:none}
+.chat-art-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-art-file{flex:none}
+.chat-art-pub{flex:none}
+.chat-art-box{line-height:0;min-height:80px;background:var(--paper)}
+.chat-art-frame{display:block;width:100%;border:0;background:transparent}
+@media (prefers-reduced-motion:no-preference){
+  .chat-art.loading .chat-art-box{animation:chat-img-wait 1.2s ease-in-out infinite}
+}
+@media (prefers-reduced-motion:no-preference){
+  .chat-img.loading{animation:chat-img-wait 1.2s ease-in-out infinite}
+}
+@keyframes chat-img-wait{0%,100%{opacity:.55}50%{opacity:1}}
+
+/* The full-screen viewer: on the body, above every overlay. The bar sits at
+   the bottom, clear of the traffic lights and the toolbar's drag region. */
+.imgview{position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;
+  background:color-mix(in srgb,var(--black) 90%,transparent);-webkit-app-region:no-drag}
+.imgview-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
+  padding:48px 24px 12px;cursor:zoom-out}
+.imgview-img{max-width:100%;max-height:100%;object-fit:contain;cursor:default;border-radius:8px}
+.imgview-bar{display:flex;align-items:center;gap:8px;padding:12px 16px 16px;color:var(--on-strong);flex-wrap:wrap}
+.imgview-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-cap);opacity:.85}
+.imgview-bar .iconbtn{color:var(--on-strong)}
+/* A picture that could not be shown: a chip, quieter, its tooltip says why. */
+.replyfiles .filechip.unshown{opacity:.7}
+
+/* ---------------- ATO-328: web search asks for an Exa key ----------------
+   One card under the search call that asked (exa-key.js), in the column the
+   tool cards use; the same field sits in Settings › General. */
+.exak.tk-card.pad{gap:10px;margin:6px 0 4px;max-width:520px}
+.exak p{margin:0;font-size:var(--fs-ui);line-height:1.55;color:var(--ink-2)}
+.exak-head{display:flex;align-items:center;gap:8px;font-size:var(--fs-body);color:var(--ink)}
+.exak-head > svg{width:16px;height:16px;color:var(--ink-3)}
+.exak-head b{font-weight:600}
+.exak .exak-sub,.exak-row .exak-sub{margin:0;font-size:var(--fs-cap);line-height:1.45;color:var(--ink-3)}
+.exak-inp input{font:400 var(--fs-ui)/1 var(--font-mono);letter-spacing:.04em}
+.exak-inp.is-error{border-color:var(--critical);box-shadow:0 0 0 4px var(--critical-wash)}
+.exak-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.exak-row .exak-inp{margin-top:8px;max-width:420px}
+.exak-row .exak-acts{margin-top:8px}
+
+/* ATO-1186: the last reply's speed, quiet, before its buttons (status-line.js replySpeedHTML). */
+.msgtps{font-size:var(--fs-label);color:var(--ink-3);padding:0 6px;font-variant-numeric:tabular-nums;white-space:nowrap}

@@ -27,7 +27,9 @@
  * (filterOffArgs, ATO-3677 / ATO-2785 / ATO-3956).
  * `--no-ext-diff --no-textconv` stop the configured external diff and
  * textconv programs; `--submodule=short` keeps git from diffing inside a
- * submodule, whose own config those flags do not reach. The environment
+ * submodule, whose own config those flags do not reach, and
+ * `--ignore-submodules=dirty` keeps it from starting a status (and the
+ * submodule's clean filters) inside one. The environment
  * is the command environment of the shell tool (no provider keys)
  * without an inherited GIT_DIR.
  */

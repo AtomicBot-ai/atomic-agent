@@ -105,6 +105,8 @@ export async function checkForAppUpdate(opts?: {
 }): Promise<AppUpdateCheckResult> {
   const repo = opts?.repo ?? "AtomicBot-ai/atomic-agent";
   const currentVersion = opts?.currentVersion ?? getAppVersion();
+  // Forgeworks packages are updated only through the desktop release installer.
+  if (!opts?.repo && !opts?.fetchImpl) return { updateAvailable: false, updateRequired: false, requiredReason: null, currentVersion, latestTag: currentVersion, latestVersion: currentVersion };
   const fetchImpl = opts?.fetchImpl ?? fetch;
 
   let tag: string;

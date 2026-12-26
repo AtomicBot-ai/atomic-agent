@@ -1,0 +1,15 @@
+/* "<chat> needs your approval": another chat waits for an approval
+   (approval-banner.js). A card across the top of the chat area; the slot is
+   always there and takes no room while empty. Pairs drawn: --ink, --ink-2
+   and --amber-text on --lift, and the buttons' --ink on --hover over --lift,
+   all in test/contrast-pairs.json already. */
+.apb-slot{flex:none}
+.apb-slot:empty{display:none}
+.apb{display:flex;align-items:center;gap:10px;margin:10px 16px 0;padding:6px 6px 6px 12px;
+  background:var(--lift);color:var(--ink);border:1px solid var(--line);border-left:3px solid var(--warn-border);
+  border-radius:var(--r-well);box-shadow:var(--sh-soft);font-size:var(--fs-ui)}
+.apb-ic{display:inline-flex;flex:none;color:var(--amber-text)}
+.apb-text{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.apb-t{font-weight:600}
+.apb-more{color:var(--ink-2)}
+.apb-review,.apb-x{flex:none}

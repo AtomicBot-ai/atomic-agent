@@ -123,6 +123,7 @@ export interface ToolContext {
 }
 
 export interface ToolDefinition {
+  forgeworksLocal?: boolean;
   name: string;
   description: string;
   readonly: boolean;

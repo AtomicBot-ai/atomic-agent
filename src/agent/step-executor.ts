@@ -1,3 +1,5 @@
+import { factorioBridge } from "./forgeworks-bridge.js";
+import { nativeListing } from "./forgeworks-listing.js";
 export type { ApprovalBarrierReport } from "./step/step-batch-policy.js";
 export { approvalBarrierSegments, emptyApprovalBarrierReport, formatApprovalBarrierNotice } from "./step/step-batch-policy.js";
 import { chatLinesOf, groundingTextsOf } from "../memory/name-grounding.js";
@@ -75,6 +77,8 @@ async function executeStepInner(
   ctx: StepContext,
   deps: StepDependencies,
 ): Promise<StepOutcome> {
+  const bridge = !isIncognitoSession(ctx.session) && !isChannelGuestSession(ctx.session) ? factorioBridge(ctx,deps) : undefined;
+  if (bridge) ctx = {...ctx,transientNotice:[ctx.transientNotice,bridge.notice].filter(Boolean).join("\n")};
   const prepared = prepareStepInference(ctx, deps);
   const { prompt, slot, replyCap, thinkingOff, llmParams } = prepared;
 
@@ -231,8 +235,13 @@ async function executeStepInner(
     const retryParseDeps = finishStepRepair(repairArgs, repair, completion);
     parsed = finishStepBatchRepair(parsingArgs, completion, retryParseDeps);
   }
-  const batch = parsed.batch;
-  const admission = prepareStepDispatch(ctx, deps, batch, completion, policy);
+  const listing = await nativeListing(parsed.batch, ctx.session.workingDir, deps.registry);
+  const batch = bridge?.route(listing) ?? listing;
+  if (bridge && batch.calls.some(c=>c.tool==="os.shell.run"&&bridge.shellAlternative(c.args))) {
+    const filter=ctx.toolFilter;
+    ctx={...ctx,toolFilter:name=>name!=="os.shell.run" && (filter?.(name)??true)};
+  }
+  const admission = prepareStepDispatch(ctx, deps, batch, completion, policy, bridge?.holdReply, bridge?.repeatNotice(batch));
   const { calls, batchSize } = admission;
   const progressNote = policy.progressNote;
 
@@ -310,6 +319,7 @@ async function executeStepInner(
       : {}),
     ...(loadedSkillNames.size > 0 ? { loadedSkillNames } : {}),
     onCallFinished: ({ batchIndex, result, durationMs }) => {
+      bridge?.observe(result,inputs[batchIndex]?.call.args??{});
       deps.onEvent?.({
         type: "tool_call_executed",
         result,
