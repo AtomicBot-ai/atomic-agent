@@ -516,8 +516,9 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
         maxOutputTokens:c.maxOutputTokens, signal:input.signal,
       });
       input.onJudgeUsage?.(answer.usage);
-      if(input.pricing && answer.usage){
-        const spent=estimateUsageCostUsd(answer.usage,input.pricing);
+      const billed = answer.used ? answer.used.pricing : input.pricing;
+      if(billed && answer.usage){
+        const spent=estimateUsageCostUsd(answer.usage,billed);
         if(spent!==null){costUsd=(costUsd??0)+spent;input.onCharge?.(spent);}
       }
       body=answer.content;

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { AgentLoopEvent, RunTurnResult } from "../../agent/agent-loop.js";
 import {
@@ -1793,12 +1793,12 @@ describe("runWorkerTasks — declared inputs (F51)", () => {
         ...BASE,
         tasks: tasks(1),
         maxWorkers: 1,
-        contract: { inputs: ["sales.csv", "data/*.csv", "/abs/x.json"] },
+        contract: { inputs: ["sales.csv", "data/*.csv", resolve("/abs/x.json")] },
         signal: new AbortController().signal,
       },
     );
     expect(log).toEqual([
-      `declare s-w-1 ${join("/repo", "sales.csv")},/abs/x.json`,
+      `declare s-w-1 ${resolve("/repo", "sales.csv")},${resolve("/abs/x.json")}`,
       "turn s-w-1",
       "clear s-w-1",
     ]);

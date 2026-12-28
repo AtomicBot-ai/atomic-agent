@@ -1,3 +1,4 @@
+import { withReserve, type SideReserve, type SideSwitch } from "./side-standby.js";
 import {scheduleWave, verdicts, receiptOnly} from "./wave-policy.js";
 import {basename} from "node:path";
 import {pinInputs,type InputProof} from "./evidence-inputs.js";
@@ -908,6 +909,15 @@ export function buildFusionDelegateTool(
           : {};
       // Escalation (ATO-942): only to the configured target, priced with
       // the same resolver as the workers, and counted in the turn's cap.
+      const sideSwitches: SideSwitch[] = [];
+      const alternate = mode.sideStandby;
+      const alternatePricing = alternate && deps.resolveWorkerPricing?.(alternate.providerId,alternate.model);
+      const reserve: SideReserve | undefined = alternate && !ctx.guest && !serial(alternate.providerId) &&
+        (limits.usd === undefined || alternatePricing !== undefined) ? {
+          ...alternate, pricing:alternatePricing,
+          active:()=> !budgetStop() && !stoppedBy && !ctx.signal.aborted,
+          notify:event=>{sideSwitches.push(event);},
+        } : undefined;
       const escalationTarget = mode.escalation ?? null;
       const escalationPricing =
         escalationTarget === null
@@ -923,6 +933,7 @@ export function buildFusionDelegateTool(
           : {
               escalation: {
                 target: escalationTarget,
+                ...(control?.advisorStandby && reserve ? {reserve} : {}),
                 ...(deps.resolveWorkerPricing ? { resolvePricing: deps.resolveWorkerPricing } : {}),
                 ...(escalationPricing === undefined
                   ? {}
@@ -974,7 +985,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.22 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.23 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1748,9 +1759,10 @@ export function buildFusionDelegateTool(
             const calls=judgeAttempts.get(row.id)??[];
             judgeAttempts.set(row.id,calls);
             const previous=calls.length;
+            let actual: {providerId:string;model?:string|null} = judgeTarget;
             const record=(usage?:Attempt["usage"])=>{
-              calls.push({id:row.id+"-judge-"+(calls.length+1),kind:"judge",provider:judgeTarget.providerId,
-                model:judgeTarget.model??judgeTarget.providerId,steps:0,durationMs:Date.now()-judgeStart,
+              calls.push({id:row.id+"-judge-"+(calls.length+1),kind:"judge",provider:actual.providerId,
+                model:actual.model??actual.providerId,steps:0,durationMs:Date.now()-judgeStart,
                 status:"evidence requested",...(usage?{usage}:{})});
               judgeStart=Date.now();
             };
@@ -1773,7 +1785,17 @@ export function buildFusionDelegateTool(
               workingDir: ctx.workingDir,
               target: judgeTarget,
               pricing: judgePricing,
-              complete: sideComplete!,
+              complete: async call => {
+                actual=judgeTarget;
+                const route=withReserve(sideComplete!,control?.judgeStandby ? reserve : undefined,
+                  "judge",row.id,event=>{
+                    record();
+                    calls.at(-1)!.status="failed";
+                    actual={providerId:event.to,model:event.model};
+                  });
+                try { return await route(call); }
+                catch (error) { record(); throw error; }
+              },
               signal: ctx.signal,
             });
             if (!v24 && verdict.costUsd !== null && verdict.costUsd > 0) charge(verdict.costUsd);
@@ -1807,7 +1829,8 @@ export function buildFusionDelegateTool(
         };
         const first = await judgeRows(results);
         const red = [...first].filter(
-          ([, v]) => !protectedRun && !v.green &&
+          ([id, v]) => !protectedRun && !v.green &&
+            !parsed.tasks.find(t=>t.id===id)?.instructions.includes("[ATOMIC_NO_RETRY]") &&
             // A confirmed historical procedure violation cannot be undone by another worker.
             !v.items.some(i=>i.category==="procedure" && i.decision==="FAIL" && i.actionIds?.length) &&
             v.unverified === undefined && (!v24 || v.decision === "FAIL"),
@@ -1943,7 +1966,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.22 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.23 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1977,7 +2000,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.22" : "V2.2";
+      const label = v24 ? "V2.23" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2009,6 +2032,7 @@ export function buildFusionDelegateTool(
       );
       const replan =
         !protectedRun && !inputPins.size && autoReplan > 0 &&
+        !parsed.tasks.some(t=>t.instructions.includes("[ATOMIC_NO_RETRY]")) &&
         stoppedBy === undefined &&
         trips.length === 0 &&
         !ctx.signal.aborted
@@ -2259,7 +2283,7 @@ export function buildFusionDelegateTool(
             outcome,
             maxWorkers,
             requestedWorkers: requested,
-            ...(control ? {fusionControl:control, buildSwitches:switches,
+            ...(control ? {fusionControl:control, buildSwitches:switches, sideSwitches,
               peakJudges:reviewGate.peak, peakAdvisorCalls:adviceGate.peak} : {}),
             peakWorkers: workerGate.peakWorkers,
             ...(deps.isLocalWorker ? {

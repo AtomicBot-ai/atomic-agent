@@ -12,7 +12,7 @@ import type { WorkerPricing } from "./worker-result.js";
  * worker carries on. The replacement path (behind `escalationReplace`)
  * re-runs the task on the escalation model with what was found.
  *
- * Escalation only ever goes to `ResolvedRunMode.escalation`, a provider
+ * Escalation goes to the configured target or its optional quota reserve, a provider
  * the operator configured (the orchestrator leg by default), and every
  * call is priced before and after: a call whose worst case is over the
  * per-escalation cap is not made, and the row says what it cost.
@@ -51,7 +51,7 @@ export type EscalationComplete = (input: {
    * (ATO-1388). Set by `fusion.delegate`, never by the callers below it.
    */
   sessionId?: string;
-}) => Promise<{ content: string; usage?: CompletionUsage }>;
+}) => Promise<{ content: string; usage?: CompletionUsage; used?: {pricing:WorkerPricing | undefined} }>;
 
 export function renderAdvisorPrompt(input: {
   brief: string;
@@ -149,10 +149,11 @@ export async function requestAdvice(input: {
       maxOutputTokens: ADVISOR_MAX_OUTPUT_TOKENS,
       signal: input.signal,
     });
+    const billed = answer.used ? answer.used.pricing : pricing;
     const costUsd =
-      pricing === undefined || answer.usage === undefined
+      billed === undefined || answer.usage === undefined
         ? null
-        : estimateUsageCostUsd(answer.usage, pricing);
+        : estimateUsageCostUsd(answer.usage, billed);
     const hint = answer.content.trim();
     if (hint.length === 0) {
       return { ok: false, reason: "the escalation model sent no answer", costUsd };

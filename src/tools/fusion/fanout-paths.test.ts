@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
 
@@ -13,15 +14,15 @@ function task(patch: Partial<DelegateTask> = {}): DelegateTask {
   };
 }
 
-const CWD = "/repo";
+const CWD = resolve("/repo");
 
 describe("resolveFanoutScope", () => {
   it("takes the directories a brief names in `files`", () => {
     const scope = resolveFanoutScope(
-      [task({ files: ["/tmp/rel-2/cart.js", "/tmp/rel-2/cart.test.js"] })],
+      [task({ files: [resolve("/tmp/rel-2/cart.js"), resolve("/tmp/rel-2/cart.test.js")] })],
       CWD,
     );
-    expect(scope).toContain("/tmp/rel-2");
+    expect(scope).toContain(resolve("/tmp/rel-2"));
   });
 
   it("reads paths out of the prose when `files` is empty", () => {
@@ -33,13 +34,13 @@ describe("resolveFanoutScope", () => {
         task({
           instructions:
             "Create directory /tmp/rel-2 if needed. Write two files:\n" +
-            "1. /tmp/rel-2/cart.js — export function addItem(cart, item).\n" +
-            "2. /tmp/rel-2/cart.test.js — use node:test.",
+            `1. ${resolve(resolve("/tmp/rel-2/cart.js"))} — export function addItem(cart, item).\n` +
+            `2. ${resolve(resolve("/tmp/rel-2/cart.test.js"))} — use node:test.`,
         }),
       ],
       CWD,
     );
-    expect(scope).toContain("/tmp/rel-2");
+    expect(scope).toContain(resolve("/tmp/rel-2"));
   });
 
   it("does not mistake prose for paths", () => {
@@ -64,17 +65,17 @@ describe("resolveFanoutScope", () => {
 
   it("resolves a relative path against the working directory", () => {
     const scope = resolveFanoutScope([task({ files: ["./src/a.ts"] })], CWD);
-    expect(scope).toEqual(["/repo"]);
+    expect(scope).toEqual([resolve("/repo")]);
   });
 
   it("normalises `..` in an absolute path before taking its directory", () => {
     // `/a/../b` is `/b`, whose directory `/` is too broad: never the scope.
-    expect(resolveFanoutScope([task({ files: ["/a/../b"] })], CWD)).toEqual([CWD]);
+    expect(resolveFanoutScope([task({ files: [resolve("/a") + "/../b"] })], CWD)).toEqual([CWD]);
     // Before the fix the directory `/a/..` passed the breadth check and
     // collapsed every other root under it.
-    expect(resolveFanoutScope([task({ files: ["/a/../b"] })], CWD)).not.toContain("/a/..");
-    expect(resolveFanoutScope([task({ files: ["/tmp/x/../y/z.ts"] })], CWD).sort()).toEqual(
-      ["/repo", "/tmp/y"],
+    expect(resolveFanoutScope([task({ files: [resolve("/a") + "/../b"] })], CWD)).not.toContain("/a/..");
+    expect(resolveFanoutScope([task({ files: [resolve("/tmp/x") + "/../y/z.ts"] })], CWD).sort()).toEqual(
+      [resolve("/repo"), resolve("/tmp/y")],
     );
   });
 
@@ -83,7 +84,7 @@ describe("resolveFanoutScope", () => {
   });
 
   it("refuses a relative climb that lands on home or root", () => {
-    const work = `${homedir()}/proj/sub`;
+    const work = resolve(homedir(), "proj/sub");
     expect(resolveFanoutScope([task({ files: ["../../x.ts"] })], work)).toEqual([work]);
     expect(resolveFanoutScope([task({ files: ["../../../.."] })], work)).toEqual([work]);
   });
@@ -91,24 +92,24 @@ describe("resolveFanoutScope", () => {
 
 describe("collapseScope", () => {
   it("keeps the shallowest directory that covers the others", () => {
-    expect(collapseScope(["/tmp/x/sub", "/tmp/x", "/tmp/x/sub/deeper"])).toEqual(
-      ["/tmp/x"],
+    expect(collapseScope([resolve("/tmp/x/sub"), resolve("/tmp/x"), resolve("/tmp/x/sub/deeper")])).toEqual(
+      [resolve("/tmp/x")],
     );
   });
 
   it("keeps genuinely separate roots apart", () => {
-    expect(collapseScope(["/tmp/a", "/tmp/b"]).sort()).toEqual([
-      "/tmp/a",
-      "/tmp/b",
+    expect(collapseScope([resolve("/tmp/a"), resolve("/tmp/b")]).sort()).toEqual([
+      resolve("/tmp/a"),
+      resolve("/tmp/b"),
     ]);
   });
 
   it("does not treat a sibling with a shared prefix as contained", () => {
     // `/tmp/rel-2-backup` is not inside `/tmp/rel-2`, however the
     // strings compare.
-    expect(collapseScope(["/tmp/rel-2", "/tmp/rel-2-backup"]).sort()).toEqual([
-      "/tmp/rel-2",
-      "/tmp/rel-2-backup",
+    expect(collapseScope([resolve("/tmp/rel-2"), resolve("/tmp/rel-2-backup")]).sort()).toEqual([
+      resolve("/tmp/rel-2"),
+      resolve("/tmp/rel-2-backup"),
     ]);
   });
 
@@ -121,4 +122,12 @@ describe("collapseScope", () => {
     expect(collapseScope(["/a/.."])).toEqual([]);
     expect(collapseScope([`${homedir()}/x/..`])).toEqual([]);
   });
+});
+
+it("rejects a volume root and the parent of home, even when written as a climb", () => {
+  expect(collapseScope([resolve("/"), resolve(homedir(),"..")])).toEqual([]);
+  if (process.platform === "win32") {
+    expect(collapseScope(["D:/","D:/project/..",homedir().toUpperCase()])).toEqual([]);
+    expect(resolveFanoutScope([task({files:["/tmp/a.ts"]})], CWD)).toEqual([CWD]);
+  }
 });

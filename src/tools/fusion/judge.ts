@@ -411,8 +411,9 @@ export async function judgeTask(input: {
     });
     content = answer.content;
     input.onJudgeUsage?.(answer.usage);
-    if (input.pricing !== undefined && answer.usage !== undefined) {
-      costUsd = estimateUsageCostUsd(answer.usage, input.pricing);
+    const billed = answer.used ? answer.used.pricing : input.pricing;
+    if (billed !== undefined && answer.usage !== undefined) {
+      costUsd = estimateUsageCostUsd(answer.usage, billed);
     }
   } catch (err) {
     return {

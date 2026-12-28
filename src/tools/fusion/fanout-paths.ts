@@ -1,4 +1,4 @@
-import { dirname, resolve, sep } from "node:path";
+import { dirname, parse, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 
 import { isInside } from "../../approval/fanout-scope.js";
@@ -36,13 +36,14 @@ import type { DelegateTask } from "./delegate-args.js";
  * to authorise. A miss is cheap — the working directory still floors the
  * scope — so the pattern errs towards missing.
  */
-const PATH_IN_PROSE =
-  /(?:^|[\s"'`(])((?:\/|\.\/|~\/)[\w.@+-]+(?:\/[\w.@+-]+)*\.[A-Za-z0-9]{1,8})/g;
+const PATH_IN_PROSE = process.platform === "win32"
+  ? /(?:^|[\s"'\x60(])((?:[A-Za-z]:[\\/]|\.[\\/]|~[\\/])[\w.@+-]+(?:[\\/][\w.@+-]+)*\.[A-Za-z0-9]{1,8})(?=$|[\s,;'"\x60)\]]|\.(?:\s|$))/g
+  : /(?:^|[\s"'`(])((?:\/|\.\/|~\/)[\w.@+-]+(?:\/[\w.@+-]+)*\.[A-Za-z0-9]{1,8})/g;
 
 /** Roots too broad to hand to a fan-out, however the brief was written. */
 function isTooBroad(dir: string): boolean {
   const home = homedir();
-  return dir === sep || dir === home || dir === resolve(home, "..");
+  return dir === parse(dir).root || relative(home, dir) === "" || relative(resolve(home, ".."), dir) === "";
 }
 
 function collectFromText(text: string, workingDir: string): string[] {

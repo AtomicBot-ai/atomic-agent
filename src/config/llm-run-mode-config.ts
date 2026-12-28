@@ -75,6 +75,8 @@ export type FusionControl = {
   advisors: number;
   /** Empty = disabled. Otherwise primary Build provider followed by one or two reserves. */
   standby: string[];
+  judgeStandby?: "chatgpt-sub-2";
+  advisorStandby?: "chatgpt-sub-2";
 };
 export type UserLlmFusionConfig = {
   control?: FusionControl;
@@ -525,13 +527,23 @@ function parseFusion(
     const key = field + ".control";
     const p = obj.control as Record<string, unknown>;
     if (!p || typeof p !== "object" || Array.isArray(p) ||
-        Object.keys(p).some(k => !["total", "judges", "advisors", "standby"].includes(k)) ||
+        Object.keys(p).some(k => !["total", "judges", "advisors", "standby", "advisorStandby", "judgeStandby"].includes(k)) ||
         !Array.isArray(p.standby) || ![0, 2, 3].includes(p.standby.length)) {
       throw new ConfigValidationError(key, "expected limits and an optional Build route");
     }
     const standby = p.standby.map(id => parseLegProviderId(id,providers,key));
     if (new Set(standby).size !== standby.length) throw new ConfigValidationError(key, "duplicate provider");
+    for (const role of ["judgeStandby","advisorStandby"]) {
+      if (p[role] === undefined) continue;
+      if (p[role] !== "chatgpt-sub-2" ||
+          !providers.some(v=>v.id==="claude-cli" && v.kind==="subscription-cli") ||
+          !providers.some(v=>v.id===p[role] && ["subscription-cli","subscription-oauth"].includes(v.kind))) {
+        throw new ConfigValidationError(key+"."+role,"expected Claude CLI and a configured ChatGPT subscription");
+      }
+    }
     out.control = {
+      ...(p.judgeStandby ? {judgeStandby:"chatgpt-sub-2" as const} : {}),
+      ...(p.advisorStandby ? {advisorStandby:"chatgpt-sub-2" as const} : {}),
       total: parseBoundedInt(p.total, key + ".total", 1, 32),
       judges: parseBoundedInt(p.judges, key + ".judges", 1, 8),
       advisors: parseBoundedInt(p.advisors, key + ".advisors", 1, 8),
@@ -1029,6 +1041,13 @@ export function scrubRunModeProviderPins(
     !escalationChain?.stages.some(s => s.action !== "handBack" && s.providerId === removedId);
   const keepEscalation = escalationProvider !== removedId;
   const keepControl = !control?.standby.includes(removedId);
+  const clearSide = (removedId==="claude-cli" || removedId==="chatgpt-sub-2") &&
+    !!(control?.judgeStandby || control?.advisorStandby);
+  const updatedControl = control && {...control, standby:keepControl ? control.standby : []};
+  if (updatedControl && clearSide) {
+    delete updatedControl.judgeStandby;
+    delete updatedControl.advisorStandby;
+  }
   const keepJudge = judgeProvider !== removedId;
   // The auto-place target goes too (ATO-2813): unset, a task that does not
   // fit asks the person, which is what removing the only target means.
@@ -1037,7 +1056,7 @@ export function scrubRunModeProviderPins(
     keepOrchestrator &&
     keepWorker &&
     !rolesChanged &&
-    keepControl && keepChain && keepEscalation &&
+    keepControl && !clearSide && keepChain && keepEscalation &&
     keepJudge &&
     keepAutoPlace
   ) {
@@ -1053,7 +1072,7 @@ export function scrubRunModeProviderPins(
       ...(keptRoleModels !== undefined && Object.keys(keptRoleModels).length > 0
         ? { roleModels: keptRoleModels }
         : {}),
-      ...(control ? {control: keepControl ? control : {...control, standby: []}} : {}),
+      ...(updatedControl ? {control:updatedControl} : {}),
       ...(keepChain ? (escalationChain ? { escalationChain } : {}) : { escalation: "off" as const }),
       ...(escalationProvider && keepEscalation ? { escalationProvider } : {}),
       ...(judgeProvider && keepJudge ? { judgeProvider } : {}),

@@ -79,6 +79,7 @@ export type ResolvedRunMode = {
    * resolver; optional only so hand-built fixtures elsewhere stay valid.
    */
   cloudWorkers?: number;
+  sideStandby?: {providerId:string; model:string};
   control?: import("../../config/llm-run-mode-config.js").FusionControl;
   /** `llm.runMode.fusion.workerReasoning`, present only when configured. */
   workerReasoning?: FusionWorkerReasoning;
@@ -424,6 +425,13 @@ export function resolveRunMode(
   // The judge reads in a fresh context; any configured provider may be
   // it: the pinned judge, else the review role's model (ATO-943), else
   // the orchestrator leg.
+  const reserve = byId(fusion?.control?.judgeStandby ?? fusion?.control?.advisorStandby);
+  const reserveModel = reserve?.defaultChatModel ?? reserve?.model;
+  const sideStandby = reserve?.id === "chatgpt-sub-2" &&
+    !("enabled" in reserve && reserve.enabled===false) &&
+    ["subscription-cli","subscription-oauth"].includes(reserve.kind) &&
+    byId("claude-cli")?.kind === "subscription-cli" && reserveModel && /^gpt-[a-z0-9._-]+$/i.test(reserveModel)
+      ? {providerId:reserve.id,model:reserveModel} : undefined;
   const pinnedJudge = byId(fusion?.judgeProvider);
   // Without its own pin the judge is the review role's model; when that
   // role names its own model (`roleModels.review`), the judge asks for it
@@ -556,6 +564,7 @@ export function resolveRunMode(
     ...(workerTurnModel === undefined ? {} : { workerTurnModel }),
     ...(fusion?.workerModel === undefined ? {} : { workerModelPinned: true as const }),
     workers: fusion?.workers ?? DEFAULT_FUSION_WORKERS,
+    ...(sideStandby ? {sideStandby} : {}),
     ...(fusion?.control ? {control: fusion.control} : {}),
     cloudWorkers: fusion?.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS,
     ...(fusion?.workerReasoning === undefined

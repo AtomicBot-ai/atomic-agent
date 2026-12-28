@@ -7,7 +7,7 @@ import { FanoutScopeRegistry } from "../../approval/fanout-scope.js";
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { RunTurnResult } from "../../agent/agent-loop.js";
 import { resetConfigCache } from "../../config/index.js";
@@ -185,7 +185,7 @@ describe("fusion.delegate", () => {
   it("refuses a fan-out that would write in the agent's state directory (ATO-1267)", async () => {
     const runTurn = vi.fn(async () => turnResult());
     const tool = buildFusionDelegateTool(
-      deps({ runTurn, agentStateDir: "/home/u/.atomic-agent" }),
+      deps({ runTurn, agentStateDir: resolve("/home/u/.atomic-agent") }),
     );
     const result = await tool.run(
       {
@@ -193,7 +193,7 @@ describe("fusion.delegate", () => {
           {
             id: "t1",
             title: "Tweak skills",
-            instructions: "Write /home/u/.atomic-agent/skills/x/SKILL.md",
+            instructions: "Write " + resolve("/home/u/.atomic-agent/skills/x/SKILL.md"),
           },
         ],
       },
@@ -1546,7 +1546,9 @@ describe("fusion.delegate", () => {
   describe("waves ordered by the contract (F45)", () => {
     it("is byte-identical without a contract: one wave, no wave plan on the head line or in the details", async () => {
       const tool = buildFusionDelegateTool(deps());
-      const result = await tool.run({ tasks: TASKS, maxWorkers: 2 }, ctx());
+      // Pin the tie for the snapshot. Real sub-millisecond workers can finish in either order.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      const result = await tool.run({ tasks: TASKS, maxWorkers: 2 }, ctx()).finally(() => clock.mockRestore());
       const rows = (result.details.tasks as WorkerTaskResult[]).map(
         // Both are wall-clock readings and neither is what this snapshot
         // is pinning.
@@ -1839,7 +1841,7 @@ describe("fusion.delegate", () => {
             id: "t2",
             title: "Two",
             instructions: "x",
-            files: ["/elsewhere/b.js"],
+            files: [resolve("/elsewhere/b.js")],
           },
         ],
       },
@@ -1872,7 +1874,7 @@ describe("fusion.delegate — contract inputs (F51)", () => {
       ctx(),
     );
     expect(result.status).toBe("ok");
-    const input = join("/repo", "sales.csv");
+    const input = resolve("/repo", "sales.csv");
     for (const id of ["s-w-1", "s-w-2"]) {
       const declared = log.indexOf(`declare ${id} ${input}`);
       const turned = log.indexOf(`turn ${id} briefed`);
@@ -2674,7 +2676,7 @@ describe("fusion.delegate in auto mode (ATO-1689)", () => {
       deps({ approvalRequired: true, approvals: gate }),
     );
     await tool.run(
-      { tasks: [{ id: "t1", title: "One", instructions: "Write /elsewhere/b.js" }] },
+      { tasks: [{ id: "t1", title: "One", instructions: "Write " + resolve("/elsewhere/b.js") }] },
       ctx(),
     );
     expect(prompts).toHaveLength(1);

@@ -340,3 +340,14 @@ For contracts and receipt tasks inspect listingByTask, taskVerdicts and dispatch
 ## Worker and review limits (Advisor V2.22)
 
 The optional profile field `llm.runMode.fusion.control` sets process limits for total workers, parallel Judges and advice-only calls. The local worker cap remains one. The optional standby route in [standby.ts](standby.ts) names the Build provider and up to two configured reserves. Only an unpinned initial Build that has yet to start work can switch for a provider quota event. Protected operations, explicit model choices and follow-ups keep their provider. A switch re-enters worker capacity arbitration and is reported in the delegation. No exhaustion state persists across delegations.
+
+## Optional Claude review reserve (Advisor V2.23)
+
+Set `control.judgeStandby` or `control.advisorStandby` independently to
+`chatgpt-sub-2` only with consent to transfer the same review context to
+that subscription. Both are off by default. Only a rejected Claude CLI
+completion with an explicit quota or rate limit can switch once.
+The reserve uses its own GPT model, the current signal and the role pool.
+Operational advisors never take this route. See `sideSwitches` and attempts.
+The marker `[ATOMIC_NO_RETRY]` prevents Judge worker retries on the marked
+task and disables automatic replanning of its delegation.

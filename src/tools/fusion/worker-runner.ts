@@ -1,3 +1,4 @@
+import { withReserve } from "./side-standby.js";
 import {receiptOnly} from "./wave-policy.js";
 import { OUTPUT_SIGNAL, RESUME_SIGNAL, startSignal } from "./session-evidence.js";
 import { auditFiles, evidenceText, snapshot } from "./advisor-verification.js";
@@ -1234,14 +1235,14 @@ async function runOneTask(
     return repeated;
   };
   let targetLabel = target?.model ?? target?.providerId ?? "";
-  const announceEscalation = (summary: string, costUsd?: number): void => {
+  const announceEscalation = (summary: string, costUsd?: number, label=targetLabel): void => {
     deps.emitEvent(options.parentSessionId, {
       type: "fusion_worker",
       taskId: task.id,
       title: task.title,
       phase: "escalated",
       role: "worker",
-      model: targetLabel,
+      model: label,
       summary: chain ? `${chainState(escalating || replaceRequested)} ${summary}` : summary,
       ...(costUsd === undefined ? {} : { costUsd }),
     });
@@ -1324,8 +1325,9 @@ async function runOneTask(
     }
     const attempt = progressiveAdvice ? ` [advice ${escalations}/${maxAutoAdvice}]` : "";
     announceEscalation(`asking ${targetLabel} for advice (${describeTrigger(trigger)})${attempt}`);
-    const advisorLabel = targetLabel;
-    const adviceStart=Date.now();
+    let advisorLabel = targetLabel;
+    let advisorProvider = stage?.providerId ?? target.providerId;
+    let adviceStart=Date.now();
     const outcome = await requestAdvice({
       target: stage ? { ...target, providerId: stage.providerId, model: stage.model, turnModel: stage.model } : target,
       pricing,
@@ -1335,11 +1337,18 @@ async function runOneTask(
         findings: collector.findings(),
         ...(progressiveAdvice && previousHint !== undefined ? { previousHint } : {}),
       }),
-      complete: deps.escalationComplete,
+      complete: withReserve(deps.escalationComplete,options.escalation?.reserve,"advisor",task.id,event=>{
+        attempts.push({id:session.id+"-advice-"+escalations+"-primary",kind:"advisor",
+          provider:advisorProvider,model:advisorLabel,status:"failed",steps:0,
+          durationMs:Date.now()-adviceStart,reason:event.cause});
+        advisorProvider=event.to;
+        advisorLabel=event.model;
+        adviceStart=Date.now();
+      },target.maxUsd),
       signal,
     });
     escalating = false;
-    attempts.push({id:session.id+"-advice-"+escalations,kind:"advisor",provider:stage?.providerId??target.providerId,
+    attempts.push({id:session.id+"-advice-"+escalations,kind:"advisor",provider:advisorProvider,
       model:advisorLabel,status:outcome.ok?"answered":"failed",steps:0,durationMs:Date.now()-adviceStart,costUsd:outcome.costUsd,
       reason:describeTrigger(trigger),...(outcome.ok && outcome.usage?{usage:outcome.usage}:{})});
     // Steps completed while the advisor was answering could not act on its hint.
@@ -1360,23 +1369,23 @@ async function runOneTask(
     // response to a closed inbox or attribute it to the replacement.
     if (chain && signal.aborted) return "not escalated: worker ended during advice from " + advisorLabel;
     if (!outcome.ok) {
-      const line = `escalation to ${targetLabel} not used (${describeTrigger(trigger)}): ${outcome.reason}${attempt}`;
+      const line = `escalation to ${advisorLabel} not used (${describeTrigger(trigger)}): ${outcome.reason}${attempt}`;
       escalationNotes.push(line);
-      announceEscalation(line, outcome.costUsd ?? undefined);
+      announceEscalation(line, outcome.costUsd ?? undefined, advisorLabel);
       return line;
     }
     const steered =
       !signal.aborted &&
-      (closedLeg || (deps.steerWorker?.(session.id, formatAdvisorSteer(targetLabel, outcome.hint)) ?? false));
+      (closedLeg || (deps.steerWorker?.(session.id, formatAdvisorSteer(advisorLabel, outcome.hint)) ?? false));
     if (closedLeg && steered && stage) restartAfterAdvice = true;
-    if (stage) hints.push(`${targetLabel}: ${outcome.hint.slice(0, 2000)}`);
+    if (stage) hints.push(`${advisorLabel}: ${outcome.hint.slice(0, 2000)}`);
     if (steered) previousHint = outcome.hint;
     const usage = !progressiveAdvice || outcome.usage === undefined
       ? ""
       : `, ${outcome.usage.promptTokens} input / ${outcome.usage.completionTokens} output tokens`;
-    const line = `escalated to ${targetLabel} as advisor (${describeTrigger(trigger)}): ${formatCost(outcome.costUsd)}${attempt}${usage}${steered ? "" : " — the hint was not queued"}`;
+    const line = `escalated to ${advisorLabel} as advisor (${describeTrigger(trigger)}): ${formatCost(outcome.costUsd)}${attempt}${usage}${steered ? "" : " — the hint was not queued"}`;
     escalationNotes.push(line);
-    announceEscalation(line, outcome.costUsd ?? undefined);
+    announceEscalation(line, outcome.costUsd ?? undefined, advisorLabel);
     return line;
   };
   /**
