@@ -628,6 +628,7 @@ export interface AgentRuntime {
       memoryReadOnly?: boolean;
       /** The turn's tool role (see `RunTurnOptions.toolRole`); a worker is a `builder`. */
       toolRole?: ToolRole;
+      fusionReceipt?: { due: boolean };
       /** See `RunTurnOptions.reasoningEffort` — a fusion worker's setting. */
       reasoningEffort?: ReasoningEffort;
       /** See `RunTurnOptions.reasoningOverride` — the chat's level (ATO-490). */
@@ -713,6 +714,7 @@ export interface AgentRuntime {
       /** See `runTurn`'s `memoryReadOnly`. */
       memoryReadOnly?: boolean;
       toolRole?: ToolRole;
+      fusionReceipt?: { due: boolean };
       reasoningEffort?: ReasoningEffort;
       reasoningOverride?: ReasoningEffort;
       maxOutputTokens?: number;

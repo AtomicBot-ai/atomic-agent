@@ -293,6 +293,7 @@ async function executeStepInner(
     ...(deps.turnId !== undefined ? { turnId: deps.turnId } : {}),
     ...(deps.turnSpend !== undefined ? { turnSpend: deps.turnSpend } : {}),
     ...(deps.tracker ? { tracker: deps.tracker } : {}),
+    ...(ctx.fusionReceipt ? {fusionReceipt:ctx.fusionReceipt} : {}),
     ...(ctx.terminalOnly ? { terminalOnly: true } : {}),
     ...(ctx.toolSet !== undefined ? { toolSet: ctx.toolSet } : {}),
     ...(ctx.toolFilter !== undefined ? { toolFilter: ctx.toolFilter } : {}),

@@ -1,3 +1,4 @@
+import {deriveListings} from "./wave-policy.js";
 /**
  * Argument parsing for `fusion.delegate`.
  *
@@ -725,6 +726,10 @@ export function parseDelegateArgs(
 
   const maxWorkers = readMaxWorkers(raw.maxWorkers, problems);
   const contract = readContract(raw.contract, bindable, problems);
+  if (!problems.length) {
+    try { deriveListings(tasks,contract); }
+    catch (e) { problems.push(e instanceof Error ? e.message : "Contract listing rejected"); }
+  }
   if (problems.length > 0) return failAll(problems);
   return {
     ok: true,

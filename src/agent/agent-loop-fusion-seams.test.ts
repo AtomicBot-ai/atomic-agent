@@ -106,6 +106,41 @@ describe("AgentLoop fusion seams", () => {
     rmSync(workingDir, { recursive: true, force: true });
   });
 
+  it("receipt worker accepts only reply after its shell, including a model that still proposes reads",async()=>{
+    const seen:LlmStreamParams[]=[];
+    const calls:string[]=[];
+    const reg=new ToolRegistry();
+    const tools=[...TOOLS,{name:"os.shell.run",summary:"Test command",argsSchema:'{"cmd": string}'}];
+    for (const {name} of tools) reg.register({name,description:name,readonly:name!=="os.shell.run",
+      async run() {
+        calls.push(name);
+        return {tool:name,status:"ok",summary:"ok",details:{},truncated:false};
+      }});
+    const receipt={due:false};
+    const script=[
+      {tool:"os.shell.run",args:{cmd:"fixture"}},
+      {tool:"os.fs.read",args:{path:"result.json"}},
+      {tool:"reply",args:{text:"done"}},
+    ];
+    const loop=new AgentLoop({
+      registry:reg,slotManager:new SlotManager(2),
+      grammar:await buildGrammar(PLAIN_INSTRUCT_PROFILE),profile:PLAIN_INSTRUCT_PROFILE,
+      llmComplete:async params=>{
+        const call=script[seen.length]??script[2];
+        seen.push(params);
+        return makeCompletion(JSON.stringify([call]));
+      },
+      toolDescriptors:tools,capabilities:CAPS,skillCatalog:SKILLS,
+    });
+    await loop.runTurn(createEmptySessionState({id:"s-receipt",workingDir}),
+      turnOptions({fusionReceipt:receipt,maxSteps:5,autoContinue:false}));
+    expect(receipt.due).toBe(true);
+    expect(calls.filter(n=>n==="os.shell.run")).toHaveLength(1);
+    expect(calls).not.toContain("os.fs.read");
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
+  });
+
   it("a pinned turn is built for the resolved slice and forwards providerId to llmComplete", async () => {
     const seen: LlmStreamParams[] = [];
     const modes: Array<ResolvedModelMode | undefined> = [];

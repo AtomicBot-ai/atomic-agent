@@ -21,3 +21,6 @@ On an ordinary step, a reply batched with actual work can be extracted as a prog
 
 - [Step orchestration](../step-executor.ts), [batch policy](../step/step-batch-policy.ts), [admission](../step/step-evidence.ts), [ordered commit](../step/step-commit.ts), [synchronous gates](../dispatch/batch-gates.ts), [scheduler](../dispatch/batch-scheduler.ts), [resource classes](../tool-resource-class.ts), [progress note policy](../progress-note-reply.ts).
 - [Batch tests](../batch-executor.test.ts), [step tests](../step-executor.test.ts), [class completeness](../tool-resource-class.test.ts).
+
+### Fusion receipt-only calls
+A worker-only mutable fusionReceipt state follows the turn. Shell requests in this mode use the single-call path. The dispatch gate latches the first shell request and refuses subsequent tools except reply, including a sibling in the same batch. Provider tool narrowing reduces invalid proposals. It cannot replace the dispatch gate or the execution proof.

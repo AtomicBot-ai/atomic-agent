@@ -1,3 +1,4 @@
+import {receiptOnly as isReceiptOnly} from "./wave-policy.js";
 import {
   isStoppedTurnMarker,
   type ConversationTurn,
@@ -209,8 +210,7 @@ export function renderWorkerBrief(
 ): string {
   // Only an explicit per-task protocol replaces the normal summary. Both
   // markers must be in the task itself, never merely in the parent request.
-  const receiptOnly = task.instructions.includes("[ATOMIC_SHELL_RECEIPT_V1]") &&
-    task.instructions.includes("[ATOMIC_RECEIPT_ONLY]");
+  const receiptOnly = isReceiptOnly(task);
   const request = options.originalRequest?.trim() ?? "";
   const lines: string[] = [
     `You are a worker agent executing one delegated task inside ${options.workingDir}; you have no memory of the parent conversation.`,
@@ -221,6 +221,9 @@ export function renderWorkerBrief(
     `TASK ${task.id}: ${task.title}`,
     ``,
     task.instructions,
+    ...(receiptOnly && task.listingPrerequisites?.length
+      ? ["Opening listing must attest these workspace entries (including contract dependencies): "+JSON.stringify(task.listingPrerequisites)]
+      : []),
   ];
   if (task.deliverable) {
     lines.push(``, `DELIVERABLE: ${task.deliverable}`);

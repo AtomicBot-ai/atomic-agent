@@ -1,3 +1,4 @@
+import {receiptOnly} from "./wave-policy.js";
 import { OUTPUT_SIGNAL, RESUME_SIGNAL, startSignal } from "./session-evidence.js";
 import { auditFiles, evidenceText, snapshot } from "./advisor-verification.js";
 import type { FusionEscalationTriggers } from "../../config/llm-run-mode-config.js";
@@ -756,6 +757,8 @@ async function runOneTask(
   type Slot = 0 | 1;
   let pending: { slot: Slot; cause: string } | undefined;
   let advisorShell = false;
+  // One latch per task, shared by its successive worker legs only.
+  const receipt = receiptOnly(task) ? {due:false} : undefined;
   const legs:WorkerLeg[] = [];
   let restartAfterAdvice = false;
   let fileOnly = true;
@@ -1480,6 +1483,7 @@ async function runOneTask(
     const start = Date.now();
     try {
       const response = await deps.runTurn(session, message, {
+        ...(receipt ? {fusionReceipt:receipt} : {}),
       origin: options.origin ?? DEFAULT_WORKER_TURN_ORIGIN,
       providerId: options.providerId,
       ...(options.turnModel === undefined ? {} : { model: options.turnModel }),
@@ -1713,6 +1717,7 @@ async function runOneTask(
         ". You have at most " + limit + " steps. Address only the blocker in scope. " +
         "Report changes, checks and what the original worker must still verify. Do not delegate.", {
         origin: options.origin ?? DEFAULT_WORKER_TURN_ORIGIN,
+        ...(receipt ? {fusionReceipt:receipt} : {}),
         providerId: stage.providerId,
         model: stage.model,
         maxSteps: limit,
@@ -2113,6 +2118,7 @@ async function runOneTask(
           maxSteps: replacementSteps,
           taskMaxDurationMs: replacementMs,
           toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+          ...(receipt ? {fusionReceipt:receipt} : {}),
           toolRole: WORKER_TOOL_ROLE,
           signal: AbortSignal.any([
             options.signal,
@@ -2486,7 +2492,7 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.20 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.21 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};

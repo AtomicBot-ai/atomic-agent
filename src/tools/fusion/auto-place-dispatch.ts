@@ -1,3 +1,4 @@
+import {estimatedOutputTokens} from "./worker-fit.js";
 import type { ResolvedRunMode } from "../../llm/run-mode/index.js";
 import { placeTasks, type AutoPlaceTarget, type Placement } from "./auto-place.js";
 import type { DelegateTask } from "./delegate-args.js";
@@ -21,6 +22,7 @@ import type { WorkerPricing } from "./worker-result.js";
  */
 
 export interface AutoPlaceDispatchInput {
+  serialWave?: ReadonlyMap<string,number>;
   autoPlace: ResolvedRunMode["autoPlace"];
   tasks: readonly DelegateTask[];
   /** The call's own map, from `resolveTaskLegs`; entries are replaced, never mutated. */
@@ -99,9 +101,16 @@ export function applyAutoPlace(input: AutoPlaceDispatchInput): AutoPlaceDispatch
       },
     ];
   });
+  if (input.serialWave) {
+    // Match priority within each local lane. Preserve the order of the waves.
+    const wave = input.serialWave;
+    placeable.sort((a,b) => (wave.get(a.id)??0)-(wave.get(b.id)??0) ||
+      (estimatedOutputTokens(b)??0)-(estimatedOutputTokens(a)??0));
+  }
   const placements = placeTasks({
     enabled: true,
     tasks: placeable,
+    ...(input.serialWave ? {serialWave:input.serialWave} : {}),
     tokensPerSecond: input.tokensPerSecond,
     concurrency: input.concurrency,
     target,

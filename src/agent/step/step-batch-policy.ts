@@ -229,7 +229,8 @@ export function createStepBatchPolicy(
         return { ok: true, batch: { ...batch, calls: [tail] } };
       }
     }
-    if (batchRunsUnattended(batch)) {
+    const singleShell = ctx.fusionReceipt && batch.calls.some(c=>c.tool==="os.shell.run");
+    if (!singleShell && batchRunsUnattended(batch)) {
       runInOrder = true;
       deps.logger?.info(
         "approval-gated batch runs whole, in emitted order (no call would prompt)",
@@ -253,7 +254,7 @@ export function createStepBatchPolicy(
     // Someone would be asked: run the batch behind approval barriers when
     // every call checks out, so nothing the model emitted has to be
     // emitted again — the next step reads the results, not a retry list.
-    if (batchRunsBehindBarriers(batch)) {
+    if (!singleShell && batchRunsBehindBarriers(batch)) {
       runBehindBarriers = true;
       deps.logger?.info("approval-gated batch runs behind approval barriers", {
         sessionId: ctx.session.id,

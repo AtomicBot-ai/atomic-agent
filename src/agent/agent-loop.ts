@@ -461,6 +461,10 @@ export class AgentLoop {
               : `${noticeForThisStep}\n\n${taken.notice}`;
         }
       }
+      if (options.fusionReceipt?.due) {
+        const receiptNotice="Shell step closed. Now use reply only, with the three required receipt lines. Report any failure truthfully.";
+        noticeForThisStep=[noticeForThisStep,receiptNotice].filter(Boolean).join("\n\n");
+      }
       let stallSignal: ReviewStallSignal | null = null;
       if (reviewStall !== null && !finalizationStep) {
         stallSignal = reviewStallSignal(reviewStall);
@@ -562,8 +566,11 @@ export class AgentLoop {
                     .join("\n\n"),
                 }
               : {}),
-            ...(finalizationStep ? { terminalOnly: true } : {}),
-            ...(replanSet !== null
+            ...(options.fusionReceipt ? {fusionReceipt:options.fusionReceipt} : {}),
+            ...(finalizationStep && !options.fusionReceipt?.due ? { terminalOnly: true } : {}),
+            ...(options.fusionReceipt?.due
+              ? { toolSet: {names:["reply"], reason:"Shell receipt is due"} }
+              : replanSet !== null
               ? { toolSet: replanSet }
               : stallSignal?.phase === "cut"
                 ? { toolSet: reviewStallToolSet() }
@@ -1369,7 +1376,7 @@ export class AgentLoop {
     if (delegated) for (const [model,p] of plannerUsage) {
       this.deps.onEvent?.({type:"fusion_worker",taskId:"fusion.delegate",title:"Fusion",
         role:"orchestrator",phase:"escalated",model,
-        summary:"Consumi V2.20 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
+        summary:"Consumi V2.21 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
           " out "+p.output+(p.missing?" (partial)":"")});
     }
     return finalizeAgentTurn({

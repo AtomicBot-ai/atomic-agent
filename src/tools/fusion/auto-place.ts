@@ -54,6 +54,7 @@ export interface AutoPlaceTarget {
 export interface AutoPlaceInput {
   /** `llm.runMode.fusion.autoPlace`. */
   enabled: boolean;
+  serialWave?: ReadonlyMap<string,number>;
   tasks: readonly PlaceTask[];
   /** Measured single-stream speed of the local leg; `null` = not measured. */
   tokensPerSecond: number | null;
@@ -97,14 +98,14 @@ function formatTps(tps: number): string {
 }
 
 /** Why the task must leave the local leg, or why it stays. */
-function mustMove(task: PlaceTask, input: AutoPlaceInput): { why: string } | { stay: string } {
+function mustMove(task: PlaceTask, input: AutoPlaceInput, delay=0): { why: string } | { stay: string } {
   if (input.localLegStuck) return { why: "the local model is not answering" };
   const tps = input.tokensPerSecond;
   if (tps === null || !Number.isFinite(tps) || tps <= 0) return { stay: "no measured local speed yet" };
   const tokens = estimatedOutputTokens(task);
   if (tokens === null) return { stay: "no output estimate" };
   const width = Math.max(1, Math.floor(input.concurrency));
-  const ms = (tokens / tps) * 1000 * width;
+  const ms = delay + (tokens / tps) * 1000 * width;
   if (ms <= task.budgetMs) {
     return {
       stay: `fits locally (~${formatEstimateMs(ms)} of ${formatEstimateMs(task.budgetMs)} at ${formatTps(tps)} tok/s)`,
@@ -118,7 +119,8 @@ function mustMove(task: PlaceTask, input: AutoPlaceInput): { why: string } | { s
 /** Decide where each task runs. Order of `tasks` is the order the cap is spent in. */
 export function placeTasks(input: AutoPlaceInput): Placement[] {
   let left = input.budgetLeftUsd;
-  return input.tasks.map((task): Placement => {
+  const queued = new Map<number, number>();
+  const decide=(task: PlaceTask):Placement => {
     const keep = (reason: string, warn = false): Placement => ({
       id: task.id,
       kind: "keep",
@@ -128,9 +130,11 @@ export function placeTasks(input: AutoPlaceInput): Placement[] {
     });
     if (!input.enabled) return keep("auto-place is off");
     if (task.pinned || !task.leg.isWorkerLeg) return keep("the planner chose its model");
-    const verdict = mustMove(task, input);
+    const wave=input.serialWave?.get(task.id);
+    const delay=wave===undefined?0:queued.get(wave)??0;
+    const verdict = mustMove(task, input, delay);
     if ("stay" in verdict) return keep(verdict.stay);
-    const why = verdict.why;
+    const why = delay ? "local queue ~"+Math.ceil(delay)+" ms, "+verdict.why : verdict.why;
     const target = input.target;
     if (target === null) {
       return input.canAsk
@@ -160,5 +164,15 @@ export function placeTasks(input: AutoPlaceInput): Placement[] {
       reason: `${why}; sent to ${target.leg.model} (≈${formatEstimateUsd(cost)})`,
       costUsd: cost,
     };
+  };
+  return input.tasks.map(task=>{
+    const placement=decide(task);
+    const wave=input.serialWave?.get(task.id);
+    const speed=input.tokensPerSecond;
+    if (wave!==undefined && task.leg.isWorkerLeg && placement.kind!=="cloud" &&
+        speed!==null && Number.isFinite(speed) && speed>0) {
+      queued.set(wave,(queued.get(wave)??0)+(estimatedOutputTokens(task)??0)*1000/speed);
+    }
+    return placement;
   });
 }

@@ -330,3 +330,9 @@ Include the three lines in the task. This replaces the generic narrative and
 PROVIDED list instructions for this task. File and contract checks still run.
 Failures must be reported honestly. The full reply, digest checks and
 conflict detector are unchanged.
+
+## Mixed receipt waves (Advisor 2.21)
+
+The opt-in pair [ATOMIC_SHELL_RECEIPT_V1] and [ATOMIC_RECEIPT_ONLY] narrows a worker turn to reply once a shell request reaches its dispatch gate. A refusal never supplies a successful receipt. The judge still evaluates actions and terminal evidence. When both sides declare sibling task output folders, file edges in the contract supply producer listing prerequisites. Specify only independent static entries. A conflicting version fails before dispatch. This does not grant filesystem access or replace a file check.
+
+For contracts and receipt tasks inspect listingByTask, taskVerdicts and dispatchPlan in the delegate details. Each verdict belongs to one task. The fan-out outcome covers the group. Per-wave priority uses observed successful durations excluding queue time, then output estimates. Serial AutoPlace estimates include earlier work from that wave. Existing explicit selections, budget checks and the shared local permit still apply.

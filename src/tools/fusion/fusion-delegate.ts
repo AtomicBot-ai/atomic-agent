@@ -1,3 +1,4 @@
+import {scheduleWave, verdicts, receiptOnly} from "./wave-policy.js";
 import {basename} from "node:path";
 import {pinInputs,type InputProof} from "./evidence-inputs.js";
 import {checkRoot} from "./delivery.js";
@@ -614,7 +615,7 @@ export function buildFusionDelegateTool(
       // A local worker's time limit is sized from the machine's measured
       // speed (F19); a cloud leg has no such measurement and keeps the
       // configured ceiling.
-      const localTokensPerSecond = Number.isFinite(poolSize)
+      const localTokensPerSecond = Number.isFinite(poolSize) || serial(workerProviderId)
         ? (deps.localTokensPerSecond?.() ?? null)
         : null;
       const localBudgetMsFor = (t: Pick<DelegateTask, "timeoutMs">): number =>
@@ -625,7 +626,10 @@ export function buildFusionDelegateTool(
       // Local or cloud (ATO-2816): with `autoPlace` on, a task that will
       // not fit its local limit moves to the configured target, within
       // what is left of the turn's spend cap. Off: returns at once.
+      const earlyWaves = planWaves(parsed.tasks.map(t=>t.id),parsed.contract);
+      const serialWave = new Map(earlyWaves.waves.flatMap((w,k)=>w.map(id=>[id,k] as const)));
       const placed = applyAutoPlace({
+        ...(serial(workerProviderId) ? {serialWave} : {}),
         autoPlace: mode.autoPlace,
         tasks: parsed.tasks,
         taskLegs,
@@ -813,10 +817,9 @@ export function buildFusionDelegateTool(
       // is not sent to wait for a file that does not exist yet. Without
       // a contract, or without a satisfiable `requires`, the plan is one
       // wave holding every task — the fan-out as it always ran.
-      const plan = planWaves(
-        parsed.tasks.map((t) => t.id),
-        parsed.contract,
-      );
+      const plan = earlyWaves;
+      const dispatchPlan: ReturnType<typeof scheduleWave>[]=[];
+      const routeId=(id:string)=>taskLegs.get(id)?.providerId ?? workerProviderId;
       const ordered = plan.dependencies.size > 0;
       // What the waves add to the contract's own warnings: a cycle, and
       // every provider that had not delivered when its dependent ran.
@@ -936,7 +939,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.20 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.21 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1334,20 +1337,24 @@ export function buildFusionDelegateTool(
         const onWorkerLeg = tasks.filter(
           (t) => taskLegs.get(t.id)?.isWorkerLeg !== false,
         );
-        const groups = await Promise.all([
-          onWorkerLeg.length === 0
-            ? Promise.resolve<WorkerTaskResult[]>([])
-            : runOnLeg(onWorkerLeg, contract, briefSuffix, taskWorkspace, allowSplit),
-          ...[...roleLegs.values()].map((leg) => {
-            const mine = tasks.filter((t) => {
-              const own = taskLegs.get(t.id);
-              return own?.isWorkerLeg === false && legKey(own) === legKey(leg);
-            });
-            return mine.length === 0
-              ? Promise.resolve<WorkerTaskResult[]>([])
-              : runOnRoleLeg(leg, mine, contract, briefSuffix, taskWorkspace, allowSplit);
-          }),
-        ]);
+        const lanes: {first:number; launch:()=>Promise<WorkerTaskResult[]>}[]=[];
+        if (onWorkerLeg.length) lanes.push({
+          first:tasks.indexOf(onWorkerLeg[0]!),
+          launch:()=>runOnLeg(onWorkerLeg,contract,briefSuffix,taskWorkspace,allowSplit),
+        });
+        for (const leg of roleLegs.values()) {
+          const mine=tasks.filter(t=>{
+            const own=taskLegs.get(t.id);
+            return own?.isWorkerLeg===false && legKey(own)===legKey(leg);
+          });
+          if (mine.length) lanes.push({
+            first:tasks.indexOf(mine[0]!),
+            launch:()=>runOnRoleLeg(leg,mine,contract,briefSuffix,taskWorkspace,allowSplit),
+          });
+        }
+        // Keep the legacy leg order when the wave has no usable estimates.
+        if (dispatchPlan.at(-1)?.some(t=>t.tokens || t.typicalMs)) lanes.sort((a,b)=>a.first-b.first);
+        const groups=await Promise.all(lanes.map(lane=>lane.launch()));
         const byId = new Map(groups.flat().map((r) => [r.id, r]));
         return tasks.flatMap((t) => {
           const row = byId.get(t.id);
@@ -1495,6 +1502,11 @@ export function buildFusionDelegateTool(
               !held.includes(t.id) &&
               !finished.has(t.id),
           );
+          const estimates=scheduleWave(waveTasks, id=>routeId(id)+"|"+(taskLegs.get(id)?.model??""),
+            finished,id=>serial(routeId(id)),localTokensPerSecond);
+          dispatchPlan.push(estimates);
+          const priority=new Map(estimates.map((v,i)=>[v.id,i]));
+          waveTasks.sort((a,b)=>priority.get(a.id)!-priority.get(b.id)!);
           const waveResults = await expandWave(
             waveTasks,
             await runTasks(waveTasks, contract, waveSuffix, true),
@@ -1847,7 +1859,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.20 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.21 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1881,7 +1893,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.20" : "V2.2";
+      const label = v24 ? "V2.21" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2154,6 +2166,12 @@ export function buildFusionDelegateTool(
           details: {
             ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
+            ...(parsed.contract || parsed.tasks.some(receiptOnly) ? {
+            taskVerdicts: verdicts(results),
+            listingByTask: parsed.tasks.filter(t=>t.listingPrerequisites?.length)
+              .map(t=>({id:t.id,paths:t.listingPrerequisites})),
+            dispatchPlan,
+          } : {}),
             outcome,
             maxWorkers,
             requestedWorkers: requested,

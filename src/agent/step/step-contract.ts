@@ -430,6 +430,7 @@ export interface StepContext {
    * call would run: a non-terminal call gets a refusal as its tool
    * result (`batch-executor.ts`), a tail terminal still lands.
    */
+  fusionReceipt?: { due: boolean };
   terminalOnly?: boolean;
   /**
    * The only tool names this step may emit or run (`step-tool-set.ts`)

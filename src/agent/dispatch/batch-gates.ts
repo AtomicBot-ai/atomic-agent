@@ -135,7 +135,13 @@ export function runFinalStepGate(
   input: BatchCallInput,
   ctx: BatchExecutionContext,
 ): { proceed: boolean; vetoResult?: CompressedToolResult } {
+  if (ctx.fusionReceipt?.due && input.call.tool !== "reply") {
+    return {proceed:false, vetoResult:toolSetRefusal(input.call.tool, {
+      names:["reply"], reason:"Shell receipt is due",
+    })};
+  }
   if (input.resourceClass === "terminal") return { proceed: true };
+  if (ctx.fusionReceipt && input.call.tool === "os.shell.run") ctx.fusionReceipt.due=true;
   if (ctx.terminalOnly) {
     return {
       proceed: false,
