@@ -69,7 +69,15 @@ export type AdvisorChain = {
     { action: "handBack" }];
 };
 
+export type FusionControl = {
+  total: number;
+  judges: number;
+  advisors: number;
+  /** Empty = disabled. Otherwise primary Build provider followed by one or two reserves. */
+  standby: string[];
+};
 export type UserLlmFusionConfig = {
+  control?: FusionControl;
   escalationChain?: AdvisorChain;
   /**
    * The orchestrator leg. Must name a configured provider whose kind is
@@ -513,6 +521,23 @@ function parseFusion(
   }
   const obj = raw as Record<string, unknown>;
   const out: UserLlmFusionConfig = {};
+  if (obj.control !== undefined) {
+    const key = field + ".control";
+    const p = obj.control as Record<string, unknown>;
+    if (!p || typeof p !== "object" || Array.isArray(p) ||
+        Object.keys(p).some(k => !["total", "judges", "advisors", "standby"].includes(k)) ||
+        !Array.isArray(p.standby) || ![0, 2, 3].includes(p.standby.length)) {
+      throw new ConfigValidationError(key, "expected limits and an optional Build route");
+    }
+    const standby = p.standby.map(id => parseLegProviderId(id,providers,key));
+    if (new Set(standby).size !== standby.length) throw new ConfigValidationError(key, "duplicate provider");
+    out.control = {
+      total: parseBoundedInt(p.total, key + ".total", 1, 32),
+      judges: parseBoundedInt(p.judges, key + ".judges", 1, 8),
+      advisors: parseBoundedInt(p.advisors, key + ".advisors", 1, 8),
+      standby,
+    };
+  }
   if (obj.orchestratorProvider !== undefined) {
     out.orchestratorProvider = parseLegProviderId(
       obj.orchestratorProvider,
@@ -973,6 +998,7 @@ export function scrubRunModeProviderPins(
     roleModels,
     escalationProvider,
     escalationChain,
+    control,
     judgeProvider,
     autoPlaceProvider,
     ...rest
@@ -1002,6 +1028,7 @@ export function scrubRunModeProviderPins(
   const keepChain = escalationChain?.workerProvider !== removedId &&
     !escalationChain?.stages.some(s => s.action !== "handBack" && s.providerId === removedId);
   const keepEscalation = escalationProvider !== removedId;
+  const keepControl = !control?.standby.includes(removedId);
   const keepJudge = judgeProvider !== removedId;
   // The auto-place target goes too (ATO-2813): unset, a task that does not
   // fit asks the person, which is what removing the only target means.
@@ -1010,7 +1037,7 @@ export function scrubRunModeProviderPins(
     keepOrchestrator &&
     keepWorker &&
     !rolesChanged &&
-    keepChain && keepEscalation &&
+    keepControl && keepChain && keepEscalation &&
     keepJudge &&
     keepAutoPlace
   ) {
@@ -1026,6 +1053,7 @@ export function scrubRunModeProviderPins(
       ...(keptRoleModels !== undefined && Object.keys(keptRoleModels).length > 0
         ? { roleModels: keptRoleModels }
         : {}),
+      ...(control ? {control: keepControl ? control : {...control, standby: []}} : {}),
       ...(keepChain ? (escalationChain ? { escalationChain } : {}) : { escalation: "off" as const }),
       ...(escalationProvider && keepEscalation ? { escalationProvider } : {}),
       ...(judgeProvider && keepJudge ? { judgeProvider } : {}),

@@ -12,6 +12,7 @@ import {
   workerRefusalFor,
 } from "./worker-tool-policy.js";
 import { askFanoutWrite } from "./fanout-approval.js";
+import { acceptsStandby, beforeWork, PAUSED, ReviewPool, tryStandby, type SwitchEvent, type SwitchReason } from "./standby.js";
 import { LOCAL_ROUTE, LOCAL_WORKER_LIMIT, WorkerGate, workerWidth, type WorkerRoute } from "./global-workers.js";
 import { coreWorkerOptions, legWorkerWidth } from "./worker-leg-options.js";
 import { compressToolResult } from "../../compressor/result-compressor.js";
@@ -679,8 +680,34 @@ export function buildFusionDelegateTool(
         routeFor(taskLegs.get(task.id)?.providerId ?? workerProviderId),
       );
       const wanted = Math.min(requested, parsed.tasks.length);
-      const maxWorkers = workerWidth(requested, routes);
-      const workerGate = new WorkerGate(maxWorkers);
+      const control = mode.control;
+      const maxWorkers = workerWidth(Math.min(requested, control?.total ?? requested), routes);
+      const workerGate = new WorkerGate(maxWorkers, control?.total);
+      const localJudge = !!mode.judge && serial(mode.judge.providerId);
+      const reviewGate = new ReviewPool(localJudge ? 1 : control?.judges ?? 1, localJudge ? "local" : "review:judge");
+      const localAdvice = new ReviewPool(1,"local");
+      const adviceGate = new ReviewPool(control?.advisors ?? 1, "review:advisor");
+      const switches: SwitchEvent[] = [];
+      const depleted = new Map<string, SwitchReason>();
+      const [origin, ...reserves] = control?.standby ?? [];
+      const eligible = new Set(parsed.tasks.filter(task =>
+        !ctx.guest && !resume && origin && !serial(origin) &&
+        acceptsStandby(task,protectedRun) && taskLegs.get(task.id)?.providerId === origin &&
+        mode.roles?.byRole.build?.providerId === origin).map(t=>t.id));
+      const alternatives: TaskLeg[] = [];
+      // Only a configured role or the default worker may serve as a reserve.
+      // Reuse role resolution to enforce the local-model and pin rules.
+      const sample = parsed.tasks.find(t=>eligible.has(t.id));
+      if (sample) {
+        for (const id of reserves) {
+          const leg = resolveTaskLegs([{...sample, model:id}], workerLegRef, mode.roles).get(sample.id);
+          if (!leg || leg.providerId !== id || leg.note ||
+              (serial(id) && id !== workerProviderId)) break;
+          alternatives.push({...leg, role:"build"});
+        }
+      }
+      const accepting = new Set(alternatives.length ? [origin, ...alternatives.map(v=>v.providerId)] : []);
+      const servedOnce = new Set<string>();
       const cloudCapIsBinding = maxWorkers < wanted && routes.every(r => r.pool === "cloud");
       const localCount = routes.filter(r => r.pool === "local").length;
       const poolIsBinding = slotAffine && wanted > poolSize &&
@@ -921,7 +948,15 @@ export function buildFusionDelegateTool(
       const actionTraces = new Map<string,JudgeTrace>();
       const v24 = !!mode.judge?.evidence && !!sideComplete;
       const workerDeps: FusionDelegateDeps = sideComplete === undefined ? deps : {
-        ...deps, escalationComplete: sideComplete,
+        ...deps, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
+          if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
+          if (serial(call.providerId)) {
+            // An advisor must not queue behind its own worker.
+            if (WorkerGate.hasLocalWorker) throw Error("Local slot in use. Advice skipped.");
+            return localAdvice.use(call.signal,()=>sideComplete(call));
+          }
+          return sideComplete(call);
+        }) : sideComplete,
         ...(v24 ? {observeJudgeAction:(id,dir,leg,event,info) => {
           let trace = actionTraces.get(id);
           if (!trace) {
@@ -939,7 +974,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.21 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.22 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1074,8 +1109,10 @@ export function buildFusionDelegateTool(
           ...checkpoint,
           // The breaker only gates new tasks; the budget's own check
           // still governs escalations and cuts (ATO-1406).
-          shouldStartTask: () => breaker.stopReason(),
+          shouldStartTask: () => depleted.has(providerId) ? PAUSED : breaker.stopReason(),
           onTaskFinished: (result: WorkerTaskResult): void => {
+            const cause = beforeWork(result);
+            if (cause && accepting.has(providerId)) depleted.set(providerId,cause);
             breaker.observe(result);
             checkpoint.onTaskFinished?.(result);
             logOutcome(result);
@@ -1331,7 +1368,7 @@ export function buildFusionDelegateTool(
           | undefined,
         allowSplit: boolean,
       ): Promise<WorkerTaskResult[]> => {
-        if (roleLegs.size === 0) {
+        if (roleLegs.size === 0 && !alternatives.length) {
           return runOnLeg(tasks, contract, briefSuffix, taskWorkspace, allowSplit);
         }
         const onWorkerLeg = tasks.filter(
@@ -1356,10 +1393,39 @@ export function buildFusionDelegateTool(
         if (dispatchPlan.at(-1)?.some(t=>t.tokens || t.typicalMs)) lanes.sort((a,b)=>a.first-b.first);
         const groups=await Promise.all(lanes.map(lane=>lane.launch()));
         const byId = new Map(groups.flat().map((r) => [r.id, r]));
-        return tasks.flatMap((t) => {
+        const orderedRows = tasks.flatMap(t => {
           const row = byId.get(t.id);
-          return row === undefined ? [] : [row];
+          return row ? [{task:t,row}] : [];
         });
+        if (!alternatives.length) return orderedRows.map(v=>v.row);
+        return Promise.all(orderedRows.map(async ({task,row}) => {
+          if (!eligible.has(task.id) || servedOnce.has(task.id)) return row;
+          servedOnce.add(task.id);
+          const primary=taskLegs.get(task.id)!;
+          const changed = await tryStandby({
+            task, initial:row, primary, alternatives, depleted,
+            timeout:task.timeoutMs ?? mode.workerTimeoutMs,
+            stop:()=>runSignal.aborted || !!budgetStop() || !!stoppedBy,
+            notify(event) {
+              switches.push(event);
+              deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
+                title:task.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
+                summary:"Fallback Build " + task.id + " | " + event.from + " -> " + event.to + " | " + event.cause});
+            },
+            async run(leg,remaining) {
+              if (!rolePricing.has(legKey(leg))) rolePricing.set(legKey(leg),deps.resolveWorkerPricing?.(leg.providerId,leg.model));
+              if (!leg.isWorkerLeg) roleLegs.set(legKey(leg),leg);
+              taskLegs.set(task.id,leg);
+              const batch=[{...task, timeoutMs:Math.max(1,remaining)}];
+              const rows = leg.isWorkerLeg
+                ? await runOnLeg(batch,contract,briefSuffix,taskWorkspace,false)
+                : await runOnRoleLeg(leg,batch,contract,briefSuffix,taskWorkspace,false);
+              return rows[0]!;
+            },
+          });
+          if (changed !== row) run?.recordTask(changed);
+          return changed;
+        }));
       };
       // A proposal's children: run through the same runner (width, caps,
       // approval scope), then their own contract is checked before their
@@ -1657,8 +1723,8 @@ export function buildFusionDelegateTool(
           rows: readonly WorkerTaskResult[],
         ): Promise<Map<string, JudgeVerdict>> => {
           const verdicts = new Map<string, JudgeVerdict>();
-          for (const row of rows) {
-            if (!judgeable(row)) continue;
+          const assess = async (row:WorkerTaskResult) => {
+            if (!judgeable(row)) return;
             const task = parsed.tasks.find((t) => t.id === row.id)!;
             const stop = budgetStop();
             if (stop !== undefined || ctx.signal.aborted) {
@@ -1671,7 +1737,7 @@ export function buildFusionDelegateTool(
                     : `not judged: ${stop.message}`,
                 costUsd: null,
               });
-              continue;
+              return;
             }
             const charge = (usd:number) => {
               judgeSpendUsd += usd;
@@ -1717,6 +1783,24 @@ export function buildFusionDelegateTool(
               " | procedure "+(verdict.criteria?.procedure??"n.d.")+" | integrity "+(verdict.integrity??"n.d."));
             if(previous!==calls.length) calls.at(-1)!.status=verdict.decision??verdict.unverified??(verdict.green?"PASS":"FAIL");
             verdicts.set(row.id, verdict);
+          };
+          const assessAll = async (row:WorkerTaskResult) => {
+            if (!control || !judgeable(row)) return assess(row);
+            try { await reviewGate.use(ctx.signal,()=>assess(row)); }
+            catch(err) {
+              if (!ctx.signal.aborted) throw err;
+              verdicts.set(row.id,{green:false,items:[],unverified:"the turn was cancelled",costUsd:null});
+            }
+          };
+          if (!control) {
+            for (const row of rows) await assess(row);
+          } else {
+            await Promise.all(rows.map(assessAll));
+            // Preserve input order for history and the optional retry wave.
+            for (const row of rows) {
+              const v = verdicts.get(row.id);
+              if (v) { verdicts.delete(row.id); verdicts.set(row.id,v); }
+            }
           }
           for(const [id,v] of verdicts) history.set(id,[...(history.get(id)??[]),v]);
           return verdicts;
@@ -1859,7 +1943,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.21 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.22 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1893,7 +1977,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.21" : "V2.2";
+      const label = v24 ? "V2.22" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2139,7 +2223,7 @@ export function buildFusionDelegateTool(
         {
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
-          output: (gateSummary ? "Advisor " + label + " " + gateSummary +
+          output: (switches.length ? "Build fallback: " + switches.map(e=>e.id + " " + e.from + " -> " + e.to + " (" + e.cause + ")").join(", ") + "\n" : "") + (gateSummary ? "Advisor " + label + " " + gateSummary +
             (v24 && results.length > 1
               ? `\nWorkers requested ${requested}, effective limit ${maxWorkers}, peak ${workerGate.peakWorkers}. Elapsed wall ${wallMs} ms, slowest task ${timings?.slowest?.durationMs ?? 0} ms, cumulative queue ${timings?.queuedMs ?? 0} ms.`
               : "") +
@@ -2175,6 +2259,8 @@ export function buildFusionDelegateTool(
             outcome,
             maxWorkers,
             requestedWorkers: requested,
+            ...(control ? {fusionControl:control, buildSwitches:switches,
+              peakJudges:reviewGate.peak, peakAdvisorCalls:adviceGate.peak} : {}),
             peakWorkers: workerGate.peakWorkers,
             ...(deps.isLocalWorker ? {
               localWorkerLimit: LOCAL_WORKER_LIMIT,

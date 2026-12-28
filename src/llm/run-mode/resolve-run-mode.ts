@@ -79,6 +79,7 @@ export type ResolvedRunMode = {
    * resolver; optional only so hand-built fixtures elsewhere stay valid.
    */
   cloudWorkers?: number;
+  control?: import("../../config/llm-run-mode-config.js").FusionControl;
   /** `llm.runMode.fusion.workerReasoning`, present only when configured. */
   workerReasoning?: FusionWorkerReasoning;
   /** `llm.runMode.fusion.workerMaxOutputTokens`, present only when configured. */
@@ -555,6 +556,7 @@ export function resolveRunMode(
     ...(workerTurnModel === undefined ? {} : { workerTurnModel }),
     ...(fusion?.workerModel === undefined ? {} : { workerModelPinned: true as const }),
     workers: fusion?.workers ?? DEFAULT_FUSION_WORKERS,
+    ...(fusion?.control ? {control: fusion.control} : {}),
     cloudWorkers: fusion?.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS,
     ...(fusion?.workerReasoning === undefined
       ? {}

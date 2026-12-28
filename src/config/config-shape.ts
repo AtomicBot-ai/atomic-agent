@@ -169,6 +169,7 @@ const LLM_FUSION_KEYS: Record<keyof UserLlmFusionConfig, true> = {
   workerModel: true,
   workers: true,
   cloudWorkers: true,
+  control: true,
   workerReasoning: true,
   workerMaxOutputTokens: true,
   workerMaxSteps: true,

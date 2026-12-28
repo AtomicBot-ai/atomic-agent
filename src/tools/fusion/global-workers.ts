@@ -34,6 +34,9 @@ export class WorkerGate {
   // either one consumes no capacity in the other. FIFO among eligible jobs.
   private static readonly pending = new Set<Waiting>();
   private static localBusy = false;
+  static get hasLocalWorker(): boolean { return WorkerGate.localBusy; }
+  private static shared = new Map<string, number>();
+  private static builds = 0;
   private readonly used = new Map<string, number>();
   private readonly active = new Map<string, number>();
   private readonly peaks = new Map<string, number>();
@@ -41,7 +44,7 @@ export class WorkerGate {
   private running = 0;
   peakWorkers = 0;
 
-  constructor(readonly width: number) {
+  constructor(readonly width: number, readonly processCap?: number) {
     if (!Number.isSafeInteger(width) || width < 1) throw Error("Invalid worker limit");
   }
 
@@ -71,6 +74,9 @@ export class WorkerGate {
   private static drain(): void {
     for (const request of WorkerGate.pending) {
       const { gate, route: { pool, limit } } = request;
+      const shared = WorkerGate.shared.get(pool) ?? 0;
+      if ((gate.processCap !== undefined && WorkerGate.builds >= gate.processCap) ||
+          ((gate.processCap !== undefined || pool.startsWith("review:")) && shared >= limit)) continue;
       if (gate.reserved >= gate.width || (gate.used.get(pool) ?? 0) >= limit ||
           (pool === "local" && WorkerGate.localBusy)) continue;
       WorkerGate.pending.delete(request);
@@ -81,6 +87,8 @@ export class WorkerGate {
   }
 
   private reserve(pool: string): WorkerPermit {
+    if (!pool.startsWith("review:")) WorkerGate.builds++;
+    WorkerGate.shared.set(pool, (WorkerGate.shared.get(pool) ?? 0) + 1);
     this.reserved++;
     this.used.set(pool, (this.used.get(pool) ?? 0) + 1);
     let started = false;
@@ -103,6 +111,10 @@ export class WorkerGate {
         }
         this.used.set(pool, this.used.get(pool)! - 1);
         this.reserved--;
+        if (!pool.startsWith("review:")) WorkerGate.builds--;
+        const remaining = WorkerGate.shared.get(pool)! - 1;
+        if (remaining) WorkerGate.shared.set(pool,remaining);
+        else WorkerGate.shared.delete(pool);
         if (pool === "local") WorkerGate.localBusy = false;
         WorkerGate.drain();
       },

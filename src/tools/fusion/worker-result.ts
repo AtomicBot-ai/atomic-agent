@@ -180,6 +180,7 @@ export interface Attempt {
   files?:readonly string[]; costUsd?:number|null; reason?:string;
 }
 export interface WorkerTaskResult {
+  quotaBeforeWork?: "quota" | "rate-limit";
   delivery?:{incomplete:number; localResumes:number; readStalls:number; verified:string[]; mismatch?:string; initialLimit:number; resumeLimit:number};
   beforeTakeover?:{steps:number;tools:WorkerToolStats};
   takeoverStats?:{steps:number;tools:WorkerToolStats};

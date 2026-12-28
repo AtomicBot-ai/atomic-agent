@@ -55,6 +55,7 @@ import {
 } from "./local-leg-health.js";
 import { hasSplitProposal, splitSteer } from "./task-tree.js";
 import { WrittenFilesTracker } from "./worker-files-written.js";
+import { quotaReason } from "./standby.js";
 import { WorkerTestFailures } from "./worker-test-failures.js";
 import { passWorkerTaintToParent } from "./worker-taint.js";
 import { estimatedOutputTokens } from "./worker-fit.js";
@@ -609,6 +610,7 @@ async function runOneTask(
   const attempts:Attempt[]=[];
   let spec:Spec|undefined;
   let pendingTools=0;
+  let committedResponse=false;
   if(protectedTask(task)) {
     try {
       spec=operationSpec(task);
@@ -1502,6 +1504,7 @@ async function runOneTask(
         // The first token — not `turn_started`, which fires before the
         // request is even sent — is what ends the queue wait.
         if (event.type === "llm_event" && SERVED_EVENTS.has(event.event.type)) {
+          committedResponse=true;
           markServed();
         }
         // Backstop for a provider that emits none of the above: by the
@@ -2492,12 +2495,16 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.21 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.22 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};
   }
-  result={...result,attempts};
+  // No parsed call, stream fragment, completion or action may precede a provider change.
+  const quota = !committedResponse && !pendingTools && !stepsFinished && !filesWritten.count &&
+    !spec && !sharedSignal.aborted && result.status === "failed" && attempts.length === 1 &&
+    !result.reply && !result.stepCount && !result.tools.calls ? quotaReason(result.error) : undefined;
+  result={...result,attempts,...(quota ? {quotaBeforeWork:quota} : {})};
   // Keep the feed paired: a turn that died before it ever stepped never
   // reached the hook, and a bare `failed` line about a worker the
   // operator never saw start reads like a phantom.
