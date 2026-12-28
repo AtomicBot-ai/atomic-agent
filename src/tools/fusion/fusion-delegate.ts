@@ -1,3 +1,4 @@
+import {delegateReport} from "./delegate-report.js";
 import { withReserve, type SideReserve, type SideSwitch } from "./side-standby.js";
 import {scheduleWave, verdicts, receiptOnly} from "./wave-policy.js";
 import {basename} from "node:path";
@@ -985,7 +986,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.23 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.24 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1966,7 +1967,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.23 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.24 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -2000,7 +2001,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.23" : "V2.2";
+      const label = v24 ? "V2.24" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2013,9 +2014,7 @@ export function buildFusionDelegateTool(
         if (judged==="PARTIAL" || disk==="PARTIAL" || r.status!=="ok" || !judged) return "PARTIAL";
         return "PASS";
       };
-      const gateSummary = (v24 ? results : audited).map(r => r.id + " " + outcomeLabel(r)+
-        (v24&&r.judge?" [technical="+technicalStatus(r)+" documentation="+(r.judge.criteria?.documentation??"n.d.")+" procedure="+(r.judge.criteria?.procedure??"not assessed")+
-          " integrity="+(r.advisorReport?.integrity??r.judge.integrity??"unverified")+" files="+(r.advisorReport?.fileVerdict??"n.d.")+" scope="+(r.advisorReport?.scope?.verdict??"n.d.")+(r.advisorReport?.operation?" receipt="+r.advisorReport.operation.format+" operation="+(r.advisorReport.operation.technical??"unknown"):"")+" disk="+(r.advisorReport?.verdict??"not assessed")+"]":"")).join(", ").slice(0,360);
+      const legacySummary = v24 ? "" : audited.map(r => r.id + " " + outcomeLabel(r)).join(", ").slice(0,360);
       if(v24) for (const r of audited) {
         const issues=r.advisorReport!.issues;
         if(issues.length) notice(r.id,"disk verification — "+issues.join(", "));
@@ -2182,6 +2181,14 @@ export function buildFusionDelegateTool(
       // …and takes the turn back. One line, so the operator can see the
       // spend return to the cloud leg instead of guessing which of the
       // lines above was the last worker.
+      const outcome = delegateOutcome(results);
+      const review = v24 ? delegateReport(results, {
+        runId: run?.runId, outcome, requested, limit: maxWorkers, peak: workerGate.peakWorkers,
+        cloud: deps.isLocalWorker ? workerGate.peakFor("cloud") : undefined,
+        local: deps.isLocalWorker ? workerGate.peakFor("local") : undefined,
+        wallMs, queueMs: timings?.queuedMs ?? 0, slowestMs: timings?.slowest?.durationMs ?? 0,
+        buildChanges: switches.length, reviewChanges: sideSwitches.length, contract,
+      }, outcomeLabel, technicalStatus, deps.outputCharCap) : undefined;
       const okCount = results.filter((r) => r.status === "ok").length;
       deps.emitEvent(ctx.sessionId, {
         type: "fusion_worker",
@@ -2190,7 +2197,7 @@ export function buildFusionDelegateTool(
         phase: "finished",
         role: "orchestrator",
         model: orchestratorModel,
-        summary: okCount + "/" + results.length + " ok — " + (gateSummary ? label + " " + gateSummary : "merging"),
+        summary: okCount + "/" + results.length + " ok — " + (review ? label + " " + review.event : legacySummary ? label + " " + legacySummary : "merging"),
       });
 
       // When the pool is what held the fan-out down, the orchestrator is
@@ -2210,7 +2217,6 @@ export function buildFusionDelegateTool(
       // reading only the status merged nothing as if it were something.
       // Workers that were never served or timed out before a single step
       // count as nothing delivered too (ATO-234).
-      const outcome = delegateOutcome(results);
       const changedFiles = sumDiffStats(results);
       // What the fan-out cost on the worker leg, when its model is priced
       // (a cloud leg with a catalogue entry); a local leg resolves to no
@@ -2247,12 +2253,9 @@ export function buildFusionDelegateTool(
         {
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
-          output: (switches.length ? "Build fallback: " + switches.map(e=>e.id + " " + e.from + " -> " + e.to + " (" + e.cause + ")").join(", ") + "\n" : "") + (gateSummary ? "Advisor " + label + " " + gateSummary +
-            (v24 && results.length > 1
-              ? `\nWorkers requested ${requested}, effective limit ${maxWorkers}, peak ${workerGate.peakWorkers}. Elapsed wall ${wallMs} ms, slowest task ${timings?.slowest?.durationMs ?? 0} ms, cumulative queue ${timings?.queuedMs ?? 0} ms.`
-              : "") +
-            (v24 ? "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
-            "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n") : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
+          output: (review ? review.text + "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
+            legacySummary ? "Advisor " + label + " " + legacySummary + "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n" : "") +
+            (switches.length ? "Build fallback: " + switches.map(e=>e.id + " " + e.from + " -> " + e.to + " (" + e.cause + ")").join(", ") + "\n" : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
                ? Math.min(3600,deps.outputCharCap) : deps.outputCharCap, {
             timing,
             ...(contractLine === undefined ? {} : { contractLine }),
@@ -2274,7 +2277,7 @@ export function buildFusionDelegateTool(
           details: {
             ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
-            ...(parsed.contract || parsed.tasks.some(receiptOnly) ? {
+            ...(v24 || parsed.contract || parsed.tasks.some(receiptOnly) ? {
             taskVerdicts: verdicts(results),
             listingByTask: parsed.tasks.filter(t=>t.listingPrerequisites?.length)
               .map(t=>({id:t.id,paths:t.listingPrerequisites})),
@@ -2364,7 +2367,7 @@ export function buildFusionDelegateTool(
                 }),
           },
         },
-        { maxSummaryLength: deps.outputCharCap + 400, maxTailLines: 2000 },
+        { maxSummaryLength: deps.outputCharCap + 400, maxTailLines: review ? Number.MAX_SAFE_INTEGER : 2000 },
       );
     },
   };

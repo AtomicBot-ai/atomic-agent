@@ -362,6 +362,22 @@ function readJsonArg(value: unknown): unknown {
   }
 }
 
+// Validate decoded values, including the JSON-in-string wire variant.
+// Never silently repair a damaged instruction or echo its contents.
+function corruptPlanText(value: unknown): boolean {
+  const todo: unknown[] = [value];
+  const seen = new Set<object>();
+  while (todo.length) {
+    const item = todo.pop();
+    if (typeof item === "string" && /[\u0000\ud800-\udfff]/u.test(item)) return true;
+    if (item && typeof item === "object" && !seen.has(item)) {
+      seen.add(item);
+      for (const [k,v] of Object.entries(item)) todo.push(k,v);
+    }
+  }
+  return false;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -607,6 +623,9 @@ export function parseDelegateArgs(
     );
   }
 
+  const damaged = rawTasks.findIndex(corruptPlanText);
+  if (damaged >= 0) return fail("tasks[" + damaged + "] contains NUL or unpaired Unicode. Check the original plan before dispatch.");
+  if (corruptPlanText(readJsonArg(raw.contract))) return fail("contract contains NUL or unpaired Unicode. Check the original plan before dispatch.");
   const problems: string[] = [];
   const tasks: DelegateTask[] = [];
   // Every task whose id parsed, whatever else was wrong with it: the

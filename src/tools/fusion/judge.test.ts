@@ -413,7 +413,7 @@ describe("a node closes only on a green list (ATO-944)", () => {
   });
 });
 
-describe("Portable Judge V2.23",()=>{
+describe("Portable Judge V2.24",()=>{
   const evidence={fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true};
   const target={...TARGET,evidence};
   const context=(dir:string)=>({workingDir:dir,sessionId:"s-p",stepIndex:0,signal:new AbortController().signal});
@@ -431,7 +431,39 @@ describe("Portable Judge V2.23",()=>{
     target,pricing:undefined,complete,signal:new AbortController().signal,
   });
   const a=TASK[0]!;
-  it.each([false,true])("V2.23 binds the complete reply and listing across Judge rounds, mismatch %s",mismatch=>temp(async dir=>{
+  it("keeps all four review outcomes and obeys the checks-only contract through fusion.delegate",()=>temp(async dir=>{
+    const tasks = [1,2,3,4].map(n=>({
+      id:"review"+n, title:"Review "+n, instructions:"Write opinion"+n+".txt. [ATOMIC_NO_RETRY] Reply with only ESITO=RISERVA.",
+      files:["opinion"+n+".txt"],
+    }));
+    const checks=tasks.map(t=>({task:t.id,kind:"command",cmd:"python.exe",args:["-I","check.py",t.id]}));
+    const d=deps(dir,async()=>({content:JSON.stringify({items:[
+      {id:"a3",verdict:"PASS",why:"report"},
+      {id:"a4",verdict:"PASS",why:"procedure checked"}
+    ]})}),{
+      resolveRunMode:()=>mode({judge:target,workers:4}),
+      runChecks:async specs=>({ok:true,results:specs.map(()=>({ok:true}))}),
+    });
+    d.runTurn=async (_session,message)=>{
+      d.briefs.push(message);
+      const file=message.match(/opinion[1-4]\.txt/)![0];
+      writeFileSync(join(dir,file),"ESITO=RISERVA\nSynthetic review");
+      return {
+        session: {...createEmptySessionState({id:"s-w", workingDir:dir}),turns:[{kind:"assistant_reply",text:"ESITO=RISERVA",at:1}]},
+        reason:"reply",stepCount:1,
+      } as RunTurnResult;
+    };
+    const result=await buildFusionDelegateTool(d).run({tasks,contract:{checks}},context(dir));
+    expect(d.briefs.length).toBe(4);
+    for(const brief of d.briefs) expect(brief).not.toContain("PROVIDED:");
+    const head=result.summary.split("Only PASS closes")[0]!;
+    expect(head).toContain("checks=4/4");
+    expect(head).toContain("review1,review2,review3,review4 PASS");
+    expect(head).toContain("procedure=PASS");
+    expect(head).toContain("integrity=MATCH");
+    expect(head).toContain("runId=");
+  }));
+  it.each([false,true])("V2.24 binds the complete reply and listing across Judge rounds, mismatch %s",mismatch=>temp(async dir=>{
     const reply="x".repeat(1500)+"\nSHELL=PASS\nEXIT=0\nFIRST_ISSUE=NONE\n"+"y".repeat(1800);
     const hash=createHash("sha256").update(reply).digest("hex");
     const prompts:string[]=[];
@@ -489,7 +521,7 @@ describe("Portable Judge V2.23",()=>{
     expect(res.details.tasks).toMatchObject([{judge:{decision,execution:{listingCheck:{decision}}}}]);
   }));
 
-  it.each([true,false])("V2.23 Fusion receipt and independent procedural decision, conforming %s",ok=>temp(async dir=>{
+  it.each([true,false])("V2.24 Fusion receipt and independent procedural decision, conforming %s",ok=>temp(async dir=>{
     const id="sample_op", folder=join(dir,id);
     const files=["operation.lock","operation.log","exit_code.txt","result.json","report.md"].map(n=>id+"/"+n);
     const task={id,title:"Test",files,instructions:"Run one direct shell command and reply. No listing."};
@@ -740,7 +772,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     expect(d.briefs.length).toBe(kind==="real"?2:1);
     expect(row.status).toBe(kind==="pass"?"ok":"needs_orchestrator");
     expect(row.judge.decision).toBe(kind==="pass"?"PASS":kind==="partial"?"PARTIAL":"INSUFFICIENT_EVIDENCE");
-    expect(lines.join("\n")).toContain("V2.23");
+    expect(lines.join("\n")).toContain("V2.24");
     if(kind==="real") {
       expect(lines.join("\n")).toContain("retry 1/1");
       expect(row).toMatchObject({judgeHistory:[{decision:"FAIL"},{decision:"INSUFFICIENT_EVIDENCE"}]});
@@ -803,7 +835,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     };
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect([calls,attempts]).toEqual([2,1]);
-    expect(result.summary).toContain("V2.23 t PASS");
+    expect(result.summary).toContain("V2.24 t PASS");
   }));
   it("keeps a failed contractual check red even if the model would pass it",()=>temp(async dir=>{
     let paid=0;
@@ -819,10 +851,10 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect(d.briefs.length).toBe(2);
     expect(d.briefs[1]).toContain("Never rewrite a correct file");
-    expect(result.summary).toContain("V2.23 t PASS");
+    expect(result.summary).toContain("V2.24 t PASS");
   }));
 
-  it.each(["pass","missing","mutated"])("V2.23 T05B through Fusion: %s",scenario=>temp(async dir=>{
+  it.each(["pass","missing","mutated"])("V2.24 T05B through Fusion: %s",scenario=>temp(async dir=>{
     const prompts:string[]=[];
     const d=deps(dir,async o=>{
       prompts.push(o.prompt);

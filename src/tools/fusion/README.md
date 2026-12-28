@@ -351,3 +351,25 @@ The reserve uses its own GPT model, the current signal and the role pool.
 Operational advisors never take this route. See `sideSwitches` and attempts.
 The marker `[ATOMIC_NO_RETRY]` prevents Judge worker retries on the marked
 task and disables automatic replanning of its delegation.
+
+## Review contracts and handoff (Advisor V2.24)
+
+Only tasks listed under contract.provides get an automatic PROVIDED
+instruction. Checks run separately. A checks-only brief may explicitly ask
+for a one-line answer or a named delivery. Receipt-only tasks retain their
+three-line protocol. No terminal reply is edited on behalf of the worker.
+A check using a local script needs its own review. When a preflight must
+inspect it, authorize reading that file and the receipt in the original task.
+Interpreter flags do not replace tool approval or enforce read-only access.
+
+With evidence review enabled, read the run ID, outcome and separate worker
+peaks from the delegate result. The first table groups IDs only for identical
+displayed verdicts. Non-passing rows appear first. INCOMPLETE signals missing
+rows within the output budget. Use the existing trace for per-task details.
+A check count describes executed checks and is separate from task acceptance.
+
+Decoded plans containing NUL or an unpaired surrogate are rejected before
+dispatch. An observed shell with unavailable cmd or args has reason codes in
+omissions. FILTERED means the raw value cannot be shown. MISSING, NULL,
+INVALID_TYPE, NOT_DIRECT and DIRECT_UNKNOWN describe the observation only.
+Do not infer missing values from planned commands.

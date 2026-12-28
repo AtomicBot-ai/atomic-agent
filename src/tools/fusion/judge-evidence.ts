@@ -58,7 +58,21 @@ function shellEvidence(details:Record<string,unknown>, root:string, dir:string, 
     typeof a==="string" && /^(?:-[IBuEqvsmx]|--(?:check|quiet|verbose|noEmit|version)|test|run|unittest|pytest|discover|status|diff|build|[A-Za-z_][A-Za-z0-9_.-]{0,62}\.(?:py|js|ts|mjs|cjs))$/.test(a))
     ) ? (argv as string[]).slice() : null;
   const done=details.timedOut===false && !details.signal && !details.detached && Number.isSafeInteger(details.exitCode);
-  return {actionId,cmd:executable || localPython?cmd:null, args,
+  const shownCmd = executable || localPython ? cmd : null;
+  // Never recover a withheld value from the request or send it to the judge.
+  function reason(key: "cmd" | "args"): string {
+    if (details[key] === undefined) return "MISSING";
+    if (details[key] === null) return "NULL";
+    if (key === "cmd" ? typeof cmd !== "string" : !Array.isArray(argv)) return "INVALID_TYPE";
+    if (!direct) return details.shell === true ? "NOT_DIRECT" : "DIRECT_UNKNOWN";
+    return "FILTERED";
+  }
+  const omissions = {
+    ...(shownCmd === null ? {cmd: reason("cmd")} : {}),
+    ...(args === null ? {args: reason("args")} : {}),
+  };
+  return {actionId,cmd:shownCmd, args,
+    ...(shownCmd === null || args === null ? {omissions} : {}),
     requestedTimeoutMs:Number.isSafeInteger(details.requestedTimeoutMs)?details.requestedTimeoutMs as number:null,
     timeoutMs:Number.isSafeInteger(details.timeoutMs) && Number(details.timeoutMs)>=0 ? details.timeoutMs as number:null,
     timeoutSource:details.timeoutSource==="explicit" || details.timeoutSource==="default" ? details.timeoutSource:null,
@@ -356,6 +370,9 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
     "Assess only explicit constraints. A read's returned field is the actual inclusive line range in the visible prefix. 0/0 means no lines, null is unknown. A truncated prefix cannot prove a whole-file read. readArgs is only the request. writtenBytes is the UTF-8 payload, not necessarily final size. Do not invent a mandatory tool order or a reread.",
     input.inputProofs?.length?"Pinned read-only inputs. Counts come from complete verbose logs. A failure record can be a subtest. Missing counts are inconclusive. An expected RED is not itself a defect. "+JSON.stringify(input.inputProofs):"",
     input.task.reportFiles?.length?"Keep technical correctness separate from documentary accuracy and procedure. Technical ID assesses implementation/test evidence alone. Report ID checks the report itself. A wrong report must fail the report ID even when technical checks passed. Do not accept a missing proof.":"",
+    input.execution?.shells?.some(s => s.omissions)
+      ? "Shell omissions give availability reasons only. FILTERED is withheld by the evidence policy. Never reconstruct null fields from the planned command or infer success from omissions."
+      : "",
     "Use the full task excerpt below for instructions. The checklist's short text is only a label.",
     "For content FAIL cite an exact contiguous quote of 8+ characters from a shown file (or the final reply if no files). For procedure FAIL based on observed actions return actionIds listing the relevant E numbers, including boundary events for order violations. Explain the specific defect. Never invent IDs. File or reply quotes only establish defects in that text.",
     procedure && input.execution?.listingCheck?

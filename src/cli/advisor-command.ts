@@ -39,16 +39,17 @@ export async function advisorCommand(args:string[]):Promise<number> {
       },route,role,"offline",()=>{});
       await ask({providerId:"claude-cli",signal:new AbortController().signal,maxOutputTokens:100,prompt:"test"});
     }
-    const proof={...evidence,scheduling,control,simulated,passed:simulated.join(",")==="judge/claude-cli,judge/chatgpt-sub-2,advisor/claude-cli,advisor/chatgpt-sub-2" && evidence.passed && scheduling.passed && control.passed};
+    const review= (await import("../tools/fusion/review-self-test.js")).testReview(report.workingDir);
+    const proof={...evidence,scheduling,control,simulated,review,passed:review.passed && simulated.join(",")==="judge/claude-cli,judge/chatgpt-sub-2,advisor/claude-cli,advisor/chatgpt-sub-2" && evidence.passed && scheduling.passed && control.passed};
     const {writeFileSync}=await import("node:fs");
     const {join}=await import("node:path");
-    writeFileSync(join(report.workingDir,"evidence-223.json"),JSON.stringify(proof,null,2),{flag:"wx"});
+    writeFileSync(join(report.workingDir,"evidence-224.json"),JSON.stringify(proof,null,2),{flag:"wx"});
     process.stdout.write(JSON.stringify({...report,evidence:proof},null,2)+"\n");
     return proof.passed && report.passed && report.negativePassed?0:1;
   }
   const hash=createHash("sha256");
   if(isSea()) for await(const b of createReadStream(process.execPath)) hash.update(b);
-  process.stdout.write(JSON.stringify({advisorVersion:"2.23",build:"v223-reserve-1",sideReserve:true,noRetryMarker:true,fusionControls:true,quotaFallback:true,localWorkerLimit:1,receiptGate:true,contractListings:true,taskVerdicts:true,waveScheduling:true,globalWorkers:true,peakWorkers:true,fanoutWall:true,shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
+  process.stdout.write(JSON.stringify({advisorVersion:"2.24",build:"v224-review-1",reviewContract:true,reviewSummary:true,planTextCheck:true,shellOmissions:true,sideReserve:true,noRetryMarker:true,fusionControls:true,quotaFallback:true,localWorkerLimit:1,receiptGate:true,contractListings:true,taskVerdicts:true,waveScheduling:true,globalWorkers:true,peakWorkers:true,fanoutWall:true,shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
     sha256:isSea()?hash.digest("hex"):null,protectedTrigger:"task.files: <operationId>/operation.lock + operation.log, result.json, exit_code.txt",
     timeoutRecovery:"read-only snapshot",maxRecoveryRetries:1,writeTools:false,
     judgeHistory:true,attemptMetrics:true,protectedTakeover:false},null,2)+"\n");
