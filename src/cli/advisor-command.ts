@@ -25,16 +25,18 @@ export async function advisorCommand(args:string[]):Promise<number> {
   }
   if(cmd==="test") {
     const report=await (await import("../tools/fusion/operation-test.js")).testRecovery();
-    const proof=await (await import("../tools/fusion/procedure-self-test.js")).testEvidence(report.workingDir);
+    const evidence=await (await import("../tools/fusion/procedure-self-test.js")).testEvidence(report.workingDir);
+    const scheduling=await (await import("../tools/fusion/global-workers-self-test.js")).testWorkerGate();
+    const proof={...evidence,scheduling,passed:evidence.passed && scheduling.passed};
     const {writeFileSync}=await import("node:fs");
     const {join}=await import("node:path");
-    writeFileSync(join(report.workingDir,"evidence-218.json"),JSON.stringify(proof,null,2),{flag:"wx"});
+    writeFileSync(join(report.workingDir,"evidence-219.json"),JSON.stringify(proof,null,2),{flag:"wx"});
     process.stdout.write(JSON.stringify({...report,evidence:proof},null,2)+"\n");
     return proof.passed && report.passed && report.negativePassed?0:1;
   }
   const hash=createHash("sha256");
   if(isSea()) for await(const b of createReadStream(process.execPath)) hash.update(b);
-  process.stdout.write(JSON.stringify({advisorVersion:"2.18",build:"v218-evidence-1",shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
+  process.stdout.write(JSON.stringify({advisorVersion:"2.19",build:"v219-parallel-1",globalWorkers:true,peakWorkers:true,fanoutWall:true,shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
     sha256:isSea()?hash.digest("hex"):null,protectedTrigger:"task.files: <operationId>/operation.lock + operation.log, result.json, exit_code.txt",
     timeoutRecovery:"read-only snapshot",maxRecoveryRetries:1,writeTools:false,
     judgeHistory:true,attemptMetrics:true,protectedTakeover:false},null,2)+"\n");

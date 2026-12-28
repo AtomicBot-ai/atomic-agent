@@ -892,32 +892,20 @@ export function formatDelegateOutput(
 }
 
 /**
- * The wave's clock, for the orchestrator that has to decide how to
- * split the next one.
- *
- * Every task already states its own seconds on its block, but a model
- * reading eight of those has to do the arithmetic to find the one
- * answer that changes a plan: was this fan-out as slow as its slowest
- * task, or did most of it spend the time waiting for a slot? The first
- * says split the straggler, the second says send fewer, larger tasks.
- * Stating both is the whole point — a number the model has to derive is
- * a number it derives wrongly under a cap.
+ * Per-task statistics. Only the delegate owns the elapsed clock.
  */
 export function fanoutTimings(results: readonly WorkerTaskResult[]): {
   slowest: WorkerTaskResult | null;
-  wallMs: number;
   queuedMs: number;
 } | null {
   if (results.length === 0) return null;
   let slowest: WorkerTaskResult | null = null;
-  let wallMs = 0;
   let queuedMs = 0;
   for (const r of results) {
     if (!slowest || r.durationMs > slowest.durationMs) slowest = r;
-    wallMs = Math.max(wallMs, r.durationMs);
     queuedMs += r.queueWaitMs ?? 0;
   }
-  return { slowest, wallMs, queuedMs };
+  return { slowest, queuedMs };
 }
 
 /** `1m35s` / `12s`, matching the TUI's own per-worker clock. */
@@ -997,6 +985,12 @@ function formatUsd(usd: number): string {
 
 /** What the status table carries beyond the rows themselves. */
 export interface DelegateOutputExtras {
+  timing?: {
+    wallMs: number;
+    peakWorkers: number;
+    maxWorkers: number;
+    timings: ReturnType<typeof fanoutTimings>;
+  };
   /** The contract's verdict (`renderContractLine`), when the fan-out had one. */
   contractLine?: string;
   /** The fan-out's priced worker spend, when the worker model is priced. */
@@ -1054,10 +1048,13 @@ function renderStatusTable(
   // The clock, beside the tally: slowest task and, when the workers
   // spent real time queued, how much. Both are levers the orchestrator
   // can actually pull on the next fan-out.
-  const timings = fanoutTimings(results);
+  const timings = extra.timing ? extra.timing.timings : fanoutTimings(results);
+  const elapsed = extra.timing
+    ? `${formatSeconds(extra.timing.wallMs)} wall, peak ${extra.timing.peakWorkers}/${extra.timing.maxWorkers}, `
+    : "";
   const queued =
     timings && timings.queuedMs >= 1000
-      ? `, ${formatSeconds(timings.queuedMs)} of it queued`
+      ? `, ${formatSeconds(timings.queuedMs)} cumulative queue`
       : "";
   // Its own line, and the table's last rather than a fourth clause on
   // the head line: that line already carries the tally, the
@@ -1069,7 +1066,7 @@ function renderStatusTable(
   // inside any cap that showed the rows at all.
   const clock =
     timings && timings.slowest
-      ? `timing: ${formatSeconds(timings.wallMs)} wall, slowest [${timings.slowest.id}] ${formatSeconds(timings.slowest.durationMs)}${queued}`
+      ? `timing: ${elapsed}slowest [${timings.slowest.id}] ${formatSeconds(timings.slowest.durationMs)}${queued}`
       : null;
   const lines = results.map((r) =>
     [

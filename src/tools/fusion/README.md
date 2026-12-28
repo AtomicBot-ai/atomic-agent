@@ -295,3 +295,20 @@ These rules govern metadata only. Tool approvals and execution are
 unchanged. The Judge receives no raw stdout or environment through
 this field. The [offline self-test](../../cli/README.md#advisor-diagnostics)
 exercises both accepted and withheld arrays without starting Python.
+
+## Atomic Advisor 2.19 concurrency and timing
+
+Each delegate has a single admission gate shared across the primary worker,
+role models, waves and retries. The requested width is reduced to the capacity
+of the assigned pools after placement. Cloud roles share the cloud cap. Local
+roles with slot affinity share the slots of their provider. A secondary local
+provider without a measured pool is limited to one. The gate is scoped to one
+delegate call. It does not configure the inference server or other sessions.
+
+The trace reports requestedWorkers, maxWorkers (effective ceiling), peakWorkers
+(live worker task attempts including provider waits), wallMs (monotonic elapsed
+time from delegate entry through checks and judgments, before formatting),
+slowestTaskMs and queueSumMs (cumulative waits reported by task rows).
+Carried rows from an earlier call are excluded. Queue waits can overlap.
+The critical path remains a dependency estimate. A measured worker peak does
+not establish simultaneous model generations or parallel GPU execution.

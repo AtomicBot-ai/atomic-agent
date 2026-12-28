@@ -11,6 +11,7 @@ import {
   workerRefusalFor,
 } from "./worker-tool-policy.js";
 import { askFanoutWrite } from "./fanout-approval.js";
+import { WorkerGate, workerWidth, type WorkerRoute } from "./global-workers.js";
 import { coreWorkerOptions, legWorkerWidth } from "./worker-leg-options.js";
 import { compressToolResult } from "../../compressor/result-compressor.js";
 import type { CompressedToolResult } from "../../compressor/result-compressor.js";
@@ -128,6 +129,7 @@ import {
 import {
   delegateOutcome,
   fanoutSpend,
+  fanoutTimings,
   formatDelegateOutput,
   taskSpendUsd,
   type WorkerPricing,
@@ -322,6 +324,7 @@ export function buildFusionDelegateTool(
       "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
+      const delegateStarted = performance.now();
       // By depth, not by the id's prefix (ATO-1740): a subagent's session
       // is a worker one level down whatever its id, and a worker id still
       // counts as depth 1 when its stamp is missing or broken.
@@ -585,22 +588,10 @@ export function buildFusionDelegateTool(
           ? parsed.tasks.length
           : parsed.tasks.filter((t) => taskLegs.get(t.id)?.isWorkerLeg !== false)
               .length;
-      const wanted = Math.max(1, Math.min(requested, legTaskCount));
-      // A cloud leg has no slot pool, so nothing physical bounds the
-      // width — only the bill. `cloudWorkers` is that bound: a
-      // `maxWorkers` above it is clamped, and the result says so, since
-      // the orchestrator is the party that can re-plan around it.
-      const cloudCap = Number.isFinite(poolSize)
-        ? Number.POSITIVE_INFINITY
-        : (mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS);
-      const maxWorkers = Math.max(1, Math.min(wanted, poolSize, cloudCap));
-      const cloudCapIsBinding = maxWorkers < wanted && maxWorkers === cloudCap;
-      // The pool held this fan-out down when it ran fewer at a time than
-      // there was work for — whether the orchestrator asked for a wider
-      // number or simply had more tasks than the machine has slots.
-      const poolIsBinding =
-        !cloudCapIsBinding &&
-        (maxWorkers < wanted || maxWorkers < legTaskCount);
+      const cloudCap = mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS;
+      const primaryWidth = Math.max(
+        1, Math.min(requested, legTaskCount, slotAffine ? poolSize : cloudCap),
+      );
 
       const orchestratorModel =
         mode.orchestratorModel ??
@@ -643,7 +634,7 @@ export function buildFusionDelegateTool(
         tasks: parsed.tasks,
         taskLegs,
         tokensPerSecond: localTokensPerSecond,
-        concurrency: maxWorkers,
+        concurrency: primaryWidth,
         budgetMsFor: localBudgetMsFor,
         budgetLeftUsd:
           limits.usd === undefined
@@ -676,6 +667,22 @@ export function buildFusionDelegateTool(
           }
         }
       }
+      // Count all assigned tasks after automatic placement. Different cloud
+      // providers share one quota. Affine roles share slots by provider.
+      const routeFor = (provider: string): WorkerRoute =>
+        deps.workerSupportsSlotAffinity(provider)
+          ? { pool: "local:" + provider, limit: provider === workerProviderId ? poolSize : 1 }
+          : { pool: "cloud", limit: cloudCap };
+      const routes = parsed.tasks.map((task) =>
+        routeFor(taskLegs.get(task.id)?.providerId ?? workerProviderId),
+      );
+      const wanted = Math.min(requested, parsed.tasks.length);
+      const maxWorkers = workerWidth(requested, routes);
+      const workerGate = new WorkerGate(maxWorkers);
+      const cloudCapIsBinding = maxWorkers < wanted && routes.every(r => r.pool === "cloud");
+      const poolIsBinding = slotAffine && wanted > poolSize &&
+        routes.every(r => r.pool === "local:" + workerProviderId);
+
       // Will each task's stated output fit its time limit at that speed
       // (ATO-1363)? Advisory only: every task is dispatched. One over its
       // limit gets a warning on its row; one no allowed limit could hold
@@ -686,7 +693,7 @@ export function buildFusionDelegateTool(
           (t) => taskLegs.get(t.id)?.isWorkerLeg !== false,
         ),
         tokensPerSecond: localTokensPerSecond,
-        concurrency: maxWorkers,
+        concurrency: Math.min(maxWorkers, poolSize),
         budgetMsFor: localBudgetMsFor,
         maxBudgetMs: mode.workerTimeoutMs * WORKER_BUDGET_CEILING_FACTOR,
       });
@@ -930,7 +937,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.18 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.19 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1175,11 +1182,12 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
+            admission: () => workerGate.enter(routeFor(workerProviderId)),
             // The options every leg gets (ATO-2446, `worker-leg-options.ts`).
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers,
+              maxWorkers: Math.min(maxWorkers, poolSize),
               // ATO-1560: the workers run on the model they are shown with.
               leg: {
                 providerId: workerProviderId,
@@ -1218,8 +1226,8 @@ export function buildFusionDelegateTool(
           },
         );
       // A role model's leg (ATO-943): its own provider, label, price and
-      // width. A cloud leg takes the cloud cap; a second local server is
-      // one at a time, since its slots are nobody's measurement. The
+      // per-leg width, also subject to the delegate gate. A secondary
+      // affine server has no measured capacity and runs serially. The
       // escalation target is dropped where it is this very model.
       const rolePricing = new Map(
         [...roleLegs.values()].map((leg) => [
@@ -1261,10 +1269,12 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
+            admission: () => workerGate.enter(routeFor(leg.providerId)),
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers: legWorkerWidth(local, tasks.length, mode.cloudWorkers),
+              maxWorkers: Math.min(maxWorkers, local && leg.providerId === workerProviderId
+                ? poolSize : legWorkerWidth(local, tasks.length, mode.cloudWorkers)),
               leg: {
                 providerId: leg.providerId,
                 workerModel:
@@ -1413,8 +1423,6 @@ export function buildFusionDelegateTool(
         return expanded;
       };
 
-      // The fan-out's wall clock, for the critical-path line (ATO-1586).
-      const fanoutStartedAt = Date.now();
       const baseline = escalationTarget?.chain?.enabled || inputPins.size>0 || (v24 && protectedRun)
         ? await snapshot(ctx.workingDir, parsed.tasks.flatMap(t => t.files ?? [])) : undefined;
       let testedSnapshot: Awaited<ReturnType<typeof snapshot>> | undefined;
@@ -1840,7 +1848,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.18 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.19 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1874,7 +1882,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.18" : "V2.2";
+      const label = v24 ? "V2.19" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -1986,17 +1994,22 @@ export function buildFusionDelegateTool(
         parsed.tasks,
         results,
         localTokensPerSecond,
-        maxWorkers,
+        Math.min(maxWorkers, poolSize),
       );
       const estimateNote = renderEstimateBlock(estimates);
       // Critical path, total work and idle local slot time (ATO-1586).
       // Report only; tasks carried over from before a restart did not run
       // in this fan-out's clock.
       const carriedIds = new Set(resume?.carried.map((r) => r.id) ?? []);
+      // Monotonic elapsed time through all waves, checks and verdicts.
+      const wallMs = Math.ceil(performance.now() - delegateStarted);
+      const current = results.filter((r) => !carriedIds.has(r.id));
+      const timings = fanoutTimings(current);
+      const timing = { wallMs, peakWorkers: workerGate.peakWorkers, maxWorkers, timings };
       const pathReport = fanoutPathReport({
-        tasks: results.filter((r) => !carriedIds.has(r.id)),
+        tasks: current,
         dependencies: plan.dependencies,
-        wallMs: Date.now() - fanoutStartedAt,
+        wallMs,
         localSlots: Number.isFinite(poolSize)
           ? Math.min(maxWorkers, poolSize)
           : null,
@@ -2112,9 +2125,13 @@ export function buildFusionDelegateTool(
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
           output: (gateSummary ? "Advisor " + label + " " + gateSummary +
+            (v24 && results.length > 1
+              ? `\nWorkers requested ${requested}, effective limit ${maxWorkers}, peak ${workerGate.peakWorkers}. Elapsed wall ${wallMs} ms, slowest task ${timings?.slowest?.durationMs ?? 0} ms, cumulative queue ${timings?.queuedMs ?? 0} ms.`
+              : "") +
             (v24 ? "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
             "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n") : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
                ? Math.min(3600,deps.outputCharCap) : deps.outputCharCap, {
+            timing,
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
@@ -2137,6 +2154,10 @@ export function buildFusionDelegateTool(
             outcome,
             maxWorkers,
             requestedWorkers: requested,
+            peakWorkers: workerGate.peakWorkers,
+            wallMs,
+            slowestTaskMs: timings?.slowest?.durationMs ?? 0,
+            queueSumMs: timings?.queuedMs ?? 0,
             ...(Number.isFinite(poolSize) ? { slotPoolSize: poolSize } : {}),
             // The wave plan, for the orchestrator and the trace's tool
             // row alike — only when the contract ordered anything.

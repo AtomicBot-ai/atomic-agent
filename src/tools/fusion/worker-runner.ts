@@ -489,7 +489,9 @@ export const MAX_ESCALATIONS_PER_WORKER = 2;
  */
 export interface RunWorkerTasksOptions
   extends WorkerRunnerCoreOptions,
-    FusionWorkerRunnerOptionsExtras {}
+    FusionWorkerRunnerOptionsExtras {
+  admission?: () => Promise<import("./global-workers.js").WorkerPermit>;
+}
 
 /** The same type under the core/add-on naming. */
 export type FusionWorkerRunnerOptions = RunWorkerTasksOptions;
@@ -548,21 +550,27 @@ export async function runWorkerTasks(
   const width = Math.max(1, Math.min(options.maxWorkers, options.tasks.length));
   const runners = Array.from({ length: width }, async () => {
     for (let i = claim(); i < options.tasks.length; i = claim()) {
-      // The cap first (its row must name the cap), then the failure
-      // breaker (ATO-1406), then a stopped turn (ATO-1334, #1139):
-      // `shouldStart` is only wired when a budget cap is set.
-      const stop =
-        options.shouldStart?.() ??
-        options.shouldStartTask?.() ??
-        (options.signal.aborted ? "the turn was stopped" : undefined);
-      results[i] =
-        stop === undefined
-          ? await runOneTask(deps, options, options.tasks[i]!)
-          : notStartedResult(options.tasks[i]!, stop);
+      const permit = options.admission ? await options.admission() : undefined;
       try {
-        options.onTaskFinished?.(results[i]!);
-      } catch {
-        // An observer never takes the fan-out down.
+        // The cap first (its row must name the cap), then the failure
+        // breaker (ATO-1406), then a stopped turn (ATO-1334, #1139):
+        // `shouldStart` is only wired when a budget cap is set.
+        const stop =
+          options.shouldStart?.() ??
+          options.shouldStartTask?.() ??
+          (options.signal.aborted ? "the turn was stopped" : undefined);
+        if (stop === undefined) permit?.start();
+        results[i] =
+          stop === undefined
+            ? await runOneTask(deps, options, options.tasks[i]!)
+            : notStartedResult(options.tasks[i]!, stop);
+        try {
+          options.onTaskFinished?.(results[i]!);
+        } catch {
+          // An observer never takes the fan-out down.
+        }
+      } finally {
+        permit?.release();
       }
     }
   });
@@ -2478,7 +2486,7 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.18 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.19 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};

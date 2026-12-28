@@ -1561,14 +1561,19 @@ describe("fusion.delegate", () => {
         "2 tasks: 2 ok
         - [t1] ok — One
         - [t2] ok — Two
-        timing: 0s wall, slowest [t1] 0s
+        timing: 0s wall, peak 2/2, slowest [t1] 0s
         [t1] ok — One (1 steps, 0s, 0 tool calls, 0 errors)
         (the worker produced no reply)
         [t2] ok — Two (1 steps, 0s, 0 tool calls, 0 errors)
         (the worker produced no reply)"
       `);
       expect(result.details).not.toHaveProperty("waves");
-      const { criticalPath, ...details } = result.details;
+      const { criticalPath, wallMs, slowestTaskMs, queueSumMs, peakWorkers, ...details } = result.details;
+      const measured = result.details.tasks as WorkerTaskResult[];
+      expect(peakWorkers).toBe(2);
+      expect(wallMs).toBeGreaterThanOrEqual(0);
+      expect(slowestTaskMs).toEqual(Math.max(...measured.map(t => t.durationMs)));
+      expect(queueSumMs).toEqual(measured.reduce((n,t) => n + (t.queueWaitMs ?? 0), 0));
       expect(criticalPath).toMatchObject({ tasks: [expect.stringMatching(/^t[12]$/)] });
       expect({ ...details, tasks: rows }).toMatchInlineSnapshot(`
         {
