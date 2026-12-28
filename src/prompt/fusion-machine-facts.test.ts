@@ -392,7 +392,7 @@ describe("the facts reaching the prompt", () => {
     expect(prompt.stablePrefix).toContain("`qwen-3.5-4b`");
     // `workerSlotFootprint(16_384)` = 32,384 at the default reply cap.
     expect(prompt.stablePrefix).toContain("~32K tokens");
-    expect(prompt.stablePrefix).toContain("`maxWorkers` at most 5");
+    expect(prompt.stablePrefix).toContain("one local worker runs at a time");
     expect(prompt.stablePrefix).not.toContain("tok/s");
 
     const measured = buildPrompt({
@@ -430,6 +430,16 @@ describe("the facts reaching the prompt", () => {
     expect(before.stablePrefix).not.toContain("request slot");
     const after = buildPrompt({ ...input, liveWorkerSlots: 5 });
     expect(after.stablePrefix).toContain("5 request slots");
-    expect(after.stablePrefix).toContain("`maxWorkers` at most 5");
+    expect(after.stablePrefix).toContain("one local worker runs at a time");
+  });
+});
+
+it("recognizes Strata without borrowing the managed daemon's slot count or model", () => {
+  const providers = [
+    { id: "local-llama", kind: "llama-server", model: "managed" },
+    { id: "q", kind: "openai-compatible", baseUrl: "http://127.0.0.1:9933/v1", defaultChatModel: "qwen" },
+  ] as unknown as Providers;
+  expect(resolveFusionMachineFacts(config({ workerProvider: "q", providers }))).toMatchObject({
+    workerLeg: "local", workerModel: "qwen", workerSlots: null, workerTokenBudget: null,
   });
 });

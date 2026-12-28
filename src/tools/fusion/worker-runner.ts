@@ -490,7 +490,7 @@ export const MAX_ESCALATIONS_PER_WORKER = 2;
 export interface RunWorkerTasksOptions
   extends WorkerRunnerCoreOptions,
     FusionWorkerRunnerOptionsExtras {
-  admission?: () => Promise<import("./global-workers.js").WorkerPermit>;
+  admission?: () => Promise<import("./global-workers.js").WorkerPermit | undefined>;
 }
 
 /** The same type under the core/add-on naming. */
@@ -2486,7 +2486,7 @@ async function runOneTask(
   }
   if(task.requiredOutputs?.length && !spec){
     result={...result,delivery,notes:[...(result.notes??[]),
-      "V2.19 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
+      "V2.20 read stalls "+delivery.readStalls+" (initial/resume "+initialLimit+"/"+delivery.resumeLimit+
       "), incomplete "+delivery.incomplete+", local returns "+delivery.localResumes+"/1, advisor slots "+attempted.size+"/2"]};
     if(delivery.mismatch && !options.signal.aborted && !stopByPerson.signal.aborted)
       result={...result,status:"needs_orchestrator",error:delivery.mismatch};

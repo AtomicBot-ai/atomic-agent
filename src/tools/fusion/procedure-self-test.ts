@@ -9,7 +9,7 @@ import { JudgeTrace } from "./judge-evidence.js";
 
 // Deterministic exercise of the shipped collector. No model or shell is called.
 export async function testEvidence(root: string) {
-  const dir = join(root, "evidence-219");
+  const dir = join(root, "evidence-220");
   mkdirSync(dir);
   const target = "receipt.md";
   for (let i=0;i<80;i++) writeFileSync(join(dir,"fixture"+i+".py"),"# fixture\n",{flag:"wx"});
@@ -54,6 +54,6 @@ export async function testEvidence(root: string) {
     scope:audit?.scope?.initial===80 && audit.scope.final===80 && audit.scope.verdict==="VERIFIED" &&
       audit.fileVerdict==="VERIFIED" && audit.verdict==="VERIFIED",
   };
-  return {version:"2.19",fixture:"synthetic events, real fs.list and gate",checks,states,proof,prerequisites,
+  return {version:"2.20",fixture:"synthetic events, real fs.list and gate",checks,states,proof,prerequisites,
     scope:audit?.scope,terminal,shellArguments,passed:Object.values(checks).every(Boolean)};
 }

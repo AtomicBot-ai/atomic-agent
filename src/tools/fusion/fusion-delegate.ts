@@ -11,7 +11,7 @@ import {
   workerRefusalFor,
 } from "./worker-tool-policy.js";
 import { askFanoutWrite } from "./fanout-approval.js";
-import { WorkerGate, workerWidth, type WorkerRoute } from "./global-workers.js";
+import { LOCAL_ROUTE, LOCAL_WORKER_LIMIT, WorkerGate, workerWidth, type WorkerRoute } from "./global-workers.js";
 import { coreWorkerOptions, legWorkerWidth } from "./worker-leg-options.js";
 import { compressToolResult } from "../../compressor/result-compressor.js";
 import type { CompressedToolResult } from "../../compressor/result-compressor.js";
@@ -158,6 +158,8 @@ export interface FusionDelegateDeps extends WorkerRunnerDeps {
   servedModelOf?: (providerId: string) => Promise<string | null>;
   /** Does the worker leg keep KV-cache affinity per slot? */
   workerSupportsSlotAffinity: (providerId: string) => boolean;
+  /** Desktop engine policy, independent of transport-level slot affinity. */
+  isLocalWorker?: (providerId: string) => boolean;
   /** The fallback seam's `prepareLink`: warm the local backend once. */
   warmWorkerBackend: (providerId: string) => Promise<void>;
   /** Budget for the rendered result block. */
@@ -321,7 +323,7 @@ export function buildFusionDelegateTool(
   return {
     name: FUSION_DELEGATE_TOOL,
     description:
-      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
+      "Delegate independent tasks. Local workers run one at a time across the engine. Cloud workers can run concurrently within `maxWorkers` and the configured cloud limit. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
       const delegateStarted = performance.now();
@@ -559,29 +561,23 @@ export function buildFusionDelegateTool(
         }
       }
 
+      // Resolve once for each selected provider in this call. No model-name heuristics.
+      const destinations = new Map<string, boolean>();
+      const serial = (provider: string): boolean => {
+        if (!destinations.has(provider)) {
+          destinations.set(provider, deps.isLocalWorker?.(provider) === true);
+        }
+        return destinations.get(provider)!;
+      };
       const slotAffine = deps.workerSupportsSlotAffinity(workerProviderId);
       const poolSize = slotAffine
         ? Math.max(1, deps.slotManager.poolSize())
         : Number.POSITIVE_INFINITY;
-      // The ORCHESTRATOR decides the width. It is the party that knows
-      // what this fan-out is made of, and the `### fusion` block tells
-      // it what the machine can serve, so `runMode.workers` is only the
-      // default for a call that named nothing — never a ceiling on a
-      // larger number the model asked for. What is left bounding it is
-      // physical: you cannot run more workers than there are tasks, and
-      // on a slot-affine leg you cannot run more than the server has
-      // request slots (the rest would queue and evict each other's KV
-      // cache rather than run).
-      // A call that named no width on a LOCAL leg runs one worker at a
-      // time unless the operator pinned `runMode.fusion.workers`: the
-      // slots share one GPU, and the benchmark measured two local
-      // workers at 2.6-2.9 tok/s each against 6.4 for one — parallel is
-      // not faster there until a measurement says so, while a fan-out
-      // that overflows the shared context loses every worker at once.
-      // A cloud leg has no such pool and takes the configured default.
+      // maxWorkers sets a call-wide ceiling. Local admission is applied
+      // after placement so a local primary never throttles cloud roles.
       const requested =
         parsed.maxWorkers ??
-        (slotAffine ? (mode.workersPinned ? mode.workers : 1) : mode.workers);
+        (slotAffine && !deps.isLocalWorker ? (mode.workersPinned ? mode.workers : 1) : mode.workers);
       // Tasks a role model takes (ATO-943) are not this leg's to queue.
       const legTaskCount =
         roleLegs.size === 0
@@ -590,7 +586,7 @@ export function buildFusionDelegateTool(
               .length;
       const cloudCap = mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS;
       const primaryWidth = Math.max(
-        1, Math.min(requested, legTaskCount, slotAffine ? poolSize : cloudCap),
+        1, Math.min(requested, legTaskCount, serial(workerProviderId) ? 1 : slotAffine ? poolSize : cloudCap),
       );
 
       const orchestratorModel =
@@ -668,9 +664,11 @@ export function buildFusionDelegateTool(
         }
       }
       // Count all assigned tasks after automatic placement. Different cloud
-      // providers share one quota. Affine roles share slots by provider.
+      // providers share one quota. The desktop shares a single local lane
+      // even across different providers. Standalone embedders without the
+      // desktop policy retain the slot-based scheduling of their own pool.
       const routeFor = (provider: string): WorkerRoute =>
-        deps.workerSupportsSlotAffinity(provider)
+        serial(provider) ? LOCAL_ROUTE : deps.workerSupportsSlotAffinity(provider)
           ? { pool: "local:" + provider, limit: provider === workerProviderId ? poolSize : 1 }
           : { pool: "cloud", limit: cloudCap };
       const routes = parsed.tasks.map((task) =>
@@ -680,6 +678,7 @@ export function buildFusionDelegateTool(
       const maxWorkers = workerWidth(requested, routes);
       const workerGate = new WorkerGate(maxWorkers);
       const cloudCapIsBinding = maxWorkers < wanted && routes.every(r => r.pool === "cloud");
+      const localCount = routes.filter(r => r.pool === "local").length;
       const poolIsBinding = slotAffine && wanted > poolSize &&
         routes.every(r => r.pool === "local:" + workerProviderId);
 
@@ -937,7 +936,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.19 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.20 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -1182,12 +1181,12 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
-            admission: () => workerGate.enter(routeFor(workerProviderId)),
+            admission: () => workerGate.enter(routeFor(workerProviderId), runSignal),
             // The options every leg gets (ATO-2446, `worker-leg-options.ts`).
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers: Math.min(maxWorkers, poolSize),
+              maxWorkers: Math.min(maxWorkers, routeFor(workerProviderId).limit),
               // ATO-1560: the workers run on the model they are shown with.
               leg: {
                 providerId: workerProviderId,
@@ -1269,11 +1268,11 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
-            admission: () => workerGate.enter(routeFor(leg.providerId)),
+            admission: () => workerGate.enter(routeFor(leg.providerId), runSignal),
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers: Math.min(maxWorkers, local && leg.providerId === workerProviderId
+              maxWorkers: Math.min(maxWorkers, serial(leg.providerId) ? 1 : local && leg.providerId === workerProviderId
                 ? poolSize : legWorkerWidth(local, tasks.length, mode.cloudWorkers)),
               leg: {
                 providerId: leg.providerId,
@@ -1848,7 +1847,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.19 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.20 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -1882,7 +1881,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.19" : "V2.2";
+      const label = v24 ? "V2.20" : "V2.2";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2010,10 +2009,12 @@ export function buildFusionDelegateTool(
         tasks: current,
         dependencies: plan.dependencies,
         wallMs,
-        localSlots: Number.isFinite(poolSize)
+        localSlots: localCount ? 1 : Number.isFinite(poolSize)
           ? Math.min(maxWorkers, poolSize)
           : null,
-        isLocal: (id) => taskLegs.get(id)?.isWorkerLeg !== false,
+        isLocal: (id) => deps.isLocalWorker
+          ? serial(taskLegs.get(id)?.providerId ?? workerProviderId)
+          : taskLegs.get(id)?.isWorkerLeg !== false,
       });
       const pathNote = renderPathLine(pathReport);
 
@@ -2077,7 +2078,9 @@ export function buildFusionDelegateTool(
       // or by telling the operator which knob to turn. So the note names
       // all three things it needs: what was wanted, what actually ran
       // concurrently, and the config key that changes the second number.
-      const hint = poolIsBinding
+      const hint = localCount > 1 && wanted > 1
+        ? "\n\nLocal workers share one engine slot. Cloud workers retain the available parallel capacity."
+        : poolIsBinding
         ? `\n\nNote: ${Math.max(wanted, legTaskCount)} workers' worth of work was sent but the local server has ${poolSize} request slot${poolSize === 1 ? "" : "s"}, so only ${maxWorkers} ran at a time and the rest queued. That number comes from the machine — every slot draws on one shared llama-server context pool (\`localModels.managed.parallel\`, \`"auto"\` by default). Split into fewer, larger tasks if the queueing is costing more than the parallelism buys.`
         : cloudCapIsBinding
           ? `\n\nNote: maxWorkers ${wanted} was clamped to ${maxWorkers}, the cloud worker cap (\`llm.runMode.fusion.cloudWorkers\`); the rest queued behind them.`
@@ -2155,6 +2158,11 @@ export function buildFusionDelegateTool(
             maxWorkers,
             requestedWorkers: requested,
             peakWorkers: workerGate.peakWorkers,
+            ...(deps.isLocalWorker ? {
+              localWorkerLimit: LOCAL_WORKER_LIMIT,
+              peakLocalWorkers: workerGate.peakFor("local"),
+              peakCloudWorkers: workerGate.peakFor("cloud"),
+            } : {}),
             wallMs,
             slowestTaskMs: timings?.slowest?.durationMs ?? 0,
             queueSumMs: timings?.queuedMs ?? 0,

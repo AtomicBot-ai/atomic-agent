@@ -296,14 +296,23 @@ unchanged. The Judge receives no raw stdout or environment through
 this field. The [offline self-test](../../cli/README.md#advisor-diagnostics)
 exercises both accepted and withheld arrays without starting Python.
 
-## Atomic Advisor 2.19 concurrency and timing
+## Atomic Advisor 2.20 concurrency and timing
 
-Each delegate has a single admission gate shared across the primary worker,
-role models, waves and retries. The requested width is reduced to the capacity
-of the assigned pools after placement. Cloud roles share the cloud cap. Local
-roles with slot affinity share the slots of their provider. A secondary local
-provider without a measured pool is limited to one. The gate is scoped to one
-delegate call. It does not configure the inference server or other sessions.
+The desktop engine runs one local worker at a time across Fusion delegates,
+subagents, role assignments, sessions and retries. The local queue recognizes
+llama-server, slot-affine providers and local or LAN base URLs such as
+127.0.0.1:9933. Different local provider IDs share the same lane. Placement
+precedes capacity calculation. Cloud roles share the configured cloud cap
+within each call and can use idle capacity while local work waits.
+The overall maxWorkers ceiling still applies to mixed requests.
+
+Queued jobs hold no capacity. Cancellation removes a waiter. A worker
+returns its permit in a finally block, including on failure. The engine
+does not coordinate separate processes, external clients or the main chat.
+The policy uses the configured provider and cannot inspect proxy forwarding.
+
+peakLocalWorkers and peakCloudWorkers measure separate high-water marks.
+They can occur at different times. Use peakWorkers for the combined peak.
 
 The trace reports requestedWorkers, maxWorkers (effective ceiling), peakWorkers
 (live worker task attempts including provider waits), wallMs (monotonic elapsed
@@ -312,3 +321,12 @@ slowestTaskMs and queueSumMs (cumulative waits reported by task rows).
 Carried rows from an earlier call are excluded. Queue waits can overlap.
 The critical path remains a dependency estimate. A measured worker peak does
 not establish simultaneous model generations or parallel GPU execution.
+
+### Receipt-only worker briefs
+
+Add both `[ATOMIC_SHELL_RECEIPT_V1]` and `[ATOMIC_RECEIPT_ONLY]` to the task
+instructions when a successful shell action needs exactly three reply lines.
+Include the three lines in the task. This replaces the generic narrative and
+PROVIDED list instructions for this task. File and contract checks still run.
+Failures must be reported honestly. The full reply, digest checks and
+conflict detector are unchanged.

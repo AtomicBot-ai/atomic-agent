@@ -18,7 +18,7 @@ import { audioInputAllowedOn } from "../vision-route.js";
 import { resolveModelPricingFor } from "../resolve-model-pricing.js";
 import type { SessionUsageLedger } from "../../session/usage-meter.js";
 import type { CostAccumulator } from "../../llm/provider/cost-accumulator.js";
-import { isLocalServerUrl } from "../../llm/provider/openai/local-server-url.js";
+import { isLocalServerUrl, isLocalWorkerProvider } from "../../llm/provider/openai/local-server-url.js";
 import { ToolRegistry } from "../../tools/tool-registry.js";
 import { FileCheckpointStore, fileCheckpointsRoot } from "../../tools/os/fs/fs-checkpoint-store.js";
 import { checkpointBeforeInvoke } from "../../tools/os/fs/fs-checkpoint-targets.js";
@@ -1064,6 +1064,11 @@ export function registerRuntimeFusionAndReadScope(input: {
     },
   };
 
+  // Share the admission policy across sessions and both worker entry points.
+  const isLocalWorker = (id: string) => isLocalWorkerProvider(
+    resolveLlmConfig(getConfig()).providers.find((provider) => provider.id === id),
+  ) || providerRegistry.getProvider(id)?.capabilities.supportsSlotAffinity === true;
+
   // The orchestrator's fan-out. Registered UNCONDITIONALLY: the tool
   // re-reads `resolveRunMode()` on every call and refuses when fusion is
   // not effective, which is the correct and only gate it needs. A boot
@@ -1192,6 +1197,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       approvalRequired: dangerous.approvalRequired,
       slotManager,
       resolveRunMode: resolveCurrentRunMode,
+      isLocalWorker,
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,
@@ -1252,6 +1258,7 @@ export function registerRuntimeFusionAndReadScope(input: {
           models: (entry.userModels ?? []).map((m) => m.id),
           local: entry.kind === "llama-server" || isLocalServerUrl(entry.baseUrl ?? entry.url),
         })),
+      isLocalWorker,
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,

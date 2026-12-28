@@ -8,6 +8,7 @@ import type { AgentProfileSet } from "../../agent-profiles/index.js";
 import type { ToolDefinition } from "../tool-registry.js";
 import { costCeilingReached } from "../../agent/turn/turn-spend.js";
 import { estimateUsageCostUsd, formatUsd } from "../../llm/provider/usage-cost.js";
+import { LOCAL_ROUTE, WorkerGate } from "../fusion/global-workers.js";
 import type { DelegateTask } from "../fusion/delegate-args.js";
 import {
   allowedModels,
@@ -143,6 +144,8 @@ export interface SubagentRunDeps extends WorkerRunnerCoreDeps, SubagentLocalLegD
   isCloudProvider?: (providerId: string) => boolean;
   /** A slot-affine (local) leg runs one subagent at a time. */
   workerSupportsSlotAffinity: (providerId: string) => boolean;
+  /** Desktop engine policy, independent of transport-level slot affinity. */
+  isLocalWorker?: (providerId: string) => boolean;
   /**
    * The calling session's metadata, where its depth stamp lives. Absent,
    * or no answer for the id: depth 0, except that a worker id is always
@@ -470,7 +473,10 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
         // One at a time on a local server, as Fusion runs a fan-out that
         // named no width; a cloud leg takes the cloud worker cap.
         const local = deps.workerSupportsSlotAffinity(group.leg.providerId);
+        const serial = deps.isLocalWorker?.(group.leg.providerId) === true;
+        const gate = serial ? new WorkerGate(1) : undefined;
         return runWorkerTasks(runnerDeps, {
+          ...(gate ? { admission: () => gate.enter(LOCAL_ROUTE, runSignal) } : {}),
           // The options a Fusion leg gets too (ATO-2446). A local leg gets
           // what a Fusion local worker gets (ATO-2430, issue #490): the
           // local floors, the slot probe, and the check and fresh
@@ -478,7 +484,7 @@ export function buildSubagentRunTool(deps: SubagentRunDeps): ToolDefinition {
           ...coreWorkerOptions({
             parentSessionId: ctx.sessionId,
             tasks: group.tasks,
-            maxWorkers: legWorkerWidth(local, group.tasks.length, mode.cloudWorkers),
+            maxWorkers: legWorkerWidth(serial || local, group.tasks.length, mode.cloudWorkers),
             leg: {
               providerId: group.leg.providerId,
               workerModel: group.leg.model,

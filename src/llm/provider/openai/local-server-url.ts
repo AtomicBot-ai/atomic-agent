@@ -34,3 +34,13 @@ export function isLocalServerUrl(url: string | undefined): boolean {
   if (!host.includes(".")) return true;
   return LOCAL_NAME_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
+
+/** Admission follows the configured inference destination, regardless of slot protocol. */
+export function isLocalWorkerProvider(entry: {
+  kind?: string;
+  baseUrl?: string;
+  url?: string;
+} | undefined): boolean {
+  return entry !== undefined &&
+    (entry.kind === "llama-server" || isLocalServerUrl(entry.baseUrl ?? entry.url));
+}

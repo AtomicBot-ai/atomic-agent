@@ -174,17 +174,17 @@ describe("the machine facts in the ### fusion block", () => {
     const prefix = prefixWith([descriptor(FUSION_DELEGATE_TOOL)], FACTS);
     expect(prefix).toContain("4 request slots");
     expect(prefix).toContain("`qwen3-4b`");
-    expect(prefix).toContain("up to 4 run at once");
-    expect(prefix).toContain("`maxWorkers` at most 4");
+    expect(prefix).not.toContain("up to 4 run at once");
+    expect(prefix).toContain("one local worker runs at a time");
   });
 
   it("states a local worker's share of the context and the shared GPU", () => {
     const block = buildFusionGuidance(FACTS);
     expect(block).toContain("~24K tokens");
     expect(block).toContain("one shared context");
-    expect(block).toMatch(/overflow it together all fail/);
-    expect(block).toContain("share one GPU");
-    expect(block).toMatch(/N times slower/);
+    expect(block).toContain("Cloud roles can run in parallel");
+    expect(block).toContain("Local workers run one at a time");
+    expect(block).toContain("Allow for queue time");
     expect(block).toContain("timeouts");
     expect(block).toContain("keep briefs short");
   });
@@ -199,8 +199,8 @@ describe("the machine facts in the ### fusion block", () => {
     expect(noSlots).toContain("`qwen3-4b`");
     expect(noSlots).not.toContain("request slot");
     expect(noSlots).not.toContain("at most");
-    expect(noSlots).toContain("the fan-out narrow");
-    expect(noSlots).toContain("share one GPU");
+    expect(noSlots).toContain("local inference server");
+    expect(noSlots).toContain("Local workers run one at a time");
     // No budget known: no budget sentence.
     expect(
       buildFusionGuidance(facts({ workerLeg: "local", workerSlots: 2 })),

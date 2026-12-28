@@ -1,4 +1,5 @@
-import { WorkerGate } from "./global-workers.js";
+import { isLocalWorkerProvider } from "../../llm/provider/openai/local-server-url.js";
+import { LOCAL_ROUTE, WorkerGate } from "./global-workers.js";
 import { testWorkerGate } from "./global-workers-self-test.js";
 import { FanoutScopeRegistry } from "../../approval/fanout-scope.js";
 import { describe, expect, it } from "vitest";
@@ -94,13 +95,17 @@ const roleModels: NonNullable<ResolvedRunMode["roles"]> = {
 
 async function exercise(
   assignments: Array<"build" | "review" | "utility">,
-  requested: number, cloud = 4, local = false, slots = 2,
+  requested: number, cloud = 4, local = false, slots = 2, desktop = false,
 ) {
   let live = 0, peak = 0;
   const tool = buildFusionDelegateTool(deps({
     resolveRunMode: () => fusionMode({ workerProviderId:"default", roles:roleModels, cloudWorkers:cloud }),
     workerSupportsSlotAffinity: (id) => id==="default" || (local && id==="strata-flash-next"),
     slotManager: {poolSize:()=>slots},
+    ...(desktop ? { isLocalWorker: (id: string) => isLocalWorkerProvider(
+      id === "default" ? { kind: "llama-server" } :
+        { baseUrl: id === "strata-flash-next" ? "http://127.0.0.1:9933/v1" : "https://api.example.com" }
+    ) } : {}),
     runTurn: async () => {
       live++;
       peak=Math.max(peak,live);
@@ -186,5 +191,66 @@ describe("shared permits", () => {
   });
   it("executes the four offline CLI cases",async()=>{
     expect((await testWorkerGate()).passed).toBe(true);
+  });
+});
+
+describe("desktop local worker policy", () => {
+  it.each(["http://localhost:9933", "http://[::1]:8080/v1", "http://192.168.1.10/api"])("classifies %s", url => {
+    expect(isLocalWorkerProvider({ url })).toBe(true);
+    expect(isLocalWorkerProvider({ kind: "claude-cli" })).toBe(false);
+  });
+  it("serializes sixteen Strata Build tasks even when the role metadata says cloud", async () => {
+    const {peak,d} = await exercise(Array(16).fill("build"), 4, 4, false, 8, true);
+    expect(peak).toBe(1);
+    expect(d).toMatchObject({maxWorkers:1, peakLocalWorkers:1, peakCloudWorkers:0, localWorkerLimit:1});
+  });
+  it("serializes two different local providers including a pinned slot pool", async () => {
+    const {peak,d}=await exercise(["build","utility","build","utility"], 4,4,false,8,true);
+    expect(peak).toBe(1);
+    expect(d.maxWorkers).toBe(1);
+  });
+  it("keeps room for cloud roles alongside Qwen", async () => {
+    const {peak,d}=await exercise(["build","utility","review","review","review"],4,4,false,8,true);
+    expect(peak).toBe(4);
+    expect(d).toMatchObject({maxWorkers:4,peakLocalWorkers:1,peakCloudWorkers:3});
+  });
+  it("allows four cloud workers even with a one-slot local primary",async()=>{
+    const {peak,d}=await exercise(["review","review","review","review"],4,4,false,1,true);
+    expect(peak).toBe(4);
+    expect(d).toMatchObject({peakLocalWorkers:0,peakCloudWorkers:4});
+  });
+  it("cancels a blocked local worker while cloud work proceeds",async()=>{
+    const a = new WorkerGate(4), b = new WorkerGate(1);
+    const held=await a.enter(LOCAL_ROUTE);
+    try {
+      held.start();
+      const controller=new AbortController();
+      const pending=b.enter(LOCAL_ROUTE,controller.signal);
+      const cloud=await b.enter({pool:"cloud",limit:4});
+      cloud.start();
+      cloud.release();
+      controller.abort();
+      expect(await pending).toBeUndefined();
+      expect(b.peakFor("local")).toBe(0);
+    } finally { held.release(); }
+    const next=await b.enter(LOCAL_ROUTE);
+    next.start();
+    next.release();
+    expect(b.peakFor("local")).toBe(1);
+  });
+  it("shares the lane between simultaneous Fusion calls", async () => {
+    let count=0, peak=0;
+    const run=(id:string)=>buildFusionDelegateTool(deps({
+      isLocalWorker:()=>true,workerSupportsSlotAffinity:()=>false,
+      runTurn:async()=>{
+        peak=Math.max(peak,++count);
+        await new Promise(resolve=>setTimeout(resolve,8));
+        count--;
+        return turnResult();
+      },
+    })).run({tasks:[{id,instructions:"reply once"}]},ctx({sessionId:id}));
+    const rows=await Promise.all([run("first"),run("second")]);
+    expect(rows.map(r=>r.details.outcome)).toEqual(["all_ok","all_ok"]);
+    expect(peak).toBe(1);
   });
 });

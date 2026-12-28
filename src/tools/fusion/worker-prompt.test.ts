@@ -251,6 +251,28 @@ describe("renderWorkerBrief — the contract", () => {
     expect(brief.indexOf(requireNote)).toBeLessThan(brief.indexOf("For TASK t1:"));
   });
 
+  it("preserves the contract but requests only a receipt on explicit shell success", () => {
+    const brief = renderWorkerBrief({
+      ...TASK, instructions: "[ATOMIC_SHELL_RECEIPT_V1] [ATOMIC_RECEIPT_ONLY] Run once",
+    }, { workingDir: "/repo", contract: CONTRACT });
+    expect(brief).toContain("HD.Ship");
+    expect(brief).toContain("exactly the three receipt lines");
+    expect(brief).toContain("never claim success or invent an exit code");
+    expect(brief).not.toContain("End the reply with a");
+    expect(brief).not.toContain("findings, file paths");
+  });
+
+  it.each(["[ATOMIC_SHELL_RECEIPT_V1]", "[ATOMIC_RECEIPT_ONLY]", "ordinary task"])(
+    "preserves ordinary contract reporting with %s and a marked parent request", instructions => {
+      const brief = renderWorkerBrief({ ...TASK, instructions }, {
+        workingDir: "/repo", contract: CONTRACT,
+        originalRequest: "[ATOMIC_SHELL_RECEIPT_V1] [ATOMIC_RECEIPT_ONLY]",
+      });
+      expect(brief).toContain("End the reply with a");
+      expect(brief).not.toContain("exactly the three receipt lines");
+    },
+  );
+
   it("adds the PROVIDED rule only when there is a contract", () => {
     const withContract = renderWorkerBrief(TASK, { workingDir: "/repo", contract: CONTRACT });
     expect(withContract).toMatch(/- End the reply with a `PROVIDED:` list/);

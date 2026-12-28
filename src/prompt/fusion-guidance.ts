@@ -62,10 +62,10 @@ export function isFusionActive(
  * exactly the block a machine-less build renders.
  */
 export const FUSION_GUIDANCE = [
-  "You orchestrate: read enough to decide, plan, delegate the doing, review what comes back.",
+  "You orchestrate: plan, delegate, review.",
   "Plan openly and delegate this turn. Split independent parts, grouping small ones.",
   "One task per part, in one `fusion.delegate` call; its `files` name the paths it will produce (approved once by the operator, so the workers can write). Each `instructions` must stand alone: workers see the operator's request, not this chat.",
-  "You choose `maxWorkers`. Prefer sending more parts to workers. Your write tools are disabled.",
+  "You choose `maxWorkers`. One local worker per engine. Cloud roles can run in parallel. Prefer sending more parts to workers. Your write tools are disabled.",
   "Code edits need exact files and authorized tests in contract.checks per task. On PARTIAL or FAILED inspect the diff and new files, keep valid edits and delegate only gaps.",
   "Keep the design and the judgement: read every reply against its brief.",
   "Before accepting a fan-out: `verify.syntax` on the declared files and `verify.run` on what the request must do.",
@@ -109,20 +109,16 @@ export function formatFusionMachineLine(
   if (workerSlots !== null) {
     const slots = `${workerSlots} request slot${workerSlots === 1 ? "" : "s"}`;
     lines.push(
-      `This machine: workers run${on} on a local llama-server with ${slots}, so up to ${workerSlots} run at once and any beyond that queue behind them.`,
+      `This machine: workers run${on} on a local llama-server with ${slots}, and one local worker runs at a time.`,
     );
   } else {
-    lines.push(`This machine: workers run${on} on a local llama-server.`);
+    lines.push(`This machine: workers run${on} on a local inference server.`);
   }
   if (workerTokenBudget !== null) {
     lines.push(
-      `Each worker needs ~${Math.round(workerTokenBudget / 1000)}K tokens of that server's one shared context; workers that overflow it together all fail.`,
+      `Each worker needs ~${Math.round(workerTokenBudget / 1000)}K tokens of that server's one shared context.`,
     );
   }
-  const width =
-    workerSlots === null
-      ? "the fan-out narrow"
-      : `\`maxWorkers\` at most ${workerSlots}`;
   // Measured at daemon start; the number that turns "N times slower"
   // into minutes per file for the model choosing a width.
   const speed =
@@ -130,7 +126,7 @@ export function formatFusionMachineLine(
       ? ""
       : ` This server generates ~${tokensPerSecond} tok/s single stream.`;
   lines.push(
-    `Local workers share one GPU: N at once run about N times slower each and can hit timeouts, so keep briefs short and ${width}.${speed}`,
+    `Local workers run one at a time. To avoid timeouts, keep briefs short. Allow for queue time.${speed}`,
   );
   // The estimate has a basis on this machine or it has none. Asking
   // for `etaSeconds` without saying what to compute it from produced
@@ -141,7 +137,7 @@ export function formatFusionMachineLine(
   // tersely rather than explained.
   if (tokensPerSecond !== null) {
     lines.push(
-      `Set \`etaSeconds\`: tokens out / ${tokensPerSecond} tok/s × parallel workers + queue.`,
+      `Set \`etaSeconds\`: tokens out / ${tokensPerSecond} tok/s + queue.`,
     );
   }
   // The two limits the late guards enforce (ATO-1363): a worker with no
