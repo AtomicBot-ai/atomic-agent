@@ -11,7 +11,7 @@ import type { AgentLoopEvent } from "../../agent/agent-contract.js";
 import type { JudgeEvidenceConfig } from "../../config/llm-run-mode-config.js";
 import { estimateUsageCostUsd } from "../../llm/provider/usage-cost.js";
 import { judgeFile } from "./advisor-verification.js";
-import type { AcceptanceItem, ItemVerdict, JudgeVerdict, judgeTask } from "./judge.js";
+import type { AcceptanceItem, ItemVerdict, JudgeVerdict, VoteTrace, judgeTask } from "./judge.js";
 
 export type Decision = "PASS" | "FAIL" | "PARTIAL" | "INSUFFICIENT_EVIDENCE";
 type Input = Parameters<typeof judgeTask>[0];
@@ -399,9 +399,31 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
   ].filter(Boolean).join("\n\n");
 }
 
+type Answer = VoteTrace & {status:Decision; why:string; actionIds?:string[]};
+function voteTrace({rawVerdict,decisionSource}:Answer):VoteTrace {
+  return {rawVerdict,decisionSource};
+}
+
+// Only remove the matched negation. A second gap in the same reason still counts.
+// Never infer a positive vote from language or copy arbitrary model text into the vote fields.
+function gapSource(why:string, execution:ExecutionEvidence | undefined, procedure:boolean) {
+  const rest=why.replace(/\b(?:(?:without|no)\s+(?:truncation|clipping)|(?:not|never)\s+(?:truncated|clipped)|untruncated|(?:truncated|clipped)["']?\s*[:=]\s*false|(?:senza|nessun)\s+troncamento|non\s+troncat[oaie])\b/gi," ");
+  if (/insufficient evidence|lack of evidence|cannot (verify|confirm)|not (visible|shown)|truncat|clipped|clipping|troncat|troncament|evidenz[ae] insufficient|non (visibile|dimostrat|verificabil)/i.test(rest))
+    return "EVIDENCE_GAP";
+  if (procedure && rest!==why) {
+    const reads=execution?.actions?.filter(a=>a.tool==="os.fs.read");
+    if (!reads?.length || reads.some(a=>{
+      const c=a.readCoverage;
+      return a.status!=="ok" || !c || c.truncated!==false || c.startLine!==1 ||
+        !Number.isSafeInteger(c.totalLines) || c.totalLines<1 || c.endLine!==c.totalLines;
+    })) return "READ_COVERAGE";
+  }
+  return undefined;
+}
+
 function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, input:Input) {
   const unknown="INSUFFICIENT_EVIDENCE" as const;
-  const answers=new Map<string,{status:Decision; why:string;actionIds?:string[]}>();
+  const answers=new Map<string,Answer>();
   let rows:unknown;
   try {rows=JSON.parse(body.slice(body.indexOf("{"),body.lastIndexOf("}")+1))?.items;}catch{return;}
   if(!Array.isArray(rows) || !rows.length)return;
@@ -412,9 +434,10 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
     let status:Decision=unknown;
     if(why && row.verdict==="PASS" && row.pass===undefined)status="PASS";
     if(why && row.verdict==="PARTIAL")status="PARTIAL";
-    const gap=/insufficient evidence|lack of evidence|cannot (verify|confirm)|not (visible|shown)|truncat|clipped|troncato|troncata|evidenz[ae] insufficient|non (visibile|dimostrat|verificabil)/i.test(why);
-    if(gap)status=unknown;
+    const rawVerdict:Decision|null=["PASS","FAIL","PARTIAL",unknown].includes(row.verdict)?row.verdict:null;
     const proc=needs.find(i=>i.id===row.id)?.kind==="instructions";
+    const gap=gapSource(why,input.execution,proc && status==="PASS");
+    if(gap)status=unknown;
     const ids:unknown=row.actionIds;
     const actions=input.execution?.actions??[];
     const valid=proc && Array.isArray(ids) && ids.length>0 && ids.length<=12 &&
@@ -431,18 +454,20 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
     // A positive procedure result cannot mask an unresolved operation,
     // a denied action or an omitted segment of the timeline.
     if(proc && status==="PASS" && input.execution?.finalReplyMatch===false) {
-      answers.set(row.id,{status:unknown,why:"Final reply digest differs from the terminal event."});
+      answers.set(row.id,{status:unknown,rawVerdict,decisionSource:"REPLY_MISMATCH",why:"Final reply digest differs from the terminal event."});
       continue;
     }
     if(proc && status==="PASS" && (input.execution?.omitted || input.execution?.sessionsOmitted ||
         actions.some(a=>a.classification==="blocking" || a.classification==="violation"))) {
-      answers.set(row.id,{status:unknown,why:"Unresolved tool error, denial or omitted events. Check procedure."});
+      answers.set(row.id,{status:unknown,rawVerdict,decisionSource:"ACTION_GAP",why:"Unresolved tool error, denial or omitted events. Check procedure."});
       continue;
     }
-    answers.set(row.id,{status,...(status==="FAIL" && cited?{actionIds:[...cited]}:{}),why:status===unknown && row.verdict==="FAIL"?
+    const decisionSource=gap ?? (!why || !rawVerdict ? "INVALID_ANSWER" :
+      rawVerdict===status ? "MODEL" : rawVerdict==="FAIL" ? "CITATION" : "INVALID_ANSWER");
+    answers.set(row.id,{status,rawVerdict,decisionSource,...(status==="FAIL" && cited?{actionIds:[...cited]}:{}),why:status===unknown && row.verdict==="FAIL"?
       "No verifiable defect citation or missing evidence: "+why : why||"invalid verdict"});
   }
-  return needs.map(i=>answers.get(i.id)??{status:unknown,why:"no verdict for "+i.id});
+  return needs.map((i):Answer=>answers.get(i.id)??{status:unknown,rawVerdict:null,decisionSource:"INVALID_ANSWER",why:"no verdict for "+i.id});
 }
 
 export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:ItemVerdict[],needs:AcceptanceItem[]):Promise<JudgeVerdict>{
@@ -552,15 +577,16 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
         if(q.kind!=="instructions")return;
         if(parsed[i]?.status==="FAIL" && control.decision!=="FAIL")return;
         const label=control===input.execution?.listingCheck?"Listing prerequisites: ":"Terminal receipt: ";
-        parsed[i]={status:control.decision,why:label+control.code+("diagnostic" in control && control.diagnostic?" "+JSON.stringify(control.diagnostic):""),actionIds:control.actionIds};
+        parsed[i]={status:control.decision,rawVerdict:parsed[i]!.rawVerdict,
+          decisionSource:control===input.execution?.listingCheck?"LISTING_CHECK":"TERMINAL_CHECK",why:label+control.code+("diagnostic" in control && control.diagnostic?" "+JSON.stringify(control.diagnostic):""),actionIds:control.actionIds};
       });
     }
-    rounds.push(questions.map((q,i)=>({id:q.id,decision:parsed[i]!.status})));
+    rounds.push(questions.map((q,i)=>({id:q.id,...voteTrace(parsed[i]!),decision:parsed[i]!.status})));
     let j=0;
     const answers:NonNullable<typeof previous>=needs.map((_,i)=>
       previous && previous[i]!.status!=="INSUFFICIENT_EVIDENCE"?previous[i]!:parsed[j++]!);
     const all=[...facts,...needs.map((item,i):ItemVerdict=>({
-      id:item.id,...(answers[i]!.actionIds?{actionIds:answers[i]!.actionIds}:{}),decision:answers[i]!.status,pass:answers[i]!.status==="PASS",why:answers[i]!.why,
+      id:item.id,...voteTrace(answers[i]!),...(answers[i]!.actionIds?{actionIds:answers[i]!.actionIds}:{}),decision:answers[i]!.status,pass:answers[i]!.status==="PASS",why:answers[i]!.why,
       by:answers[i]!.status==="FAIL"||answers[i]!.status==="PASS"?"judge":"skipped",
     }))].sort((a,d)=>Number(a.id.slice(1))-Number(d.id.slice(1)));
     if(answers.some(a=>a.status==="FAIL"))return complete("FAIL",all);

@@ -373,3 +373,16 @@ dispatch. An observed shell with unavailable cmd or args has reason codes in
 omissions. FILTERED means the raw value cannot be shown. MISSING, NULL,
 INVALID_TYPE, NOT_DIRECT and DIRECT_UNKNOWN describe the observation only.
 Do not infer missing values from planned commands.
+
+## Evidence Judge (Advisor V2.25)
+
+Each parsed item in judge.rounds stores rawVerdict, decision and decisionSource.
+The same fields on judged items describe the selected round. A missing or
+unrecognized verdict is null. Checks and file facts have no model vote.
+The raw response is never persisted by these fields. Always use decision
+for acceptance. Earlier records may lack the additional fields.
+
+An explicit negative phrase such as "without truncation" does not by itself
+indicate an evidence gap. For a procedure PASS relying on that phrase, all
+recorded reads must have successful, complete coverage. Other gaps, mandatory
+controls, omitted events and failed integrity checks remain in force.

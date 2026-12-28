@@ -138,7 +138,16 @@ export function renderAcceptanceBlock(items: readonly AcceptanceItem[]): string 
   ].join("\n");
 }
 
-export interface ItemVerdict {
+export type DecisionSource = "MODEL" | "INVALID_ANSWER" | "EVIDENCE_GAP" | "READ_COVERAGE"
+  | "REPLY_MISMATCH" | "ACTION_GAP" | "TERMINAL_CHECK" | "LISTING_CHECK" | "CITATION";
+export interface VoteTrace {
+  /** Validated enum only. No raw model response is persisted. */
+  rawVerdict: Decision | null;
+  decisionSource: DecisionSource;
+}
+type EvidenceRound = {id:string;decision:Decision} & VoteTrace;
+
+export interface ItemVerdict extends Partial<VoteTrace> {
   actionIds?:string[];
   category?: "procedure"|"content"|"fact"|"documentation";
   decision?: Decision;
@@ -159,7 +168,7 @@ export interface JudgeVerdict {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
-  rounds?: {id:string;decision:Decision}[][];
+  rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
   technical?:Decision;
   procedureReview?:boolean;
@@ -477,7 +486,7 @@ export interface JudgeSummary {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
-  rounds?: {id:string;decision:Decision}[][];
+  rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
   technical?:Decision;
   procedureReview?:boolean;
