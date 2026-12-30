@@ -251,8 +251,15 @@ export class TaskStore {
   constructor(options: TaskStoreOptions) {
     mkdirSync(dirname(options.dbFile), { recursive: true });
     this.db = new DatabaseCtor(options.dbFile);
-    this.db.pragma("journal_mode = WAL");
-    applyMigrations(this.db);
+    try {
+      this.db.pragma("journal_mode = WAL");
+      applyMigrations(this.db);
+    } catch (error) {
+      // A caller cannot close a failed constructor. On Windows this handle
+      // would keep a rejected import snapshot locked until process exit.
+      try { this.db.close(); } catch { /* preserve the migration failure */ }
+      throw error;
+    }
     this.runOwnersUnavailable = ensureRunOwnerColumn(this.db);
     const withOwners = this.runOwnersUnavailable === null;
     this.budgetsUnavailable = ensureBudgetColumns(this.db);

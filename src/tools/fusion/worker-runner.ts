@@ -464,6 +464,7 @@ export interface WorkerRunnerDeps
   extends WorkerRunnerCoreDeps,
     FusionWorkerRunnerDepsExtras {
   recoveryCanary?:string;
+  resultGate?: (task:string) => import("./result-proof.js").ResultGate | undefined;
   observeJudgeAction?: (task: string, dir: string, leg: string, event: AgentLoopEvent, info?:import("./judge-evidence.js").LegInfo) => void;
 }
 
@@ -761,7 +762,7 @@ async function runOneTask(
   let pending: { slot: Slot; cause: string } | undefined;
   let advisorShell = false;
   // One latch per task, shared by its successive worker legs only.
-  const receipt = receiptOnly(task) ? {due:false} : undefined;
+  const receipt = receiptOnly(task) ? {due:false} : deps.resultGate?.(task.id);
   const legs:WorkerLeg[] = [];
   let restartAfterAdvice = false;
   let fileOnly = true;

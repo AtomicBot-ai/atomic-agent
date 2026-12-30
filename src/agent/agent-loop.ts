@@ -461,7 +461,9 @@ export class AgentLoop {
               : `${noticeForThisStep}\n\n${taken.notice}`;
         }
       }
-      if (options.fusionReceipt?.due) {
+      if (options.fusionReceipt?.mode === "result") {
+        noticeForThisStep = [noticeForThisStep,options.fusionReceipt.notice].filter(Boolean).join("\n\n") || undefined;
+      } else if (options.fusionReceipt?.due) {
         const receiptNotice="Shell step closed. Now use reply only, with the three required receipt lines. Report any failure truthfully.";
         noticeForThisStep=[noticeForThisStep,receiptNotice].filter(Boolean).join("\n\n");
       }
@@ -569,7 +571,7 @@ export class AgentLoop {
             ...(options.fusionReceipt ? {fusionReceipt:options.fusionReceipt} : {}),
             ...(finalizationStep && !options.fusionReceipt?.due ? { terminalOnly: true } : {}),
             ...(options.fusionReceipt?.due
-              ? { toolSet: {names:["reply"], reason:"Shell receipt is due"} }
+              ? { toolSet: {names:["reply"], reason:options.fusionReceipt.mode==="result" ? "Result reply is due" : "Shell receipt is due"} }
               : replanSet !== null
               ? { toolSet: replanSet }
               : stallSignal?.phase === "cut"

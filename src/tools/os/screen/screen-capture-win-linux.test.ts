@@ -254,7 +254,7 @@ describe("Linux capture", () => {
       args: ["-c", LINUX_WHICH_SCRIPT, "sh", "gnome-screenshot", "spectacle", "scrot", "import", "magick", "convert"],
     });
     expect(host.calls[1]!.command).toBe("scrot");
-    expect(host.calls[1]!.args[0]).toMatch(/atomic-agent-screens\/s1\/screen-20261025-142233-417\.png$/);
+    expect(host.calls[1]!.args[0]).toMatch(/atomic-agent-screens[\\/]s1[\\/]screen-20261025-142233-417\.png$/);
     expect(host.calls).toHaveLength(2);
     expect(host.calls[1]!.env?.DISPLAY).toBe(":0");
     expect(host.calls[1]!.env?.GITHUB_TOKEN).toBeUndefined();

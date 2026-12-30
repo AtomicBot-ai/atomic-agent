@@ -12,7 +12,8 @@ import {
 } from "./check-typescript-syntax.js";
 
 /** This repository's own tsc, resolved through the `.bin` symlink. */
-const REAL_TSC = realpathSync(resolve(process.cwd(), "node_modules/.bin/tsc"));
+const binary = process.platform==="win32" ? "tsc.cmd" : "tsc";
+const REAL_TSC = realpathSync(resolve(process.cwd(), "node_modules/.bin",binary));
 
 let dir: string;
 
@@ -34,7 +35,8 @@ async function project(): Promise<string> {
   );
   await mkdir(join(dir, "src"));
   await mkdir(join(dir, "node_modules", ".bin"), { recursive: true });
-  await symlink(REAL_TSC, join(dir, "node_modules", ".bin", "tsc"));
+  await symlink(REAL_TSC, join(dir, "node_modules", ".bin", binary));
+  if (process.platform==="win32") await symlink(resolve("node_modules/typescript"),join(dir,"node_modules","typescript"),"junction");
   return dir;
 }
 
@@ -43,7 +45,7 @@ describe("findTsconfig / findTscBinary", () => {
     await project();
     await mkdir(join(dir, "src", "deep"));
     expect(findTsconfig(join(dir, "src", "deep"))).toBe(join(dir, "tsconfig.json"));
-    expect(findTscBinary(join(dir, "src"))).toBe(join(dir, "node_modules", ".bin", "tsc"));
+    expect(findTscBinary(join(dir, "src"))).toBe(join(dir, "node_modules", ".bin", binary));
   });
 });
 

@@ -141,6 +141,19 @@ describe("AgentLoop fusion seams", () => {
     expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
   });
 
+  it("uses reply-only grammar for a verified output without asking for a shell receipt",async()=>{
+    const seen:LlmStreamParams[]=[];
+    const loop=new AgentLoop({registry:buildDefaultToolRegistry(),slotManager:new SlotManager(2),
+      grammar:await buildGrammar(PLAIN_INSTRUCT_PROFILE),profile:PLAIN_INSTRUCT_PROFILE,
+      llmComplete:async params=>{seen.push(params);return makeCompletion(JSON.stringify([{tool:"reply",args:{text:"YES"}}]));},
+      toolDescriptors:TOOLS,capabilities:CAPS,skillCatalog:SKILLS});
+    await loop.runTurn(createEmptySessionState({id:"s-result",workingDir}),
+      turnOptions({fusionReceipt:{mode:"result",due:true,notice:"Verified output saved."},maxSteps:3,autoContinue:false}));
+    expect(Array.from(grammarToolNames(seen[0]!.grammar)??[])).toEqual(["reply"]);
+    expect(seen[0]!.prompt).toContain("Verified output saved.");
+    expect(seen[0]!.prompt).not.toContain("Shell step closed");
+  });
+
   it("a pinned turn is built for the resolved slice and forwards providerId to llmComplete", async () => {
     const seen: LlmStreamParams[] = [];
     const modes: Array<ResolvedModelMode | undefined> = [];

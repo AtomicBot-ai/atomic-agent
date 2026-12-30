@@ -42,8 +42,8 @@ describe("linuxLocalSocketMasks", () => {
     // The runtime folder is listed once, with its known sockets inside.
     const runtime = masks.filter((m) => m.path === "/run/user/1000");
     expect(runtime).toHaveLength(1);
-    expect(runtime[0]?.inner).toContain("/run/user/1000/bus");
-    expect(runtime[0]?.inner).toContain("/run/user/1000/podman");
+    expect(runtime[0]?.inner).toContain(join("/run/user/1000","bus"));
+    expect(runtime[0]?.inner).toContain(join("/run/user/1000","podman"));
   });
 
   it("adds a custom runtime folder and extra socket files, skipping relative ones", () => {

@@ -130,6 +130,9 @@ export interface ToolContext {
 }
 
 export interface ToolDefinition {
+  /** Reauthorize and reconstruct a sealed result without reissuing the effect. */
+  verifyReceipt?: (args:Record<string,unknown>, ctx:ToolContext,
+    read:(path:string)=>Promise<CompressedToolResult>) => Promise<CompressedToolResult | undefined>;
   name: string;
   description: string;
   readonly: boolean;
@@ -316,9 +319,21 @@ export class ToolRegistry {
           op=candidate;
         } catch(error) {
           const verify=this.verifyOperation;
-          if(!(error instanceof UnresolvedOperation) || !verify)throw error;
+          if (!(error instanceof UnresolvedOperation)) throw error;
+          const local = tool.verifyReceipt;
+          if (!verify && (!local || error.state !== "ready")) throw error;
           const recovery=await this.journal.reconcile(error.operationId,candidate,ctx.signal,
-            (id,state)=>verify(name,callArgs,ctx,id,state),this.knownSecrets());
+            async (id,state) => {
+              if (verify) return verify(name,callArgs,ctx,id,state);
+              if (!local || state !== "ready") return;
+              // Reuse the registered read with its current scope and masks.
+              // Never recurse into effect journaling or a replacement writer.
+              const reader = this.tools.get("os.fs.read");
+              if (!reader?.readonly) return;
+              try {
+                return await local(callArgs,ctx,path => reader.run({path},ctx));
+              } catch { return; }
+            },this.knownSecrets());
           const source=tool.untrustedOutput??tool.externalSource;
           if(source)this.onUntrustedOutput?.(ctx.sessionId,source);
           const recovered:JournalResult=recovery.result;

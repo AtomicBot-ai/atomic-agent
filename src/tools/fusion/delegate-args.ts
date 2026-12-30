@@ -671,7 +671,12 @@ export function parseDelegateArgs(
       problems.push(label+".listingPrerequisites must contain 1-12 distinct safe workspace paths separate from outputs");
     const requiredReads = validRequiredReads(entry.requiredReads, files,
       validPin(entry.outputRoot) ? entry.outputRoot : undefined) ? entry.requiredReads : undefined;
-    if (entry.requiredReads !== undefined && !requiredReads)
+    // Some compatible servers emit [] for an absent optional field. Treat it
+    // as omitted only when the brief explicitly states that no read is needed.
+    // The independent request check still restores any real obligations.
+    const emptyByInstruction = Array.isArray(entry.requiredReads) && entry.requiredReads.length === 0 &&
+      /(?:^|[.,!]\s+)(?:no reading is needed|senza leggere file|nessuna lettura richiesta)[.!]?$/i.test(instructions ?? "");
+    if (entry.requiredReads !== undefined && !requiredReads && !emptyByInstruction)
       problems.push(label + ".requiredReads needs 1-12 distinct workspace inputs with optional inclusive startLine and endLine");
     const evidenceInputs = readFiles(entry.evidenceInputs,label+".evidenceInputs",problems);
     const reportFiles = readFiles(entry.reportFiles,label+".reportFiles",problems);

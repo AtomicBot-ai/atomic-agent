@@ -16,7 +16,7 @@
  */
 
 import { readFileSync, rmSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 export const APP_INSTALL_RECORD = "install.json";
 export const APP_SHORTCUT_FOLDER_NAME = "Atomic Apps";
@@ -30,14 +30,14 @@ export interface ShortcutPlace {
 /** The folder this platform's launchers go in, or null where there is none. */
 export function appShortcutFolder(place: ShortcutPlace): string | null {
   const { platform, home, env } = place;
-  if (platform === "darwin") return join(home, "Applications", APP_SHORTCUT_FOLDER_NAME);
+  if (platform === "darwin") return posix.join(home, "Applications", APP_SHORTCUT_FOLDER_NAME);
   if (platform === "win32") {
     const roaming = env.APPDATA && win32.isAbsolute(env.APPDATA) ? env.APPDATA : win32.join(home, "AppData", "Roaming");
     return win32.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", APP_SHORTCUT_FOLDER_NAME);
   }
   if (platform === "linux" || platform === "freebsd" || platform === "openbsd") {
-    const data = env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : join(home, ".local", "share");
-    return join(data, "applications");
+    const data = env.XDG_DATA_HOME && posix.isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : posix.join(home, ".local", "share");
+    return posix.join(data, "applications");
   }
   return null;
 }

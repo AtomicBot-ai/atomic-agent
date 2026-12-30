@@ -145,7 +145,7 @@ export interface BatchExecutionContext {
    * Enforced here rather than by narrowing the prompt's tool catalog,
    * which is stable-prefix bytes.
    */
-  fusionReceipt?: { due: boolean };
+  fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
   terminalOnly?: boolean;
   /**
    * The only names this step may run (`step-tool-set.ts`): the final

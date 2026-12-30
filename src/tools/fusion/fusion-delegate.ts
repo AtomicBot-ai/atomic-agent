@@ -8,6 +8,7 @@ import {pinInputs,type InputProof} from "./evidence-inputs.js";
 import {checkRoot} from "./delivery.js";
 import { protectedTask } from "./operation-recovery.js";
 import type { Attempt } from "./worker-result.js";
+import { ResultProof, resultRule } from "./result-proof.js";
 import { JudgeTrace } from "./judge-evidence.js";
 import type { ApprovalCategory } from "../../approval/approval-level.js";
 import {
@@ -966,6 +967,10 @@ export function buildFusionDelegateTool(
           : roleUsage.side(call => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId }),deps.resolveWorkerPricing);
       const actionTraces = new Map<string,JudgeTrace>();
       const v24 = !!mode.judge?.evidence && !!sideComplete;
+      const onlyTask = parsed.tasks.length === 1 && !parsed.contract && !resumeRequest &&
+        mode.isolation !== "worktree" && v24 ? parsed.tasks[0] : undefined;
+      const rule = onlyTask && !receiptOnly(onlyTask) ? resultRule(onlyTask, originalRequest) : undefined;
+      const proof = rule ? new ResultProof(rule) : undefined;
       const workerDeps: FusionDelegateDeps = sideComplete === undefined ? {...deps, roleUsage} : {
         ...deps, roleUsage, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
           if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
@@ -976,11 +981,12 @@ export function buildFusionDelegateTool(
           }
           return sideComplete(call);
         }) : sideComplete,
+        ...(proof ? {resultGate:(id:string) => id === onlyTask?.id ? proof.gate : undefined} : {}),
         ...(v24 ? {observeJudgeAction:(id,dir,leg,event,info) => {
           let trace = actionTraces.get(id);
           if (!trace) {
             const task=parsed.tasks.find(t=>t.id===id);
-            trace = new JudgeTrace(mode.judge?.evidence?.maxActions,task?.files,task?.listingPrerequisites);
+            trace = new JudgeTrace(mode.judge?.evidence?.maxActions,task?.files,task?.listingPrerequisites,id === onlyTask?.id ? proof : undefined);
             actionTraces.set(id, trace);
           }
           trace.observe(ctx.workingDir,dir,leg,event,info);
@@ -1776,6 +1782,8 @@ export function buildFusionDelegateTool(
             };
             const verdict = await judgeTask({
               onJudgeUsage:record,
+              ...(proof && task.id === onlyTask?.id ? { resultProof:proof,
+                ...(originalRequest ? {resultRequest:originalRequest} : {}) } : {}),
               inputProofs:inputPins.get(task.id)??[],
               task,
               execution: actionTraces.get(row.id)?.snapshot(),

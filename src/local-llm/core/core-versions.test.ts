@@ -8,6 +8,12 @@ import { isCoreBackendInstalled } from "./core-backend.js";
 import { retireOlderCores, type CoreControlClient } from "./core-client.js";
 
 const dirs: string[] = [];
+// The mock Core has no OS process. Never probe a real PID or port here.
+vi.mock("../server/process-release.js", async (load) => ({
+  ...await load<typeof import("../server/process-release.js")>(),
+  waitForProcessRelease: async () => ({released:true, waitedMs:0}),
+}));
+
 function fixture() { const dir = mkdtempSync(join(tmpdir(), "core-versions-")); dirs.push(dir); return dir; }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 

@@ -1,3 +1,4 @@
+import * as fileIndexes from "./composition/runtime-file-index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ const unexpected = (): never => { throw new Error("No external operation in star
 let dir: string;
 let previous: Map<string, string | undefined>;
 let runtime: AgentRuntime | undefined;
+let acquiredIndex: ReturnType<typeof fileIndexes.createRuntimeFileIndex>;
 let acquiredMemory: memoryStores.RuntimeMemoryStores | undefined;
 let acquiredSessions: SessionStore | undefined;
 let acquiredShell: ShellJobRegistry | undefined;
@@ -53,7 +55,7 @@ beforeEach(() => {
   for (const key of Object.keys(process.env)) if (key.startsWith("ATOMIC_AGENT_") || key === "TELEGRAM_BOT_TOKEN" || key === "DISCORD_BOT_TOKEN" || key === "GITHUB_TOKEN") { previous.set(key, process.env[key]); delete process.env[key]; }
   for (const [key, value] of Object.entries({ ATOMIC_AGENT_STATE_DIR: dir, ATOMIC_AGENT_GRAMMARS_DIR: join(process.cwd(), "grammars"), ATOMIC_AGENT_BROWSER_ENABLED: "false", ATOMIC_AGENT_TASKS_ENABLED: "true", ATOMIC_AGENT_TASKS_RUN_ON_CREATE: "false", ATOMIC_AGENT_TASKS_SCHEDULER_ENABLED: "true", ATOMIC_AGENT_TASKS_SCHEDULER_TICK_MS: "3600000" })) { if (!previous.has(key)) previous.set(key, process.env[key]); process.env[key] = value; }
   resetConfigCache();
-  runtime = undefined; acquiredMemory = undefined; acquiredSessions = undefined; acquiredShell = undefined;
+  runtime = undefined; acquiredIndex = undefined; acquiredMemory = undefined; acquiredSessions = undefined; acquiredShell = undefined;
   acquiredManager = undefined; acquiredTelemetry = undefined; acquiredProviders = undefined; events = [];
   browser = {
     ensureReady: async () => unexpected(), shutdown: vi.fn(async () => {}), snapshot: async () => unexpected(),
@@ -67,6 +69,7 @@ afterEach(async () => {
     else {
       // Baseline has no whole-boot rollback. This test, rather than production, owns fault-fixture disposal.
       await acquiredManager?.shutdown(); await browser.shutdown(); acquiredShell?.endAll();
+      await acquiredIndex?.close();
       acquiredSessions?.close(); acquiredMemory?.profileStore.close(); acquiredMemory?.lessonStore.close();
       acquiredMemory?.procedureStore.close(); acquiredMemory?.notesStore.close();
       await acquiredTelemetry?.getAnalytics()?.shutdown(); await acquiredTelemetry?.getErrorReporter()?.shutdown();
@@ -80,6 +83,11 @@ afterEach(async () => {
   }
 });
 function observePhases() {
+  const makeIndex = fileIndexes.createRuntimeFileIndex;
+  vi.spyOn(fileIndexes,"createRuntimeFileIndex").mockImplementation(input => {
+    acquiredIndex = makeIndex(input);
+    return acquiredIndex;
+  });
   const createTelemetry = observability.createRuntimeObservability;
   vi.spyOn(observability, "createRuntimeObservability").mockImplementation((...args) => { events.push("observability"); acquiredTelemetry = createTelemetry(...args); return acquiredTelemetry; });
   const prepareLocal = localProfile.prepareRuntimeLocalProfile;

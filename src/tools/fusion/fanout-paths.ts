@@ -1,4 +1,4 @@
-import { dirname, parse, relative, resolve } from "node:path";
+import { dirname, parse, resolve } from "node:path";
 import { homedir } from "node:os";
 
 import { isInside } from "../../approval/fanout-scope.js";
@@ -43,7 +43,7 @@ const PATH_IN_PROSE = process.platform === "win32"
 /** Roots too broad to hand to a fan-out, however the brief was written. */
 function isTooBroad(dir: string): boolean {
   const home = homedir();
-  return dir === parse(dir).root || relative(home, dir) === "" || relative(resolve(home, ".."), dir) === "";
+  return dir === parse(dir).root || isInside(dir, home);
 }
 
 function collectFromText(text: string, workingDir: string): string[] {

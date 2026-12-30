@@ -223,7 +223,8 @@ export function renderWorkerBrief(
     `TASK ${task.id}: ${task.title}`,
     ``,
     task.instructions,
-    ...(task.requiredReads ? ["Mandatory os.fs.read inputs (inclusive line numbers, both absent means whole file): "+JSON.stringify(task.requiredReads)] : []),
+    ...(task.requiredReads ? ["Mandatory os.fs.read: "+task.requiredReads.map(r =>
+      JSON.stringify(r.path)+(r.startLine === undefined ? " (whole)" : " (lines "+r.startLine+"-"+r.endLine+" inclusive)")).join(", ")] : []),
     ...(receiptOnly && task.listingPrerequisites?.length
       ? ["Opening listing must attest these workspace entries (including contract dependencies): "+JSON.stringify(task.listingPrerequisites)]
       : []),

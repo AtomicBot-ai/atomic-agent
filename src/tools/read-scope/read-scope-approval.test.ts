@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import {
   ApprovalGate,
@@ -28,9 +28,10 @@ describe("a read outside the scope asks through the ladder", () => {
   let innerShells: number;
   let readScope: ReadScope;
   // Lexical and off the temp directory, which is scratch and never asked about.
-  const home = "/srv/homes/me";
-  const elsewhere = "/srv/homes/other-run/work";
+  const home = resolve("/srv/homes/me");
+  const elsewhere = resolve("/srv/homes/other-run/work");
   const solution = join(elsewhere, "solution.js");
+  const shellPath = solution.replace(/\\/g,"/");
 
   const ctx = (sessionId = "s-plain", readRoots?: readonly string[]): ToolContext => ({
     sessionId,
@@ -79,7 +80,7 @@ describe("a read outside the scope asks through the ladder", () => {
         grantedDirs: () => [],
         readScope: () => readScope,
         approvals: { approvals: gate, approvalRequired: true },
-        shellEnv: { home, platform: "linux" },
+        shellEnv: { home, platform: process.platform },
       }),
     ).toEqual(["os.fs.read", "os.shell.run"]);
   });
@@ -183,7 +184,7 @@ describe("a read outside the scope asks through the ladder", () => {
     readScope = "unrestricted";
     gate.setLevel(1);
     expect((await read(solution)).status).toBe("ok");
-    expect((await shell({ cmd: `cat ${solution}` })).status).toBe("ok");
+    expect((await shell({ cmd: `cat ${shellPath}` })).status).toBe("ok");
     expect(prompts).toHaveLength(0);
   });
 
@@ -191,7 +192,7 @@ describe("a read outside the scope asks through the ladder", () => {
     const worker = await read(solution, ctx(WORKER, [elsewhere]));
     expect(worker.status).toBe("error");
     expect(worker.details.reason).toBe(WORKER_READ_REFUSAL_REASON);
-    const cmd = await shell({ cmd: `cat ${solution}` }, ctx(WORKER, [elsewhere]));
+    const cmd = await shell({ cmd: `cat ${shellPath}` }, ctx(WORKER, [elsewhere]));
     expect(cmd.status).toBe("error");
     expect(cmd.details.reason).toBe(WORKER_READ_REFUSAL_REASON);
     expect(cmd.summary).toContain("outside this worker's working directory");
@@ -202,16 +203,16 @@ describe("a read outside the scope asks through the ladder", () => {
     // The fixture is lexical (nothing under /srv exists here), so the
     // widened root is the named file's parent — as for a read.
     expect(
-      (await shell({ cmd: "grep", args: ["-n", "x", solution] })).status,
+      (await shell({ cmd: "grep", args: ["-n", "x", shellPath] })).status,
     ).toBe("ok");
     expect(prompts).toHaveLength(1);
     const prompt = prompts[0]!;
     expect(prompt.tool).toBe("os.shell.run");
     expect(prompt.category).toBe("fs_read_outside");
     expect(prompt.reason).toBe(
-      `run \`grep -n x ${solution}\` — reads outside the working directory (${work}): ${solution}; approving allows reads under ${elsewhere} for the rest of this session`,
+      `run \`grep -n x ${shellPath}\` — reads outside the working directory (${work}): ${solution}; approving allows reads under ${elsewhere} for the rest of this session`,
     );
-    expect(prompt.preview).toBe(`grep -n x ${solution}`);
+    expect(prompt.preview).toBe(`grep -n x ${shellPath}`);
     expect(prompt.commandShape).toBeUndefined();
     expect(innerShells).toBe(1);
     // The yes covers a read tool under the same directory too.

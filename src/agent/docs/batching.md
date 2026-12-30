@@ -24,3 +24,12 @@ On an ordinary step, a reply batched with actual work can be extracted as a prog
 
 ### Fusion receipt-only calls
 A worker-only mutable fusionReceipt state follows the turn. Shell requests in this mode use the single-call path. The dispatch gate latches the first shell request and refuses subsequent tools except reply, including a sibling in the same batch. Provider tool narrowing reduces invalid proposals. It cannot replace the dispatch gate or the execution proof.
+
+### Fusion result checks
+
+For a recognised single-output request the worker may supply a result gate
+via `fusionReceipt.mode`. In this mode a shell call alone never closes the
+gate. A verified write payload or repeated unsuccessful progress requests a
+reply-only step. The notice follows the conversation, and the final dispatch
+gate still refuses other tools. Only the independent post-turn checks decide
+whether the task can pass.

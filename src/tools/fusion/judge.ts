@@ -145,7 +145,7 @@ export function renderAcceptanceBlock(items: readonly AcceptanceItem[]): string 
 }
 
 export type DecisionSource = "MODEL" | "INVALID_ANSWER" | "EVIDENCE_GAP" | "READ_COVERAGE"
-  | "REPLY_MISMATCH" | "ACTION_GAP" | "TERMINAL_CHECK" | "LISTING_CHECK" | "CITATION";
+  | "RESULT_CHECK" | "REPLY_MISMATCH" | "ACTION_GAP" | "TERMINAL_CHECK" | "LISTING_CHECK" | "CITATION";
 export interface VoteTrace {
   /** Validated enum only. No raw model response is persisted. */
   rawVerdict: Decision | null;
@@ -356,6 +356,8 @@ export interface JudgeTarget {
  * answer leaves the task unverified, which is not green.
  */
 export async function judgeTask(input: {
+  resultProof?: import("./result-proof.js").ResultProof;
+  resultRequest?: string;
   inputProofs?:readonly import("./evidence-inputs.js").InputProof[];
   trace?: string;
   execution?: import("./judge-evidence.js").ExecutionEvidence | undefined;

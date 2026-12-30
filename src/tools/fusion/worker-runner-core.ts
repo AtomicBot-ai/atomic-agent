@@ -57,7 +57,7 @@ export interface WorkerRunnerCoreDeps {
       taskMaxDurationMs?: number;
       toolFilter?: (name: string) => boolean;
       toolRole?: ToolRole;
-      fusionReceipt?: { due: boolean };
+      fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
       reasoningEffort?: ReasoningEffort;
       maxOutputTokens?: number;
       signal?: AbortSignal;

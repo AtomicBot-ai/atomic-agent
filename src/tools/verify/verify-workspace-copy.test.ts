@@ -53,7 +53,10 @@ describe("createVerifyWorkspace", () => {
       expect(ws.method).toBe("copy");
       expect(ws.dir.startsWith(join(tmpRoot, "atag-verify-"))).toBe(true);
       expect(await readFile(join(ws.dir, "src", "app.js"), "utf8")).toBe("var a = 1;");
-      expect((await lstat(join(ws.dir, "run.sh"))).mode & 0o111).not.toBe(0);
+      const bits = process.platform === "win32" ? 0o222 : 0o111;
+      const source = (await lstat(join(work,"run.sh"))).mode & bits;
+      expect(source).not.toBe(0);
+      expect((await lstat(join(ws.dir, "run.sh"))).mode & bits).toBe(source);
       expect((await lstat(join(ws.dir, "link.js"))).isSymbolicLink()).toBe(true);
       for (const name of ["node_modules", ".git"]) {
         expect(VERIFY_COPY_EXCLUDED.has(name)).toBe(true);

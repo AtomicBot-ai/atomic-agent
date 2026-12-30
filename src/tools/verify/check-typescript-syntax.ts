@@ -76,9 +76,13 @@ async function checkProject(
   // instead: `--incremental` is legal with `--noEmit`, and forcing it on
   // costs a non-incremental project nothing but a throwaway file.
   const buildInfo = join(tmpdir(), `atag-verify-${randomBytes(4).toString("hex")}.tsbuildinfo`);
+  // Node cannot spawn a .cmd shim directly. Use the same project's
+  // TypeScript entry point, without shell interpolation or global fallback.
+  const windows = process.platform === "win32";
+  const entry = resolve(dirname(tsc),"..","typescript","bin","tsc");
   const run = await runChecker(
-    tsc,
-    ["--noEmit", "-p", tsconfig, "--pretty", "false", "--listFiles", "--incremental", "--tsBuildInfoFile", buildInfo],
+    windows ? process.execPath : tsc,
+    [...(windows ? [entry] : []),"--noEmit", "-p", tsconfig, "--pretty", "false", "--listFiles", "--incremental", "--tsBuildInfoFile", buildInfo],
     { cwd: projectDir, timeoutMs: TSC_TIMEOUT_MS },
   );
   await rm(buildInfo, { force: true });

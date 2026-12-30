@@ -1,3 +1,4 @@
+import { assertPrivatePath } from "../../test-support/private-path.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   existsSync,
@@ -5,7 +6,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -63,8 +63,8 @@ describe("ToolOutputSpill (ATO-663)", () => {
   it("keeps the folder and the file owner-only", async () => {
     const spilled = await spill.spill("os.shell.run", "s-1", shellResult(longLog(50)));
     const path = spilled.details[FULL_OUTPUT_PATH_DETAIL] as string;
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(statSync(join(base, "s-1")).mode & 0o777).toBe(0o700);
+    assertPrivatePath(path, 0o600);
+    assertPrivatePath(join(base, "s-1"), 0o700);
   });
 
   it("leaves a result that was not clipped alone", async () => {

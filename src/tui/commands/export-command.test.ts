@@ -83,7 +83,7 @@ describe("/export writing the file (ATO-1054)", () => {
     const empty = { ...chat(), turns: [] };
     expect(await writeChatExport(empty, { format: "markdown", path: null }, dir)).toMatch(/nothing to export/);
     expect(await writeChatExport(chat(), { format: "markdown", path: "missing/x.md" }, dir)).toMatch(
-      /^export failed \(.*missing\/x\.md\): /,
+      /^export failed \(.*missing[\\/]x\.md\): /,
     );
   });
 });

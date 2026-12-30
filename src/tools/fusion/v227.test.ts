@@ -42,6 +42,13 @@ describe("Independent input obligations",()=>{
     expect(verifyReadPlan(tasks,"Read a.md and b.md").ok).toBe(false);
     expect(tasks.every(t=>!t.requiredReads)).toBe(true);
   });
+  it("accepts an empty optional array only for an explicit no-read brief and rechecks the request",()=>{
+    const result=parseDelegateArgs({tasks:[{id:"A",instructions:"Create out.txt. No reading is needed.",files:["out.txt"],requiredReads:[]}]});
+    if(!result.ok)throw Error(result.error);
+    expect(result.tasks[0]?.requiredReads).toBeUndefined();
+    expect(verifyReadPlan(result.tasks,"Read terms.txt and write out.txt.")).toEqual({ok:true,repairs:["A"]});
+    expect(result.tasks[0]?.requiredReads).toEqual([{path:"terms.txt"}]);
+  });
   it("does not grant a read to an output reference",()=>{
     expect(readObligations("Write out.txt with the answer")).toEqual([]);
   });

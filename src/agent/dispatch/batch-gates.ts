@@ -137,11 +137,11 @@ export function runFinalStepGate(
 ): { proceed: boolean; vetoResult?: CompressedToolResult } {
   if (ctx.fusionReceipt?.due && input.call.tool !== "reply") {
     return {proceed:false, vetoResult:toolSetRefusal(input.call.tool, {
-      names:["reply"], reason:"Shell receipt is due",
+      names:["reply"], reason:ctx.fusionReceipt.mode==="result" ? "Result reply is due" : "Shell receipt is due",
     })};
   }
   if (input.resourceClass === "terminal") return { proceed: true };
-  if (ctx.fusionReceipt && input.call.tool === "os.shell.run") ctx.fusionReceipt.due=true;
+  if (ctx.fusionReceipt && ctx.fusionReceipt.mode !== "result" && input.call.tool === "os.shell.run") ctx.fusionReceipt.due=true;
   if (ctx.terminalOnly) {
     return {
       proceed: false,

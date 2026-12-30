@@ -463,3 +463,28 @@ use model pricing and are estimates. Do not add these figures to the existing
 session spend. Internal transport retries that do not emit completions are
 outside this ledger. Run [v227.test.ts](v227.test.ts) and the existing Judge
 integration tests to exercise the contracts.
+
+## Advisor V2.27 RC3
+
+[result-proof.ts](result-proof.ts) checks four bounded, unconditional
+single-output requests. It recognises literal text, one labelled code,
+two codes in request order and an integer sum over an inclusive line range.
+The single task must own the exact input and output paths. Multi-task,
+contract, receipt, resumed delegation and worktree cases keep their own checks.
+The parser still requires a nonempty list of reads when supplied. An empty
+array is treated as an omitted optional field for an explicit no-read brief.
+The independent check of the original request still runs.
+
+Only completed, authorised reads supply values. Each source needs one complete
+visible window matching the requested range. Values stay in the current
+attempt. The independent check compares the proposed write, the disk bytes
+and the committed terminal reply. A discrepancy or missing proof blocks
+approval before billing a Judge. A match still requires a valid Judge vote.
+A later integrity check covers changes during inference. The compact prompt
+keeps the trace, requested IDs, facts, file digests, excerpts and coverage.
+Shell, listing, error, contract and clipped evidence keep the detailed prompt.
+
+The result gate narrows the next step to reply after a matching successful
+write or a repeated action with no progress. The latter asks for a blocker.
+Neither gate marks the task done. Retry clears the proof. Other requests keep
+the existing Worker loop and evidence policy. See [tests](result-proof.test.ts).

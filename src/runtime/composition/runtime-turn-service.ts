@@ -212,7 +212,7 @@ export function createRuntimeTurnService(
     toolFilter?: (name: string) => boolean;
     memoryReadOnly?: boolean;
     toolRole?: ToolRole;
-    fusionReceipt?: { due: boolean };
+    fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
     reasoningEffort?: ReasoningEffort;
     reasoningOverride?: ReasoningEffort;
     maxOutputTokens?: number;
@@ -512,7 +512,7 @@ export function createRuntimeTurnService(
       /** See `RunTurnOptions.memoryReadOnly` (a `skill eval` run). */
       memoryReadOnly?: boolean;
       toolRole?: ToolRole;
-      fusionReceipt?: { due: boolean };
+      fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
       reasoningEffort?: ReasoningEffort;
       reasoningOverride?: ReasoningEffort;
       maxOutputTokens?: number;
@@ -978,7 +978,7 @@ export function createRuntimeTurnService(
       /** See `RunTurnOptions.memoryReadOnly` (a `skill eval` run). */
       memoryReadOnly?: boolean;
       toolRole?: ToolRole;
-      fusionReceipt?: { due: boolean };
+      fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
       reasoningEffort?: ReasoningEffort;
       reasoningOverride?: ReasoningEffort;
       maxOutputTokens?: number;

@@ -72,6 +72,12 @@ Delivered receipts discard the text. Pending calls survive reopening, and a
 matching effect stays blocked until reconciled. A confirmed remote refusal is
 different from a transport interruption. A trusted host may supply the
 `verifyOperation` callback to recheck authorization and query a postcondition
-without repeating a write. Without it, inspect the receipt via the operator
-CLI. No background replay or general exactly-once guarantee is provided.
+without repeating a write. Where no host verifier is supplied, the built-in
+`os.fs.write` verifier can recheck a sealed successful creation of a small
+plain .txt, .md or .csv file directly inside the workspace. It checks current
+write approval, the registered read scope, canonical path, link count,
+identity, file bytes and the exact sealed summary. A pending attempt, append,
+overwrite, redirected target, inaccessible path or different receipt stays
+on hold. Inspect outstanding receipts via the operator CLI. See the
+[recovery tests](os/fs/fs-write-recovery.test.ts). No background replay or general exactly-once guarantee is provided.
 Unresolved records need review. Resolved metadata is pruned after 30 days.

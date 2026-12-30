@@ -1,3 +1,4 @@
+import {basename,dirname,delimiter} from "node:path";
 import { describe, it, expect, vi } from "vitest";
 
 import {
@@ -127,7 +128,7 @@ describe("openAgentTerminalWindow", () => {
 
 describe("isOnPath", () => {
   it("finds a binary that exists on PATH", () => {
-    expect(isOnPath("sh", { PATH: "/nope:/bin:/usr/bin" })).toBe(true);
+    expect(isOnPath(basename(process.execPath), { PATH: ["/nope",dirname(process.execPath)].join(delimiter) })).toBe(true);
   });
 
   it("misses one that does not", () => {

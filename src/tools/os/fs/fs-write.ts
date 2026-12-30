@@ -1,7 +1,8 @@
+import { hashReadContent, parseReadCoverage } from "./fs-read-coverage.js";
 import {assertOutputPath} from "./fs-declared-inputs.js";
 import { OS_FS_WRITE_CONTRACT, parseWriteArgs } from "./fs-write-contract.js";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { lstat, realpath, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { compressToolResult } from "../../../compressor/result-compressor.js";
 import { resolveUserPath } from "../expand-home.js";
 import { categorizeFsMutation } from "./fs-approval-scope.js";
@@ -56,6 +57,37 @@ export function buildOsFsWriteTool(
     name: OS_FS_WRITE_CONTRACT.name,
     description: OS_FS_WRITE_CONTRACT.description,
     readonly: OS_FS_WRITE_CONTRACT.readonly,
+    // Only the exact receipt for a simple new workspace file is reconstructible.
+    // Append, retarget, replacement, warning, link and pending cases stay held.
+    async verifyReceipt(rawArgs,ctx,read) {
+      const {path,content,mode,overwrite} = parseWriteArgs(rawArgs);
+      if (mode !== "replace" || overwrite || ctx.signal.aborted ||
+          !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}\.(?:txt|md|csv)$/i.test(path) ||
+          !content.length || Buffer.byteLength(content)>8192) return;
+      const target = resolve(ctx.workingDir,path);
+      const bytes = Buffer.byteLength(content);
+      await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,target);
+      const outcome = await requireFsApproval(options,{
+        kind:"write", paths:[target], sessionId:ctx.sessionId, tool:"os.fs.write",
+        reason:"Verify the existing write receipt for "+target+" without writing",
+        affectedResources:[target], targetPaths:[target], workingDir:ctx.workingDir,
+        trustConfigPaths:options.trustConfigPaths,
+      },ctx.signal);
+      if (ctx.signal.aborted || outcome.pathOverride !== undefined || outcome.category !== "fs_write_workspace") return;
+      const before = await lstat(target);
+      if (!before.isFile() || before.nlink !== 1 || before.size !== bytes || await realpath(target) !== target) return;
+      const observed = await read(path);
+      const seen = parseReadCoverage(observed.details);
+      if (!seen || seen.path!==target || seen.truncated || seen.contentHash!==hashReadContent(Buffer.from(content))) return;
+      const after = await lstat(target);
+      if (ctx.signal.aborted || observed.status !== "ok" || observed.truncated ||
+          observed.details.truncated !== false || observed.details.path !== target ||
+          observed.details.bytesRead !== bytes || observed.summary !== content ||
+          !after.isFile() || after.nlink !== 1 || after.ino !== before.ino ||
+          after.ctimeMs !== before.ctimeMs || after.size !== bytes || await realpath(target) !== target) return;
+      return compressToolResult({tool:"os.fs.write",status:"ok",
+        output:'wrote '+bytes+' bytes to '+target+' ('+describeWrite(mode,null,countLines(content))+')',details:{}});
+    },
     async run(rawArgs, ctx) {
       const { path, content, mode, overwrite } = parseWriteArgs(rawArgs);
       const absolute = resolveUserPath(path, ctx.workingDir);
