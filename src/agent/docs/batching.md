@@ -41,3 +41,7 @@ alternate mutations. Only reads, the approved single write and reply are
 eligible, subject to all ordinary policies. A conflicting final reply uses
 the existing bounded validation repair. The candidate stays private to this
 attempt. See [Fusion delivery](../../tools/fusion/README.md#v227-rc5-staged-results).
+
+For a staged Fusion result only, an adjacent successful progress note
+may retain the verified write in the same step. It stays intermediate.
+The next terminal reply is checked independently against the candidate.

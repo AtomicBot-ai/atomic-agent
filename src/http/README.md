@@ -188,3 +188,10 @@ Named tokens and scopes (ATO-583, first slice): `atag http tokens add <name> --r
 
 
 MCP over HTTP (ATO-549): [`/mcp`](route-mcp-endpoint.ts) is the MCP Streamable HTTP transport (spec 2025-03-26 and 2025-06-18) for the read-only tool set of `atag mcp-server`, built from the runtime's own stores and skill registry. `POST` carries JSON-RPC, `initialize` without `Mcp-Session-Id` opens a session (at most 32, an hour idle closes one), `GET` opens the server SSE stream and `DELETE` ends the session; a missing id answers 400 and an unknown one 404. It uses the SDK's `StreamableHTTPServerTransport` with the body this router already read, sits behind the bearer key and the loopback guard like every route, and refuses a foreign `Origin` with 403 even when a key is set ([mcp-origin.ts](mcp-origin.ts)). `ATOMIC_AGENT_ALLOWED_ORIGINS` adds origins it accepts on top of the key, and nothing else reads it (ATO-2475): exact origins, comma-separated, plus a trailing `*` for an extension scheme (`chrome-extension://*`); a lone `*` and `http(s)` wildcards are ignored, since they would switch the spec's check off, as the SDK transport's exact `allowedOrigins` list does not allow either.
+
+On Windows, key rotation can retry replacing the same private file
+up to eight times on sharing errors, with 2,925 ms of scheduled delays
+at most. HTTP waits are asynchronous. Mode changes on the same handler
+are serialized so a delayed rotation cannot reverse a later off request.
+The model share API distinguishes
+`share_key_unwritable` and `share_setting_unwritable` for diagnosis.

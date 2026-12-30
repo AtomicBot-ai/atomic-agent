@@ -4,6 +4,21 @@ import { isSea } from "node:sea";
 
 export async function advisorCommand(args:string[]):Promise<number> {
   const [cmd,format,...rest]=args;
+  if(cmd==="publications" || cmd==="reconcile-publication") {
+    const {getConfig}=await import("../config/index.js");
+    const {PublicationJournal}=await import("../tools/fusion/publication-journal.js");
+    const journal=new PublicationJournal(getConfig().paths.stateDir);
+    if(cmd==="publications" && format==="--json" && !rest.length) {
+      process.stdout.write(JSON.stringify(journal.outstanding())+"\n");
+      return 0;
+    }
+    if(cmd==="reconcile-publication" && format && rest.length===1 && rest[0]==="--json") {
+      const artifact=journal.reconcile(process.cwd(),format);
+      process.stdout.write(JSON.stringify({artifact,taskApproved:false,replayed:false})+"\n");
+      return artifact==="held" || artifact==="active" ? 1 : 0;
+    }
+    return 2;
+  }
   if(cmd==="operations" || cmd==="recover" || cmd==="resolve") {
     const {getConfig}=await import("../config/index.js");
     const {OperationJournal}=await import("../tools/operation-journal.js");
@@ -35,7 +50,7 @@ export async function advisorCommand(args:string[]):Promise<number> {
     return 0;
   }
   if(rest.length || (format && format!=="--json") || (cmd!=="status" && cmd!=="test")) {
-    process.stderr.write("Usage: atomic-agent advisor status|test [--json] or advisor receipt|operations --json, recover <id> --json, resolve <id> <state> --verified\n");
+    process.stderr.write("Usage: atomic-agent advisor status|test [--json] or advisor receipt|operations|publications --json, reconcile-publication <output> --json, recover <id> --json, resolve <id> <state> --verified\n");
     return 2;
   }
   if(cmd==="test") {
@@ -65,7 +80,7 @@ export async function advisorCommand(args:string[]):Promise<number> {
   }
   const hash=createHash("sha256");
   if(isSea()) for await(const b of createReadStream(process.execPath)) hash.update(b);
-  process.stdout.write(JSON.stringify({advisorVersion:"2.27",build:"v227-rc5",stagedResults:true,numericCorrection:true,compactResultJudge:true,technicalResults:true,structuredRecovery:true,compactResultWorker:true,resultProof:true,autoRequiredReads:true,structuredJudge:true,toolReconciliation:true,roleUsage:true,requiredReads:true,judgeRawVerdict:true,judgeGapCheck:true,reviewContract:true,reviewSummary:true,planTextCheck:true,shellOmissions:true,sideReserve:true,noRetryMarker:true,fusionControls:true,quotaFallback:true,localWorkerLimit:1,receiptGate:true,contractListings:true,taskVerdicts:true,waveScheduling:true,globalWorkers:true,peakWorkers:true,fanoutWall:true,shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
+  process.stdout.write(JSON.stringify({advisorVersion:"2.27",build:"v227-rc6",stagedBatchReply:true,workerStructuredRetry:true,publicationJournal:true,stagedResults:true,numericCorrection:true,compactResultJudge:true,technicalResults:true,structuredRecovery:true,compactResultWorker:true,resultProof:true,autoRequiredReads:true,structuredJudge:true,toolReconciliation:true,roleUsage:true,requiredReads:true,judgeRawVerdict:true,judgeGapCheck:true,reviewContract:true,reviewSummary:true,planTextCheck:true,shellOmissions:true,sideReserve:true,noRetryMarker:true,fusionControls:true,quotaFallback:true,localWorkerLimit:1,receiptGate:true,contractListings:true,taskVerdicts:true,waveScheduling:true,globalWorkers:true,peakWorkers:true,fanoutWall:true,shellArgvUtf8:true,shellSondaEvidence:true,receiptGrammar:3,receiptHeaderProof:true,multipleDiagnostics:true,receiptDiagnostics:true,terminalHeader:true,terminalConflictCheck:true,terminalJudgeGate:true,listingProof:true,listingPrerequisites:true,listingCheck:true,terminalDigest:true,splitScope:true,operationAudit:true,shellTimeoutEvidence:true,separateVerdicts:true,utf8Bytes:true,readCoverage:true,evidenceInputs:true,reportFiles:true,actionLimitDefault:128,unittestCounts:true,outputRootCheck:true,deliveryBudget:1,aggregateTakeover:true,sessionProof:true,terminalMarkers:true,readArguments:true,sessionEvidence:true,procedureReview:true,requiredOutputs:true,workerLegs:true,usageEvents:true,judgeExecutionEvidence:true,
     sha256:isSea()?hash.digest("hex"):null,protectedTrigger:"task.files: <operationId>/operation.lock + operation.log, result.json, exit_code.txt",
     timeoutRecovery:"read-only snapshot",maxRecoveryRetries:1,writeTools:false,
     judgeHistory:true,attemptMetrics:true,protectedTakeover:false},null,2)+"\n");

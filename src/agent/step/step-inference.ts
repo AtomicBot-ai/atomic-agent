@@ -467,6 +467,23 @@ export type PreparedStepInference = ReturnType<typeof prepareStepInference>;
 
 
 
+/** A 502 with an explicit provider code, never a generic parse or network error. */
+function structuredRejection(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const e = err as Error & {status?: number; code?: string; body?: {code?: string; type?: string};
+    retryAfterMs?: number | null; timedOut?: boolean; streamError?: string};
+  if (e.retryAfterMs || e.timedOut || e.streamError) return false;
+  const code = "structured_output_failed";
+  if (e.status !== undefined) return e.status === 502 && (e.body?.code ?? e.body?.type ?? e.code) === code;
+  // Some local adapters propagate the HTTP status and JSON envelope in
+  // Error.message. Parse that envelope only, without logging its contents.
+  if (!e.message.startsWith("HTTP 502 ") || e.message.length > 8192) return false;
+  try {
+    const body = JSON.parse(e.message.slice(9))?.error;
+    return (body?.code ?? body?.type) === code;
+  } catch { return false; }
+}
+
 export interface InitialCompletionArgs {
   ctx: StepContext;
   deps: StepDependencies;
@@ -489,17 +506,32 @@ export async function runInitialCompletion(
   const startedAt = Date.now();
   // ATO-1027: only a session whose host asked (the desktop's stream).
   const reportWait = deps.onEvent !== undefined && turnProgressWanted(ctx.session.id);
-  const completion = deps.llmCompleteStream
-    ? await consumeStream(
-        deps.llmCompleteStream(reportWait ? withPromptProgress(llmParams, ctx.stepIndex, deps.onEvent) : llmParams),
-        ctx.stepIndex,
-        deps.profile,
-        deps.toolTransport,
-        thinkingOff,
-        deps.onEvent,
-        reportWait,
-      )
-    : await deps.llmComplete(llmParams);
+  let received = false;
+  let completion: CompletionResult;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      completion = deps.llmCompleteStream
+        ? await consumeStream(
+            deps.llmCompleteStream(reportWait ? withPromptProgress(llmParams, ctx.stepIndex, deps.onEvent) : llmParams),
+            ctx.stepIndex,
+            deps.profile,
+            deps.toolTransport,
+            thinkingOff,
+            deps.onEvent,
+            reportWait,
+            () => { received = true; },
+          )
+        : await deps.llmComplete(llmParams);
+      break;
+    } catch (error) {
+      // Only before any stream frame or completion. Reuse this request's
+      // schema, role, signal and deadline. Never replay a parsed action.
+      const gate = ctx.fusionReceipt;
+      if (attempt || received || ctx.signal.aborted || ctx.requestSignal?.aborted || llmParams.signal?.aborted ||
+          gate?.mode !== "result" || !structuredRejection(error) || !gate.resultWrite?.claimStructuredRetry?.()) throw error;
+      deps.logger?.info("Fusion worker retry after rejected structured output", { stepIndex: ctx.stepIndex });
+    }
+  }
   const durationMs = Date.now() - startedAt;
   // How much of the completion was thinking, in the budget's units, so
   // a trace shows a step that hit the reasoning bound (`reasoningTokens`
@@ -787,6 +819,7 @@ export async function consumeStream(
   onEvent?: (event: StepEvent) => void,
   /** Tell `first_token` (ATO-1027); only for a session that asked. */
   reportFirstToken = false,
+  onFrame?: () => void,
 ): Promise<CompletionResult> {
   // The parser's pre-opened state depends on which link SERVES the
   // stream, not on the configured primary: a native-tools primary that
@@ -859,6 +892,7 @@ export async function consumeStream(
         finalResult = next.value;
         break;
       }
+      onFrame?.();
       const chunk = next.value;
       // Latch the serving link's transport off the first stamped chunk —
       // it is constant for the whole stream (a live stream is never

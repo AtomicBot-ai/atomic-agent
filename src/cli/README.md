@@ -172,3 +172,12 @@ Advisor build `v227-rc5` advertises `stagedResults`, `numericCorrection`,
 and `compactResultWorker` under `advisor status --json`. See the [technical
 checks](../tools/fusion/README.md#v227-rc4-technical-result-checks) for the
 supported table, numeric field and dimensional inputs.
+
+### Interrupted Fusion publications
+
+Under the original profile, `atomic-agent advisor publications --json`
+lists pending receipts by hash. In the original workspace run
+`atomic-agent advisor reconcile-publication <relative-output> --json`
+to verify one artifact and clean up its owned temporary name where safe.
+Inspect held receipts manually. No tool or task is replayed. See
+[Fusion recovery](../tools/fusion/README.md#v227-rc6-recovery).

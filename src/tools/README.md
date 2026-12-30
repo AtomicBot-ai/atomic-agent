@@ -86,3 +86,6 @@ A [staged Fusion result](fusion/README.md#v227-rc5-staged-results) carries
 a per-attempt callback through the tool context. The write result's
 `staged` flag means the exact proposed bytes are awaiting review. Only the
 delegate can publish them after validating the reply and the vote.
+
+See [Fusion recovery](fusion/README.md#v227-rc6-recovery) for staged
+write evidence, retry limits and interrupted publication receipts.

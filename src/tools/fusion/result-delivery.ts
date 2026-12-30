@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, open, readFile, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ResultWrite } from "../tool-registry.js";
+import { PublicationJournal } from "./publication-journal.js";
 import { judgeFile } from "./advisor-verification.js";
 
 type Candidate = {
@@ -18,12 +19,20 @@ export class ResultDelivery implements ResultWrite {
   private readonly target: string;
   private candidate: Candidate | undefined;
   private consumed = false;
+  private retried = false;
+  get structuredRetries() { return this.retried ? 1 : 0; }
+  claimStructuredRetry() {
+    if (this.consumed || this.retried) return false;
+    this.retried = true;
+    return true;
+  }
 
   constructor(
     private readonly root: string,
     private readonly output: string,
     private readonly proposedValue: (text: string) => string | undefined,
     private readonly current: () => Promise<boolean>,
+    private readonly stateDir?: string,
   ) {
     this.target = resolve(root, output);
   }
@@ -65,40 +74,65 @@ export class ResultDelivery implements ResultWrite {
     this.consumed = true;
     const c = this.candidate!;
     const parent = dirname(this.target);
-    const tmp = join(parent, ".atomic-" + randomUUID() + ".tmp");
-    let owned: { dev: number; ino: number } | undefined;
+    const journal = this.stateDir ? new PublicationJournal(this.stateDir) : undefined;
+    let ticket: ReturnType<PublicationJournal["reserve"]> | undefined;
+    let tmp = join(parent, ".atomic-" + randomUUID() + ".tmp");
+    let owned: { dev: bigint; ino: bigint; birthtimeNs: bigint } | undefined;
+    let linked = false, verified = false;
     const sameFile = async () => {
-      const now = await lstat(tmp);
-      return owned && now.isFile() && now.ino === owned.ino && now.dev === owned.dev;
+      const now = await lstat(tmp,{bigint:true});
+      return owned && now.isFile() && now.ino === owned.ino && now.dev === owned.dev && now.birthtimeNs === owned.birthtimeNs;
     };
     try {
       // No creation through a relocated parent. Never overwrite an existing
       // file, including one created during model latency.
       const canonical = async () => relative(await realpath(this.root), await realpath(parent)) === relative(this.root, parent);
       if (!await canonical() || !await this.current() || !allowed()) return false;
+      if (journal) {
+        ticket = journal.reserve(this.root,this.output,c.content);
+        tmp = ticket.temp;
+      }
       const fd = await open(tmp, "wx", 0o600);
       try {
-        owned = await fd.stat();
+        owned = await fd.stat({bigint:true});
         await fd.writeFile(c.content, "utf8");
         await fd.sync();
-        const file = await fd.stat();
-        const named = await lstat(tmp);
-        if (!named.isFile() || named.nlink !== 1 || named.ino !== file.ino ||
-            named.dev !== file.dev || named.size !== Buffer.byteLength(c.content)) return false;
+        const file = await fd.stat({bigint:true});
+        const named = await lstat(tmp,{bigint:true});
+        if (!named.isFile() || named.nlink !== 1n || named.ino !== file.ino ||
+            named.dev !== file.dev || named.size !== BigInt(Buffer.byteLength(c.content))) return false;
+        if (ticket) journal!.advance(ticket,"prepared",file);
       } finally { await fd.close(); }
       if (!await canonical() || !await this.current() || !await sameFile() ||
           !(await readFile(tmp)).equals(Buffer.from(c.content)) || !allowed()) return false;
       // The final name appears in one no-clobber operation. An unsupported
       // filesystem leaves the task on hold; there is no overwrite fallback.
+      if (ticket) journal!.advance(ticket,"linking");
+      if (!allowed()) return false;
       await link(tmp, this.target);
-      if (!await sameFile()) return false;
+      linked = true;
+      if (ticket) journal!.advance(ticket,"linked");
+      const published = await lstat(this.target,{bigint:true});
+      if (!await sameFile() || !published.isFile() || published.nlink !== 2n ||
+          published.ino !== owned.ino || published.dev !== owned.dev) return false;
       await unlink(tmp);
       owned = undefined;
+      if (ticket) journal!.advance(ticket,"detached");
       await c.committed();
-      return (await judgeFile(this.root, this.output))?.equals(Buffer.from(c.content)) === true;
+      const last = await lstat(this.target,{bigint:true});
+      verified = last.isFile() && last.nlink === 1n && last.ino === published.ino &&
+        last.dev === published.dev && last.birthtimeNs === published.birthtimeNs &&
+        (await judgeFile(this.root, this.output))?.equals(Buffer.from(c.content)) === true;
+      return verified;
     } catch { return false; }
     finally {
-      if (owned && await sameFile().catch(() => false)) await unlink(tmp).catch(() => undefined);
+      if (owned && await sameFile().catch(() => false)) {
+        try { await unlink(tmp); owned = undefined; } catch { /* leave the intent for inspection */ }
+      }
+      if (ticket) {
+        try { journal!.finish(ticket, !!owned || (linked && !verified)); }
+        catch { /* the durable intent remains pending after a journal failure */ }
+      }
     }
   }
 }

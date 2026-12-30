@@ -52,7 +52,7 @@ export class ResultProof {
   private readonly values = new Map<string,{action:Action;value:string}>();
   private readonly history: string[] = [];
   private written: string | undefined;
-  constructor(private readonly rule: Rule, root?: string) {
+  constructor(private readonly rule: Rule, root?: string, stateDir?: string) {
     if (root) this.gate.resultWrite = new ResultDelivery(root, rule.output, proposal => {
       const expected = this.value();
       if (!expected || proposal === expected) return expected;
@@ -69,7 +69,7 @@ export class ResultProof {
         if (!c || !bytes || hashReadContent(bytes) !== c.prefixHash) return false;
       }
       return true;
-    });
+    }, stateDir);
   }
   get delivery() { return this.gate.resultWrite; }
 

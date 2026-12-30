@@ -9,7 +9,9 @@ import {
   MODEL_SHARE_KEY_FILE,
   modelShareKeyPath,
   readModelShareKey,
+  replaceShareKey,
   rotateModelShareKey,
+  rotateModelShareKeyAsync,
 } from "./model-share-key.js";
 
 /** ATO-2336: the share key is its own owner-only file, apart from serve's key. */
@@ -53,9 +55,41 @@ describe("model share key", () => {
     }
   });
 
+  it("leaves the old key alone after disconnect", async () => {
+    const old = ensureModelShareKey(stateDir);
+    expect(await rotateModelShareKeyAsync(stateDir, () => false)).toBeNull();
+    expect(readModelShareKey(stateDir) === old).toBe(true);
+  });
+
   it("rotates into a state dir that has no key yet", () => {
     const key = rotateModelShareKey(stateDir);
     expect(key).not.toBeNull();
     expect(readModelShareKey(stateDir)).toBe(key);
+  });
+});
+
+describe("share key replacement", () => {
+  it("uses the same private file after a Windows sharing violation", () => {
+    const moves: string[][] = [];
+    const waits = [...replaceShareKey("private", "key", (from, to) => {
+      moves.push([String(from), String(to)]);
+      if (moves.length < 3) throw Object.assign(new Error(), { code: "EBUSY" });
+    }, "win32")];
+    expect(waits).toEqual([25, 50]);
+    expect(moves).toEqual(Array(3).fill(["private", "key"]));
+  });
+
+  it.each([
+    ["win32", "EACCES", 9],
+    ["win32", "ENOSPC", 1],
+    ["linux", "EPERM", 1],
+  ] as const)("bounds failures on %s for %s", (os, code, limit) => {
+    let count = 0;
+    const err = Object.assign(new Error(code), { code });
+    expect(() => [...replaceShareKey("private", "key", () => {
+      count++;
+      throw err;
+    }, os)]).toThrow(err);
+    expect(count).toBe(limit);
   });
 });

@@ -34,6 +34,8 @@ export interface TurnSpendSeam {
 
 /** Ephemeral callback for a single verified Fusion result, never wire arguments. */
 export interface ResultWrite {
+  /** One pre-response structured rejection per Fusion result task. */
+  claimStructuredRetry?(): boolean;
   acceptsReply(text: unknown): boolean;
   prepare(target: string, proposal: string): string;
   hold(target: string, proposal: string, approved: string,

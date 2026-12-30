@@ -21,3 +21,8 @@ Hermes Python plugins (ATO-953): `atag import hermes --trust-plugin <name>` regi
 Entry point: [index.ts](index.ts). Read the root instruction route and the underlying domain instructions before cross-domain changes.
 
 Checks: `npx vitest run src/import` when tests are present; `npm run lint`; `npm run docs:check`.
+
+On Windows, a busy private SQLite snapshot during desktop import may
+be retried twice in fresh scratch files. Target processing runs once.
+Errors identify the snapshot, preview or import phase. Source and target
+directory identities use exact device and file IDs even on large NTFS volumes.

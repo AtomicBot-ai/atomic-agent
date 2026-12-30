@@ -230,7 +230,15 @@ export class JudgeTrace {
       }
       this.failed.delete(matched.key);
     }
-    this.proof?.observe(a,r.summary,matched?.writeHash);
+    // A work+reply batch commits the reply as a progress note. Keep that
+    // event in the trace, but never let it discharge the terminal gate or
+    // invalidate this same step's already verified staged write.
+    const prev = this.entries.at(-1);
+    const stagedNote = r.tool === "reply" && details.progressNote === true && r.status === "ok" &&
+      this.proof?.delivery?.pending && this.proof.gate.due && sessionId !== "unavailable" &&
+      prev?.tool === "os.fs.write" && prev.status === "ok" && prev.sessionId === sessionId &&
+      prev.phase === phase && prev.step === a.step;
+    if (!stagedNote) this.proof?.observe(a,r.summary,matched?.writeHash);
     this.entries.push(a);
     if(this.entries.length>this.limit){
       // Keep chronology and original event IDs. Prefer errors, terminals, mutations,

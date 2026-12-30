@@ -65,7 +65,7 @@ async function prepare(actual = "24.979999999", candidate = "PASS", authorized =
         return {format:"schema",content:JSON.stringify({items:items.filter(i=>i.judged).map(i=>({id:i.id,verdict:pass?"PASS":"PARTIAL",why:"review"}))})};
       }});
   };
-  return {proof,delivery,result,previews,vote,writer,ctx};
+  return {proof,delivery,result,previews,vote,writer,ctx,trace,emit,parsedCall,executed};
 }
 
 describe("approved staged Fusion results",()=>{
@@ -149,4 +149,38 @@ describe("approved staged Fusion results",()=>{
     expect(await readdir(dir)).toEqual([]);
     expect(record).not.toHaveBeenCalled();
   });
+});
+
+describe("staged write with a progress reply", () => {
+  it("preserves the write but requires a separate verified final reply", async () => {
+    const { parsedCall, executed, emit, vote, delivery, proof } = await prepare();
+    parsedCall("reply", {text:"PASS"});
+    executed({tool:"reply",status:"ok",details:{progressNote:true}});
+    emit({type:"assistant_reply",text:"PASS",progressNote:true});
+    expect(proof.gate.due).toBe(true);
+    expect(delivery.acceptsReply("PASS")).toBe(false);
+    const checked = await vote("FAIL");
+    expect(checked.green).toBe(true);
+    expect(await delivery.publish(()=>checked.green)).toBe(true);
+    expect(await readFile(out(),"utf8")).toBe("FAIL");
+  });
+
+  it.each(["next-step","repeated","different-session","other-tool"])(
+    "does not excuse a %s event after staging", async kind => {
+      const { parsedCall, executed, vote, trace } = await prepare();
+      if (kind==="next-step") trace.observe(dir,dir,"worker",{type:"step_finished"} as AgentLoopEvent,
+        {sessionId:"session",phase:"initial",instructions:goal});
+      const note = {tool:"reply",status:"ok",summary:"progress",details:{progressNote:true},truncated:false} as const;
+      if (kind==="different-session") trace.observe(dir,dir,"worker",{type:"llm_event",
+        event:{type:"tool_call_executed",batchIndex:1,batchSize:2,result:note}},
+        {sessionId:"other",phase:"initial",instructions:goal});
+      else {
+        if (kind==="repeated") executed(note);
+        parsedCall("reply",{text:"FAIL"});
+        executed(kind==="other-tool" ? {...note,tool:"os.fs.read"} : note);
+      }
+      expect((await vote("FAIL")).green).toBe(false);
+      expect(await readdir(dir)).not.toContain("result.txt");
+    },
+  );
 });

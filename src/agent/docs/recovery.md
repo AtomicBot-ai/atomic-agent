@@ -48,3 +48,8 @@ A server that is not our own engine and answers a grammar request with a 400 nam
 - [Loop](../agent-loop.ts), [detector](../loop-detector.ts), [parse recovery](../turn/parse-failure-recovery.ts), [empty recovery](../turn/empty-completion-recovery.ts), [size repair](../turn/size-rejection-recovery.ts), [overflow compaction](../turn/overflow-compaction.ts), [truncation repair](../turn/truncation-recovery.ts), [reply time limit](../turn/mid-reply-timeout-recovery.ts).
 - [Claims](../policies/claim-evidence.ts), [links](../policies/link-evidence.ts), [read coverage](../progress/read-coverage.ts), [review stall](../review-stall.ts).
 - [Loop tests](../agent-loop.test.ts), [detector tests](../loop-detector.test.ts), [step tests](../step-executor.test.ts), [repair cap tests](../step/step-parsing.test.ts).
+
+A Fusion result worker may retry a structured output rejection once
+per task, only on HTTP 502 with explicit `structured_output_failed` and
+before the first frame. Cancellation and the task deadline still apply.
+This retries inference with the same parameters and replays no tool.

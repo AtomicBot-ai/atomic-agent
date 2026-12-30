@@ -92,13 +92,51 @@ describe("/api/model-share", () => {
     expect(readUserConfigFileSync(join(stateDir, "config.json"))?.localModels.managed.share).toBe(true);
   });
 
+  it("keeps a later off request ordered behind a pending rotation", async () => {
+    const applied: ModelShareSettings[] = [];
+    const listener = fakeListener(applied);
+    const apply = listener.apply;
+    let finish!: () => void;
+    let entered!: () => void;
+    const hold = new Promise<void>(resolve => { finish = resolve; });
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const base = await start({
+      ...listener,
+      apply: async settings => {
+        if (settings.mode === "local") {
+          entered();
+          await hold;
+        }
+        return apply(settings);
+      },
+    });
+    const rotating = set(base, { mode: "local", rotate: true });
+    await Promise.race([ready, rotating.then(() => { throw Error("rotation ended before apply"); })]);
+    const stopping = set(base, { mode: "off" });
+    try {
+      const current = await fetch(`${base}/api/model-share`, { headers: auth });
+      expect(current.status).toBe(200);
+      expect(((await current.json()) as Answer).mode).toBe("local");
+    } finally {
+      finish();
+    }
+    expect((await rotating).status).toBe(200);
+    expect((await stopping).status).toBe(200);
+    expect(applied.map(x => x.mode)).toEqual(["local", "off"]);
+  });
+
   it("network mode lists the LAN addresses; rotate replaces the key; off forgets the network", async () => {
     const base = await start(fakeListener([]));
     const first = (await (await set(base, { mode: "network" })).json()) as Answer;
     expect(first.listener).toMatchObject({ host: "0.0.0.0" });
-    const rotated = (await (await set(base, { mode: "network", rotate: true })).json()) as Answer;
-    expect(rotated.key).not.toBe(first.key);
-    expect(rotated.key).toBe(readModelShareKey(stateDir));
+    const response = await set(base, { mode: "network", rotate: true });
+    const rotated = (await response.json()) as Answer & { error?: { code?: string } };
+    const stage = rotated.error?.code === "share_key_unwritable" ? "key"
+      : rotated.error?.code === "share_setting_unwritable" ? "settings" : "response";
+    expect(response.status, `rotate: ${stage}`).toBe(200);
+    expect(typeof rotated.key).toBe("string");
+    expect(rotated.key !== first.key, "rotation changed the key").toBe(true);
+    expect(rotated.key === readModelShareKey(stateDir), "rotation persisted the key").toBe(true);
 
     const off = (await (await set(base, { mode: "off" })).json()) as Answer;
     expect(off).toMatchObject({ mode: "off", key: null, listener: { state: "off" } });

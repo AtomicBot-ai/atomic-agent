@@ -970,7 +970,7 @@ export function buildFusionDelegateTool(
       const onlyTask = parsed.tasks.length === 1 && !parsed.contract && !resumeRequest &&
         mode.isolation !== "worktree" && v24 ? parsed.tasks[0] : undefined;
       const rule = onlyTask && !receiptOnly(onlyTask) ? resultRule(onlyTask, originalRequest) : undefined;
-      const proof = rule ? new ResultProof(rule, ctx.workingDir) : undefined;
+      const proof = rule ? new ResultProof(rule, ctx.workingDir, ctx.incognito || ctx.guest ? undefined : deps.agentStateDir) : undefined;
       const workerDeps: FusionDelegateDeps = sideComplete === undefined ? {...deps, roleUsage} : {
         ...deps, roleUsage, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
           if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
@@ -2310,6 +2310,7 @@ export function buildFusionDelegateTool(
           details: {
             ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
+            ...(proof?.delivery ? { workerStructuredRetries:proof.delivery.structuredRetries } : {}),
             ...(roleUsage.hasCalls ? {roleUsage:roleUsage.report()} : {}),
             ...(v24 || parsed.contract || parsed.tasks.some(receiptOnly) ? {
             taskVerdicts: verdicts(results),

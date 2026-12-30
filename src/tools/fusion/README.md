@@ -549,3 +549,24 @@ may leave a temporary sibling or an already approved output. Inspect uncertain
 operations before retrying. This is a single-output mechanism. Other Fusion
 contracts, isolated worktrees, arbitrary instructions and tools called
 outside Fusion retain their existing write behaviour.
+
+## V2.27 RC6 recovery
+
+A successful progress note immediately following a verified staged write
+in the same session, phase and step preserves the candidate. A separate
+terminal reply must still match. Every other action retains the ordinary
+evidence rules. The result worker can spend one extra inference on an
+explicit 502 `structured_output_failed` before any stream event and while
+the task is active. The delegate reports `workerStructuredRetries`.
+
+When a persistent state directory is available, publication records a
+reservation, file identity, length and digest in `operations/publications.sqlite`.
+The journal contains no file contents. From the same working directory
+and profile, use `advisor publications --json` and
+`advisor reconcile-publication <relative-output> --json` after interruption.
+Reconciliation checks the original file identity and bytes, and can unlink
+an owned temporary sibling. It never writes the destination or invokes
+the worker. An active owner, unexpected links, changes or ambiguous identity
+require inspection. Even `published` describes the artifact alone.
+Reconciliation confers no task approval. In-memory proposals before
+publication and sessions without persistent state have no durable receipt.

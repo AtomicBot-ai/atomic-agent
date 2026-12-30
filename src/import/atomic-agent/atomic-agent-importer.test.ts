@@ -104,7 +104,11 @@ describe("AtomicAgentImporter", () => {
     expect(options).toEqual(["sessions", "memory", "skills", "mcp", "providers"]);
 
     const preview = await importer().run({ options, execute: false, overwrite: false });
-    expect(preview.items.filter((i) => i.kind === "sessions").map((i) => i.status)).toEqual(["migrated", "migrated"]);
+    const chats = preview.items.filter((i) => i.kind === "sessions");
+    const phases = chats.filter((i) => i.status === "error").map((i) =>
+      i.reason?.match(/^(sessions|tasks|memory): \[(snapshot|preview)(?: [A-Z_]+)?\]/)?.[0] ?? "other",
+    );
+    expect(chats.map((i) => i.status), phases.join(", ")).toEqual(["migrated", "migrated"]);
     expect(target.sessionStore.load("s-shop")).toBeNull();
 
     const report = await importer().run({ options, execute: true, overwrite: false });
@@ -248,6 +252,7 @@ describe("AtomicAgentImporter", () => {
       execute: true,
       overwrite: false,
     });
+    expect(report.items.filter(i => i.status === "error").map(i => i.kind)).toEqual([]);
     const reasonOf = (id: string) => report.items.find((i) => i.kind === "providers" && i.source === id)?.reason;
     const config = JSON.parse(readFileSync(join(targetDir, "config.json"), "utf8"));
     const saved = (id: string) => config.llm.providers.find((p: { id: string }) => p.id === id);
@@ -289,6 +294,7 @@ describe("AtomicAgentImporter", () => {
       execute: true,
       overwrite: false,
     });
+    expect(report.items.filter(i => i.status === "error").map(i => i.kind)).toEqual([]);
     const reasonOf = (id: string) => report.items.find((i) => i.kind === "providers" && i.source === id)?.reason;
     const config = JSON.parse(readFileSync(join(targetDir, "config.json"), "utf8"));
     const saved = (id: string) => config.llm.providers.find((p: { id: string }) => p.id === id);

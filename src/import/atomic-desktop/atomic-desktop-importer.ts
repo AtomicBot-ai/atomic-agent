@@ -19,7 +19,7 @@ import { isIncognitoSession, normalizeSessionState, type SessionStore } from "..
 import type { SessionState, SessionStatus } from "../../session/session-state.js";
 import { TaskStore } from "../../tasks/index.js";
 import { splitMemoryNote } from "../split-note.js";
-import { snapshotSqlite } from "./sqlite-snapshot.js";
+import { snapshotForImport } from "./sqlite-snapshot.js";
 import {
   TURN_ARCHIVE_TABLE,
   prepareTurnArchiveStatements,
@@ -185,12 +185,15 @@ export async function importAtomicDesktop(
       result.warnings.push(`no ${file} in the source; no ${name} to import`);
       return;
     }
+    let stage = "snapshot";
     try {
-      const snapshotFile = join(scratch, file);
-      await snapshotSqlite(sourceFile, snapshotFile);
+      const snapshotFile = await snapshotForImport(sourceFile, join(scratch, file));
+      stage = dryRun ? "preview" : "import";
       run(snapshotFile);
     } catch (err) {
-      result.errors.push(`${name}: ${errorMessage(err)}`);
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const label = typeof code === "string" && /^(?:E[A-Z]+|SQLITE_[A-Z_]+)$/.test(code) ? ` ${code}` : "";
+      result.errors.push(`${name}: [${stage}${label}] ${errorMessage(err)}`);
     }
   };
 
@@ -543,9 +546,11 @@ function sameDir(a: string, b: string): boolean {
   if (a === b) return true;
   // The same inode also catches another letter case on a case-insensitive disk.
   try {
-    const x = statSync(a);
-    const y = statSync(b);
-    if (x.ino !== 0 && x.dev === y.dev && x.ino === y.ino) return true;
+    // NTFS file IDs can exceed the exact integer range of Number. Two
+    // sibling profiles may otherwise look like the very same directory.
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    if (x.ino !== 0n && x.dev === y.dev && x.ino === y.ino) return true;
   } catch {
     // compare the resolved paths below
   }
