@@ -167,7 +167,9 @@ can run `advisor resolve <id> <state> --verified` with the current state from
 the listing. This discards the saved receipt and releases the hold. It does not
 mark the task successful. Keep the private profile intact between attempts.
 
-Advisor build `v227-rc5` advertises `stagedResults`, `numericCorrection`,
+Advisor build `v227-stable` promotes the qualified final RC with unchanged execution and recovery rules.
+The status reports `stagedBatchReply`, `workerStructuredRetry`,
+`publicationJournal`, `stagedResults`, `numericCorrection`,
 `compactResultJudge`, `technicalResults`, `structuredRecovery`
 and `compactResultWorker` under `advisor status --json`. See the [technical
 checks](../tools/fusion/README.md#v227-rc4-technical-result-checks) for the
