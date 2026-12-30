@@ -141,6 +141,40 @@ describe("AgentLoop fusion seams", () => {
     expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
   });
 
+  it("keeps the compact result scaffold stable when a verified write closes the tool set", async () => {
+    const seen: LlmStreamParams[] = [];
+    const receipt = { mode: "result" as const, due: false, notice: "Read the source." };
+    const registry = new ToolRegistry();
+    for (const { name } of TOOLS) registry.register({
+      name, description: name, readonly: true,
+      async run() {
+        if (name === "os.fs.read") {
+          receipt.due = true;
+          receipt.notice = "Return the result.";
+        }
+        return {tool:name,status:"ok",summary:"ok",details:{},truncated:false};
+      },
+    });
+    const loop = new AgentLoop({
+      registry, slotManager: new SlotManager(2),
+      grammar: await buildGrammar(PLAIN_INSTRUCT_PROFILE), profile: PLAIN_INSTRUCT_PROFILE,
+      llmComplete: async params => {
+        seen.push(params);
+        const call = seen.length === 1 ? {tool:"os.fs.read",args:{path:"input.txt"}} : {tool:"reply",args:{text:"done"}};
+        return makeCompletion(JSON.stringify([call]));
+      },
+      toolDescriptors: TOOLS, capabilities: CAPS, skillCatalog: SKILLS,
+    });
+    await loop.runTurn(createEmptySessionState({id:"result-worker",workingDir}),
+      turnOptions({fusionReceipt:receipt,maxSteps:4,autoContinue:false}));
+    expect(seen).toHaveLength(2);
+    const head = (p:string) => p.split("### conversation")[0]!;
+    expect(head(seen[0]!.prompt)).toEqual(head(seen[1]!.prompt));
+    expect(head(seen[0]!.prompt)).toContain("os.fs.read");
+    expect(seen[1]!.prompt).toContain("Return the result.");
+    expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
+  });
+
   it("uses reply-only grammar for a verified output without asking for a shell receipt",async()=>{
     const seen:LlmStreamParams[]=[];
     const loop=new AgentLoop({registry:buildDefaultToolRegistry(),slotManager:new SlotManager(2),

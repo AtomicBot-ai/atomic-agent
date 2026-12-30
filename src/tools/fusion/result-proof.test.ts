@@ -19,6 +19,11 @@ const cases = [
   ["Read only lines 2 through 4 of nums.txt and write their sum as digits to answer.txt. Reply with that number.",{"nums.txt":"9999\n-11\n13\n7\n9999"},"9"],
   ["Write only PROVA to answer.txt and reply PROVA. No reading is needed.",{},"PROVA"],
   ["Read lines 1-2 of a.txt and write their sum to answer.txt. Reply with that number.",{"a.txt":"9007199254740993\n2"},"9007199254740995"],
+  ["Read all of parts.csv and write the sum of column length_mm to answer.txt. Reply with that number.", {"parts.csv": "id,length_mm\nA,10.15\nB,3.8\nC,-0.05"}, "13.9"],
+  ["Leggi integralmente misure.md e scrivi la somma della colonna massa_g in answer.txt. Rispondi con quel numero.", {"misure.md": "|pezzo|massa_g|\n|---|---:|\n|A|2.15|\n|B|1.37|"}, "3.52"],
+  ["Read all of part.json and write the numeric value of width_mm to answer.txt. Reply with that number.", {"part.json": "{\"height_mm\":55,\"width_mm\":24.125}"}, "24.125"],
+  ["Read all of spec.json and actual.json and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to answer.txt. Reply with the same result.", {"spec.json": "{\"nominal_mm\":25,\"tolerance_mm\":0.02}", "actual.json": "{\"actual_mm\":25.02}"}, "PASS"],
+  ["Read all of spec.json and actual.json and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to answer.txt. Reply with the same result.", {"spec.json": "{\"nominal_mm\":25,\"tolerance_mm\":0.02}", "actual.json": "{\"actual_mm\":24.979999999}"}, "FAIL"],
 ] as const;
 const taskFor=(goal:string)=>{
   const parsed=parseDelegateArgs({tasks:[{id:"job",instructions:"Produce the answer.",files:["answer.txt"]}]});
@@ -54,7 +59,20 @@ async function run(goal:string, files:Record<string,string>, text:string, reply:
   const verdict=await judgeTask({task,resultProof:proof,resultRequest:goal,items,contract:undefined,
     facts:{checkOutcomes:[],findings:[]},execution:trace.snapshot(),trace:trace.text(),reply,workingDir:dir,signal,
     target:{providerId:"local",model:"model",evidence:{fileChars:4096,totalChars:8192,instructionChars:2048,maxOutputTokens:512,recover:true}},
-    pricing:undefined,complete:async()=>{calls++;return {content:JSON.stringify({items:items.filter(i=>i.judged).map(i=>({id:i.id,verdict:"PASS",why:"ok"}))})};}});
+    pricing:undefined,canRecover:()=>mode!=="budget",complete:async({prompt})=>{
+      calls++;
+      const votes=items.filter(i=>i.judged).map(i=>({id:i.id,verdict:"PASS",why:"ok"}));
+      if (mode==="format" && calls===2) expect(prompt).not.toContain("private-model-text");
+      if (calls===1 || mode==="twice") {
+        if (mode==="conflict") return {format:"schema",content:JSON.stringify({items:[votes[0],votes[0]]})};
+        if (mode==="partial") return {format:"schema",content:JSON.stringify({items:[{...votes[0],verdict:"FAIL"}]})};
+        if (mode==="incomplete") return {format:"schema",content:JSON.stringify({items:[votes[0]]})};
+        if (mode==="mutate") writeFileSync(join(dir,"answer.txt"),"replacement");
+        if (["mutate","format","twice","budget"].includes(mode))return {format:"schema",content:"private-model-text{"};
+        if (mode==="refused") return {format:"schema",invalid:"refused",content:""};
+      }
+      return {format:"schema",content:JSON.stringify({items:votes})};
+    }});
   return {verdict,calls,due:proof.gate.due};
 }
 for(const [goal,files,value] of cases){
@@ -111,4 +129,47 @@ it("stops a read and incorrect write cycle without turning it into success",()=>
   }
   expect(proof.gate.due).toBe(true);
   expect(proof.check(undefined,"wrong","wrong").code).toBe("UNPROVEN");
+});
+
+it.each(["format","incomplete"])("requests one structured review on %s and records the first issue",async mode=>{
+  const [goal,files,value]=cases[0];
+  const r=await run(goal,files,value,value,mode);
+  expect(r.calls).toBe(2);
+  expect(r.verdict).toMatchObject({green:true,recovered:true,formatIssue:mode==="format"?"syntax":"incomplete"});
+  expect(r.verdict.rounds).toHaveLength(2);
+  expect(JSON.stringify(r.verdict)).not.toContain("private-model-text");
+});
+it.each(["conflict","partial","budget","mutate","twice","refused"])("does not grant a pass on %s",async mode=>{
+  const [goal,files,value]=cases[0];
+  const r=await run(goal,files,value,value,mode);
+  expect(r.calls).toBe(mode==="twice"?2:1);
+  expect(r.verdict.green).toBe(false);
+  if(mode==="mutate")expect(r.verdict.integrity).toBe("CHANGED");
+});
+it.each([
+  "id,length_mm,length_mm\nA,1,2", "id,length_mm\nA,1,3", "id,length_mm\nA,1e2",
+  "id,length_mm\nA,3.1234567899", "id,length_mm\nA,NaN", "id,length_mm\nA,\"1\"",
+])("declines ambiguous measurements %s",async text=>{
+  const goal="Read all of parts.csv and write the sum of column length_mm to answer.txt. Reply with that number.";
+  const r=await run(goal,{"parts.csv":text},"1","1");
+  expect(r.verdict.execution?.resultCheck?.code).toBe("UNPROVEN");
+  expect(r.calls).toBe(0);
+});
+it.each(['{"width_mm":3,"width_mm":5}','{"width_mm":05}','{"width_mm":"5"}','{"width_mm":null}'])("declines non-canonical numeric objects %s",async text=>{
+  const r=await run("Read all of part.json and write the numeric value of width_mm to answer.txt. Reply with that number.",{"part.json":text},"5","5");
+  expect(r.verdict.green).toBe(false);
+  expect(r.calls).toBe(0);
+});
+
+it("teaches the code format without putting the answer in the notice",()=>{
+  const [goal] = cases[0];
+  const proof = new ResultProof(resultRule(taskFor(goal),goal)!);
+  const event={step:1,phase:"initial",sessionId:"s",terminal:false,cwd:".",status:"ok"} as const;
+  const coverage = {truncated:false,startLine:1,endLine:1,totalLines:1,numbered:false};
+  const action = { ...event, id:"r",path:"inp.md",tool:"os.fs.read", readCoverage:coverage };
+  proof.observe(action as Parameters<ResultProof["observe"]>[0],"Codice: RISERVATO");
+  expect(proof.gate.notice).toContain("senza etichetta");
+  expect(proof.gate.notice).not.toContain("RISERVATO");
+  proof.reset();
+  expect(proof.gate.notice).toBeUndefined();
 });

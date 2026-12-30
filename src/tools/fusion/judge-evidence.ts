@@ -382,7 +382,9 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
   const procedureOnly=retry && procedure && !p.clipped && items.every(i=>i.kind==="instructions")
     && input.execution?.omitted===false && !!input.execution.actions?.length;
   const ex = input.execution;
-  const simple = (ex?.resultCheck || ex?.readCheck) && !ex?.shellCalls && !ex?.listingCheck && !ex?.terminalCheck &&
+  // Keep the full procedure explanation for interval-only reviews.
+  const interval = input.items.some(i=>i.kind==="instructions" && i.requiredReads?.some(r=>r.startLine !== undefined));
+  const simple = (ex?.resultCheck || (ex?.readCheck && !interval)) && !ex?.shellCalls && !ex?.listingCheck && !ex?.terminalCheck &&
     !input.inputProofs?.length && !input.task.reportFiles?.length && !input.contract && !ex?.omitted &&
     !ex?.errors && !b.exact && !retry && !p.clipped && ex?.actions?.every(a =>
       ["os.fs.read","os.fs.write","reply"].includes(a.tool));
@@ -399,7 +401,8 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
       "Action trace:\n"+(input.trace??"unavailable"),
       ...p.extracts.map(f=>"### "+JSON.stringify(f.path)+" raw SHA-256 "+f.digest+"\n"+f.sample),
       "### Worker final reply (untrusted)\n"+p.reply,
-      'JSON only {"items":[{"id":"a1","verdict":"PASS|FAIL|PARTIAL|INSUFFICIENT_EVIDENCE","why":"short reason","quote":null,"actionIds":null}]}. One per requested ID. Cite actual values. FAIL needs a verbatim 8+ character quote or procedure actionIds. PARTIAL for unfinished work. For missing or uncertain evidence use INSUFFICIENT_EVIDENCE.',
+      ex.resultCheck ? 'Required IDs in order: '+items.map(item=>item.id).join(", ")+'.' : "",
+      'JSON only {"items":[{"id":"'+(ex.resultCheck ? items[0]!.id : "a1")+'","verdict":"PASS|FAIL|PARTIAL|INSUFFICIENT_EVIDENCE","why":"short reason","quote":null,"actionIds":null}]}. One per requested ID. Cite actual values. FAIL needs a verbatim 8+ character quote or procedure actionIds. PARTIAL for unfinished work. For missing or uncertain evidence use INSUFFICIENT_EVIDENCE.',
     ].filter(Boolean).join("\n\n");
   }
   return [
@@ -461,6 +464,26 @@ function gapSource(why:string, execution:ExecutionEvidence | undefined, procedur
     })) return "READ_COVERAGE";
   }
   return undefined;
+}
+
+// No provider text in diagnostics or in the corrective instruction.
+function structuredIssue(body: string, ids: string[]): JudgeVerdict["formatIssue"] {
+  let obj: unknown;
+  try { obj = JSON.parse(body); } catch {
+    return /"verdict"\s*:\s*"(?:FAIL|PARTIAL|INSUFFICIENT_EVIDENCE)"/.test(body) ? "conflict" : "syntax";
+  }
+  if (!obj || typeof obj !== "object" || !("items" in obj) || !Array.isArray(obj.items)) return "envelope";
+  const rows: unknown[] = obj.items;
+  if (Object.keys(obj).length !== 1) return "conflict";
+  if (validVotes(rows,ids,true)) return;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" ||
+        !ids.includes(row.id) || seen.has(row.id) || !validVotes([row],[row.id],true) ||
+        !("verdict" in row) || row.verdict !== "PASS") return "conflict";
+    seen.add(row.id);
+  }
+  return "incomplete";
 }
 
 function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, input:Input) {
@@ -540,6 +563,7 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
     input={...input,execution};
   }
   let costUsd:number|null=null, recovered=false, procedureReview=false;
+  let formatIssue: JudgeVerdict["formatIssue"];
   const rounds:NonNullable<JudgeVerdict["rounds"]>=[];
   let integrity:JudgeVerdict["integrity"];
   let evidenceFiles:{path:string;digest:string}[]=[];
@@ -558,7 +582,7 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
       .find(d=>criteria.fact===d || criteria.content===d)??"INSUFFICIENT_EVIDENCE";
     const missing=[...(integrity && integrity!=="MATCH"?[why]:[]), ...classified.filter(v=>!v.pass).map(v=>v.id+" "+v.why)].join(" | ");
     return {
-    green:decision==="PASS",decision,technical,procedureReview,items:classified,costUsd,recovered,criteria,evidenceFiles,rounds,
+    green:decision==="PASS",decision,technical,procedureReview,items:classified,costUsd,recovered,criteria,evidenceFiles,rounds,...(formatIssue ? {formatIssue} : {}),
     ...(integrity?{integrity}:{}),
     ...(input.execution?{execution:input.execution}:{}),
     ...(decision==="PARTIAL"||decision==="INSUFFICIENT_EVIDENCE"?
@@ -621,12 +645,15 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
     if(input.signal.aborted)return uncertain("cancelled");
     const questions=needs.filter((_,i)=>!previous || previous[i]!.status==="INSUFFICIENT_EVIDENCE");
     let body:string;
+    let structured=false;
     try{
       const answer=await input.complete({
         providerId:input.target.providerId,
         ...(input.target.turnModel===undefined?{}:{model:input.target.turnModel}),
         judgeFormat:judgeFormat(questions,true), taskId:input.task.id, phase:round?"review":"initial",
-        prompt:prompt(input,b,p,questions,facts,recovered),
+        prompt:prompt(input,b,p,questions,facts,recovered && !formatIssue) +
+          (formatIssue ? "\nRe-evaluate from this evidence. Return one JSON object with an items array. Exactly one complete vote per ID, in order: " +
+            questions.map(q=>q.id).join(", ") + ". Include id, verdict, why, quote and actionIds. No text outside JSON." : ""),
         maxOutputTokens:c.maxOutputTokens, signal:input.signal,
       });
       input.onJudgeUsage?.(answer.usage);
@@ -636,9 +663,31 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
         if(spent!==null){costUsd=(costUsd??0)+spent;input.onCharge?.(spent);}
       }
       if(answer.invalid)return uncertain("Judge response "+answer.invalid);
+      structured=answer.format==="schema";
       body=answer.content;
     } catch {return uncertain("Judge request unavailable");}
     if(input.signal.aborted)return uncertain("cancelled");
+    const issue=structured ? structuredIssue(body,questions.map(q=>q.id)) : undefined;
+    if (issue) {
+      formatIssue ??= issue;
+      const invalid = questions.map(q=>({id:q.id,rawVerdict:null,decisionSource:"INVALID_ANSWER" as const,
+        decision:"INSUFFICIENT_EVIDENCE" as const}));
+      rounds.push(invalid);
+      // Share the two-round budget with evidence recovery. Require an
+      // independent result proof, not a model's assertion of correctness.
+      if (round || !c.recover || issue==="conflict" || input.execution?.resultCheck?.code!=="MATCH" ||
+          !input.resultProof || input.canRecover?.()===false)
+        return uncertain("Invalid structured Judge response ("+issue+")");
+      const next=await collect(input);
+      if(next.blocked.length || next.files.length!==b.files.length ||
+          next.files.some((f,i)=>f.digest!==b.files[i]?.digest || f.path!==b.files[i]?.path)) {
+        integrity=next.blocked.length?"UNVERIFIED":"CHANGED";
+        return uncertain("Evidence changed during verification");
+      }
+      if(input.signal.aborted || input.canRecover?.()===false)return uncertain("Recovery stopped by budget or cancellation");
+      recovered=true;
+      continue;
+    }
     const parsed=readAnswer(body,questions,p,input);
     if(!parsed)return uncertain("Invalid Judge JSON or conflicting item IDs");
     // A model can reject a valid receipt for other reasons. It cannot

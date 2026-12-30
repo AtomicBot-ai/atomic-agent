@@ -74,7 +74,7 @@ describe("os.fs.read and os.fs.write need their required args (ATO-909)", () => 
   });
 
   it("the static grammar file names neither tool through the generic branch", async () => {
-    const grammar = await readFile(GRAMMAR_FILE, "utf8");
+    const grammar = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const osToolLine = grammar.split("\n").find((l) => l.startsWith("os-tool ::=")) ?? "";
     expect(osToolLine).not.toContain('"fs.read"');
     expect(osToolLine).not.toContain('"fs.write"');
@@ -175,7 +175,7 @@ describe("finish has its own branch, like reply (#681)", () => {
   });
 
   it("the static grammar file names finish only through its branch", async () => {
-    const grammar = await readFile(GRAMMAR_FILE, "utf8");
+    const grammar = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const toolName = grammar.split("\n").find((l) => l.startsWith("tool-name ::=")) ?? "";
     expect(toolName).not.toContain("finish");
     expect(grammar).toMatch(/^tool-call ::= .* \| finish-call \| other-call$/m);
@@ -322,7 +322,7 @@ describe("the tools small models use most need their required args (ATO-1114)", 
   });
 
   it("the static grammar file names none of them through the generic branch", async () => {
-    const grammar = await readFile(GRAMMAR_FILE, "utf8");
+    const grammar = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const toolCall = grammar.split("\n").find((l) => l.startsWith("tool-call ::=")) ?? "";
     for (const [, rule] of NEW_BRANCHES) expect(toolCall, rule).toContain(` ${rule} `);
     const nameRules = grammar

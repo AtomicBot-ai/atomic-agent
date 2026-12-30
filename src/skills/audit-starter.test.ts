@@ -17,7 +17,7 @@ import {
 describe("the audit starter skill", () => {
   const dir = resolveStarterSkillsSourceDir();
   if (dir === null) throw new Error("starter-skills tree not found");
-  const body = readFileSync(join(dir, "audit", "SKILL.md"), "utf8");
+  const body = readFileSync(join(dir, "audit", "SKILL.md"), "utf8").replaceAll("\r\n", "\n");
 
   it("ships in the bundled starter pack and parses", async () => {
     expect(await listStarterSkillNames()).toContain("audit");

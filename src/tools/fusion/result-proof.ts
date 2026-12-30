@@ -3,8 +3,10 @@ import type { DelegateTask } from "./delegate-args.js";
 import type { ExecutionEvidence } from "./judge-evidence.js";
 import type { RequiredRead } from "./required-reads.js";
 
-type Kind = "literal" | "code" | "join" | "sum";
-type Rule = { kind: Kind; output: string; inputs: RequiredRead[]; literal?: string };
+import { technicalRule, technicalValue, withinTolerance, type TechnicalKind } from "./technical-result.js";
+
+type Kind = TechnicalKind | "literal" | "code" | "join" | "sum";
+type Rule = { kind: Kind; output: string; inputs: RequiredRead[]; literal?: string; field?: string };
 type Action = NonNullable<ExecutionEvidence["actions"]>[number];
 export type ResultCheck = { kind: Kind; code: "MATCH" | "UNPROVEN" | "FILE_MISMATCH" | "REPLY_MISMATCH" };
 export type ResultGate = { mode: "result"; due: boolean; notice?: string };
@@ -22,6 +24,12 @@ export function resultRule(task: DelegateTask, request?: string): Rule | undefin
     if (target !== output || inputs.length !== reads.length ||
         !inputs.every(r => reads.some(x => r.path === x.path && r.startLine === x.startLine && r.endLine === x.endLine))) return;
     return { kind, output, inputs, ...(literal === undefined ? {} : { literal }) };
+  }
+  const technical = technicalRule(text);
+  if (technical) {
+    const rule = bind(technical.kind,technical.output,technical.paths.map(path=>({path})));
+    if (rule && technical.field) rule.field = technical.field;
+    return rule;
   }
   const code = /^(?:read|leggi) (?:all of |integralmente )?([\w./-]+) (?:and write the code (?:it contains )?to |e scrivi il codice (?:contenuto )?in )([\w./-]+)\. (?:reply with the same code|rispondi con lo stesso codice)\.?$/i.exec(text);
   if (code) return bind("code", code[2]!, [{path:code[1]!}]);
@@ -42,6 +50,18 @@ export class ResultProof {
   private readonly history: string[] = [];
   private written: string | undefined;
   constructor(private readonly rule: Rule) {}
+
+  // Give the worker a format constraint, never the derived answer. The
+  // notice is outside the stable prefix and changes only between steps.
+  private formatHint(): string {
+    switch (this.rule.kind) {
+      case "code": return "Extract the code alone. Strip the Code: or Codice: label. Scrivi solo il codice, senza etichetta né spiegazioni.";
+      case "field":
+      case "column": return "Use the requested field only. Output a plain decimal with a dot and no units or trailing fractional zeros.";
+      case "tolerance": return "Compare the absolute difference to the inclusive tolerance. Write only PASS or FAIL, even for an out-of-tolerance part.";
+      default: return "";
+    }
+  }
   reset() {
     this.values.clear();
     this.written = undefined;
@@ -67,7 +87,10 @@ export class ResultProof {
         if (lines.length === c.endLine - c.startLine + 1 &&
             (!c.numbered || lines.every((s,i) => s.startsWith(String(i+c.startLine).padStart(6," ")+"|")))) {
           const content = lines.map(s => c.numbered ? s.slice(7) : s);
-          const value = this.rule.kind === "sum"
+          const kind = this.rule.kind;
+          const value = kind === "column" || kind === "field" || kind === "tolerance"
+            ? technicalValue(kind,source.path,content,this.rule.field,source === this.rule.inputs[0])
+            : kind === "sum"
             ? (content.every(s => /^[+-]?\d{1,40}$/.test(s)) ? content.reduce((v,s)=>v+BigInt(s),0n).toString() : undefined)
             : content.length === 1 ? /^(?:(?:code|codice)\s*[:=]\s*)?([a-z0-9_-]{1,128})$/i.exec(content[0]!)?.[1] : undefined;
           if (value !== undefined) this.values.set(source.path, {action:a,value});
@@ -88,6 +111,7 @@ export class ResultProof {
     const repeated = this.history.length >= 3 && this.history.slice(-3).every(x=>x===fingerprint);
     const cycle = this.history.length === 4 && a0===a2 && a1===a3;
     const expected = this.expected();
+    const hint = this.formatHint();
     if (write && expected && this.written === expected) {
       this.gate.due = true;
       this.gate.notice = "Output saved. Reply now with just the saved value.";
@@ -98,12 +122,14 @@ export class ResultProof {
       this.gate.notice = !expected ? "Use the remaining required input. Avoid repeating a completed read."
         : write ? "Saved value did not match the requested transformation. Recalculate before correcting it."
         : "Inputs obtained. Calculate the requested value and write only that value once.";
+      if (expected && hint) this.gate.notice += " " + hint;
     }
   }
   private expected() {
     if (this.rule.literal !== undefined) return resultHash(this.rule.literal);
     const parts = this.rule.inputs.map(r => this.values.get(r.path)?.value);
-    return parts.every(v => v !== undefined) ? resultHash(parts.join("")) : undefined;
+    if (!parts.every(v => v !== undefined)) return;
+    return resultHash(this.rule.kind === "tolerance" ? withinTolerance(parts[0]!,parts[1]!) : parts.join(""));
   }
   check(ex: ExecutionEvidence | undefined, digest: string | undefined, reply: string): ResultCheck {
     const expected = this.expected();

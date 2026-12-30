@@ -35,7 +35,9 @@ export async function runCommandKind(
   const exit = await proc.exited;
   return {
     commandLine: proc.commandLine,
-    exitCode: exit.exitCode,
+    // A force-terminated command on Windows can carry exit status 1 from
+    // taskkill. It did not complete with a user command's exit code.
+    exitCode: exit.timedOut || exit.aborted ? null : exit.exitCode,
     signal: exit.signal,
     timedOut: exit.timedOut,
     aborted: exit.aborted,

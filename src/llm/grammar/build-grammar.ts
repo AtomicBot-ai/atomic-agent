@@ -70,10 +70,10 @@ export async function buildGrammar(
   grammarsDir = resolveDefaultGrammarsDir(),
   options: BuildGrammarOptions = {},
 ): Promise<string> {
-  const baseGrammar = await readFile(
+  const baseGrammar = (await readFile(
     join(grammarsDir, "tool-call.gbnf"),
     "utf8",
-  );
+  )).replaceAll("\r\n", "\n");
   const withBrowser =
     options.browserEnabled === false
       ? removeBrowserToolRule(baseGrammar)

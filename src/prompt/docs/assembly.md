@@ -50,3 +50,11 @@ The remaining history budget comes from the actual window minus stable prefix, n
 - [Model framing](../../llm/docs/profiles.md), [tool contracts](../../tools/docs/contracts.md).
 
 The pure [compaction planner](../plan-compaction.ts) measures history before mechanical packing. [The session projection](../../session/session-compaction.ts) feeds flat/native prompts and preview from one checkpoint and suffix, retaining covered task/user requests verbatim. Summary tokens are counted separately. Model calls and persistence belong to [runtime compaction](../../runtime/docs/compaction.md), never to prompt assembly or preview.
+
+### Local Fusion result workers
+
+In automatic mode a worker with `fusionReceipt.mode === "result"` uses the
+compact scaffold from the first step, even for a large or unknown local window.
+An explicit prompt setting still wins. The choice depends on the worker role,
+never on its mutable notice or reply gate. The terminal step retains the same
+catalogue and the execution gate still enforces the restricted tool set.

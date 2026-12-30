@@ -166,3 +166,8 @@ is no longer active and the outcome has been independently checked, an operator
 can run `advisor resolve <id> <state> --verified` with the current state from
 the listing. This discards the saved receipt and releases the hold. It does not
 mark the task successful. Keep the private profile intact between attempts.
+
+Advisor build `v227-rc4` advertises `technicalResults`, `structuredRecovery`
+and `compactResultWorker` under `advisor status --json`. See the [technical
+checks](../tools/fusion/README.md#v227-rc4-technical-result-checks) for the
+supported table, numeric field and dimensional inputs.

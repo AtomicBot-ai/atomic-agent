@@ -12,7 +12,7 @@ import {
 } from "./port-holder.js";
 
 const hasVersionFile = (dirs: string[]) => (path: string) =>
-  dirs.some((d) => path === `${d}/backend/backend-version.json` || path === `${d}\\backend\\backend-version.json`);
+  dirs.some((d) => path.replaceAll("\\", "/") === `${d.replaceAll("\\", "/")}/backend/backend-version.json`);
 
 describe("output parsers", () => {
   it("lsof -t", () => {
@@ -61,7 +61,7 @@ describe("atagDataDirOf", () => {
 
 describe("coreDataDirOf", () => {
   const CORE_BIN = "/tmp/aa-qa/models/core/versions/0.13.6/data/llamacpp/backends/b9001/macos-arm64/build/bin/llama-server";
-  const verified = (path: string) => path === "/tmp/aa-qa/models/core/versions/0.13.6/verified.json";
+  const verified = (path: string) => path.replaceAll("\\", "/") === "/tmp/aa-qa/models/core/versions/0.13.6/verified.json";
 
   it("recognises Atomic Core's llama-server under <dataDir>/core/versions/<v>/data as ours", () => {
     expect(coreDataDirOf(CORE_BIN, verified)).toBe("/tmp/aa-qa/models");
@@ -139,7 +139,7 @@ describe("findPortHolder", () => {
 
 describe("isStateDirInUse", () => {
   const db = "/tmp/aa-qa/sessions.sqlite";
-  const exists = (p: string) => p === db;
+  const exists = (p: string) => p.replaceAll("\\", "/") === db;
 
   it("false only when lsof positively reports nobody has sessions.sqlite open", async () => {
     const run: RunCommand = async (file, args) => {

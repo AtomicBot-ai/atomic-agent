@@ -175,6 +175,7 @@ export interface JudgeVerdict {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
+  formatIssue?: "syntax" | "envelope" | "incomplete" | "conflict";
   rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
   technical?:Decision;
@@ -498,6 +499,7 @@ export interface JudgeSummary {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
+  formatIssue?: JudgeVerdict["formatIssue"];
   rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
   technical?:Decision;
@@ -521,7 +523,7 @@ export function applyJudgeVerdict(
   const summary: JudgeSummary = {
     ...(verdict.decision ? { decision:verdict.decision, recovered:!!verdict.recovered,
       ...(verdict.technical?{technical:verdict.technical,procedureReview:!!verdict.procedureReview}:{}),
-      ...(verdict.rounds?{rounds:verdict.rounds}:{}), ...(verdict.integrity?{integrity:verdict.integrity}:{}), ...(verdict.criteria?{criteria:verdict.criteria}:{}), ...(verdict.execution?{execution:verdict.execution}:{}),
+      ...(verdict.formatIssue?{formatIssue:verdict.formatIssue}:{}), ...(verdict.rounds?{rounds:verdict.rounds}:{}), ...(verdict.integrity?{integrity:verdict.integrity}:{}), ...(verdict.criteria?{criteria:verdict.criteria}:{}), ...(verdict.execution?{execution:verdict.execution}:{}),
       ...(verdict.evidenceFiles?{evidenceFiles:verdict.evidenceFiles}:{}) } : {}),
     green: verdict.green,
     total: verdict.items.length,

@@ -150,7 +150,7 @@ describe("git write tools ride the fs approval ladder", () => {
         tool: "os.git.init",
         category: "fs_write_workspace",
         reason: `git init in ${target}`,
-        preview: `git init --initial-branch=main -- ${target}`,
+        preview: `git init --initial-branch=main -- ${/[\\\s]/.test(target) ? "'"+target+"'" : target}`,
         affectedResources: [target],
       });
     } finally {

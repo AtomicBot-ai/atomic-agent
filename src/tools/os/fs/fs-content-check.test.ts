@@ -143,8 +143,8 @@ describe("checkChangedFile", () => {
       after: "assistant_tool_call: {}\nconst o = {\n",
     });
     expect(out!.split("\n")).toEqual([
-      "⚠ js/a.js does not parse: SyntaxError: Unexpected end of input (line 3)",
-      "⚠ js/a.js: line 1 starts with `assistant_tool_call:` — that is agent transcript markup, not file content; remove it",
+      "⚠ js/a.js does not parse: SyntaxError: Unexpected end of input (line 3)".replace("js/a.js", join("js", "a.js")),
+      "⚠ js/a.js: line 1 starts with `assistant_tool_call:` — that is agent transcript markup, not file content; remove it".replace("js/a.js", join("js", "a.js")),
     ]);
   });
 

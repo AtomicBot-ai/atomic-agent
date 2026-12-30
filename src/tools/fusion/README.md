@@ -488,3 +488,32 @@ The result gate narrows the next step to reply after a matching successful
 write or a repeated action with no progress. The latter asks for a blocker.
 Neither gate marks the task done. Retry clears the proof. Other requests keep
 the existing Worker loop and evidence policy. See [tests](result-proof.test.ts).
+
+## V2.27 RC4 technical result checks
+
+[Technical checks](technical-result.ts) extend the single-output result gate
+for anchored English and Italian instructions. The same read coverage, session,
+phase, digest and terminal evidence are required as for the original checks.
+The files must fit in the complete visible read window (4,096 characters).
+Plain decimals use exact arithmetic with at most 32 digits before the decimal
+point and nine after it. Answers use a decimal point and omit trailing zeros.
+
+- `Read all of parts.csv and write the sum of column length_mm to review.txt. Reply with that number.`
+  A plain comma-separated file or a pipe-delimited Markdown table with outer
+  pipes and a separator row must have unique nonempty column names. Quoted CSV
+  fields and ragged tables are outside this subset.
+- `Leggi integralmente parte.json e scrivi il valore numerico di massa_g in esito.txt. Rispondi con quel numero.`
+  Flat JSON objects with distinct identifier keys and plain numeric values only.
+- `Read all of spec.json and actual.json and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to review.txt. Reply with the same result.`
+  The first object supplies the nominal dimension and a nonnegative tolerance.
+  The second supplies the measurement. The absolute difference includes the
+  boundary. A correctly reported FAIL is a valid result for a rejected part.
+
+A recognised operation with unsupported input remains unproven. Other wording
+uses ordinary review. The checker grants no permissions and reads no extra file.
+A schema response with invalid syntax, a missing envelope or incomplete positive
+votes can use one corrective review after an independent match. Conflicting
+votes, refusals and truncation are held. Evidence review and format recovery
+share a maximum of two calls, including the initial vote. The ledger records
+both calls. Only an issue code and validated vote metadata are kept from an
+invalid response. Recovery rechecks the budget, cancellation and file digests.

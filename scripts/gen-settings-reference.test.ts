@@ -53,7 +53,7 @@ describe("generated settings reference", () => {
   it("is up to date with the schema's JSDoc", () => {
     const { module, markdown } = renderAll();
     const hint = "run `npx tsx scripts/gen-settings-reference.ts`";
-    expect(readFileSync(GENERATED_MODULE, "utf8"), hint).toBe(module);
-    expect(readFileSync(REFERENCE_DOC, "utf8"), hint).toBe(markdown);
+    expect(readFileSync(GENERATED_MODULE, "utf8").replaceAll("\r\n", "\n"), hint).toBe(module);
+    expect(readFileSync(REFERENCE_DOC, "utf8").replaceAll("\r\n", "\n"), hint).toBe(markdown);
   }, 120_000);
 });

@@ -94,12 +94,12 @@ describe("package assets", () => {
   });
 
   it("puts the tree where src/update/install-source.ts expects it", () => {
-    const source = readFileSync("src/update/install-source.ts", "utf8");
+    const source = readFileSync("src/update/install-source.ts", "utf8").replaceAll("\r\n", "\n");
     expect(source).toContain(`PACKAGE_DIR = "${INSTALL_DIR}"`);
-    const nfpm = readFileSync("packaging/nfpm.yaml", "utf8");
+    const nfpm = readFileSync("packaging/nfpm.yaml", "utf8").replaceAll("\r\n", "\n");
     expect(nfpm).toContain(`dst: ${INSTALL_DIR}\n`);
     expect(nfpm).toContain(`dst: ${INSTALL_DIR}/install-source`);
-    const pkgbuild = readFileSync("packaging/PKGBUILD.in", "utf8");
+    const pkgbuild = readFileSync("packaging/PKGBUILD.in", "utf8").replaceAll("\r\n", "\n");
     expect(pkgbuild).toContain(`"\${pkgdir}${INSTALL_DIR}"`);
   });
 });
@@ -142,12 +142,12 @@ describe("neededLibraries", () => {
       "libstdc++.so.6",
     ];
     expect(undeclaredLibraries(shipped)).toEqual([]);
-    const nfpm = readFileSync("packaging/nfpm.yaml", "utf8");
+    const nfpm = readFileSync("packaging/nfpm.yaml", "utf8").replaceAll("\r\n", "\n");
     expect(nfpm).toContain("- libatomic1\n");
     expect(nfpm).toContain("- libatomic\n");
     expect(nfpm).toContain("- libstdc++6\n");
     expect(nfpm).toContain("- libstdc++\n");
-    expect(readFileSync("packaging/PKGBUILD.in", "utf8")).toContain("depends=('glibc' 'gcc-libs')");
+    expect(readFileSync("packaging/PKGBUILD.in", "utf8").replaceAll("\r\n", "\n")).toContain("depends=('glibc' 'gcc-libs')");
     expect(DECLARED_LIBRARIES["libatomic.so.1"]).toBe("libatomic");
   });
 });
@@ -216,7 +216,7 @@ describe("parseSha256Sums", () => {
 });
 
 describe("renderPkgbuild", () => {
-  const template = readFileSync("packaging/PKGBUILD.in", "utf8");
+  const template = readFileSync("packaging/PKGBUILD.in", "utf8").replaceAll("\r\n", "\n");
   const sums = { "linux-x64": "4".repeat(64), "linux-arm64": "5".repeat(64) };
 
   it("fills the version, the download base, the archives and every checksum", () => {
@@ -249,7 +249,7 @@ describe("renderPkgbuild", () => {
   });
 
   it("fills the desktop template from the release's debs and their SHA256SUMS digests", () => {
-    const desktop = readFileSync("packaging/PKGBUILD-desktop.in", "utf8");
+    const desktop = readFileSync("packaging/PKGBUILD-desktop.in", "utf8").replaceAll("\r\n", "\n");
     const debSums = {
       "Atomic-Agent-0.0.6-amd64.deb": "6".repeat(64),
       "Atomic-Agent-0.0.6-arm64.deb": "7".repeat(64),
@@ -357,7 +357,7 @@ describe("repository layout", () => {
   });
 
   it("builds the deb index without dpkg-scanpackages' --arch, which skips the desktop's file names", () => {
-    const script = readFileSync(new URL("./linux-repo.ts", import.meta.url), "utf8");
+    const script = readFileSync(new URL("./linux-repo.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
     expect(script).not.toMatch(/"dpkg-scanpackages",\s*\[[^\]]*"--arch"/);
     expect(script).toContain("packagesIndexForArch(");
   });
@@ -432,6 +432,6 @@ describe("readmeInstallBlock", () => {
   });
 
   it.each(["apt", "dnf"])("finds the %s instructions in README.md, on the repository URL", (name) => {
-    expect(readmeInstallBlock(readFileSync("README.md", "utf8"), name)).toContain(REPOSITORY.baseUrl);
+    expect(readmeInstallBlock(readFileSync("README.md", "utf8").replaceAll("\r\n", "\n"), name)).toContain(REPOSITORY.baseUrl);
   });
 });

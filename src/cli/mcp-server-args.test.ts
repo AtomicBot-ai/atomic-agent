@@ -1,3 +1,4 @@
+import { resolve as nativePath } from "node:path";
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import {
@@ -8,8 +9,8 @@ import {
 
 describe("parseMcpServerArgs (ATO-549)", () => {
   it("is read-only with no flags", () => {
-    expect(parseMcpServerArgs([], "/work")).toEqual({
-      workingDir: "/work",
+    expect(parseMcpServerArgs([], nativePath("/work"))).toEqual({
+      workingDir: nativePath("/work"),
       allowWrite: false,
       allowExec: false,
       tools: [],
@@ -20,10 +21,10 @@ describe("parseMcpServerArgs (ATO-549)", () => {
     expect(
       parseMcpServerArgs(
         ["--allow-write", "--allow-exec", "--tool", "skills_list", "--tool", "memory.notes.recall", "--cwd", "proj"],
-        "/work",
+        nativePath("/work"),
       ),
     ).toEqual({
-      workingDir: join("/work", "proj"),
+      workingDir: join(nativePath("/work"), "proj"),
       allowWrite: true,
       allowExec: true,
       tools: ["skills_list", "memory.notes.recall"],

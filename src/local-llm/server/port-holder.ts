@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, readlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 
 import { resolveVersionFilePath } from "../backend-paths.js";
 
@@ -217,7 +217,7 @@ export async function isStateDirInUse(
 ): Promise<boolean> {
   const platform = deps.platform ?? process.platform;
   if (platform === "win32") return true;
-  const db = join(dirname(atagDataDir), "sessions.sqlite");
+  const db = posix.join(posix.dirname(atagDataDir), "sessions.sqlite");
   if (!(deps.exists ?? existsSync)(db)) return true;
   const out = await (deps.run ?? runCommand)("lsof", ["-t", "--", db]);
   if (out === null) return true;

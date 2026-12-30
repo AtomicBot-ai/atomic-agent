@@ -462,7 +462,7 @@ export const CROSS_MARKS: Readonly<Record<MarkStroke, MarkArt>> = {
 `;
 
 if (process.argv.includes("--check")) {
-  const current = readFileSync(OUT, "utf8");
+  const current = readFileSync(OUT, "utf8").replaceAll("\r\n", "\n");
   if (current !== out) {
     console.error(
       `${OUT} is stale.\nRun: node scripts/generate-logo-art.mjs`,

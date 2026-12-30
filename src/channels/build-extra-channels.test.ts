@@ -1,3 +1,4 @@
+import { resolve as nativePath } from "node:path";
 import { describe, expect, it } from "vitest";
 import { StructuredLogger, type LogRecord } from "../tracing/structured-logger.js";
 import type { Channel, ChannelDefinition } from "./channel.js";
@@ -15,7 +16,7 @@ function ctx(records: LogRecord[], channels: Record<string, unknown>): ExtraChan
     logger: new StructuredLogger({ level: "debug", sinks: [(r) => records.push(r)] }),
     approvals: {} as never,
     approvalRouter: {} as never,
-    stateDir: "/state",
+    stateDir: nativePath("/state"),
     emitStatus: () => {},
   };
 }
@@ -43,9 +44,9 @@ describe("buildExtraChannels", () => {
     expect(toStart).toEqual(["on"]);
     expect(registry.list().map((c) => c.id)).toEqual(["on", "off", "absent"]);
     expect(seen).toEqual([
-      { id: "on", enabled: true, inbox: "/state/inbox/on" },
-      { id: "off", enabled: false, inbox: "/state/inbox/off" },
-      { id: "absent", enabled: false, inbox: "/state/inbox/absent" },
+      { id: "on", enabled: true, inbox: nativePath("/state/inbox/on") },
+      { id: "off", enabled: false, inbox: nativePath("/state/inbox/off") },
+      { id: "absent", enabled: false, inbox: nativePath("/state/inbox/absent") },
     ]);
   });
 

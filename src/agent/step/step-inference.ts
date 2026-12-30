@@ -174,7 +174,11 @@ export function prepareStepPrompt(ctx: StepContext, deps: StepDependencies) {
   // Compact scaffold for small windows (ATO-1116), latched per session
   // by the loop so the stable prefix (scaffold and window-scaled skill
   // catalog) does not flip between steps.
-  const compactMode = getConfig().agent.prompt?.compact ?? "auto";
+  // A bounded Fusion transformation keeps the same scaffold for its
+  // whole worker session, even when dispatch later narrows to reply.
+  const configured = getConfig().agent.prompt?.compact ?? "auto";
+  const compactMode = configured === "auto" && ctx.fusionReceipt?.mode === "result"
+    && deps.modelMode?.mode !== "cloud" ? "on" : configured;
   const promptWindow = resolvePromptContextWindow(basePromptInput);
   const compactDecision = deps.compactPromptLatch
     ? deps.compactPromptLatch.resolve(ctx.session.id, compactMode, promptWindow)

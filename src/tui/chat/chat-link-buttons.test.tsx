@@ -1,3 +1,5 @@
+import { resolve as nativePath } from "node:path";
+import { pathToFileURL } from "node:url";
 import { fakeSession } from "../test-fixtures.js";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
@@ -19,7 +21,7 @@ import {
 
 const SESSION: TuiSessionInfo = fakeSession({
   sessionId: "links",
-  workingDir: "/tmp/links",
+  workingDir: nativePath("/tmp/links"),
   llamaUrl: "http://127.0.0.1:8080",
   browserChannel: "chrome",
   browserHeadless: false,
@@ -247,9 +249,9 @@ describe("ChatLinkButtons", () => {
 
 /** Files the fake disk holds for the local-page tests (ATO-1139). */
 const ON_DISK = new Set([
-  "/tmp/links/canvas/dashboard.html",
-  "/tmp/links/report.htm",
-  "/srv/page.html",
+  nativePath("/tmp/links/canvas/dashboard.html"),
+  nativePath("/tmp/links/report.htm"),
+  nativePath("/srv/page.html"),
 ]);
 const fakeIsFile = (path: string): boolean => ON_DISK.has(path);
 
@@ -257,14 +259,14 @@ describe("extractLocalHtmlFiles", () => {
   it("finds absolute, relative and file:// pages that exist", () => {
     expect(
       extractLocalHtmlFiles(
-        "Wrote canvas/dashboard.html, also file:///srv/page.html and `./report.htm`.",
-        "/tmp/links",
+        "Wrote canvas/dashboard.html, also " + pathToFileURL(nativePath("/srv/page.html")).href + " and `./report.htm`.",
+        nativePath("/tmp/links"),
         fakeIsFile,
       ),
     ).toEqual([
-      "/tmp/links/canvas/dashboard.html",
-      "/srv/page.html",
-      "/tmp/links/report.htm",
+      nativePath("/tmp/links/canvas/dashboard.html"),
+      nativePath("/srv/page.html"),
+      nativePath("/tmp/links/report.htm"),
     ]);
   });
 
@@ -272,7 +274,7 @@ describe("extractLocalHtmlFiles", () => {
     expect(
       extractLocalHtmlFiles(
         "see /nope/missing.html and https://example.com/index.html",
-        "/tmp/links",
+        nativePath("/tmp/links"),
         fakeIsFile,
       ),
     ).toEqual([]);
@@ -281,27 +283,27 @@ describe("extractLocalHtmlFiles", () => {
   it("dedupes one page spelled two ways", () => {
     expect(
       extractLocalHtmlFiles(
-        "/srv/page.html (file:///srv/page.html)",
-        "/tmp/links",
+        nativePath("/srv/page.html") + " (" + pathToFileURL(nativePath("/srv/page.html")).href + ")",
+        nativePath("/tmp/links"),
         fakeIsFile,
       ),
-    ).toEqual(["/srv/page.html"]);
+    ).toEqual([nativePath("/srv/page.html")]);
   });
 
   it("ignores files that are not html", () => {
     expect(
-      extractLocalHtmlFiles("notes at /srv/page.md", "/tmp/links", () => true),
+      extractLocalHtmlFiles("notes at /srv/page.md", nativePath("/tmp/links"), () => true),
     ).toEqual([]);
   });
 });
 
 describe("localFileChipLabel", () => {
   it("says only what it does when the message has one page", () => {
-    expect(localFileChipLabel("/srv/page.html", false)).toBe("open in browser");
+    expect(localFileChipLabel(nativePath("/srv/page.html"), false)).toBe("open in browser");
   });
 
   it("names the file when there are several", () => {
-    expect(localFileChipLabel("/srv/page.html", true)).toBe(
+    expect(localFileChipLabel(nativePath("/srv/page.html"), true)).toBe(
       "open page.html in browser",
     );
   });
@@ -330,7 +332,7 @@ describe("ChatLinkButtons local pages", () => {
   it("puts the page before web links under the same cap", () => {
     const app = mount(
       <ChatLinkButtons
-        text="https://a.io https://b.io https://c.io and /srv/page.html"
+        text={"https://a.io https://b.io https://c.io and " + pathToFileURL(nativePath("/srv/page.html")).href}
         isFile={fakeIsFile}
       />,
     );
@@ -350,7 +352,7 @@ describe("ChatLinkButtons local pages", () => {
       { opened },
     );
     await clickChip(app, "[open in browser]", opened);
-    expect(opened).toEqual(["local:/tmp/links/canvas/dashboard.html"]);
+    expect(opened).toEqual(["local:" + nativePath("/tmp/links/canvas/dashboard.html")]);
     app.unmount();
   });
 });
@@ -366,7 +368,7 @@ function canvasCard(overrides: Partial<ToolCardEntry> = {}): ToolCardEntry {
     truncated: false,
     details: {
       canvas: {
-        path: "/tmp/links/canvas/dashboard.html",
+        path: nativePath("/tmp/links/canvas/dashboard.html"),
         title: "Sales",
         kind: "chart",
         bytes: 1200,
@@ -381,7 +383,7 @@ function canvasCard(overrides: Partial<ToolCardEntry> = {}): ToolCardEntry {
 describe("canvasPagesFromToolCards", () => {
   it("reads the page from an ok canvas.render card", () => {
     expect(canvasPagesFromToolCards([canvasCard()])).toEqual([
-      { path: "/tmp/links/canvas/dashboard.html", title: "Sales" },
+      { path: nativePath("/tmp/links/canvas/dashboard.html"), title: "Sales" },
     ]);
   });
 
@@ -412,7 +414,7 @@ describe("ChatLinkButtons canvas cards", () => {
       { opened },
     );
     await clickChip(app, "[open Sales in browser]", opened);
-    expect(opened).toEqual(["local:/tmp/links/canvas/dashboard.html"]);
+    expect(opened).toEqual(["local:" + nativePath("/tmp/links/canvas/dashboard.html")]);
     app.unmount();
   });
 
@@ -438,7 +440,7 @@ describe("ChatLinkButtons canvas cards", () => {
           canvasCard({
             details: {
               canvas: {
-                path: "/srv/page.html",
+                path: nativePath("/srv/page.html"),
                 title: "Quarterly revenue by region and product line",
               },
             },

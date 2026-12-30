@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { buildCommandEnv, KNOWN_SECRET_ENV_VARS } from "../sandbox/command-env.js";
@@ -119,7 +120,11 @@ export async function runSkillScript(
     cmd = process.execPath;
     args = [scriptPath, ...userArgs];
   } else if (ext === ".sh") {
-    cmd = "bash";
+    // Git for Windows typically exposes only git.exe via PATH. Its Bash
+    // accepts native script paths, unlike the WSL launcher in System32.
+    const gitBash = process.platform === "win32" && process.env.ProgramFiles && isAbsolute(process.env.ProgramFiles)
+      ? resolve(process.env.ProgramFiles, "Git", "bin", "bash.exe") : undefined;
+    cmd = gitBash && existsSync(gitBash) ? gitBash : "bash";
     args = [scriptPath, ...userArgs];
   } else if (ext === ".ps1") {
     cmd = "powershell.exe";
