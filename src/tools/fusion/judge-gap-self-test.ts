@@ -38,8 +38,11 @@ export async function testJudgeGap(dir:string){
   const gap=await replayReview(dir,"Read without truncation but cannot verify the result");
   const explicit=await replayReview(dir,d1Why,{raw:"INSUFFICIENT_EVIDENCE"});
   const retry=await replayReview(dir,"read truncated",{second:d1Why});
+  const partial=await replayReview(dir,"lettura completa",{short:true,second:"all read in full"});
   const trace=clipped.items.find(i=>i.id==="a4");
   const checks={
+    requiredReads: partial.decision==="INSUFFICIENT_EVIDENCE" && partial.rounds?.length===1 &&
+      partial.execution?.readCheck?.nextLine===11,
     d1:pos.decision==="PASS" && pos.criteria?.procedure==="PASS",
     clipped:clipped.decision==="INSUFFICIENT_EVIDENCE",
     otherGap:gap.decision==="INSUFFICIENT_EVIDENCE",

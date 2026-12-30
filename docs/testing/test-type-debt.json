@@ -5101,14 +5101,6 @@
     {
       "path": "src/agent/step-executor.test.ts",
       "code": 2345,
-      "message": "Argument of type '{ registry: ToolRegistry; slotManager: SlotManager; llmComplete: (params: { slotId: number; cachePrompt?: boolean; }) => Promise<CompletionResult>; grammar: string; profile: PlainModelProfile; supportsSlotAffinity: boolean; }' is not assignable to parameter of type 'StepDependencies'.   Type '{ registry: ToolRegistry; slotManager: SlotManager; llmComplete: (params: { slotId: number; cachePrompt?: boolean | undefined; }) => Promise<CompletionResult>; grammar: string; profile: PlainModelProfile; supportsSlotAffinity: boolean; }' is missing the following properties from type 'StepDependencies': toolTransport, toolCallAdapter",
-      "anchor": "deps",
-      "line": 6470,
-      "count": 2
-    },
-    {
-      "path": "src/agent/step-executor.test.ts",
-      "code": 2345,
       "message": "Argument of type '{ registry: ToolRegistry; slotManager: SlotManager; llmComplete: (params: LlmStreamParams) => Promise<{ content: string; reasoningContent: string; ... 5 more ...; modelId: string; }>; grammar: string; profile: PlainModelProfile; }' is not assignable to parameter of type 'StepDependencies'.   Type '{ registry: ToolRegistry; slotManager: SlotManager; llmComplete: (params: LlmStreamParams) => Promise<{ content: string; reasoningContent: string; ... 5 more ...; modelId: string; }>; grammar: string; profile: PlainModelProfile; }' is missing the following properties from type 'StepDependencies': toolTransport, toolCallAdapter, supportsSlotAffinity",
       "anchor": "{ registry, slotManager: new SlotManager(2), llmComplete: async (params) => { seen.push({ ...(params.reasoningEffort === undefined ? {} : { reasoningEffort: params.reasoningEffort }), ...(params.maxOutputTokens === undefined ? {} : { maxOutputTokens: params.maxOutputTokens }), ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }), }); return { content: JSON.stringify([ { tool: \"reply\", args: { text: \"ok\" } }, ]), reasoningContent: \"\", stop: true, truncated: false, timing: { promptMs: 1, predictedMs: 1, promptTokens: 20, predictedTokens: 5, }, cacheHitTokens: 0, slotId: 0, modelId: \"mock\", }; }, grammar, profile: PLAIN_INSTRUCT_PROFILE, }",
       "line": 6281,

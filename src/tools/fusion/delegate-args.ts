@@ -67,6 +67,7 @@ import {
   type DelegateContract,
 } from "./contract.js";
 import { readContractInputs } from "./contract-inputs.js";
+import { validRequiredReads, type RequiredRead } from "./required-reads.js";
 import {validPrerequisites} from "./listing-prerequisites.js";
 import {validPin} from "./delivery.js";
 import { parseProvideExample } from "./contract-example.js";
@@ -123,6 +124,7 @@ export interface DelegateTask {
   /** Explicit deliverables for automatic, file-only continuation. */
   requiredOutputs?: string[];
   listingPrerequisites?: string[];
+  requiredReads?: RequiredRead[];
   evidenceInputs?: string[];
   reportFiles?: string[];
   /** Internal allowlist for a targeted documentary repair, never parsed from the wire. */
@@ -667,6 +669,10 @@ export function parseDelegateArgs(
       validPin(entry.outputRoot)?entry.outputRoot:undefined) ? entry.listingPrerequisites : undefined;
     if(entry.listingPrerequisites!==undefined && !listingPrerequisites)
       problems.push(label+".listingPrerequisites must contain 1-12 distinct safe workspace paths separate from outputs");
+    const requiredReads = validRequiredReads(entry.requiredReads, files,
+      validPin(entry.outputRoot) ? entry.outputRoot : undefined) ? entry.requiredReads : undefined;
+    if (entry.requiredReads !== undefined && !requiredReads)
+      problems.push(label + ".requiredReads needs 1-12 distinct workspace inputs with optional inclusive startLine and endLine");
     const evidenceInputs = readFiles(entry.evidenceInputs,label+".evidenceInputs",problems);
     const reportFiles = readFiles(entry.reportFiles,label+".reportFiles",problems);
     for(const [key,paths] of Object.entries({evidenceInputs,reportFiles})){
@@ -727,6 +733,7 @@ export function parseDelegateArgs(
       ...(validPin(entry.workspaceName)?{workspaceName:entry.workspaceName}:{}),
       ...(validPin(entry.outputRoot)?{outputRoot:entry.outputRoot}:{}),
       ...(entry.localDelivery===true?{localDelivery:true}:{}),
+      ...(requiredReads ? { requiredReads } : {}),
       ...(listingPrerequisites?{listingPrerequisites}:{}),
       ...(evidenceInputs.length?{evidenceInputs}:{}),
       ...(reportFiles.length?{reportFiles}:{}),

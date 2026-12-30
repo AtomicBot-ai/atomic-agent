@@ -383,6 +383,51 @@ The raw response is never persisted by these fields. Always use decision
 for acceptance. Earlier records may lack the additional fields.
 
 An explicit negative phrase such as "without truncation" does not by itself
-indicate an evidence gap. For a procedure PASS relying on that phrase, all
-recorded reads must have successful, complete coverage. Other gaps, mandatory
-controls, omitted events and failed integrity checks remain in force.
+indicate an evidence gap. For a procedure PASS relying on that phrase without
+a read contract, all recorded reads must have successful, complete coverage.
+Other gaps, mandatory controls, omitted events and failed integrity checks remain in force.
+
+## Mandatory read evidence (Advisor V2.26)
+
+On a shared workspace with an evidence Judge, declare 1–12 distinct inputs on
+a fusion.delegate task. This adds a verification requirement only. It never
+opens a path, grants access or substitutes for evidenceInputs pinning.
+
+```json
+{
+  "tasks": [{
+    "id": "review",
+    "instructions": "Read the specification and the first ten rows of the log, then write review.txt.",
+    "files": ["review.txt"],
+    "requiredReads": [
+      {"path": "spec.md"},
+      {"path": "run.log", "startLine": 1, "endLine": 10}
+    ]
+  }]
+}
+```
+
+Use safe workspace-relative paths separate from outputs, subject to the same
+path constraints as listingPrerequisites. Both line bounds must be present
+or both omitted. A path alone means the entire file. Declare a contract for
+every mandatory read. A narrow compatibility rule recognizes the original
+leading “Read all of D1.md, write …” or “Leggi integralmente D1.md, scrivi …”
+form. Other free text receives model assessment without guaranteed extraction.
+
+The worker checklist, Judge and trace share this contract. Only successful
+os.fs.read results with a matching canonical target and explicit, untruncated
+coverage count. A nonempty partial range can contribute to a larger read.
+Overlaps and adjacent ranges can arrive in either order. The latest observed
+session, phase, line count and content fingerprint must agree per input.
+A successful 0/0 read proves an empty file only if totalLines is zero.
+An unrelated partial read cannot invalidate a complete required input.
+The proof concerns observed reads, not later disk state or semantic understanding.
+
+Inspect judge.execution.readCheck for MATCH, MISSING, INCOMPLETE (nextLine),
+or OMITTED and the contributing action IDs. Missing proof prevents PASS
+independently of the model wording. A second Judge call cannot repair a
+missing worker read, so this case stops after the first vote. A recoverable
+content gap can still get a second review. Reasons are evaluated before
+shortening the redacted preview. reasonClipped marks a shortened preview.
+Run judge-gap.test.ts for the bilingual two-round matrix, required-reads.test.ts
+for interval rules and judge.test.ts for the delegate integration.

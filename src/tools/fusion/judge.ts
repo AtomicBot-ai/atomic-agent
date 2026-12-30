@@ -1,3 +1,4 @@
+import { legacyRead, type RequiredRead } from "./required-reads.js";
 import { evidenceJudge, type Decision } from "./judge-evidence.js";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -48,6 +49,7 @@ export type AcceptanceItemKind =
 export interface AcceptanceItem {
   id: string;
   kind: AcceptanceItemKind;
+  requiredReads?: readonly RequiredRead[];
   text: string;
   /** `check`: index into `contract.checks`, i.e. into the check outcomes. */
   checkIndex?: number;
@@ -120,11 +122,14 @@ export function buildAcceptanceChecklist(
     if(technical)technical.text="Technical result only. Assess the implementation or test evidence, leaving report accuracy to its own ID. "+technical.text;
     items.push({id:next(),kind:"report",judged:true,text:"Check the accuracy, completeness and consistency of the report against primary evidence: "+JSON.stringify(task.reportFiles)});
   }
+  const reads = task.requiredReads ?? (separate ? legacyRead(task.instructions, task.files ?? []) : undefined);
   const instructions = task.instructions.replace(/\s+/g, " ").trim();
   items.push({
     id: next(),
     kind: "instructions",
-    text: `the task is done as instructed: ${instructions.length > INSTRUCTIONS_ITEM_CHARS ? `${instructions.slice(0, INSTRUCTIONS_ITEM_CHARS)}…` : instructions}`,
+    ...(reads ? { requiredReads: reads } : {}),
+    text: (reads ? "Required os.fs.read evidence (workspace paths, whole files unless an inclusive interval is specified): " +
+      JSON.stringify(reads) + ". " : "") + `the task is done as instructed: ${instructions.length > INSTRUCTIONS_ITEM_CHARS ? `${instructions.slice(0, INSTRUCTIONS_ITEM_CHARS)}…` : instructions}`,
     judged: true,
   });
   return items;
@@ -144,6 +149,7 @@ export interface VoteTrace {
   /** Validated enum only. No raw model response is persisted. */
   rawVerdict: Decision | null;
   decisionSource: DecisionSource;
+  reasonClipped?: true;
 }
 type EvidenceRound = {id:string;decision:Decision} & VoteTrace;
 

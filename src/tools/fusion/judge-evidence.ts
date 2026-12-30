@@ -1,3 +1,4 @@
+import { checkRequiredReads, type ReadCheck } from "./required-reads.js";
 import {checkListings,type ListingCheck} from "./listing-prerequisites.js";
 import {checkTerminal, requiresReceipt, type TerminalCheck} from "./terminal-contract.js";
 import {listingProof, type ListingProof} from "./procedure-proof.js";
@@ -92,6 +93,7 @@ type Action = Pick<LegInfo,"sessionId"|"phase"> & {
 export type ExecutionEvidence = Partial<ReturnType<SessionEvidence["snapshot"]>> & {operations:number; terminalCalls:number; shellCalls:number;
   terminalCheck?:TerminalCheck;
   listingCheck?:ListingCheck;
+  readCheck?: ReadCheck;
   finalReplyMatch?:boolean|null;
   limit?:number; omittedActions?:number; shells:ReturnType<typeof shellEvidence>[]; omitted:boolean; actions?:Action[]; errors?:number};
 
@@ -194,7 +196,13 @@ export class JudgeTrace {
     if(r.tool==="os.fs.read"){
       a.readArgs=matched?.readArgs??null;
       const c=r.status==="ok" && matched && matched.path!=="-" && matched.path!=="[outside]"?parseReadCoverage(details):null;
-      a.readCoverage=c && c.endLine<=c.totalLines && /^[a-f0-9]{16}$/.test(c.contentHash)?
+      // Only a matching canonical target can supply proof. Never put its
+      // absolute path into the transcript. A compressed result is incomplete.
+      const raw = details.readCoverage as {truncated?: unknown} | undefined;
+      const canonical = c && isAbsolute(c.path) && matched && matched.key &&
+        relative(resolve(root, matched.path), c.path) === "";
+      a.readCoverage=c && canonical && typeof raw?.truncated === "boolean" &&
+        r.truncated !== true && c.endLine<=c.totalLines && /^[a-f0-9]{16}$/.test(c.contentHash)?
         {startLine:c.startLine,endLine:c.endLine,totalLines:c.totalLines,truncated:c.truncated,numbered:c.numbered,prefixHash:c.contentHash}:null;
     }
     if(r.status==="ok" && r.tool==="os.fs.write" && typeof details.bytes==="number" &&
@@ -375,6 +383,9 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
       : "",
     "Use the full task excerpt below for instructions. The checklist's short text is only a label.",
     "For content FAIL cite an exact contiguous quote of 8+ characters from a shown file (or the final reply if no files). For procedure FAIL based on observed actions return actionIds listing the relevant E numbers, including boundary events for order violations. Explain the specific defect. Never invent IDs. File or reply quotes only establish defects in that text.",
+    procedure && input.execution?.readCheck ?
+      "Mandatory os.fs.read coverage " + JSON.stringify(input.items.find(i => i.kind === "instructions")?.requiredReads) +
+      ". Local result " + JSON.stringify(input.execution.readCheck) : "",
     procedure && input.execution?.listingCheck?
       "Declared prerequisites (workspace paths) "+JSON.stringify(input.task.listingPrerequisites)+" must be present in complete opening listings. Local check "+JSON.stringify(input.execution.listingCheck):"",
     procedure && input.execution?.terminalCheck?
@@ -400,15 +411,15 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
 }
 
 type Answer = VoteTrace & {status:Decision; why:string; actionIds?:string[]};
-function voteTrace({rawVerdict,decisionSource}:Answer):VoteTrace {
-  return {rawVerdict,decisionSource};
+function voteTrace({rawVerdict,decisionSource,reasonClipped}:Answer):VoteTrace {
+  return {rawVerdict,decisionSource,...(reasonClipped ? {reasonClipped} : {})};
 }
 
 // Only remove the matched negation. A second gap in the same reason still counts.
 // Never infer a positive vote from language or copy arbitrary model text into the vote fields.
 function gapSource(why:string, execution:ExecutionEvidence | undefined, procedure:boolean) {
   const rest=why.replace(/\b(?:(?:without|no)\s+(?:truncation|clipping)|(?:not|never)\s+(?:truncated|clipped)|untruncated|(?:truncated|clipped)["']?\s*[:=]\s*false|(?:senza|nessun)\s+troncamento|non\s+troncat[oaie])\b/gi," ");
-  if (/insufficient evidence|lack of evidence|cannot (verify|confirm)|not (visible|shown)|truncat|clipped|clipping|troncat|troncament|evidenz[ae] insufficient|non (visibile|dimostrat|verificabil)/i.test(rest))
+  if (/insufficient evidence|lack of evidence|(?:cannot|can['’]t|unable to|could not) (verify|confirm)|non (?:posso|riesco a|è possibile) (?:verificare|confermare)|not (visible|shown)|truncat|clipped|clipping|troncat|troncament|evidenz[ae] insufficient|non (visibile|dimostrat|verificabil)/i.test(rest))
     return "EVIDENCE_GAP";
   if (procedure && rest!==why) {
     const reads=execution?.actions?.filter(a=>a.tool==="os.fs.read");
@@ -429,14 +440,18 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
   if(!Array.isArray(rows) || !rows.length)return;
   for(const row of rows){
     if(!row || typeof row.id!=="string" || answers.has(row.id) || !needs.some(i=>i.id===row.id))return;
-    const why=typeof row.why==="string"?compact(safeText(row.why),640):"";
+    // Evaluate the full explanation. Only a redacted preview is persisted.
+    const reason = typeof row.why === "string" ? row.why.replace(/\s+/g," ").trim() : "";
+    const preview = safeText(reason);
+    const why = compact(preview,640);
+    const clipped = preview.length > 640 ? { reasonClipped: true as const } : {};
     const quote=typeof row.quote==="string"?row.quote.trim():"";
     let status:Decision=unknown;
     if(why && row.verdict==="PASS" && row.pass===undefined)status="PASS";
     if(why && row.verdict==="PARTIAL")status="PARTIAL";
     const rawVerdict:Decision|null=["PASS","FAIL","PARTIAL",unknown].includes(row.verdict)?row.verdict:null;
     const proc=needs.find(i=>i.id===row.id)?.kind==="instructions";
-    const gap=gapSource(why,input.execution,proc && status==="PASS");
+    const gap=gapSource(reason,input.execution,proc && status==="PASS" && !input.execution?.readCheck);
     if(gap)status=unknown;
     const ids:unknown=row.actionIds;
     const actions=input.execution?.actions??[];
@@ -454,17 +469,17 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
     // A positive procedure result cannot mask an unresolved operation,
     // a denied action or an omitted segment of the timeline.
     if(proc && status==="PASS" && input.execution?.finalReplyMatch===false) {
-      answers.set(row.id,{status:unknown,rawVerdict,decisionSource:"REPLY_MISMATCH",why:"Final reply digest differs from the terminal event."});
+      answers.set(row.id,{...clipped,status:unknown,rawVerdict,decisionSource:"REPLY_MISMATCH",why:"Final reply digest differs from the terminal event."});
       continue;
     }
     if(proc && status==="PASS" && (input.execution?.omitted || input.execution?.sessionsOmitted ||
         actions.some(a=>a.classification==="blocking" || a.classification==="violation"))) {
-      answers.set(row.id,{status:unknown,rawVerdict,decisionSource:"ACTION_GAP",why:"Unresolved tool error, denial or omitted events. Check procedure."});
+      answers.set(row.id,{...clipped,status:unknown,rawVerdict,decisionSource:"ACTION_GAP",why:"Unresolved tool error, denial or omitted events. Check procedure."});
       continue;
     }
     const decisionSource=gap ?? (!why || !rawVerdict ? "INVALID_ANSWER" :
       rawVerdict===status ? "MODEL" : rawVerdict==="FAIL" ? "CITATION" : "INVALID_ANSWER");
-    answers.set(row.id,{status,rawVerdict,decisionSource,...(status==="FAIL" && cited?{actionIds:[...cited]}:{}),why:status===unknown && row.verdict==="FAIL"?
+    answers.set(row.id,{...clipped,status,rawVerdict,decisionSource,...(status==="FAIL" && cited?{actionIds:[...cited]}:{}),why:status===unknown && row.verdict==="FAIL"?
       "No verifiable defect citation or missing evidence: "+why : why||"invalid verdict"});
   }
   return needs.map((i):Answer=>answers.get(i.id)??{status:unknown,rawVerdict:null,decisionSource:"INVALID_ANSWER",why:"no verdict for "+i.id});
@@ -472,9 +487,12 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
 
 export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:ItemVerdict[],needs:AcceptanceItem[]):Promise<JudgeVerdict>{
   const required=requiresReceipt(input.task.instructions);
-  if(input.execution || required || input.task.listingPrerequisites?.length){
+  const reads = input.task.requiredReads ?? input.items.find(i => i.kind === "instructions")?.requiredReads;
+  if(input.execution || required || reads?.length || input.task.listingPrerequisites?.length){
     const execution:ExecutionEvidence=input.execution?{...input.execution,finalReplyMatch:compareReply(input.execution,input.reply)}:
       {operations:0,terminalCalls:0,shellCalls:0,shells:[],omitted:true,finalReplyMatch:null};
+    if (reads?.length) execution.readCheck = checkRequiredReads(reads, execution);
+    else delete execution.readCheck;
     if(input.task.listingPrerequisites?.length)execution.listingCheck=checkListings(input.task.listingPrerequisites,execution);
     else delete execution.listingCheck;
     if(required)execution.terminalCheck=checkTerminal(input.reply,execution);
@@ -570,6 +588,19 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
     if(!parsed)return uncertain("Invalid Judge JSON or conflicting item IDs");
     // A model can reject a valid receipt for other reasons. It cannot
     // approve a contradicted or missing mandatory proof on either round.
+    const readCheck = input.execution?.readCheck;
+    if (readCheck && readCheck.code !== "MATCH") {
+      questions.forEach((q, i) => {
+        const answer = parsed[i]!;
+        if (q.kind !== "instructions" || answer.status === "FAIL" || answer.status === "PARTIAL") return;
+        parsed[i] = {
+          ...answer, status: "INSUFFICIENT_EVIDENCE", decisionSource: "READ_COVERAGE",
+          why: "Required read " + readCheck.code + (readCheck.path ? " " + readCheck.path : "") +
+            (readCheck.nextLine ? " from line " + readCheck.nextLine : ""),
+          actionIds: readCheck.actionIds,
+        };
+      });
+    }
     const controls=[input.execution?.terminalCheck,input.execution?.listingCheck];
     const control=controls.find(c=>c?.decision==="FAIL")??controls.find(c=>c?.decision==="INSUFFICIENT_EVIDENCE");
     if(control && control.decision!=="PASS"){
@@ -597,7 +628,10 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
     }
     const procedureGap=needs.some((it,i)=>it.kind==="instructions" && answers[i]?.status==="INSUFFICIENT_EVIDENCE") &&
       !!input.execution?.actions?.length && !input.execution.omitted;
-    if((control && control.decision!=="PASS") || round || !c.recover || (!p.clipped && !procedureGap) || input.canRecover?.()===false)
+    // A new prompt can expose more file content but cannot change worker history.
+    const immutableGap = readCheck && (readCheck.code !== "MATCH" || input.execution?.finalReplyMatch === false ||
+      answers.some(a => a.decisionSource === "ACTION_GAP"));
+    if(immutableGap || (control && control.decision!=="PASS") || round || !c.recover || (!p.clipped && !procedureGap) || input.canRecover?.()===false)
       return complete("INSUFFICIENT_EVIDENCE",all,missing.why);
     const next=await collect(input);
     if(next.blocked.length || next.files.length!==b.files.length ||

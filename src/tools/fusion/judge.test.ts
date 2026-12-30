@@ -1,3 +1,4 @@
+import { osFsReadTool } from "../os/fs/fs-read.js";
 import {DeclaredInputsRegistry} from "../os/fs/fs-declared-inputs.js";
 import {createHash} from "node:crypto";
 import { JudgeTrace } from "./judge-evidence.js";
@@ -431,6 +432,51 @@ describe("Portable Judge V2.24",()=>{
     target,pricing:undefined,complete,signal:new AbortController().signal,
   });
   const a=TASK[0]!;
+  it.each(["complete", "gap", "range", "changed", "wrong", "compressed", "missing", "no-truncation-flag"])(
+    "V2.26 checks actual worker read coverage end to end: %s", scenario => temp(async dir => {
+      const prompts: string[] = [];
+      const d = deps(dir, async o => {
+        prompts.push(o.prompt);
+        return fileResponse("PASS");
+      }, {resolveRunMode: () => mode({judge:target})});
+      const old = d.runTurn;
+      const path = "source.txt";
+      writeFileSync(join(dir,path), "one\ntwo\nthree\nfour");
+      d.runTurn = async (s,m,o) => {
+        const emit = (event:unknown) => o.eventHook?.({type:"llm_event",event} as never);
+        for (const offset of scenario==="missing" ? [] : scenario==="range" ? [1] : [1,scenario==="gap"?4:3]) {
+          if (offset===3 && scenario==="changed") writeFileSync(join(dir,path), "new\ntwo\nthree\nfour");
+          const args = {path,offset,limit:2};
+          const result = await osFsReadTool.run(args,context(dir));
+          const coverage = result.details?.readCoverage as Record<string,unknown>;
+          if (scenario==="wrong") coverage.path = join(dir,"another.txt");
+          if (scenario==="no-truncation-flag") delete coverage.truncated;
+          emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.read",args}});
+          emit({type:"tool_call_executed",batchIndex:0,result:scenario==="compressed"?{...result,truncated:true}:result});
+        }
+        return old(s,m,o);
+      };
+      const requiredReads = scenario==="range" ? [{path,startLine:1,endLine:2}] : [{path}];
+      const result = await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,requiredReads}))},context(dir));
+      const ok = scenario==="complete" || scenario==="range";
+      expect(d.briefs[0]).toContain("Required os.fs.read evidence");
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("Mandatory os.fs.read coverage");
+      expect(prompts[0]).not.toContain(dir);
+      expect(result.details.tasks).toMatchObject([{judge:{
+        decision:ok?"PASS":"INSUFFICIENT_EVIDENCE", recovered:false,
+        execution:{readCheck:{code:ok?"MATCH":expect.not.stringMatching(/^MATCH$/)}},
+      }}]);
+    }),
+  );
+
+  it("rejects mandatory reads without an evidence Judge before dispatch", () => temp(async dir => {
+    const d = deps(dir, async()=>fileResponse("PASS"));
+    const res = await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,requiredReads:[{path:"input.txt"}]}))},context(dir));
+    expect(res.status).toBe("error");
+    expect(d.briefs).toHaveLength(0);
+  }));
+
   it("keeps all four review outcomes and obeys the checks-only contract through fusion.delegate",()=>temp(async dir=>{
     const tasks = [1,2,3,4].map(n=>({
       id:"review"+n, title:"Review "+n, instructions:"Write opinion"+n+".txt. [ATOMIC_NO_RETRY] Reply with only ESITO=RISERVA.",

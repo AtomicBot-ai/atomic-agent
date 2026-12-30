@@ -30,6 +30,33 @@ it.each(["PARTIAL","INSUFFICIENT_EVIDENCE","FAIL","bad-token-not-for-logs"])("do
  expect(v.items.find(i=>i.id==="a4")?.rawVerdict).toBe(raw.startsWith("bad")?null:raw);
  expect(JSON.stringify(v)).not.toContain("bad-token-not-for-logs");
 });
+// Cross the explanation with the observed trace, including the recovery path.
+for (const retry of [false, true]) {
+  for (const [i, why] of [
+    "without truncation", "all read in full", "lettura completa",
+    "cannot confirm", "unable to verify", "non posso verificare",
+    "all read in full. " + "x ".repeat(350) + "file truncated",
+  ].entries()) {
+    it.each(["normal", "short", "missing", "clipped", "omitted", "mismatch"])(
+      `D1 reason ${i}, recovery ${retry}, %s`, async key => {
+        const verdict = await replayReview(dir, retry ? "clipped" : why, {
+          [key]: true, ...(retry ? {second: why} : {}),
+        });
+        expect(verdict.decision).toBe(key === "normal" && i < 3 ? "PASS" : "INSUFFICIENT_EVIDENCE");
+        expect(verdict.rounds).toHaveLength(retry && key === "normal" ? 2 : 1);
+      },
+    );
+  }
+}
+
+it("checks uncertainty beyond the redacted preview and records clipping", async () => {
+  const v = await replayReview(dir, "checked ".repeat(100) + "file truncated");
+  const item = v.items.find(i => i.id === "a4");
+  expect(item).toMatchObject({reasonClipped:true, decisionSource:"EVIDENCE_GAP"});
+  expect(item!.why.length).toBeLessThanOrEqual(640);
+  expect(v.rounds?.[0]?.[1]?.reasonClipped).toBe(true);
+});
+
 it("keeps the first decision and the separate retry",async()=>{
  const v=await replayReview(dir,"clipped",{second:d1Why});
  expect(v.rounds).toHaveLength(2);

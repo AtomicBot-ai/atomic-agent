@@ -981,6 +981,14 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
               instructions: stringSchema,
               deliverable: stringSchema,
               files: { ...stringArraySchema, maxItems: 32 },
+              requiredReads: {
+                type: "array", minItems: 1, maxItems: 12,
+                items: obj({
+                  path: stringSchema,
+                  startLine: { type: "integer", minimum: 1 },
+                  endLine: { type: "integer", minimum: 1 },
+                }, ["path"]),
+              },
               listingPrerequisites: { ...stringArraySchema, minItems: 1, maxItems: 12 },
               evidenceInputs: { ...stringArraySchema, minItems: 1, maxItems: 12 },
               reportFiles: { ...stringArraySchema, minItems: 1, maxItems: 12 },
