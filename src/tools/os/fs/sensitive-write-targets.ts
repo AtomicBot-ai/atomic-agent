@@ -194,7 +194,8 @@ export function mayNameSensitiveHomeEntry(
   if (mentionsSensitiveHomeEntry(text) || mentionsGitControlEntry(text)) return true;
   const at = text.search(/[*?[{$%]/);
   if (at === 0 && /^[$%]/.test(text)) return HOME_VARIABLE.test(text) || lineNamesOne;
-  const home = slashed(resolve(homeDir));
+  // Do not introduce a host drive when comparing POSIX shell paths.
+  const home = slashed(homeDir.startsWith("/") ? homeDir : resolve(homeDir));
   const absolute = (path: string): string => {
     if (path === "~" || path.startsWith("~/")) return fold(home + path.slice(1));
     if (/^(?:[a-z]:)?\//.test(path)) return fold(path);

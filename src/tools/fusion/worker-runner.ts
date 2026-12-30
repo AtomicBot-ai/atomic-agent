@@ -1337,7 +1337,7 @@ async function runOneTask(
         findings: collector.findings(),
         ...(progressiveAdvice && previousHint !== undefined ? { previousHint } : {}),
       }),
-      complete: withReserve(deps.escalationComplete,options.escalation?.reserve,"advisor",task.id,event=>{
+      complete: withReserve(call=>deps.escalationComplete!({...call,taskId:task.id}),options.escalation?.reserve,"advisor",task.id,event=>{
         attempts.push({id:session.id+"-advice-"+escalations+"-primary",kind:"advisor",
           provider:advisorProvider,model:advisorLabel,status:"failed",steps:0,
           durationMs:Date.now()-adviceStart,reason:event.cause});
@@ -1579,6 +1579,9 @@ async function runOneTask(
           event.event.type === "llm_completed"
         ) {
           const completed = event.event.completion;
+          deps.roleUsage?.observe(event.event,completed,task.id,
+            task.role==="review" || task.profile==="review" ? "Review" : "Worker",
+            leg.phase,options.providerId,workerName,options.workerPricing);
           leg.calls++;
           const u = completed.usage;
           if (!u) leg.missingUsage++;
@@ -1774,6 +1777,7 @@ async function runOneTask(
               announceUsage(0, true);
             }
           }
+          if (e.type === "llm_completed") deps.roleUsage?.observe(e,e.completion,task.id,"Advisor","operate",stage.providerId,stage.model,pricing);
           if (e.type === "llm_completed" && e.completion.usage) {
             const u = e.completion.usage;
             if (u.cachedTokens !== undefined) cached = (cached ?? 0) + u.cachedTokens;
@@ -2146,6 +2150,9 @@ async function runOneTask(
             }
             markNoteRead(replaceSession.id, event);
             replaceCollector.observe(event);
+            if(event.type==="llm_event" && event.event.type==="llm_completed")
+              deps.roleUsage?.observe(event.event,event.event.completion,task.id,"Advisor","takeover",
+                replacement.providerId,replacement.turnModel??targetLabel,pricing);
             if (
               event.type === "llm_event" &&
               event.event.type === "tool_call_executed" &&

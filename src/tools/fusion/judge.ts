@@ -1,3 +1,4 @@
+import { judgeFormat, validVotes } from "./judge-format.js";
 import { legacyRead, type RequiredRead } from "./required-reads.js";
 import { evidenceJudge, type Decision } from "./judge-evidence.js";
 import { readFile, stat } from "node:fs/promises";
@@ -315,7 +316,7 @@ export function renderJudgePrompt(input: {
 
 /** Per-item verdicts from the judge's answer; `null` when it cannot be read at all. */
 export function parseJudgeAnswer(
-  content: string,
+  content: string, expected?:readonly string[],
 ): Map<string, { pass: boolean; why: string }> | null {
   const start = content.indexOf("{");
   const end = content.lastIndexOf("}");
@@ -327,7 +328,7 @@ export function parseJudgeAnswer(
     return null;
   }
   const items = (parsed as { items?: unknown }).items;
-  if (!Array.isArray(items)) return null;
+  if (!Array.isArray(items) || !validVotes(items, expected ?? items.map(i=>i?.id),false)) return null;
   const out = new Map<string, { pass: boolean; why: string }>();
   for (const entry of items) {
     if (entry === null || typeof entry !== "object") continue;
@@ -410,11 +411,13 @@ export async function judgeTask(input: {
     input.workingDir,
   );
   let content: string;
+  let invalid:string|undefined;
   let costUsd: number | null = null;
   try {
     const answer = await input.complete({
       providerId: input.target.providerId,
       ...(input.target.turnModel === undefined ? {} : { model: input.target.turnModel }),
+      judgeFormat: judgeFormat(needsJudge,false), taskId:input.task.id, phase:"initial",
       prompt: renderJudgePrompt({
         task: input.task,
         items: input.items,
@@ -424,7 +427,8 @@ export async function judgeTask(input: {
       maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS,
       signal: input.signal,
     });
-    content = answer.content;
+    invalid=answer.invalid;
+    content=invalid?"":answer.content;
     input.onJudgeUsage?.(answer.usage);
     const billed = answer.used ? answer.used.pricing : input.pricing;
     if (billed !== undefined && answer.usage !== undefined) {
@@ -438,12 +442,12 @@ export async function judgeTask(input: {
       costUsd,
     };
   }
-  const ruled = parseJudgeAnswer(content);
+  const ruled = parseJudgeAnswer(content, needsJudge.map(item=>item.id));
   if (ruled === null) {
     return {
       green: false,
-      items: factVerdicts,
-      unverified: "the judge's answer could not be read",
+      items: [...factVerdicts,...needsJudge.map(q=>({id:q.id,pass:false,why:"the judge gave no verdict",by:"skipped" as const}))],
+      unverified: invalid ? "Judge response "+invalid : "the judge's answer could not be read",
       costUsd,
     };
   }

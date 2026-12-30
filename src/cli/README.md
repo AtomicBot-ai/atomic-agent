@@ -155,3 +155,14 @@ than 512 KiB with exit code 2. Above 131,072 UTF-16 code units within that
 byte limit, the parser returns a `LIMIT` diagnostic. An exit code of zero
 means parsing completed. Check the returned fields and diagnostics for
 conflicts and incomplete evidence.
+
+## Advisor V2.27 receipts
+
+Use `advisor operations --json` to list unresolved operations on the current
+private profile. `advisor recover <id> --json` reads an intact saved receipt.
+It does not execute a tool or change the operation state. For a pending entry,
+inspect the external service or resulting artifacts. Once the original process
+is no longer active and the outcome has been independently checked, an operator
+can run `advisor resolve <id> <state> --verified` with the current state from
+the listing. This discards the saved receipt and releases the hold. It does not
+mark the task successful. Keep the private profile intact between attempts.

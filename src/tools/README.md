@@ -59,3 +59,19 @@ Only a complete unfiltered observation proves absence. A UTF-8 SHA-256 binds the
 terminal event to the final reply. Controlled reply fields are claims, never process evidence.
 File checks and the bounded neighbouring-source scan have distinct coverage and verdicts.
 An incomplete supplementary scan keeps the overall decision partial.
+
+## Advisor V2.27 operation recovery
+
+The dispatcher journals effectful calls with a turn ID before invoking them.
+The [profile journal](operation-journal.ts) distinguishes logical slots from
+attempts and uses an argument fingerprint. Read-only batches, terminal replies,
+guest and incognito sessions are exempt. A masked receipt is sealed before
+return. The normal session path acknowledges it after a successful checkpoint
+or turn save. Ephemeral workers acknowledge after committing their step.
+Delivered receipts discard the text. Pending calls survive reopening, and a
+matching effect stays blocked until reconciled. A confirmed remote refusal is
+different from a transport interruption. A trusted host may supply the
+`verifyOperation` callback to recheck authorization and query a postcondition
+without repeating a write. Without it, inspect the receipt via the operator
+CLI. No background replay or general exactly-once guarantee is provided.
+Unresolved records need review. Resolved metadata is pruned after 30 days.

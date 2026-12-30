@@ -548,6 +548,7 @@ export class McpClient {
           this.config.name,
           `tools/call:${rawName}`,
           extractFirstTextContent(res) ?? "tool returned isError=true",
+          true,
         );
       }
       return res as Record<string, unknown>;

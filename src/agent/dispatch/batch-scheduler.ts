@@ -256,6 +256,8 @@ export async function executeBatch(
         workingDir: ctx.workingDir,
         sessionId: ctx.sessionId,
         stepIndex: ctx.stepIndex,
+        batchIndex: input.batchIndex,
+        journalEffect: input.resourceClass !== "pure_read" && input.resourceClass !== "terminal",
         signal: ctx.signal,
         ...(ctx.toolRole !== undefined ? { toolRole: ctx.toolRole } : {}),
         ...(ctx.toolFilter !== undefined ? { toolFilter: ctx.toolFilter } : {}),

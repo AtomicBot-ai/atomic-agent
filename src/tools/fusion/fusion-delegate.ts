@@ -1,3 +1,5 @@
+import { RoleUsage } from "./role-usage.js";
+import { verifyReadPlan } from "./read-plan.js";
 import {delegateReport} from "./delegate-report.js";
 import { withReserve, type SideReserve, type SideSwitch } from "./side-standby.js";
 import {scheduleWave, verdicts, receiptOnly} from "./wave-policy.js";
@@ -375,6 +377,16 @@ export function buildFusionDelegateTool(
       const delegateArgs = resumedFrom?.args ?? rawArgs;
       const parsed = parseDelegateArgs(delegateArgs);
       if (!parsed.ok) return error(parsed.error, { field: "tasks" });
+      // The orchestrator's brief is a summary, and summaries were thin
+      // enough that workers built the wrong thing or scavenged the disk
+      // for the missing spec. Every worker also gets what was asked.
+      // A resumed run keeps the request it was started for: this turn's
+      // own message is the person's "continue", not the job.
+      const originalRequest =
+        resumedFrom?.originalRequest ??
+        deps.resolveOriginalRequest?.(ctx.sessionId);
+      const readPlan = verifyReadPlan(parsed.tasks, originalRequest, !!mode.judge?.evidence);
+      if (!readPlan.ok) return error(readPlan.error, {field:"requiredReads",reason:"UNRESOLVED_READ"});
       for(const task of parsed.tasks){
         const issue=await checkRoot(ctx.workingDir,task);
         if(issue)return error(issue,{field:"tasks",taskId:task.id,reason:"OUTPUT_PATH_MISMATCH"});
@@ -820,14 +832,6 @@ export function buildFusionDelegateTool(
             },
           };
 
-      // The orchestrator's brief is a summary, and summaries were thin
-      // enough that workers built the wrong thing or scavenged the disk
-      // for the missing spec. Every worker also gets what was asked.
-      // A resumed run keeps the request it was started for: this turn's
-      // own message is the person's "continue", not the job.
-      const originalRequest =
-        resumedFrom?.originalRequest ??
-        deps.resolveOriginalRequest?.(ctx.sessionId);
       // The reply cap the local pool was divided by (`workerSlotFootprint`
       // sizes each worker's reply at `workerReplyAllowance`, not at the raw
       // `completionMaxTokens`). A cap above that allowance is sent as the
@@ -955,14 +959,15 @@ export function buildFusionDelegateTool(
         : ctx.signal;
       // Escalation and judge calls name the delegating session, so they
       // count in its spend readout like the workers' own calls (ATO-1388).
+      const roleUsage=new RoleUsage(ctx.sessionId);
       const sideComplete: FusionDelegateDeps["escalationComplete"] =
         deps.escalationComplete === undefined
           ? undefined
-          : (call) => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId });
+          : roleUsage.side(call => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId }),deps.resolveWorkerPricing);
       const actionTraces = new Map<string,JudgeTrace>();
       const v24 = !!mode.judge?.evidence && !!sideComplete;
-      const workerDeps: FusionDelegateDeps = sideComplete === undefined ? deps : {
-        ...deps, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
+      const workerDeps: FusionDelegateDeps = sideComplete === undefined ? {...deps, roleUsage} : {
+        ...deps, roleUsage, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
           if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
           if (serial(call.providerId)) {
             // An advisor must not queue behind its own worker.
@@ -988,7 +993,7 @@ export function buildFusionDelegateTool(
         deps.emitEvent(ctx.sessionId,{
           type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
           phase:"escalated",model:orchestratorModel,
-          summary:("Judge V2.26 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+          summary:("Judge V2.27 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
         });
       };
 
@@ -2263,6 +2268,7 @@ export function buildFusionDelegateTool(
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
+            ...(readPlan.repairs.length ? { readPlanRepairs: readPlan.repairs } : {}),
           })}${hint}${fit.plannerNote ?? ""}${placed.plannerNote}${estimateNote}${
             escalationSpendUsd > 0
               ? `\n\nEscalations to ${escalationTarget?.chain ? "Advisor V2" : escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
@@ -2279,6 +2285,7 @@ export function buildFusionDelegateTool(
           details: {
             ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
+            ...(roleUsage.hasCalls ? {roleUsage:roleUsage.report()} : {}),
             ...(v24 || parsed.contract || parsed.tasks.some(receiptOnly) ? {
             taskVerdicts: verdicts(results),
             listingByTask: parsed.tasks.filter(t=>t.listingPrerequisites?.length)
@@ -2303,6 +2310,7 @@ export function buildFusionDelegateTool(
             // The wave plan, for the orchestrator and the trace's tool
             // row alike — only when the contract ordered anything.
             ...(ordered ? { waves: plan.waves } : {}),
+            ...(readPlan.repairs.length ? { readPlanRepairs: readPlan.repairs } : {}),
             ...(contract === undefined ? {} : { contract }),
             ...(spend === null ? {} : { workerSpendUsd: spend.usd }),
             ...(escalationSpendUsd > 0 ? { escalationSpendUsd } : {}),

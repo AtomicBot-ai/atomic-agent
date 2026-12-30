@@ -1043,7 +1043,7 @@ export async function createAgentRuntime(
     logger,
   });
   const turnService = createRuntimeTurnService(config, {
-    sessions: { sessionStore, turnContext, turnRequests, turnPreviousReplies, turnsWithoutQuestions },
+    sessions: { operations:toolRegistry, sessionStore, turnContext, turnRequests, turnPreviousReplies, turnsWithoutQuestions },
     execution: { loop, turnController, steeringInbox, shellJobs, slotManager, llmComplete },
     inference: { providerRegistry, resolveActiveLlmSlice, resolveCurrentRunMode, resolveRouteVision, resolveActiveModelName, fallbackChain, turnPrimaryPins,
       resolveLocalContextWindow: createLocalFirstWindowResolver({ liveWindow: () => connectedLocal.getLiveProfile().contextWindow,

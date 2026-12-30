@@ -61,11 +61,11 @@ describe("fs approval scope", () => {
   });
 
   it("a symlink inside the workspace that points outside is NOT workspace", async () => {
-    await symlink(elsewhere, join(workspace, "link-out"));
+    await symlink(elsewhere, join(workspace, "link-out"), "dir");
     expect(
       await resolveFsScope([join(workspace, "link-out", "f.txt")], opts()),
     ).toBe("outside");
-    await symlink(join(home, "sub"), join(workspace, "link-home"));
+    await symlink(join(home, "sub"), join(workspace, "link-home"), "dir");
     await mkdir(join(home, "sub"), { recursive: true });
     expect(
       await resolveFsScope([join(workspace, "link-home", "f.txt")], opts()),

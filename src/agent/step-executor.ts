@@ -386,5 +386,7 @@ async function executeStepInner(
     }
   }
 
-  return commitStepBatch({ ctx, deps, prompt, completion, reasoning, admission, batchOutcome, stepDurationMs, progressNote, trimmedBatchNotice: policy.trimmedBatchNotice, waveSplitNotice: policy.waveSplitNotice });
+  const committed = commitStepBatch({ ctx, deps, prompt, completion, reasoning, admission, batchOutcome, stepDurationMs, progressNote, trimmedBatchNotice: policy.trimmedBatchNotice, waveSplitNotice: policy.waveSplitNotice });
+  deps.registry.acknowledge?.(committed.toolResults,ctx.session.id);
+  return committed;
 }

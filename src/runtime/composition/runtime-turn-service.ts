@@ -88,6 +88,7 @@ type RuntimeTraces = ReturnType<typeof createRuntimeTraces>;
 
 export interface RuntimeTurnDependencies {
   sessions: {
+    operations?: Pick<import("../../tools/tool-registry.js").ToolRegistry,"beginDurableTurn"|"checkpointOperations"|"endDurableTurn">;
     sessionStore: Pick<SessionStore, "save" | "load" | "beginTurn" | "releaseTurn" | "finishTurn" | "checkpointTurn">;
     turnContext: RuntimeTraces["turnContext"];
     turnRequests: Map<string, string>;
@@ -422,6 +423,7 @@ export function createRuntimeTurnService(
   const checkpointStep = (session: SessionState, progress: TurnProgress): void => {
     try {
       sessionStore.checkpointTurn(checkpointState(session, progress.updatedAt), progress);
+      deps.sessions.operations?.checkpointOperations(session.id);
     } catch (err) {
       logger.warn("could not checkpoint the turn's step", {
         sessionId: session.id,
@@ -779,6 +781,7 @@ export function createRuntimeTurnService(
           sessionId: session.id,
           attended: isAttendedTurn(runOptions.origin, runOptions.interactive),
         };
+        deps.sessions.operations?.beginDurableTurn(session.id);
         const runLoop = (state: SessionState, message: string, promptHookText?: string) => runInBrowserScope(browserScope, () => loop.runTurn(state, {
           userMessage: message,
           modelModePolicy,
@@ -834,6 +837,7 @@ export function createRuntimeTurnService(
         }, runOptions);
         // The turn's end replaces its `running` mark (`beginTurn`).
         sessionStore.finishTurn(finished);
+        deps.sessions.operations?.checkpointOperations(session.id);
         // Name the thread once, from its first prompt, after the first
         // turn that actually answered. Fire-and-forget on purpose: the
         // turn is already saved and already returned, and an unnamed
@@ -881,6 +885,7 @@ export function createRuntimeTurnService(
         releaseThrownTurn(session, surfaced, runOptions.signal, cutOffByStop(runOptions));
         throw surfaced;
       } finally {
+        deps.sessions.operations?.endDurableTurn(session.id);
         inFlight.end();
         endPrimaryPin?.();
         turnModelModes.delete(session.id);

@@ -1,0 +1,98 @@
+import { afterEach,beforeEach,describe,it,expect } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { identifyOperation,OperationJournal } from "./operation-journal.js";
+import { ToolRegistry } from "./tool-registry.js";
+import type { CompressedToolResult } from "../compressor/result-compressor.js";
+const ctx={sessionId:"s",turnId:"turn",stepIndex:1,batchIndex:0,workingDir:"work",signal:new AbortController().signal,journalEffect:true};
+const receipt:CompressedToolResult={tool:"fixture",status:"ok",details:{private:"omit"},summary:"done",truncated:false};
+describe("durable tool journal",()=>{
+  let dir:string;
+  beforeEach(()=>{dir=mkdtempSync(join(tmpdir(),"ops-"));});
+  afterEach(()=>rmSync(dir,{recursive:true,force:true}));
+  const op=identifyOperation("fixture",{value:1},ctx);
+  it("survives reopening without replaying or leaking raw arguments",async()=>{
+    let effects=0;
+    const registry=()=>{
+      const tools=new ToolRegistry({journal:new OperationJournal(dir)});
+      tools.register({name:"fixture",readonly:false,description:"test",run:async()=>{effects++;return {...receipt};}});
+      return tools;
+    };
+    const tools=registry();
+    const res=await tools.invoke("fixture",{value:1},ctx);
+    const opened=new OperationJournal(dir);
+    expect(opened.inspect(op.id)).toEqual({tool:"fixture",status:"ok",summary:"done",truncated:false});
+    expect(JSON.stringify(opened.outstanding())).not.toContain("omit");
+    await expect(registry().invoke("fixture",{value:1},{...ctx,turnId:"new"})).rejects.toThrow("ready");
+    expect(effects).toBe(1);
+    tools.beginDurableTurn(ctx.sessionId);
+    tools.acknowledge([res],ctx.sessionId);
+    expect(opened.outstanding()).toHaveLength(1);
+    tools.checkpointOperations(ctx.sessionId);
+    tools.endDurableTurn(ctx.sessionId);
+    expect(opened.outstanding()).toEqual([]);
+    await expect(registry().invoke("fixture",{value:1},ctx)).rejects.toThrow("delivered");
+    await registry().invoke("fixture",{value:1},{...ctx,turnId:"intentional"});
+    expect(effects).toBe(2);
+  });
+  it("blocks an in-flight call, a changed payload with reused id and a foreign attempt",()=>{
+    const a=new OperationJournal(dir), b=new OperationJournal(dir);
+    a.reserve(op);
+    expect(()=>b.reserve({...op,fingerprint:"other"})).toThrow("pending");
+    expect(()=>b.reserve({...op,id:"another"})).toThrow("pending");
+    expect(()=>b.inspect(op.id)).toThrow("pending");
+    expect(()=>b.seal({...op,attempt:"wrong"},receipt)).toThrow("conflict");
+    a.seal(op,receipt);
+    b.seal(op,receipt);
+    expect(()=>a.seal(op,{...receipt,status:"error"})).toThrow("conflict");
+    expect(()=>b.inspect(op.id)).toThrow("conflict");
+    expect(a.resolve(op.id,"pending")).toBe(false);
+    expect(a.resolve(op.id,"conflict")).toBe(true);
+  });
+  it.each(["pending","ready"])("checks authority and delivers a %s response once after restart",async state=>{
+    let effects=0, permitted=false;
+    const journal=new OperationJournal(dir);
+    journal.reserve(op);
+    effects++;
+    if(state==="ready")journal.seal(op,receipt);
+    const registry=new ToolRegistry({journal:new OperationJournal(dir),verifyOperation:async()=>permitted?receipt:undefined});
+    registry.register({name:"fixture",description:"test",readonly:false,run:async()=>{effects++;return receipt;}});
+    const invoke=(stepIndex:number,sessionId="s")=>registry.invoke("fixture",{value:1},{...ctx,sessionId,stepIndex});
+    await expect(invoke(2)).rejects.toThrow("unverified");
+    permitted=true;
+    await expect(invoke(2,"other")).rejects.toThrow("unverified");
+    const concurrent=await Promise.allSettled([invoke(2),invoke(3)]);
+    const successes=concurrent.filter(x=>x.status==="fulfilled");
+    expect(successes).toHaveLength(1);
+    const answer=successes[0]!.value;
+    expect(answer).toMatchObject({status:"ok",details:{recovered:true,operationId:op.id}});
+    registry.acknowledge([answer]);
+    expect(journal.outstanding()).toEqual([]);
+    expect(effects).toBe(1);
+  });
+  it("retains a negative result and does not upgrade it",()=>{
+    const a=new OperationJournal(dir);
+    a.reserve(op);
+    a.seal(op,{...receipt,status:"error"});
+    expect(a.inspect(op.id).status).toBe("error");
+  });
+  it("an uncertain transport result remains pending after commit",async()=>{
+    const journal=new OperationJournal(dir);
+    const registry=new ToolRegistry({journal});
+    registry.register({name:"fixture",readonly:false,description:"test",run:async()=>({...receipt,status:"error",details:{operationUncertain:true}})});
+    const result=await registry.invoke("fixture",{value:1},ctx);
+    registry.acknowledge([result]);
+    expect(journal.outstanding()).toMatchObject([{state:"pending"}]);
+    await expect(registry.invoke("fixture",{value:1},{...ctx,stepIndex:2})).rejects.toThrow("pending");
+  });
+  it("allows unrelated operations and keeps private sessions out of durable storage",async()=>{
+    const journal=new OperationJournal(dir);
+    journal.reserve(op);
+    const registry=new ToolRegistry({journal});
+    registry.register({name:"fixture",description:"test",readonly:false,run:async()=>({...receipt})});
+    await registry.invoke("fixture",{value:2},{...ctx,batchIndex:1});
+    await registry.invoke("fixture",{value:3},{...ctx,incognito:true});
+    expect(journal.outstanding()).toHaveLength(2);
+  });
+});

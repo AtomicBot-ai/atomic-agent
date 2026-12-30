@@ -1,3 +1,5 @@
+import { literalReplyMismatch } from "./terminal-contract.js";
+import { judgeFormat, validVotes } from "./judge-format.js";
 import { checkRequiredReads, type ReadCheck } from "./required-reads.js";
 import {checkListings,type ListingCheck} from "./listing-prerequisites.js";
 import {checkTerminal, requiresReceipt, type TerminalCheck} from "./terminal-contract.js";
@@ -438,6 +440,15 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
   let rows:unknown;
   try {rows=JSON.parse(body.slice(body.indexOf("{"),body.lastIndexOf("}")+1))?.items;}catch{return;}
   if(!Array.isArray(rows) || !rows.length)return;
+  if(!validVotes(rows,needs.map(q=>q.id),true)) {
+    const invalid:unknown[] = rows;
+    return needs.map((q):Answer=>{
+      const matches=invalid.filter((r):r is {id:string;verdict:unknown}=>!!r && typeof r==="object" && "id" in r && r.id===q.id);
+      const vote=matches.length===1 ? matches[0]?.verdict : null;
+      const rawVerdict=vote==="PASS"||vote==="FAIL"||vote==="PARTIAL"||vote===unknown ? vote : null;
+      return {rawVerdict,status:unknown,decisionSource:"INVALID_ANSWER",why:"Invalid Judge JSON or conflicting item IDs"};
+    });
+  }
   for(const row of rows){
     if(!row || typeof row.id!=="string" || answers.has(row.id) || !needs.some(i=>i.id===row.id))return;
     // Evaluate the full explanation. Only a redacted preview is persisted.
@@ -453,7 +464,7 @@ function readAnswer(body:string, needs:readonly AcceptanceItem[], p:Packet, inpu
     const proc=needs.find(i=>i.id===row.id)?.kind==="instructions";
     const gap=gapSource(reason,input.execution,proc && status==="PASS" && !input.execution?.readCheck);
     if(gap)status=unknown;
-    const ids:unknown=row.actionIds;
+    const ids:unknown=row.actionIds ?? undefined;
     const actions=input.execution?.actions??[];
     const valid=proc && Array.isArray(ids) && ids.length>0 && ids.length<=12 &&
       new Set(ids).size===ids.length && ids.every(id=>typeof id==="string" && actions.some(a=>
@@ -572,6 +583,7 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
       const answer=await input.complete({
         providerId:input.target.providerId,
         ...(input.target.turnModel===undefined?{}:{model:input.target.turnModel}),
+        judgeFormat:judgeFormat(questions,true), taskId:input.task.id, phase:round?"review":"initial",
         prompt:prompt(input,b,p,questions,facts,recovered),
         maxOutputTokens:c.maxOutputTokens, signal:input.signal,
       });
@@ -581,6 +593,7 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
         const spent=estimateUsageCostUsd(answer.usage,billed);
         if(spent!==null){costUsd=(costUsd??0)+spent;input.onCharge?.(spent);}
       }
+      if(answer.invalid)return uncertain("Judge response "+answer.invalid);
       body=answer.content;
     } catch {return uncertain("Judge request unavailable");}
     if(input.signal.aborted)return uncertain("cancelled");
@@ -612,6 +625,15 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
           decisionSource:control===input.execution?.listingCheck?"LISTING_CHECK":"TERMINAL_CHECK",why:label+control.code+("diagnostic" in control && control.diagnostic?" "+JSON.stringify(control.diagnostic):""),actionIds:control.actionIds};
       });
     }
+    if (literalReplyMismatch(input.task.instructions,input.reply)) {
+      questions.forEach((question,index)=>{
+        const answer=parsed[index]!;
+        if(question.kind==="instructions" && answer.status==="PASS") {
+          parsed[index]={...answer,status:"INSUFFICIENT_EVIDENCE",decisionSource:"REPLY_MISMATCH",
+            why:"The terminal reply differs from the explicitly requested literal."};
+        }
+      });
+    }
     rounds.push(questions.map((q,i)=>({id:q.id,...voteTrace(parsed[i]!),decision:parsed[i]!.status})));
     let j=0;
     const answers:NonNullable<typeof previous>=needs.map((_,i)=>
@@ -620,6 +642,8 @@ export async function evidenceJudge(input:Input,c:JudgeEvidenceConfig,facts:Item
       id:item.id,...voteTrace(answers[i]!),...(answers[i]!.actionIds?{actionIds:answers[i]!.actionIds}:{}),decision:answers[i]!.status,pass:answers[i]!.status==="PASS",why:answers[i]!.why,
       by:answers[i]!.status==="FAIL"||answers[i]!.status==="PASS"?"judge":"skipped",
     }))].sort((a,d)=>Number(a.id.slice(1))-Number(d.id.slice(1)));
+    if(literalReplyMismatch(input.task.instructions,input.reply) && answers.some(a=>a.decisionSource==="REPLY_MISMATCH"))return complete("INSUFFICIENT_EVIDENCE",all,"Terminal reply mismatch");
+    if(answers.some(a=>a.decisionSource==="INVALID_ANSWER"))return complete("INSUFFICIENT_EVIDENCE",all,"Invalid Judge JSON or conflicting item IDs");
     if(answers.some(a=>a.status==="FAIL"))return complete("FAIL",all);
     const missing=answers.find(a=>a.status==="INSUFFICIENT_EVIDENCE");
     if(!missing){

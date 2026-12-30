@@ -19,9 +19,9 @@ const URL_ = "https://policy.example.com/org.json?token=abc";
 function fakeFs(files: Record<string, string>) {
   const written: Record<string, string> = {};
   const deps: Pick<PolicyLoaderDeps, "readText" | "writeText"> = {
-    readText: (p) => written[p] ?? files[p] ?? null,
+    readText: (p) => written[p.replaceAll("\\","/")] ?? files[p.replaceAll("\\", "/")] ?? null,
     writeText: (p, text) => {
-      written[p] = text;
+      written[p.replaceAll("\\", "/")] = text;
     },
   };
   return { deps, written };

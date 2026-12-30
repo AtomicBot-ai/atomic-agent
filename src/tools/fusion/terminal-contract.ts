@@ -90,3 +90,12 @@ export function checkTerminal(reply:string, ex?:ExecutionEvidence):TerminalCheck
   if(!bound || !h)return gap("NO_SHELL_PROOF");
   return result("PASS","MATCH");
 }
+
+/** Recognise only an unconditional, final literal directive. Never infer a
+ * value from the worker's own reply or from a document under review. */
+export function literalReplyMismatch(instructions:string,reply:string):boolean {
+  const match=/(?:^|[.!?\n]\s*)(?:reply (?:only|exactly)(?: with)?|rispondi (?:solo|esattamente)(?: con)?)\s+(?:"([^"\n]{1,256})"|“([^”\n]{1,256})”|([A-Z][A-Z0-9_]*=[A-Z0-9_.-]*[A-Z0-9_-]))[.]?\s*$/i.exec(instructions);
+  if(!match)return false;
+  const literal=match[1]??match[2]??match[3];
+  return literal!==undefined && reply.trim()!==literal;
+}

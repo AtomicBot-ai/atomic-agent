@@ -1,3 +1,4 @@
+import { OperationJournal } from "../../tools/operation-journal.js";
 import type { AtomicAgentConfig } from "../../config/index.js";
 import type { ToolProgressSlide } from "../../agent/agent-contract.js";
 import { DEFAULT_MAX_AUDIO_BYTES, getConfig, getStateSecretDirectories, getStateSecretPaths, getTrustConfigPaths } from "../../config/index.js";
@@ -146,6 +147,7 @@ export function createRuntimeToolRegistry(
 
 
   const toolRegistry = new ToolRegistry({
+    journal: new OperationJournal(config.paths.stateDir),
     ...(outputSpill ? { outputSpill } : {}),
     knownSecrets: () => runtimeKnownSecrets(getConfig()),
     // Outside text read on a session holds its risky silent approvals
@@ -1124,7 +1126,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       // Escalation (ATO-942): one completion pinned to the configured
       // escalation provider — never the fallback chain, so it cannot
       // land on a model the operator did not pick for it.
-      escalationComplete: async ({ providerId, model, prompt, maxOutputTokens, signal, sessionId }) => {
+      escalationComplete: async ({ providerId, model, prompt, maxOutputTokens, signal, sessionId, judgeFormat }) => {
         // ATO-1560: the escalation's / judge's own model on that provider
         // runs on the provider's copy built for it, like a per-turn model.
         const provider =
@@ -1138,10 +1140,10 @@ export function registerRuntimeFusionAndReadScope(input: {
               : `escalation provider ${providerId} cannot run model ${model}`,
           );
         }
+        const localGrammar = !!judgeFormat && provider.capabilities?.toolTransport === "grammar";
         const result = await provider.complete({
-          prompt,
-          maxOutputTokens,
-          signal,
+          prompt, maxOutputTokens, signal,
+          ...(judgeFormat ? localGrammar ? {grammar:judgeFormat.grammar} : {responseFormat:judgeFormat.responseFormat} : {}),
         });
         // These calls go straight to the provider, past the seam that
         // feeds the session's readout, so they are counted here on the
@@ -1183,6 +1185,12 @@ export function registerRuntimeFusionAndReadScope(input: {
         }
         return {
           content: result.content,
+          ...(judgeFormat ? {
+            ...(result.modelId ? {modelId:result.modelId} : {}),
+            format:localGrammar ? (result.grammarSkipped ? "text" as const : "grammar" as const) : result.structuredMode ?? "text" as const,
+            ...(result.truncated || result.finishReason==="length" ? {invalid:"truncated" as const} :
+              result.refused || result.finishReason==="content_filter" ? {invalid:"refused" as const} : {}),
+          } : {}),
           ...(result.usage === undefined ? {} : { usage: result.usage }),
         };
       },

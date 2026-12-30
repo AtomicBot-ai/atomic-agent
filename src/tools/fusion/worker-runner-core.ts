@@ -96,6 +96,7 @@ export interface WorkerRunnerCoreDeps {
 
 /** Fusion's dependencies on top of the core. Each one absent does nothing. */
 export interface FusionWorkerRunnerDepsExtras {
+  roleUsage?: import("./role-usage.js").RoleUsage;
   /**
    * Where a worker's declared inputs (the contract's `inputs`, F51) are
    * registered for its session so `os.fs.write` refuses to replace

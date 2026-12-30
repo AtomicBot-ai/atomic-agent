@@ -50,7 +50,7 @@ describe("startDaemon with a draft model (ATO-2424)", () => {
 
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), "atomic-daemon-draft-"));
-    const binPath = resolveServerBinPath(dataDir, "llama-server");
+    const binPath = resolveServerBinPath(dataDir, process.platform === "win32" ? "llama-server.exe" : "llama-server");
     mkdirSync(dirname(binPath), { recursive: true });
     writeFileSync(binPath, "#!/bin/sh\n", "utf-8");
     const model = getLocalModelDef("gemma-4-31b");
@@ -125,7 +125,9 @@ describe("startDaemon with a draft model (ATO-2424)", () => {
     serverHealthyFrom(1);
     const result = await startDaemon({ ...opts(), draftModel: "off" });
     expect(argvOf(0).filter((a) => /^--(model-draft|spec-type|gpu-layers-draft|device-draft|ctx-size-draft)$/.test(a))).toEqual([]);
-    expect(execFileSyncMock).not.toHaveBeenCalled();
+    // A Windows permission check may run even when no backend probe runs.
+    const probes = execFileSyncMock.mock.calls.filter(([cmd]) => process.platform !== "win32" || cmd !== "icacls");
+    expect(probes).toEqual([]);
     expect(result.draftModel).toBeUndefined();
   });
 

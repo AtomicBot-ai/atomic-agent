@@ -44,6 +44,7 @@ export class McpRequestError extends McpError {
     server: string,
     public readonly operation: string,
     message: string,
+    public readonly definitiveResponse = false,
   ) {
     super(server, message);
     this.name = "McpRequestError";

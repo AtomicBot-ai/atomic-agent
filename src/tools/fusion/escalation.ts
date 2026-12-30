@@ -36,6 +36,9 @@ export function describeTrigger(trigger: EscalationTrigger): string {
 
 /** One escalation completion, on a pinned provider, no fallback. */
 export type EscalationComplete = (input: {
+  judgeFormat?: import("./judge-format.js").JudgeFormat;
+  taskId?: string;
+  phase?: "initial" | "review";
   providerId: string;
   /**
    * The model to ask that provider for, when it is not the entry's own
@@ -51,7 +54,7 @@ export type EscalationComplete = (input: {
    * (ATO-1388). Set by `fusion.delegate`, never by the callers below it.
    */
   sessionId?: string;
-}) => Promise<{ content: string; usage?: CompletionUsage; used?: {pricing:WorkerPricing | undefined} }>;
+}) => Promise<{ content: string; format?: "grammar"|"schema"|"text"; invalid?: "truncated"|"refused"; modelId?: string; usage?: CompletionUsage; used?: {pricing:WorkerPricing | undefined} }>;
 
 export function renderAdvisorPrompt(input: {
   brief: string;

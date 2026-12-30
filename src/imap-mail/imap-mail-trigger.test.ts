@@ -264,7 +264,7 @@ describe("ImapMailTrigger (ATO-601)", () => {
     expect(created).toHaveLength(1);
     const msg = created[0]!.userMessage;
     expect(msg).toContain("[attachments]");
-    const path = /- (\/\S+report\.pdf) /.exec(msg)?.[1];
+    const path = /- ((?:[A-Za-z]:)?[\\/]\S+report\.pdf) /.exec(msg)?.[1];
     expect(path).toBeDefined();
     expect(path!.startsWith(join(stateDir, "inbox", "email", "gmail"))).toBe(true);
     expect(readFileSync(path!, "latin1")).toBe("%PDF-1.4 x");

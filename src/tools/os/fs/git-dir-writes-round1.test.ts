@@ -128,7 +128,8 @@ describe("commondir and git folders named elsewhere (F3)", () => {
   it.each([
     "git init --separate-git-dir .bare && cp /tmp/h .bare/hooks/pre-commit",
     "git init --separate-git-dir=.bare . && echo x > .bare/config",
-    "export GIT_DIR=/srv/r.git; echo x >> /srv/r.git/hooks/post-receive",
+    ...[(process.platform === "win32" ? "C:/srv/r.git" : "/srv/r.git")].map(dir =>
+      "export GIT_DIR="+dir+"; echo x >> "+dir+"/hooks/post-receive"),
     "git --git-dir=.bare status && printf x > .bare/commondir",
   ])("a write into a git folder named on the line asks: %s", (line) => {
     expect(check(line)).toMatchObject({ askEveryLevel: true });

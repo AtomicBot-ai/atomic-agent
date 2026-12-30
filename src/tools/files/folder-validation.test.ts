@@ -53,7 +53,12 @@ describe("validateFolder: one error code per reason", () => {
     expect(await codeOf("/Users")).toBe("too_broad");
     expect(await codeOf(state)).toBe("too_broad");
     expect(await codeOf(join(state, "skills"))).toBe("too_broad");
-    const defaults = { home: join(root, "home") };
+    const defaults = { home: "/home/test", platform:"linux" as const };
+    if (process.platform === "win32") {
+      for (const dir of ["Windows", "Program Files", "ProgramData"]) {
+        expect(await codeOf(join(root.slice(0,3),dir,"child"), [], {})).toBe("too_broad");
+      }
+    }
     expect(await codeOf("/etc", [], defaults)).toBe("too_broad");
     expect(await codeOf("/usr/share", [], defaults)).toBe("too_broad");
     expect(await codeOf("/System/Library", [], defaults)).toBe("too_broad");

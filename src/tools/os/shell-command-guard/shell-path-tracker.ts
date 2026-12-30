@@ -44,9 +44,9 @@ export class ShellPathTracker {
 
   constructor(
     cwd: string,
-    private readonly home: string = homedir(),
+    private readonly home: string = homedir().replaceAll("\\", "/"),
   ) {
-    this.dir = cwd.length > 0 ? posix.normalize(cwd) : null;
+    this.dir = cwd.length > 0 ? posix.normalize(cwd.replaceAll("\\", "/")) : null;
   }
 
   /**
@@ -88,8 +88,8 @@ export class ShellPathTracker {
    * word starts with an unknown variable.
    */
   absolute(word: string): string | null {
-    const expanded = this.expand(word);
-    if (expanded.startsWith("/")) return posix.normalize(expanded);
+    const expanded = this.expand(word).replaceAll("\\", "/");
+    if (expanded.startsWith("/") || /^[a-z]:\//i.test(expanded)) return posix.normalize(expanded);
     if (this.dir === null || expanded.startsWith("$")) return null;
     return posix.join(this.dir, expanded);
   }

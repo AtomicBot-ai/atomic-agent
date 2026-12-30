@@ -431,3 +431,35 @@ content gap can still get a second review. Reasons are evaluated before
 shortening the redacted preview. reasonClipped marks a shortened preview.
 Run judge-gap.test.ts for the bilingual two-round matrix, required-reads.test.ts
 for interval rules and judge.test.ts for the delegate integration.
+
+## Advisor V2.27
+
+Before dispatch, [read-plan.ts](read-plan.ts) extracts explicit English and
+Italian workspace read instructions from the original turn request and the
+individual briefs. An unambiguous original file or inclusive interval wins over
+an omitted or shortened declaration. The output reports corrected task IDs in
+`details.readPlanRepairs`. Ambiguous detected ranges, disjunctions, unassigned
+multi-task obligations and unsafe paths block dispatch. Inference from a worker
+brief alone requires an evidence Judge. A request imposing a verifiable read
+still requires the shared workspace and an evidence Judge. This parser covers a
+bounded vocabulary. For implicit project dependencies, images or complex prose,
+supply explicit declarations. Inferred requirements never create a read grant.
+
+[judge-format.ts](judge-format.ts) builds the GBNF and strict response schema
+from the actual checklist. The simple Judge keeps boolean `pass`. Evidence mode
+uses the four verdicts and accepts nullable citations for strict schema servers.
+Unknown, duplicate or omitted IDs invalidate the answer. A final unconditional
+literal reply directive in quotes or key=value form is checked against the
+committed reply independently. Neither the wire format nor a read proof
+establishes the semantic correctness of an arbitrary report.
+
+When completions were observed, `details.roleUsage` holds per-attempt rows,
+role totals and the aggregate for this fan-out. A review worker uses the Review
+role. A second evidence pass is a Judge call in the review phase. Operational
+advice and takeover are Advisor calls. Worker time is provider prompt and
+decode time when available, while side calls measure elapsed completion time.
+Cache is included in input. Null denotes an unknown counter or cost. Costs
+use model pricing and are estimates. Do not add these figures to the existing
+session spend. Internal transport retries that do not emit completions are
+outside this ledger. Run [v227.test.ts](v227.test.ts) and the existing Judge
+integration tests to exercise the contracts.
