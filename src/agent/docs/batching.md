@@ -33,3 +33,11 @@ gate. A verified write payload or repeated unsuccessful progress requests a
 reply-only step. The notice follows the conversation, and the final dispatch
 gate still refuses other tools. Only the independent post-turn checks decide
 whether the task can pass.
+
+### Staged Fusion delivery
+
+When the worker receives a result writer, the dispatch boundary also rejects
+alternate mutations. Only reads, the approved single write and reply are
+eligible, subject to all ordinary policies. A conflicting final reply uses
+the existing bounded validation repair. The candidate stays private to this
+attempt. See [Fusion delivery](../../tools/fusion/README.md#v227-rc5-staged-results).

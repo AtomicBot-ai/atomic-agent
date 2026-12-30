@@ -430,6 +430,7 @@ export interface BatchValidationFailure {
 export function validateBatch(
   batch: ToolCallBatch,
   registry: ToolRegistry,
+  resultWrite?: import("../../tools/tool-registry.js").ResultWrite,
 ): BatchValidation | BatchValidationFailure {
   const calls = batch.calls;
   const perCall: Array<string | null> = new Array(calls.length).fill(null);
@@ -443,7 +444,10 @@ export function validateBatch(
   // known name keeps its class whether or not it is registered.
   for (let i = 0; i < calls.length; i += 1) {
     const call = calls[i]!;
-    const terminalArgsError = validateTerminalArgs(call);
+    const terminalArgsError = validateTerminalArgs(call) ??
+      (call.tool === "reply" && resultWrite && !resultWrite.acceptsReply(call.args.text)
+        ? "Reply with only the exact value staged for review. Do not repeat the write."
+        : null);
     if (terminalArgsError !== null) {
       perCall[i] = terminalArgsError;
       firstError ??= terminalArgsError;

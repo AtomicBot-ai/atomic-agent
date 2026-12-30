@@ -89,8 +89,14 @@ export function buildOsFsWriteTool(
         output:'wrote '+bytes+' bytes to '+target+' ('+describeWrite(mode,null,countLines(content))+')',details:{}});
     },
     async run(rawArgs, ctx) {
-      const { path, content, mode, overwrite } = parseWriteArgs(rawArgs);
+      const { path, content: proposal, mode, overwrite } = parseWriteArgs(rawArgs);
       const absolute = resolveUserPath(path, ctx.workingDir);
+
+      const delivery = ctx.resultWrite;
+      if (delivery && mode !== "replace") throw Error("Verified results do not support append");
+      // The exact approved bytes, including any numeric correction, must be
+      // used for all input checks, the permission preview and the final link.
+      const content = delivery ? delivery.prepare(absolute, proposal) : proposal;
 
       // A file the request names as an input is not replaced, whatever
       // `overwrite` says (F51, ATO-851, `fs-input-guard.ts`). Decided on the
@@ -100,6 +106,7 @@ export function buildOsFsWriteTool(
       const bytesWritten = Buffer.byteLength(content,"utf8");
       await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,absolute);
       const existing = await readPriorFile(absolute);
+      if (delivery && existing !== null) throw Error("A verified result needs a new destination");
       // A `[redacted:…]` marker the model copied out of masked tool
       // output must not land over the real secret (ATO-1077).
       const priorText = existing?.content?.toString("utf8") ?? "";
@@ -189,6 +196,21 @@ export function buildOsFsWriteTool(
         await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,next);
         target = next;
         if (nextCategory === outcome.category) break;
+      }
+
+      if (delivery) {
+        ctx.signal.throwIfAborted();
+        if (target !== absolute || redirects || existing !== null)
+          throw Error("A verified result needs a new, unchanged destination");
+        delivery.hold(target, proposal, content, async () => {
+          await recordOwnWrite(ctx.fileVersions, target);
+          await noteCreated(options.restore, ctx.sessionId, target);
+        });
+        return compressToolResult({
+          tool: "os.fs.write", status: "ok",
+          output: "Result staged for review. Reply with this value only: " + content,
+          details: { path: target, staged: true, corrected: content !== proposal, bytes: bytesWritten, mode },
+        });
       }
 
       // What is there now, read before it is gone: the line counts the

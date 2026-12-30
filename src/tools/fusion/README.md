@@ -517,3 +517,35 @@ votes, refusals and truncation are held. Evidence review and format recovery
 share a maximum of two calls, including the initial vote. The ledger records
 both calls. Only an issue code and validated vote metadata are kept from an
 invalid response. Recovery rechecks the budget, cancellation and file digests.
+
+## V2.27 RC5 staged results
+
+For an evidence-enabled single task that matches the exact result rules above,
+Fusion limits dispatch to os.fs.read, os.fs.write and reply. The ordinary
+write tool checks declared inputs, protected paths, masked credentials and
+approval against the exact bytes that would be delivered. A numeric or PASS/FAIL
+proposal can be corrected from complete authorized read evidence before the
+permission preview. A refusal, an unsupported value or missing evidence cannot
+supply a proposal. A valid candidate lives in memory until review. The worker
+receives its exact approved text and a conflicting terminal reply uses the
+bounded batch repair path. An adverse verdict on a staged result does not
+restart the worker.
+
+The compact review includes the complete small output, final reply, ordered
+actions, coverage and item IDs. It applies only to complete, error-free
+matches. The judge still votes on every semantic item. Following a green
+review, the delegate rechecks source versions, cancellation and budget,
+writes a private temporary file and uses a same-directory hard link to
+publish the new name without overwriting an existing file. It reads back
+the final bytes. A pending stage is never a completion receipt. Check the
+task status and `judge.publication` (`published` or `held`). The
+`judge.corrected` flag records a local numeric correction.
+
+The destination must be a new regular file in an existing canonical
+workspace directory that supports hard links. Append, redirects, pre-existing
+destinations, races and unavailable evidence are held. A crash before review
+loses the in-memory proposal. A crash during the final filesystem operations
+may leave a temporary sibling or an already approved output. Inspect uncertain
+operations before retrying. This is a single-output mechanism. Other Fusion
+contracts, isolated worktrees, arbitrary instructions and tools called
+outside Fusion retain their existing write behaviour.

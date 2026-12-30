@@ -1,3 +1,6 @@
+import { ResultDelivery } from "./result-delivery.js";
+import { hashReadContent } from "../os/fs/fs-read-coverage.js";
+import { judgeFile } from "./advisor-verification.js";
 import { createHash } from "node:crypto";
 import type { DelegateTask } from "./delegate-args.js";
 import type { ExecutionEvidence } from "./judge-evidence.js";
@@ -9,7 +12,7 @@ type Kind = TechnicalKind | "literal" | "code" | "join" | "sum";
 type Rule = { kind: Kind; output: string; inputs: RequiredRead[]; literal?: string; field?: string };
 type Action = NonNullable<ExecutionEvidence["actions"]>[number];
 export type ResultCheck = { kind: Kind; code: "MATCH" | "UNPROVEN" | "FILE_MISMATCH" | "REPLY_MISMATCH" };
-export type ResultGate = { mode: "result"; due: boolean; notice?: string };
+export type ResultGate = { mode: "result"; due: boolean; notice?: string; resultWrite?: ResultDelivery };
 export const resultHash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 // An entire, unconditional request must match. Never treat a fragment, example,
@@ -49,7 +52,26 @@ export class ResultProof {
   private readonly values = new Map<string,{action:Action;value:string}>();
   private readonly history: string[] = [];
   private written: string | undefined;
-  constructor(private readonly rule: Rule) {}
+  constructor(private readonly rule: Rule, root?: string) {
+    if (root) this.gate.resultWrite = new ResultDelivery(root, rule.output, proposal => {
+      const expected = this.value();
+      if (!expected || proposal === expected) return expected;
+      // Only a syntactically valid numeric or dimensional proposal may be
+      // corrected. Never turn free text, an empty reply or refusal into work.
+      if (rule.kind === "tolerance" && /^(PASS|FAIL)$/.test(proposal)) return expected;
+      if (["column","field","sum"].includes(rule.kind) &&
+          /^[+-]?\d{1,40}(?:\.\d{1,9})?$/.test(proposal)) return expected;
+      return;
+    }, async () => {
+      for (const path of rule.inputs.map(i => i.path)) {
+        const c = this.values.get(path)?.action.readCoverage;
+        const bytes = await judgeFile(root,path);
+        if (!c || !bytes || hashReadContent(bytes) !== c.prefixHash) return false;
+      }
+      return true;
+    });
+  }
+  get delivery() { return this.gate.resultWrite; }
 
   // Give the worker a format constraint, never the derived answer. The
   // notice is outside the stable prefix and changes only between steps.
@@ -63,6 +85,7 @@ export class ResultProof {
     }
   }
   reset() {
+    this.delivery?.reset();
     this.values.clear();
     this.written = undefined;
     this.history.length = 0;
@@ -97,7 +120,8 @@ export class ResultProof {
         }
       }
     } else if (write) {
-      this.written = writeHash;
+      const staged = this.delivery?.approvedFor(writeHash, resultHash);
+      this.written = this.delivery?.pending ? (staged ? resultHash(staged) : undefined) : writeHash;
     } else {
       this.values.clear();
       this.written = undefined;
@@ -114,7 +138,9 @@ export class ResultProof {
     const hint = this.formatHint();
     if (write && expected && this.written === expected) {
       this.gate.due = true;
-      this.gate.notice = "Output saved. Reply now with just the saved value.";
+      this.gate.notice = this.delivery?.pending
+        ? "Result staged. Reply now with only this exact value: " + this.value()
+        : "Output saved. Reply now with just the saved value.";
     } else if (repeated || cycle) {
       this.gate.due = true;
       this.gate.notice = "Repeated action without progress. Reply with the blocker. Do not claim completion.";
@@ -125,11 +151,15 @@ export class ResultProof {
       if (expected && hint) this.gate.notice += " " + hint;
     }
   }
-  private expected() {
-    if (this.rule.literal !== undefined) return resultHash(this.rule.literal);
+  private value() {
+    if (this.rule.literal !== undefined) return this.rule.literal;
     const parts = this.rule.inputs.map(r => this.values.get(r.path)?.value);
     if (!parts.every(v => v !== undefined)) return;
-    return resultHash(this.rule.kind === "tolerance" ? withinTolerance(parts[0]!,parts[1]!) : parts.join(""));
+    return this.rule.kind === "tolerance" ? withinTolerance(parts[0]!,parts[1]!) : parts.join("");
+  }
+  private expected() {
+    const value = this.value();
+    return value === undefined ? undefined : resultHash(value);
   }
   check(ex: ExecutionEvidence | undefined, digest: string | undefined, reply: string): ResultCheck {
     const expected = this.expected();

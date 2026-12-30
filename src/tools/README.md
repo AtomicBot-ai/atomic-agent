@@ -81,3 +81,8 @@ overwrite, redirected target, inaccessible path or different receipt stays
 on hold. Inspect outstanding receipts via the operator CLI. See the
 [recovery tests](os/fs/fs-write-recovery.test.ts). No background replay or general exactly-once guarantee is provided.
 Unresolved records need review. Resolved metadata is pruned after 30 days.
+
+A [staged Fusion result](fusion/README.md#v227-rc5-staged-results) carries
+a per-attempt callback through the tool context. The write result's
+`staged` flag means the exact proposed bytes are awaiting review. Only the
+delegate can publish them after validating the reply and the vote.

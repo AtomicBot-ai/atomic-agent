@@ -113,3 +113,16 @@ describe("Fusion receipt dispatch boundary", () => {
     }
   });
 });
+
+it("prevents alternate writes and shell execution on the staged result path",async()=>{
+  const reg=new ToolRegistry();
+  const run=vi.fn(async()=>result("os.fs.edit"));
+  for (const name of ["os.fs.edit","os.shell.run","os.fs.delete"])
+    reg.register({name,description:"fixture",readonly:false,run});
+  const ctx=context({fusionReceipt:{mode:"result",due:false,resultWrite:{
+    acceptsReply:()=>false,prepare:()=>"",hold:()=>{},
+  }}});
+  for(const name of ["os.fs.edit","os.shell.run","os.fs.delete"])
+    await executeBatch(toBatchInputs([{tool:name,args:{}}]),reg,ctx);
+  expect(run).not.toHaveBeenCalled();
+});

@@ -175,6 +175,8 @@ export interface JudgeVerdict {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
+  publication?: "published" | "held";
+  corrected?: boolean;
   formatIssue?: "syntax" | "envelope" | "incomplete" | "conflict";
   rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
@@ -379,7 +381,11 @@ export async function judgeTask(input: {
 }): Promise<JudgeVerdict> {
   const factVerdicts: ItemVerdict[] = [];
   for (const item of input.items) {
-    const verdict = await factVerdict(item, input.facts, input.workingDir);
+    const staged = item.kind === "file" && item.path
+      ? input.resultProof?.delivery?.bytes(item.path) : undefined;
+    const verdict: ItemVerdict | undefined = staged
+      ? { id:item.id, pass:staged.length > 0, why:staged.length+" bytes staged", by:"fact" }
+      : await factVerdict(item, input.facts, input.workingDir);
     if (verdict !== undefined) factVerdicts.push(verdict);
   }
   const needsJudge = input.items.filter(
@@ -499,6 +505,8 @@ export interface JudgeSummary {
   execution?: import("./judge-evidence.js").ExecutionEvidence;
   integrity?: "MATCH"|"CHANGED"|"UNVERIFIED";
   evidenceFiles?: {path:string; digest:string}[];
+  publication?: JudgeVerdict["publication"];
+  corrected?: boolean;
   formatIssue?: JudgeVerdict["formatIssue"];
   rounds?: EvidenceRound[][];
   criteria?: {documentation?:Decision;procedure?:Decision;content?:Decision;fact?:Decision};
@@ -523,6 +531,7 @@ export function applyJudgeVerdict(
   const summary: JudgeSummary = {
     ...(verdict.decision ? { decision:verdict.decision, recovered:!!verdict.recovered,
       ...(verdict.technical?{technical:verdict.technical,procedureReview:!!verdict.procedureReview}:{}),
+      ...(verdict.publication ? { publication:verdict.publication, corrected:!!verdict.corrected } : {}),
       ...(verdict.formatIssue?{formatIssue:verdict.formatIssue}:{}), ...(verdict.rounds?{rounds:verdict.rounds}:{}), ...(verdict.integrity?{integrity:verdict.integrity}:{}), ...(verdict.criteria?{criteria:verdict.criteria}:{}), ...(verdict.execution?{execution:verdict.execution}:{}),
       ...(verdict.evidenceFiles?{evidenceFiles:verdict.evidenceFiles}:{}) } : {}),
     green: verdict.green,

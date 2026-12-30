@@ -1501,7 +1501,7 @@ async function runOneTask(
       ...(options.turnModel === undefined ? {} : { model: options.turnModel }),
       maxSteps: remaining,
       taskMaxDurationMs: timeoutMs + queueBudgetMs,
-      toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+      toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
       toolRole: WORKER_TOOL_ROLE,
       ...(options.workerReasoning === undefined
         ? {}
@@ -1738,7 +1738,7 @@ async function runOneTask(
         model: stage.model,
         maxSteps: limit,
         taskMaxDurationMs: timeoutMs,
-        toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+        toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
         toolRole: WORKER_TOOL_ROLE,
         signal: AbortSignal.any([sharedSignal, cap.signal]),
         eventHook: (event) => {
@@ -2134,7 +2134,7 @@ async function runOneTask(
           ...(replacement.turnModel === undefined ? {} : { model: replacement.turnModel }),
           maxSteps: replacementSteps,
           taskMaxDurationMs: replacementMs,
-          toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+          toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
           ...(receipt ? {fusionReceipt:receipt} : {}),
           toolRole: WORKER_TOOL_ROLE,
           signal: AbortSignal.any([
@@ -2478,6 +2478,7 @@ async function runOneTask(
       task.files,
       workingDir,
       startedAt,
+      (path) => deps.resultGate?.(task.id)?.resultWrite?.bytes(path),
     );
     result = applyNoChangesRule(
       applyDeclaredFileReport(result, report),

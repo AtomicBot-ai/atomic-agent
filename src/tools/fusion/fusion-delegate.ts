@@ -970,7 +970,7 @@ export function buildFusionDelegateTool(
       const onlyTask = parsed.tasks.length === 1 && !parsed.contract && !resumeRequest &&
         mode.isolation !== "worktree" && v24 ? parsed.tasks[0] : undefined;
       const rule = onlyTask && !receiptOnly(onlyTask) ? resultRule(onlyTask, originalRequest) : undefined;
-      const proof = rule ? new ResultProof(rule) : undefined;
+      const proof = rule ? new ResultProof(rule, ctx.workingDir) : undefined;
       const workerDeps: FusionDelegateDeps = sideComplete === undefined ? {...deps, roleUsage} : {
         ...deps, roleUsage, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
           if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
@@ -1780,7 +1780,7 @@ export function buildFusionDelegateTool(
                 status:"evidence requested",...(usage?{usage}:{})});
               judgeStart=Date.now();
             };
-            const verdict = await judgeTask({
+            let verdict = await judgeTask({
               onJudgeUsage:record,
               ...(proof && task.id === onlyTask?.id ? { resultProof:proof,
                 ...(originalRequest ? {resultRequest:originalRequest} : {}) } : {}),
@@ -1814,6 +1814,23 @@ export function buildFusionDelegateTool(
               },
               signal: ctx.signal,
             });
+            const delivery = proof?.delivery;
+            if (delivery?.pending) {
+              const published = row.status === "ok" && verdict.green && verdict.decision === "PASS" &&
+                verdict.integrity === "MATCH" && verdict.execution?.resultCheck?.code === "MATCH" &&
+                await delivery.publish(() => !runSignal.aborted && budgetStop() === undefined);
+              verdict = { ...verdict, publication: published ? "published" : "held", corrected: delivery.corrected };
+              if (!published && verdict.green) {
+                verdict = { ...verdict, green:false, decision:"INSUFFICIENT_EVIDENCE", integrity:"UNVERIFIED",
+                  technical:"INSUFFICIENT_EVIDENCE", unverified:"Publication held. Verify inputs and destination before retry.",
+                  criteria:{...verdict.criteria, fact:"INSUFFICIENT_EVIDENCE"},
+                  items:verdict.items.map(item => item.by !== "fact" ? item : {
+                    ...item, pass:false, decision:"INSUFFICIENT_EVIDENCE", why:"Publication could not be verified",
+                  }) };
+              }
+              notice(row.id, (published ? "Verified result published" : "Publication held") +
+                (delivery.corrected ? " (numeric proposal corrected)" : ""));
+            }
             if (!v24 && verdict.costUsd !== null && verdict.costUsd > 0) charge(verdict.costUsd);
             const reason = verdict.unverified ?? redItems(verdict).map(v => v.id+" "+v.why).join(", ");
             notice(row.id,verdict.unverified ?? ((verdict.decision ?? "UNVERIFIED")+(reason?" — "+reason:"")));
@@ -1845,7 +1862,7 @@ export function buildFusionDelegateTool(
         };
         const first = await judgeRows(results);
         const red = [...first].filter(
-          ([id, v]) => !protectedRun && !v.green &&
+          ([id, v]) => !protectedRun && !v.green && v.publication !== "held" &&
             !parsed.tasks.find(t=>t.id===id)?.instructions.includes("[ATOMIC_NO_RETRY]") &&
             // A confirmed historical procedure violation cannot be undone by another worker.
             !v.items.some(i=>i.category==="procedure" && i.decision==="FAIL" && i.actionIds?.length) &&

@@ -54,7 +54,7 @@ export function parseStepBatch(args: StepBatchParsingArgs): ToolCallBatchParseRe
     const taken = policy.takeProgressNote(parsed.batch, completion);
     policy.setProgressNote(taken.note);
     parsed = { ok: true, batch: taken.batch };
-    const validation = validateBatch(parsed.batch, deps.registry);
+    const validation = validateBatch(parsed.batch, deps.registry, args.ctx.fusionReceipt?.resultWrite);
     if (!validation.ok) {
       // Try the cheap mechanical fixes first, in order:
       //   1. Wave split (issue #111): an oversized batch whose calls
@@ -109,7 +109,7 @@ export function finishStepBatchRepair(
     const taken = policy.takeProgressNote(parsed.batch, completion);
     policy.setProgressNote(taken.note);
     parsed = { ok: true, batch: taken.batch };
-    const validation = validateBatch(parsed.batch, deps.registry);
+    const validation = validateBatch(parsed.batch, deps.registry, args.ctx.fusionReceipt?.resultWrite);
     if (!validation.ok) {
       // Same mechanical-fix shortcuts for the post-repair attempt:
       // if the model came back from repair with another oversized

@@ -32,7 +32,15 @@ export interface TurnSpendSeam {
   add(usd: number): void;
 }
 
+/** Ephemeral callback for a single verified Fusion result, never wire arguments. */
+export interface ResultWrite {
+  acceptsReply(text: unknown): boolean;
+  prepare(target: string, proposal: string): string;
+  hold(target: string, proposal: string, approved: string,
+    committed: () => Promise<void>): void;
+}
 export interface ToolContext {
+  resultWrite?: ResultWrite;
   /** Stable slot assigned by the dispatcher, never by model arguments. */
   batchIndex?: number;
   journalEffect?: boolean;

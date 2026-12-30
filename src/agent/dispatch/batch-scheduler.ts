@@ -272,6 +272,8 @@ export async function executeBatch(
         ...(ctx.turnId !== undefined ? { turnId: ctx.turnId } : {}),
         ...(ctx.turnSpend !== undefined ? { turnSpend: ctx.turnSpend } : {}),
         ...(ctx.tracker ? { fileVersions: ctx.tracker.fileVersions } : {}),
+        ...(ctx.fusionReceipt?.resultWrite && input.call.tool === "os.fs.write"
+          ? { resultWrite: ctx.fusionReceipt.resultWrite } : {}),
       }));
     } catch (err) {
       if (ctx.signal.aborted) {
