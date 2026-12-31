@@ -86,7 +86,7 @@ describe("evidence lifecycle", () => {
     expect(roles).toHaveLength(4);
   });
   it.each(["", "{", new TransportFailure(502, "structured_output_failed")])(
-    "repairs once with no tools or Worker replay",
+    "repairs once with no tools or Worker replay (case %#)",
     async (invalid) => {
       const id = create(),
         roles: string[] = [];
