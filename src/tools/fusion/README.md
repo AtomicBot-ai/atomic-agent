@@ -586,3 +586,77 @@ Reconciliation confers no task approval. In-memory proposals before
 publication and sessions without persistent state have no durable receipt.
 
 The local review adapter blocks an over-budget prompt before generation. Counted input and the reserved budget are separate from consumed tokens. The operator can obtain a hash-bound index of contiguous ranges for separately authorised reads using `advisor evidence parts`. An index cannot establish coverage or relax a simultaneous reading mandate.
+
+## Technical mandates in Advisor 2.29
+
+The operator selects this path with an evidence plan. Ordinary chat and delegated
+file tasks keep their existing contracts. A project script can use `submit --local`
+or bind a prepared runtime plan through `evidencePlanId`. No new provider or CAD
+tool is granted to the model. A plan combines `source`, `cycleId`, `scope`,
+`mode`, `mandate`, `criteria` and optional checks. Pass files as
+`documents: [{name, text}]` alongside `plan` to derive offsets, identity and reads.
+Explicit named reads include references such as "riportati in misure.json".
+The parser cannot identify an unnamed file. Use full mode when the whole dossier
+is mandatory. In assisted mode each referenced input must exist in the inventory.
+
+### Verifiable outcomes
+
+- A `measure` check binds a criterion to a JSON path, expected value, unit and
+  absolute tolerance. The criterion must read that file. Local deviation requires
+  a nonnegative observed value in mm or mm3, zero target and a field specific to
+  the deviation. A declared parametric dependency requires a true boolean.
+  `assurance: "measured"` requires at least one measure on every criterion.
+  Explicit wording about local geometry or driving dimensions also invokes
+  safeguards. This vocabulary is bounded. An operator must define the checks
+  needed for all other engineering requirements.
+- A `capability` check binds tool, revision, parameter and unit to a finite list
+  of values from the authorised adapter. The separate request supplies the value.
+  There is no interpolation. Declare this preflight before authorising an effect.
+  The classic `receipt` still checks curves. A `nativePart` checks a
+  `fusion.solid/1` envelope for a verified STRICT build with one body, feature
+  identifiers, positive volume and bounds, source hash and STEP/SLDPRT hashes.
+  Native plans also require a suite. The adapter verifies actual files, supplies
+  independent targets and local measurements and decides which range is qualified.
+  See [the adapter](../../../scripts/advisor-solid.mjs) for 0.4.5 data shapes.
+  An ordinal in a count-only report cannot prove feature identity.
+- A `batch` specifies ordered, unique string `ids`, allowed `codes`, `unit` of
+  `mm` and `order` of `exact` or `by-id`. The Worker returns
+  `{"rows":[{"id":"01","codice":"H","quote":[15]}]}`. Unknown, duplicate or
+  missing identifiers fail. Only `by-id` allows reordering. The receipt retains
+  the original order flag, answer hash and delivered hash. Optional derived checks
+  use a zero-based quote index and the signed pitch, radius or half difference of
+  supplied inputs. In assisted mode `privateKey` identifies an independent JSON file
+  of expected rows omitted from prompts. Without a key, untested values receive
+  structural validation and any explicitly specified checks only.
+
+### Python delivery
+
+A runtime build request that names Python needs a `python` contract. Set
+`ATOMIC_ADVISOR_PYTHON` in the operator environment to a trusted absolute Python 3
+executable. Supply a logical relative `file`, a map of function names to positional
+argument names, permitted import roots, `maxLines` and optional `tests` IDs.
+The fixed parser checks the AST and compiles without running candidate code.
+Import inspection is static and cannot establish that the module is safe.
+A single fenced block is extracted only with `allowFence: true`. A length stop
+can preserve a complete prefix and retry at the last named top-level definition
+or private helper. A second invalid attempt holds the run. Unknown completion
+suspends it for inspection. Keep tests outside the model session, in an isolated
+runner after operator review. Only accepted artifacts can be exported through
+the [operator commands](../../cli/README.md#advisor-229-rc5).
+
+### Accounting
+
+Optional `trace` fields are `taskId` and `purpose`. For imported receipts include
+`runId`, `taskId`, `attemptId`, `purpose`, `role`, `provider`, `requested`,
+`at` in epoch milliseconds, `quality` and `transport`. Other supported fields
+include the actual model, host without URL or credentials, token counts, elapsed
+milliseconds, stop reason, prompt and answer digests and USD cost. Reimport to the
+same run is idempotent and a conflicting identity is rejected. External records
+never grant a vote or prove a completed effect.
+
+The workspace cost report counts all marked mandate attempts in the numerator
+and accepted runtime mandates in the denominator. A correct refusal is reported
+separately by state. Unknown totals and a missing denominator yield null. Known
+subtotals remain available. Queue time measures waiting for the local process
+queue. Service time includes adapter and validation work. The local configuration
+digest covers the client settings. It cannot certify the server's model weights.
