@@ -8,14 +8,18 @@ const seed = "38a5cd713565694acd40ce724b269af0b7650e822fa936877c4a3cab6b1d597a";
 // Keep the scope narrow. Plain numeric paragraphs with products can otherwise
 // become Markdown emphasis across factors, sometimes across different lines.
 export function isArithmeticLine(raw) {
-  const expr = raw.trim().replace(/^(?![pP][iI]\b)[A-Za-z][\w.-]{0,31}(?:\s*[:=]\s*|\s+)/, "");
-  return (
-    expr.length <= 8192 &&
-    /[0-9]/.test(expr) &&
-    /(?:\d|\)|pi|π)\s*\*\s*(?:\d|\(|pi|π)/i.test(expr) &&
-    /^(?:pi|[π0-9.,()+*/^ \t-])+$/i.test(expr) &&
-    !/(?:^\*|\*$|\*\*)/.test(expr)
-  );
+  // Protect numeric products in plain sentences too. Leave Markdown links,
+  // code spans, rich math, HTML and deliberate emphasis to the regular lexer.
+  if (raw.length > 8192 || !raw.includes("*") || !/\d/.test(raw)) return false;
+  if (/[#_<>\[\]$\x60\\~!]|(?:https?:\/\/|www\.)/i.test(raw)) return false;
+  for (const match of raw.matchAll(/\*/g)) {
+    const i = match.index;
+    const left = raw.slice(Math.max(0, i - 16), i);
+    const right = raw.slice(i + 1, i + 17);
+    if (!/(?:\d|\)|\bpi|π)[ \t]*$/i.test(left)) return false;
+    if (!/^[ \t]*(?:\d|\(|pi\b|π)/i.test(right)) return false;
+  }
+  return true;
 }
 
 export function desktopMarkdown(bytes) {
