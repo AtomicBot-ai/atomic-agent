@@ -79,6 +79,29 @@ describe("share key replacement", () => {
     expect(moves).toEqual(Array(3).fill(["private", "key"]));
   });
 
+  it("can finish an HTTP rotation after three seconds of Windows contention", () => {
+    let elapsed = 0;
+    for (const delay of replaceShareKey("private", "key", () => {
+      if (elapsed < 3300) throw Object.assign(new Error(), { code: "EPERM" });
+    }, "win32", true)) elapsed += delay;
+    expect(elapsed).toBe(4425);
+  });
+
+  it("bounds the asynchronous Windows retry budget and preserves permanent errors", () => {
+    for (const [platform, code, limit] of [
+      ["win32", "EACCES", 6675], ["win32", "EIO", 0], ["linux", "EBUSY", 0],
+    ] as const) {
+      let elapsed = 0;
+      const err = Object.assign(new Error(code), { code });
+      expect(() => {
+        for (const delay of replaceShareKey("private", "key", () => {
+          throw err;
+        }, platform, true)) elapsed += delay;
+      }).toThrow(err);
+      expect(elapsed).toBe(limit);
+    }
+  });
+
   it.each([
     ["win32", "EACCES", 9],
     ["win32", "ENOSPC", 1],

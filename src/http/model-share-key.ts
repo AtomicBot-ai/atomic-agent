@@ -41,9 +41,11 @@ export function ensureModelShareKey(stateDir: string): string | null {
 // A Windows sharing violation can last over a second. Only the atomic
 // replacement of the same, already restricted file may be retried.
 const waits = [25, 50, 100, 200, 300, 450, 700, 1100] as const;
+const httpWaits = [...waits, 1500, 2250] as const;
 
 export function* replaceShareKey(
   tmp: string, path: string, move = renameSync, platform = process.platform,
+  asyncRequest = false,
 ): Generator<number, void> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -51,7 +53,7 @@ export function* replaceShareKey(
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      const delay = waits[attempt];
+      const delay = (asyncRequest ? httpWaits : waits)[attempt];
       if (platform !== "win32" || delay === undefined ||
         !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")) throw error;
       yield delay;
@@ -59,7 +61,7 @@ export function* replaceShareKey(
   }
 }
 
-function* rotation(stateDir: string): Generator<number, string | null> {
+function* rotation(stateDir: string, asyncRequest = false): Generator<number, string | null> {
   const path = modelShareKeyPath(stateDir);
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   let owned = false;
@@ -68,7 +70,7 @@ function* rotation(stateDir: string): Generator<number, string | null> {
     writeFileSync(tmp, `${randomBytes(32).toString("hex")}\n`, { encoding: "utf-8", mode: 0o600, flag: "wx" });
     owned = true;
     restrictWindowsAcl(tmp);
-    yield* replaceShareKey(tmp, path);
+    yield* replaceShareKey(tmp, path, renameSync, process.platform, asyncRequest);
     owned = false;
   } catch {
     return null;
@@ -99,7 +101,7 @@ export function rotateModelShareKey(stateDir: string): string | null {
 export async function rotateModelShareKeyAsync(
   stateDir: string, connected: () => boolean,
 ): Promise<string | null> {
-  const steps = rotation(stateDir);
+  const steps = rotation(stateDir, true);
   while (connected()) {
     const step = steps.next();
     if (step.done) return step.value;
