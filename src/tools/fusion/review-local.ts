@@ -1,4 +1,4 @@
-import { requireEvidence as check } from "./review-contract.js";
+import { requireEvidence as check, sha } from "./review-contract.js";
 import type { Plan } from "./review-contract.js";
 import { ContextLimit, TransportFailure } from "./review-phases.js";
 import type { Channel } from "./review-phases.js";
@@ -18,6 +18,16 @@ export function strata(plan: Plan): Channel {
     provider: plan.provider,
     model: localModel,
     resource: "strata.9933",
+    configSha256: sha(
+      JSON.stringify({
+        origin,
+        model: localModel,
+        temperature: 0,
+        thinking: false,
+        stream: false,
+        reasoning: "none",
+      }),
+    ),
     server: "127.0.0.1:9933",
     async send({ prompt, schema, limit, signal }) {
       const abort = AbortSignal.any([signal, AbortSignal.timeout(900000)]);

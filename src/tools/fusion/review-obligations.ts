@@ -33,7 +33,7 @@ export type Finding = {
   unit?: string;
   tolerance?: number;
 };
-export function missingProofs(plan: Plan): Finding[] {
+export function missingProofs(plan: Plan, exactLocal = new Set<string>()): Finding[] {
   if (plan.source !== "runtime") return [];
   const gaps: Finding[] = [];
   for (const c of plan.criteria) {
@@ -59,6 +59,8 @@ export function missingProofs(plan: Plan): Finding[] {
       const required =
         exp.test(c.requirement) ||
         (exp.test(plan.mandate) && !plan.criteria.some((t) => exp.test(t.requirement)));
+      if (property === "local" && plan.assurance !== "measured" && c.reads.some((f) => exactLocal.has(f)))
+        continue;
       if (required && !rules.some((t) => t.property === property)) missing(property);
     }
   }

@@ -75,6 +75,7 @@ export async function evidenceCommand(args: string[]) {
       const run = store.create(plan, data, archive);
       return emit({ id: run, state: store.view(run).state });
     }
+    if (op === "costs" && !id) return emit(store.statistics());
     if (op === "list" && !id) return emit(store.list());
     if (id) {
       if (op === "parts" && key && /^[1-9]\d*$/.test(key)) {
@@ -105,7 +106,7 @@ export async function evidenceCommand(args: string[]) {
     return emit(
       {
         usage:
-          "advisor evidence submit --local < request.json | meter ID < receipts.json | prepare < request.json | list | show ID | attest ID < tests.json | export ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
+          "advisor evidence submit --local < request.json | meter ID < receipts.json | prepare < request.json | costs | list | show ID | attest ID < tests.json | export ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
       },
       1,
     );

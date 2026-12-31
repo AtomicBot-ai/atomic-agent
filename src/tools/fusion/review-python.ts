@@ -110,7 +110,13 @@ export function splitFragment(raw: string, p: PythonContract) {
   // a partial expression, nested function, decorator, class or string literal.
   if (Buffer.byteLength(raw) > 65536 || raw.includes("```")) return;
   const start = [...raw.matchAll(/^def ([A-Za-z_]\w*)\(/gm)].at(-1);
-  if (!start || !start.index || !start[1] || !Object.hasOwn(p.functions, start[1])) return;
+  if (
+    !start ||
+    !start.index ||
+    !start[1] ||
+    (!Object.hasOwn(p.functions, start[1]) && !/^_[A-Za-z]/.test(start[1]))
+  )
+    return;
   const prefix = raw.slice(0, start.index);
   if (!prefix.trim() || prefix.trimEnd().split("\n").length >= p.maxLines) return;
   try {

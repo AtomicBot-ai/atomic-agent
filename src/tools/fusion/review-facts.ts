@@ -1,5 +1,5 @@
 import { checkAdapter } from "./review-adapter.js";
-import { validateBatch } from "./review-batch.js";
+import { batchSchema, validateBatch } from "./review-batch.js";
 import { readJson, requireEvidence as check, shape, plain } from "./review-contract.js";
 import type { Snapshot } from "./review-contract.js";
 
@@ -163,6 +163,7 @@ export function technical(s: Snapshot): Finding[] {
     const ref = source(s.plan.outputReference);
     check(matchResponse(ref, ref), "malformed output reference");
   }
+  if (s.plan.batch) batchSchema(s.plan.batch);
   if (s.plan.batch?.privateKey)
     validateBatch(
       source(s.plan.batch.privateKey),
@@ -178,7 +179,22 @@ export function technical(s: Snapshot): Finding[] {
       "native receipt and test suite required",
     );
   }
-  return missingProofs(s.plan).concat(
+  // Legacy exact-zero references are stricter than a nonnegative tolerance.
+  // The fields verifier below still checks that this value is actually present.
+  const exact = new Set<string>();
+  for (const spec of specs)
+    if (spec.kind === "fields") {
+      const values = map(readJson(source(spec.expected)).value);
+      if (
+        Object.entries(values).some(
+          ([k, v]) =>
+            v === 0 &&
+            /^(?:scarto|scarto_locale|local_error|differenza_simmetrica|symmetric_difference)_mm3$/.test(k),
+        )
+      )
+        exact.add(spec.file);
+    }
+  return missingProofs(s.plan, exact).concat(
     specs.map((spec): Finding => {
       const v = source(spec.file);
       let ok = false;

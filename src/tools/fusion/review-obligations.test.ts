@@ -66,3 +66,22 @@ describe("independent measurements", () => {
   it("requires the measured field to come from an authorised read", () =>
     expect(() => inspect({ scarto_mm3: 0 }, [local], "Verifica")).toThrow());
 });
+
+it.each([0, 5, null])("honours legacy exact local fields without accepting volume alone (%s)", (value) => {
+  const { plan, data } = assembleDossier(
+    {
+      source: "runtime",
+      cycleId: "P1",
+      scope: "offline",
+      mode: "full",
+      mandate: "Scarto locale",
+      criteria: [{ id: "A", reads: ["obs.json", "key.json"], requirement: "scarto locale" }],
+      checks: [{ kind: "fields", file: "obs.json", expected: "key.json" }],
+    },
+    [
+      { name: "obs.json", text: JSON.stringify({ volume_ok: true, scarto_mm3: value }) },
+      { name: "key.json", text: '{"scarto_mm3":0}' },
+    ],
+  );
+  expect(technical(freezePlan(plan, data)).every((f) => f.ok)).toBe(value === 0);
+});

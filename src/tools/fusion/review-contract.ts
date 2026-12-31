@@ -116,7 +116,7 @@ export type ResponseCheck =
 import { verifyContract, type PythonContract } from "./review-python.js";
 import type { Measure } from "./review-obligations.js";
 import type { AdapterCheck } from "./review-adapter.js";
-import { batchSchema, type Batch } from "./review-batch.js";
+import type { Batch } from "./review-batch.js";
 export type Fact =
   | AdapterCheck
   | Measure
@@ -417,7 +417,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
       plan.source === "runtime" && !plan.python && !plan.outputReference && !plan.responseCheck,
       "incompatible batch",
     );
-    batchSchema(plan.batch);
+    shape(plan.batch, ["ids", "codes", "order", "unit", "privateKey", "derived"]);
     const hidden = plan.batch.privateKey;
     if (hidden !== undefined)
       requireEvidence(

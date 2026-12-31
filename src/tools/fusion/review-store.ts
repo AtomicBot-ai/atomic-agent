@@ -49,6 +49,8 @@ export type Entry = {
   stop?: string;
   at: number;
   ms?: number;
+  queueMs?: number;
+  configSha256?: string;
   transport: string;
   quality: string;
   countedInput?: number;
@@ -90,7 +92,16 @@ function validEntry(e: Entry) {
     label(e.id) && label(e.role) && label(e.phase) && Number.isSafeInteger(e.at) && e.at >= 0,
     "attempt identity",
   );
-  for (const n of [e.input, e.output, e.cache, e.ms, e.countedInput, e.reservedTokens, e.contextCapacity])
+  for (const n of [
+    e.input,
+    e.output,
+    e.cache,
+    e.ms,
+    e.queueMs,
+    e.countedInput,
+    e.reservedTokens,
+    e.contextCapacity,
+  ])
     check(n === undefined || n === null || (Number.isSafeInteger(n) && n >= 0), "invalid usage");
   check(e.costUsd == null || (Number.isFinite(e.costUsd) && e.costUsd >= 0), "invalid cost");
   safeTechnicalText(JSON.stringify(e));
@@ -376,6 +387,22 @@ export class ReviewStore {
         .all(this.workspace),
     );
   }
+  statistics() {
+    return this.tx((db) => {
+      const rows = db
+        .prepare(
+          "SELECT runs.id,runs.state,usage.body FROM runs LEFT JOIN usage ON runs.id=usage.run WHERE runs.workspace=? ORDER BY runs.rowid,usage.rowid",
+        )
+        .all(this.workspace);
+      const runs = new Map<string, CostRun>();
+      for (const row of rows) {
+        const id = String(row.id);
+        if (!runs.has(id)) runs.set(id, { state: String(row.state), entries: [] });
+        if (typeof row.body === "string") runs.get(id)!.entries.push(JSON.parse(row.body) as Entry);
+      }
+      return costReport([...runs.values()]);
+    });
+  }
   view(id: string) {
     return this.tx((db) => {
       const row = this.read(db, id),
@@ -623,4 +650,60 @@ export class ReviewStore {
       this.log(db, run, "operator-verified", id);
     });
   }
+}
+
+type CostRun = { state: string; entries: Entry[] };
+export function costReport(runs: CostRun[]) {
+  const buckets = (rows: Entry[], key: (e: Entry) => string) => {
+    const grouped = new Map<string, Entry[]>();
+    for (const e of rows) {
+      const k = key(e);
+      if (!grouped.has(k)) grouped.set(k, []);
+      grouped.get(k)!.push(e);
+    }
+    return Array.from(grouped, ([name, items]) => ({
+      name,
+      ...subtotal(items),
+      knownServiceMs: items.reduce((s, x) => s + (x.ms ?? 0), 0),
+      missingService: items.filter((x) => x.ms == null).length,
+      knownQueueMs: items.reduce((s, x) => s + (x.queueMs ?? 0), 0),
+      missingQueue: items.filter((x) => x.queueMs == null).length,
+    }));
+  };
+  const submitted = runs.flatMap((r) => r.entries);
+  const rows = submitted.filter((x) => x.path === "mandate");
+  const direct = submitted.filter((x) => x.path === "direct");
+  const legacy = submitted.filter((x) => !x.path);
+  const total = subtotal(rows);
+  const accepted = runs.filter(
+    (r) => r.state === "accepted" && r.entries.some((x) => x.path === "mandate"),
+  ).length;
+  const entriesByState = runs.map((x) => x.state);
+  const byState = Array.from(new Set(entriesByState), (state) => ({
+    state,
+    runs: runs.filter((x) => x.state === state).length,
+    ...subtotal(
+      runs.filter((x) => x.state === state).flatMap((r) => r.entries.filter((e) => e.path === "mandate")),
+    ),
+  }));
+  const separate = (items: Entry[]) => ({
+    total: subtotal(items),
+    roles: buckets(items, (e) => e.role),
+    purposes: buckets(items, (e) => e.purpose ?? "unknown"),
+  });
+  return {
+    runs: runs.length,
+    accepted,
+    byState,
+    mandates: {
+      ...separate(rows),
+      tokensPerAcceptance:
+        accepted && total.input !== null && total.output !== null
+          ? (total.input + total.output) / accepted
+          : null,
+      costUsdPerAcceptance: accepted && total.costUsd !== null ? total.costUsd / accepted : null,
+    },
+    direct: separate(direct),
+    legacy: separate(legacy),
+  };
 }

@@ -82,7 +82,7 @@ describe.skipIf(!exe)("operator parser", () => {
       });
       const replies = [
         { content: "def f(x): return x\ndef test(): return (", stop },
-        { content: stop === "stop" ? code : "def test(): return True\n" },
+        { stop: "stop", content: stop === "stop" ? code : "def test(): return True\n" },
         { content: pass },
         { content: pass },
       ];

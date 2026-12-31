@@ -37,6 +37,7 @@ export type Channel = {
   model: string;
   resource?: string;
   server?: string;
+  configSha256?: string;
   reviewers?: Record<"Judge" | "Review", Channel>;
   send: (request: Request) => Promise<Answer>;
 };
@@ -97,7 +98,7 @@ export function question(s: Snapshot, phase: Phase, worker: string | undefined, 
   const view = evidenceView(s);
   const items = s.plan.criteria.map((x) => ({ id: x.id, requirement: x.requirement, files: x.reads }));
   const checked = phase !== "Worker";
-  let workerSchema = !checked && s.plan.batch ? batchSchema(s.plan.batch) : undefined;
+  let workerSchema: Request["schema"] = !checked && s.plan.batch ? batchSchema(s.plan.batch) : undefined;
   if (!checked && s.plan.responseCheck?.kind === "transcription") {
     workerSchema = {
       type: "object",
@@ -258,7 +259,7 @@ export function adjudicate(
 
 // A new attempt is durable before invoking the injected adapter. No tools,
 // prior messages, response keys or untrusted routing hints travel in the request.
-export async function step(store: ReviewStore, id: string, ch: Channel, signal: AbortSignal) {
+export async function step(store: ReviewStore, id: string, ch: Channel, signal: AbortSignal, queueMs = 0) {
   const r = store.view(id),
     s = store.snapshot(id),
     phase = r.state;
@@ -286,6 +287,8 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
   const entry: Entry = {
     id: t.id,
     path: "mandate",
+    queueMs,
+    configSha256: ch.configSha256,
     prefixSha256: cut?.prefixSha,
     runId: id,
     taskId: s.plan.trace?.taskId ?? s.plan.cycleId,
@@ -332,6 +335,9 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
       out.result = "cancelled";
     } else if (reply.model && reply.model !== ch.model) {
       entry.quality = "model-changed";
+      out.result = "unknown";
+    } else if (phase === "Worker" && (python || s.plan.batch) && !reply.stop) {
+      entry.quality = "missing-stop";
       out.result = "unknown";
     } else if (reply.stop && reply.stop !== "stop") {
       entry.quality = reply.stop === "length" ? "truncated" : "refusal";
@@ -396,7 +402,7 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
       }
     }
   }
-  entry.ms = Date.now() - start;
+  entry.ms = Math.max(0, Date.now() - start);
   const next = store.finish(t, out);
   return {
     id,
@@ -415,6 +421,7 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
 const waiters = new Map<string, Promise<void>>();
 export async function runReview(store: ReviewStore, id: string, ch: Channel, signal: AbortSignal) {
   if (!ch.resource) return runSteps(store, id, ch, signal);
+  const queued = performance.now();
   const key = ch.resource;
   const previous = waiters.get(key) ?? Promise.resolve();
   let release!: () => void;
@@ -424,19 +431,19 @@ export async function runReview(store: ReviewStore, id: string, ch: Channel, sig
   waiters.set(key, finished);
   try {
     await previous;
-    return await runSteps(store, id, ch, signal);
+    return await runSteps(store, id, ch, signal, Math.round(performance.now() - queued));
   } finally {
     release();
     if (waiters.get(key) === finished) waiters.delete(key);
   }
 }
-async function runSteps(store: ReviewStore, id: string, ch: Channel, signal: AbortSignal) {
+async function runSteps(store: ReviewStore, id: string, ch: Channel, signal: AbortSignal, queueMs = 0) {
   const steps: Awaited<ReturnType<typeof step>>[] = [];
   for (let i = 0; i < 6; i++) {
     const prev = store.view(id);
     if (!["Worker", "Judge", "Review"].includes(prev.state) || prev.active || signal.aborted) break;
     const leg = prev.state === "Judge" || prev.state === "Review" ? (ch.reviewers?.[prev.state] ?? ch) : ch;
-    const result = await step(store, id, leg, signal);
+    const result = await step(store, id, leg, signal, i === 0 ? queueMs : 0);
     steps.push(result);
     if (result.transport === "http-429" || result.quality === "refusal" || result.transport === "unknown")
       break;
