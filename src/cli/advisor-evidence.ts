@@ -11,7 +11,8 @@ import { ReviewStore } from "../tools/fusion/review-store.js";
 import { runReview } from "../tools/fusion/review-phases.js";
 import { strata } from "../tools/fusion/review-local.js";
 
-async function input() {
+import { importReceipts } from "../tools/fusion/review-trace.js";
+async function stdinJson() {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -20,6 +21,10 @@ async function input() {
     chunks.push(Buffer.from(chunk));
   }
   const { value } = readJson(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  return value;
+}
+async function input() {
+  const value = await stdinJson();
   shape(value, ["plan", "data", "archive", "documents"]);
   if (value.documents !== undefined) {
     check(!Object.hasOwn(value, "data") && !Object.hasOwn(value, "archive"), "ambiguous dossier");
@@ -37,8 +42,34 @@ export async function evidenceCommand(args: string[]) {
     process.stdout.write(JSON.stringify(result) + "\n");
     return code;
   };
+  async function runLocal(run: string, channel: ReturnType<typeof strata>) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    process.once("SIGINT", abort);
+    try {
+      const result = await runReview(store, run, channel, controller.signal);
+      const view = store.view(run);
+      return emit(
+        { ...result, trace: view.trace, worker: view.reports.Worker?.response, delivery: view.delivery },
+        result.state === "accepted" ? 0 : 2,
+      );
+    } finally {
+      process.removeListener("SIGINT", abort);
+    }
+  }
   try {
     check(!extra, "unexpected arguments");
+    if (op === "meter" && id && !key) {
+      const imported = store.meter(id, importReceipts(await stdinJson()));
+      return emit({ id, imported, usage: store.view(id).usage.total });
+    }
+    if (op === "submit" && id === "--local" && !key) {
+      const { plan, data, archive } = await input();
+      check(!archive && !plan.reviewers, "local runtime only");
+      const channel = strata(plan);
+      const run = store.create(plan, data);
+      return await runLocal(run, channel);
+    }
     if (op === "prepare" && !id) {
       const { plan, data, archive } = await input();
       const run = store.create(plan, data, archive);
@@ -66,21 +97,13 @@ export async function evidenceCommand(args: string[]) {
       }
       if (op === "run" && key === "--local") {
         check(!store.snapshot(id).plan.reviewers, "explicit reviewer bindings require Fusion");
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        process.once("SIGINT", abort);
-        try {
-          const result = await runReview(store, id, strata(store.snapshot(id).plan), controller.signal);
-          return emit(result, result.state === "accepted" ? 0 : 2);
-        } finally {
-          process.removeListener("SIGINT", abort);
-        }
+        return await runLocal(id, strata(store.snapshot(id).plan));
       }
     }
     return emit(
       {
         usage:
-          "advisor evidence prepare < request.json | list | show ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
+          "advisor evidence submit --local < request.json | meter ID < receipts.json | prepare < request.json | list | show ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
       },
       1,
     );

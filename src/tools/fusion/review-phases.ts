@@ -13,6 +13,7 @@ import { checkAnswer, matchResponse } from "./review-facts.js";
 import { ReviewStore } from "./review-store.js";
 import type { Entry, Phase, Outcome } from "./review-store.js";
 
+import { locationOf } from "./review-trace.js";
 export type Request = {
   phase: Phase;
   prompt: string;
@@ -258,6 +259,14 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
   const start = Date.now();
   const entry: Entry = {
     id: t.id,
+    path: "mandate",
+    runId: id,
+    taskId: s.plan.trace?.taskId ?? s.plan.cycleId,
+    purpose:
+      phase === "Worker" ? (s.plan.trace?.purpose ?? s.plan.role ?? "evaluation") : phase.toLowerCase(),
+    location: locationOf(ch.server),
+    promptSha256: sha(q.prompt),
+    parentAttemptId: r.attempts.filter((x) => x.phase === phase).at(-1)?.id as string | undefined,
     at: start,
     role: phase,
     phase: phase === "Worker" ? (s.plan.role ?? "worker") : phase.toLowerCase(),
@@ -279,6 +288,7 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
     Object.assign(entry, {
       transport: "ok",
       actual: reply.model,
+      answerSha256: sha(reply.content),
       stop: reply.stop,
       input: reply.input,
       output: reply.output,

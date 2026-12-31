@@ -1,3 +1,4 @@
+import type { TaskTrace } from "./review-trace.js";
 import { readObligations } from "./read-plan.js";
 import { createHash } from "node:crypto";
 import { maskSecrets, knownSecretsFromEnv } from "../../error-reporting/secret-detector.js";
@@ -121,6 +122,7 @@ export type Fact =
   | { kind: "fields"; file: string; expected: string };
 
 export type Plan = {
+  trace?: TaskTrace;
   cycleId: string;
   scope: "offline" | "native";
   subject: Identity;
@@ -250,6 +252,7 @@ export function inventoryDigest(plan: Plan, data: string) {
 
 export function freezePlan(plan: Plan, data: string): Snapshot {
   shape(plan, [
+    "trace",
     "cycleId",
     "scope",
     "subject",
@@ -272,6 +275,10 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     "close",
     "source",
   ]);
+  if (plan.trace !== undefined) {
+    shape(plan.trace, ["taskId", "purpose"]);
+    requireEvidence(label(plan.trace.taskId) && label(plan.trace.purpose), "invalid job identity");
+  }
   shape(plan.subject, ["kind", "sha256", "incrementSha256"]);
   requireEvidence(
     label(plan.cycleId) &&

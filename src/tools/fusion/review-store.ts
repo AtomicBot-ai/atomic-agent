@@ -26,6 +26,16 @@ export type State =
   | "uncertain"
   | "revoked";
 export type Entry = {
+  sourceRun?: string;
+  sourceAttempt?: string;
+  runId?: string;
+  parentAttemptId?: string;
+  taskId?: string;
+  purpose?: string;
+  path?: "direct" | "mandate";
+  location?: "loopback" | "unknown";
+  promptSha256?: string;
+  answerSha256?: string;
   id: string;
   role: string;
   phase: string;
@@ -340,6 +350,12 @@ export class ReviewStore {
       }));
       return {
         id,
+        trace: {
+          runId: id,
+          workspace: this.workspace,
+          taskId: snap.plan.trace?.taskId ?? snap.plan.cycleId,
+          purpose: snap.plan.trace?.purpose ?? snap.plan.role ?? "evaluation",
+        },
         delivery:
           row.state === "accepted"
             ? {
