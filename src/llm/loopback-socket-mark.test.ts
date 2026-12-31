@@ -115,12 +115,12 @@ describe("direct ChatGPT connector on portable Windows", () => {
       (given, done) => {
         expect(given).toBe(opts);
         routes.push("normal");
-        done(new Error("network"));
+        done(new Error("network"), null);
       },
       () => (given, done) => {
         expect(given).toBe(opts);
         routes.push("http1");
-        done(new Error("network"));
+        done(new Error("network"), null);
       },
     );
     connect(opts, (...args) => {
