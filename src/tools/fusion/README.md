@@ -642,7 +642,7 @@ can preserve a complete prefix and retry at the last named top-level definition
 or private helper. A second invalid attempt holds the run. Unknown completion
 suspends it for inspection. Keep tests outside the model session, in an isolated
 runner after operator review. Only accepted artifacts can be exported through
-the [operator commands](../../cli/README.md#advisor-229-rc5).
+the [operator commands](../../cli/README.md#advisor-229-rc51).
 
 ### Accounting
 

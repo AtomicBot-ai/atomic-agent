@@ -218,7 +218,7 @@ to verify one artifact and clean up its owned temporary name where safe.
 Inspect held receipts manually. No tool or task is replayed. See
 [Fusion recovery](../tools/fusion/README.md#v227-rc6-recovery).
 
-## Advisor 2.29 RC5
+## Advisor 2.29 RC5.1
 
 In the authorised project directory, `atomic-agent advisor evidence submit --local`
 reads a UTF-8 request from stdin. It prepares the dossier, applies preflight checks
