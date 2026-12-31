@@ -113,6 +113,7 @@ export type ResponseCheck =
   | { kind: "equal"; file: string; other: string }
   | { kind: "receiptFields" | "transcription"; file: string; case: string; features: number };
 
+import { verifyContract, type PythonContract } from "./review-python.js";
 import type { Measure } from "./review-obligations.js";
 export type Fact =
   | Measure
@@ -125,6 +126,7 @@ export type Fact =
 
 export type Plan = {
   trace?: TaskTrace;
+  python?: PythonContract;
   assurance?: "measured";
   cycleId: string;
   scope: "offline" | "native";
@@ -278,6 +280,7 @@ export function inventoryDigest(plan: Plan, data: string) {
 export function freezePlan(plan: Plan, data: string): Snapshot {
   shape(plan, [
     "trace",
+    "python",
     "assurance",
     "cycleId",
     "scope",
@@ -309,6 +312,13 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     plan.assurance === undefined || (plan.source === "runtime" && plan.assurance === "measured"),
     "invalid assurance",
   );
+  if (plan.python !== undefined) {
+    requireEvidence(
+      plan.source === "runtime" && !plan.responseCheck && !plan.outputReference && plan.role === "build",
+      "Python build contract required",
+    );
+    verifyContract(plan.python);
+  }
   shape(plan.subject, ["kind", "sha256", "incrementSha256"]);
   requireEvidence(
     label(plan.cycleId) &&

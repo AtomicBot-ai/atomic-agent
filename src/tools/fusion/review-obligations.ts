@@ -48,6 +48,12 @@ export function missingProofs(plan: Plan): Finding[] {
         criterion: c.id,
         differences: [name],
       });
+    if (
+      plan.role === "build" &&
+      !plan.python &&
+      /\bpython\b|\.py\b/i.test(plan.mandate + " " + c.requirement)
+    )
+      missing("Python contract");
     if (plan.assurance === "measured" && !rules.length) missing("measurement");
     for (const [property, exp] of sensitive) {
       const required =

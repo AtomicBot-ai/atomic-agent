@@ -20,12 +20,15 @@ export type State =
   | Phase
   | "archive"
   | "blocked"
+  | "testing"
   | "accepted"
   | "held"
   | "cancelled"
   | "uncertain"
   | "revoked";
 export type Entry = {
+  artifactSha256?: string;
+  prefixSha256?: string;
   sourceRun?: string;
   sourceAttempt?: string;
   runId?: string;
@@ -72,6 +75,7 @@ type Row = {
 };
 export type Outcome = {
   entry: Entry;
+  fragment?: string;
   response?: string;
   review?: Review;
   result: "ok" | "retry" | "invalid" | "rejected" | "cancelled" | "unknown";
@@ -173,6 +177,9 @@ export class ReviewStore {
         CREATE TABLE leases(resource TEXT PRIMARY KEY,owner TEXT,pid INTEGER);
         PRAGMA user_version=1;
       `);
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS fragments(run TEXT,attempt TEXT PRIMARY KEY,body TEXT,digest TEXT)",
+      );
       const out = fn(db);
       db.exec("COMMIT");
       return out;
@@ -297,6 +304,41 @@ export class ReviewStore {
       this.log(db, id, "revoked", id);
     });
   }
+  attest(id: string, value: unknown) {
+    return this.tx((db) => {
+      const row = this.read(db, id);
+      const tests = bodyOf(row).plan.python?.tests;
+      const code = reportOf(db, id, "Worker")?.response;
+      check(row.state === "testing" && tests && code, "no pending tests");
+      check(value && typeof value === "object", "missing test evidence");
+      const { sha256, results } = value as { sha256: string; results: Record<string, string> };
+      check(
+        sha256 === sha(code) &&
+          results &&
+          typeof results === "object" &&
+          !Array.isArray(results) &&
+          Object.keys(results).length === tests.length &&
+          tests.every((t) => Object.hasOwn(results, t) && results[t] === "ok"),
+        "test evidence mismatch",
+      );
+      db.prepare("UPDATE runs SET state='accepted',version=version+1 WHERE id=?").run(id);
+      this.log(db, id, "operator-attested", JSON.stringify({ sha256, tests }));
+      return sha256;
+    });
+  }
+  exportPython(id: string) {
+    const view = this.view(id);
+    const p = this.snapshot(id).plan.python,
+      code = view.reports.Worker?.response;
+    check(
+      p &&
+        view.state === "accepted" &&
+        code &&
+        view.usage.entries.some((x) => x.role === "Worker" && x.artifactSha256 === sha(code)),
+      "unapproved Python module",
+    );
+    return { file: p.file, sha256: sha(code), code };
+  }
   acknowledge(id: string, eventId: string) {
     return this.tx((db) => {
       const row = this.read(db, id);
@@ -307,6 +349,20 @@ export class ReviewStore {
       const seen = db.prepare("SELECT seq FROM history WHERE run=? AND event='delivered'").get(id);
       if (!seen) this.log(db, id, "delivered", eventId);
       return !seen;
+    });
+  }
+  fragment(id: string) {
+    return this.tx((db) => {
+      const r = this.read(db, id);
+      if (r.state !== "Worker" || r.last !== "invalid") return;
+      const row = db
+        .prepare(
+          "SELECT body,digest FROM fragments WHERE run=? AND attempt=(SELECT id FROM attempts WHERE run=? ORDER BY rowid DESC LIMIT 1)",
+        )
+        .get(id, id);
+      if (!row) return;
+      check(typeof row.body === "string" && sha(row.body) === row.digest, "fragment corrupt");
+      return row.body;
     });
   }
   snapshot(id: string) {
@@ -472,13 +528,20 @@ export class ReviewStore {
             "unresolved operation",
           );
         check(response && entry.transport === "ok" && entry.quality === "valid", "invalid completion");
+        if (t.phase === "Worker" && snap.plan.python)
+          check(entry.artifactSha256 === sha(response), "missing Python verification");
         if (t.phase === "Review") {
           check(review, "missing review");
           checkReview(snap, review, response);
           if (review.overall === "PASS") open = open.filter((x) => !snap.plan.close?.includes(x));
           const findings = review.criteria.flatMap((x) => x.findingRefs);
           open = [...new Set([...open, ...findings])];
-          next = review.overall === "PASS" && !open.length ? "accepted" : "blocked";
+          next =
+            review.overall === "PASS" && !open.length
+              ? snap.plan.python?.tests
+                ? "testing"
+                : "accepted"
+              : "blocked";
         } else {
           check(!review, "wrong contract");
           next = t.phase === "Worker" ? "Judge" : "Review";
@@ -490,6 +553,15 @@ export class ReviewStore {
       } else if (result === "cancelled") next = "cancelled";
       else if (result === "unknown") next = "uncertain";
       else if (result === "invalid") {
+        if (out.fragment && snap.plan.python && t.phase === "Worker" && entry.quality === "truncated") {
+          check(sha(out.fragment) === entry.answerSha256, "invalid fragment");
+          db.prepare("INSERT INTO fragments VALUES(?,?,?,?)").run(
+            t.run,
+            t.id,
+            safeTechnicalText(out.fragment),
+            entry.answerSha256,
+          );
+        }
         const tries = db
           .prepare("SELECT COUNT(*) n FROM attempts WHERE run=? AND phase=? AND finish='invalid'")
           .get(t.run, t.phase);
