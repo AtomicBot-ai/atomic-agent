@@ -599,6 +599,28 @@ Explicit named reads include references such as "riportati in misure.json".
 The parser cannot identify an unnamed file. Use full mode when the whole dossier
 is mandatory. In assisted mode each referenced input must exist in the inventory.
 
+### Role instructions and corrections
+
+Use `mandate` and `criteria` for shared requirements. Optional runtime
+`instructions` take one string of at most 4096 characters per supplied role
+(`Worker`, `Judge`, `Review`). Only the addressed prompt receives that field.
+The fields are stored in the plan and all contribute to mandatory reads.
+They are not a confidentiality boundary. A Worker reply remains visible to the
+Judge and, for Python, to the independent Review as untrusted evidence.
+
+The reviewer JSON schema fixes the number of criteria and quotations and names
+each expected file. The runtime still checks coverage and literal substrings
+against the original bytes. A repeated file does not cover an omitted source.
+The generation order is a hint for decoding. A complete permutation is valid.
+
+The first invalid answer can trigger one correction for that phase. Local
+diagnostics identify the failed check without echoing provider errors. A Python
+continuation includes the verified prefix, next function and remaining lines.
+Rate limits preserve that correction. A failed operator test consumes the same
+Worker budget and archives the prior votes. A new complete module must clear
+both review phases and independent tests. Unknown transport outcomes still
+require explicit reconciliation.
+
 ### Verifiable outcomes
 
 - A `measure` check binds a criterion to a JSON path, expected value, unit and
@@ -642,7 +664,7 @@ can preserve a complete prefix and retry at the last named top-level definition
 or private helper. A second invalid attempt holds the run. Unknown completion
 suspends it for inspection. Keep tests outside the model session, in an isolated
 runner after operator review. Only accepted artifacts can be exported through
-the [operator commands](../../cli/README.md#advisor-229-rc51).
+the [operator commands](../../cli/README.md#advisor-229-rc-finale).
 
 ### Accounting
 

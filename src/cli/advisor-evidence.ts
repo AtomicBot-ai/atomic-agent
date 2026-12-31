@@ -82,6 +82,10 @@ export async function evidenceCommand(args: string[]) {
         check(store.view(id).state !== "revoked", "revoked");
         return emit(dossierParts(store.snapshot(id), Number(key)));
       }
+      if (op === "fail-tests" && !key) {
+        const sha256 = store.failTests(id, await stdinJson());
+        return emit({ id, sha256, state: store.view(id).state });
+      }
       if (op === "attest" && !key) return emit({ id, sha256: store.attest(id, await stdinJson()) });
       if (op === "export" && !key) return emit(store.exportPython(id));
       if (op === "show" && !key) return emit(store.view(id));
@@ -106,7 +110,7 @@ export async function evidenceCommand(args: string[]) {
     return emit(
       {
         usage:
-          "advisor evidence submit --local < request.json | meter ID < receipts.json | prepare < request.json | costs | list | show ID | attest ID < tests.json | export ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
+          "advisor evidence submit --local < request.json | meter ID < receipts.json | prepare < request.json | costs | list | show ID | attest ID < tests.json | fail-tests ID < tests.json | export ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
       },
       1,
     );

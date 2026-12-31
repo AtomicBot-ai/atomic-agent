@@ -27,6 +27,7 @@ export type State =
   | "uncertain"
   | "revoked";
 export type Entry = {
+  diagnostic?: string;
   originalOrder?: boolean;
   artifactSha256?: string;
   prefixSha256?: string;
@@ -125,7 +126,7 @@ function bodyOf(r: Row): Snapshot {
   );
   return s;
 }
-function reportOf(db: DatabaseSync, id: string, phase: Phase) {
+function reportOf(db: DatabaseSync, id: string, phase: Phase | "failed-Worker") {
   const x = db.prepare("SELECT payload,digest FROM reports WHERE run=? AND phase=?").get(id, phase);
   if (!x) return undefined;
   check(typeof x.payload === "string" && x.digest === sha(x.payload), "report corrupt");
@@ -317,6 +318,12 @@ export class ReviewStore {
     });
   }
   attest(id: string, value: unknown) {
+    return this.recordTests(id, value, false);
+  }
+  failTests(id: string, value: unknown) {
+    return this.recordTests(id, value, true);
+  }
+  private recordTests(id: string, value: unknown, failure: boolean) {
     return this.tx((db) => {
       const row = this.read(db, id);
       const tests = bodyOf(row).plan.python?.tests;
@@ -330,9 +337,26 @@ export class ReviewStore {
           typeof results === "object" &&
           !Array.isArray(results) &&
           Object.keys(results).length === tests.length &&
-          tests.every((t) => Object.hasOwn(results, t) && results[t] === "ok"),
+          tests.every(
+            (t) => Object.hasOwn(results, t) && (results[t] === "ok" || (failure && results[t] === "failed")),
+          ),
         "test evidence mismatch",
       );
+      if (failure) {
+        const failed = tests.filter((t) => results[t] === "failed");
+        check(failed.length, "missing failed test");
+        const spent =
+          db.prepare("SELECT 1 FROM attempts WHERE run=? AND phase='Worker' AND finish='invalid'").get(id) ||
+          reportOf(db, id, "failed-Worker");
+        // Preserve the original reports for audit, but never let them approve a replacement.
+        if (!spent) db.prepare("UPDATE reports SET phase='failed-' || phase WHERE run=?").run(id);
+        db.prepare("UPDATE runs SET state=?,last='test-failure',version=version+1 WHERE id=?").run(
+          spent ? "held" : "Worker",
+          id,
+        );
+        this.log(db, id, "operator-failed", JSON.stringify({ sha256, failed }));
+        return sha256;
+      }
       db.prepare("UPDATE runs SET state='accepted',version=version+1 WHERE id=?").run(id);
       this.log(db, id, "operator-attested", JSON.stringify({ sha256, tests }));
       return sha256;
@@ -363,13 +387,37 @@ export class ReviewStore {
       return !seen;
     });
   }
+  failedModule(id: string) {
+    return this.tx((db) => {
+      const row = this.read(db, id);
+      if (row.state !== "Worker" || row.last !== "test-failure") return;
+      const event = db
+        .prepare(
+          "SELECT detail FROM history WHERE run=? AND event='operator-failed' ORDER BY seq DESC LIMIT 1",
+        )
+        .get(id);
+      const code = reportOf(db, id, "failed-Worker")?.response;
+      const tests = bodyOf(row).plan.python?.tests;
+      check(event && tests && code, "missing failed module");
+      const { sha256, failed } = JSON.parse(String(event.detail));
+      check(
+        sha256 === sha(code) &&
+          Array.isArray(failed) &&
+          failed.length &&
+          failed.length <= tests.length &&
+          failed.every((t: unknown) => typeof t === "string" && tests.includes(t)),
+        "test history corrupt",
+      );
+      return { code, failed: failed as string[] };
+    });
+  }
   fragment(id: string) {
     return this.tx((db) => {
       const r = this.read(db, id);
       if (r.state !== "Worker" || r.last !== "invalid") return;
       const row = db
         .prepare(
-          "SELECT body,digest FROM fragments WHERE run=? AND attempt=(SELECT id FROM attempts WHERE run=? ORDER BY rowid DESC LIMIT 1)",
+          "SELECT body,digest FROM fragments WHERE run=? AND attempt=(SELECT id FROM attempts WHERE run=? AND phase='Worker' AND finish='invalid' ORDER BY rowid DESC LIMIT 1)",
         )
         .get(id, id);
       if (!row) return;
@@ -593,14 +641,14 @@ export class ReviewStore {
         const tries = db
           .prepare("SELECT COUNT(*) n FROM attempts WHERE run=? AND phase=? AND finish='invalid'")
           .get(t.run, t.phase);
-        if (Number(tries?.n) > 0) next = "held";
+        if (Number(tries?.n) > 0 || (t.phase === "Worker" && row.last === "test-failure")) next = "held";
       }
       storeMeter(db, t.run, entry);
       db.prepare("UPDATE attempts SET finish=? WHERE id=?").run(result, t.id);
       db.prepare("DELETE FROM leases WHERE owner=?").run(t.id);
       db.prepare("UPDATE runs SET state=?,active=NULL,last=?,version=version+1,open=? WHERE id=?").run(
         next,
-        result,
+        result === "retry" && (row.last === "invalid" || row.last === "test-failure") ? row.last : result,
         JSON.stringify(open),
         t.run,
       );

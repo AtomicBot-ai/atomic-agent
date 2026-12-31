@@ -218,7 +218,7 @@ to verify one artifact and clean up its owned temporary name where safe.
 Inspect held receipts manually. No tool or task is replayed. See
 [Fusion recovery](../tools/fusion/README.md#v227-rc6-recovery).
 
-## Advisor 2.29 RC5.1
+## Advisor 2.29 RC finale
 
 In the authorised project directory, `atomic-agent advisor evidence submit --local`
 reads a UTF-8 request from stdin. It prepares the dossier, applies preflight checks
@@ -233,12 +233,18 @@ state directory and working directory to resume or inspect a plan.
 | `costs` | Summarise the current workspace by outcome, role and purpose. Direct calls and legacy receipts are separate. |
 | `show ID` | Inspect reports, checks, attempt state, usage and any delivery event. A Worker response may still be a draft. |
 | `attest ID` | Read the operator's test results for a Python module in state `testing`. |
+| `fail-tests ID` | Record one or more failed tests against the exact module in `testing`. Return the next state. |
 | `export ID` | Return the approved module as JSON with its relative name, code and SHA-256. No file is overwritten. |
 
 For a plan with required tests, the intermediate `testing` state returns exit code 2
 from the local run. Test the exact UTF-8 bytes in an authorised isolated environment.
 Pass a JSON object such as `{"sha256":"<64 lowercase hex digits>","results":{"numeric":"ok"}}`
 only after checking the result independently. Supply every declared test exactly once.
+If a check fails, use `fail-tests` with the same digest and the complete results
+map, using `"failed"` for each failing test. An unused Worker correction permits
+one rewrite, followed by a fresh Judge and Review. Use `run ID --local` for the
+local plan. An exhausted correction leaves the run in `held`. Old votes and
+results cannot release a replacement. Recheck all tests against the new digest.
 An operator attestation records a decision. Atomic cannot infer who ran the tests.
 The operator is responsible for a safe final destination and a create-only write.
 

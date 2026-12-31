@@ -55,6 +55,15 @@ export function verifyContract(p: PythonContract) {
     );
 }
 
+// Only fixed diagnostics and bounded integer positions travel back to the model.
+export class PythonFault extends Error {
+  constructor(readonly diagnostic: string) {
+    super("Evidence: Python validation failed: " + diagnostic);
+  }
+}
+function lines(raw: string) {
+  return raw.trimEnd().split(/\r\n?|\n/).length;
+}
 // The executable comes solely from the operator's process environment.
 // No eval/exec, project imports, shell, files, bytecode writes or source in argv.
 const parser = String.raw`import sys,json,ast
@@ -63,7 +72,10 @@ s=req["code"]
 try:
  t=ast.parse(s,filename="<candidate>")
  compile(t,"<candidate>","exec",dont_inherit=True)
-except (SyntaxError,ValueError,TypeError,OverflowError,RecursionError):sys.exit(2)
+except SyntaxError as e:
+ print(e.lineno or 0, e.offset or 0)
+ sys.exit(2)
+except (ValueError,TypeError,OverflowError,RecursionError):sys.exit(2)
 names={}
 deps=set()
 for v in ast.walk(t):
@@ -85,7 +97,15 @@ print("VALID")`;
 export function inspectPython(raw: string, p: PythonContract, partial = false) {
   verifyContract(p);
   ensure(Buffer.byteLength(raw) <= 131072 && !raw.includes("\0"), "invalid Python size");
-  if (!partial) ensure(raw.trimEnd().split(/\r?\n/).length <= p.maxLines, "Python line limit");
+  const used = lines(raw);
+  if (!partial && used > p.maxLines)
+    throw new PythonFault(
+      "Python line limit: " +
+        used +
+        " lines, maximum " +
+        p.maxLines +
+        ". Rewrite the complete module more concisely.",
+    );
   const exe = process.env.ATOMIC_ADVISOR_PYTHON;
   ensure(exe && isAbsolute(exe), "operator Python parser not configured");
   const result = spawnSync(exe, ["-I", "-S", "-B", "-c", parser], {
@@ -96,6 +116,23 @@ export function inspectPython(raw: string, p: PythonContract, partial = false) {
     maxBuffer: 16384,
     env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
   });
+  if (result.status === 2) {
+    const pos = /^(\d{1,6}) (\d{1,6})$/.exec(result.stdout.trim());
+    throw new PythonFault(
+      "Python syntax or compilation error" +
+        (pos ? " at line " + pos[1] + ", column " + pos[2] : "") +
+        ". Return the complete corrected module.",
+    );
+  }
+  const issues: Record<number, string> = {
+    3: "Relative import forbidden.",
+    4: "Duplicate top-level function.",
+    5: "Unfinished function body (pass or ellipsis).",
+    6: "Import outside the permitted dependencies.",
+    7: "Missing function or wrong signature. Match every name and positional argument exactly.",
+  };
+  if (result.status !== null && Object.hasOwn(issues, result.status))
+    throw new PythonFault(issues[result.status]!);
   ensure(result.status === 0 && result.stdout.trim() === "VALID", "Python validation failed");
 }
 export function unpack(raw: string, p: PythonContract) {
@@ -118,13 +155,21 @@ export function splitFragment(raw: string, p: PythonContract) {
   )
     return;
   const prefix = raw.slice(0, start.index);
-  if (!prefix.trim() || prefix.trimEnd().split("\n").length >= p.maxLines) return;
+  // Blank separators are part of the prefix that will actually be concatenated.
+  const used = prefix.split(/\r\n?|\n/).length - 1;
+  if (!prefix.trim() || used >= p.maxLines) return;
   try {
     inspectPython(prefix, p, true);
   } catch {
     return;
   }
-  return { prefix, first: start[1], prefixSha: createHash("sha256").update(prefix).digest("hex") };
+  return {
+    prefix,
+    used,
+    remaining: p.maxLines - used,
+    first: start[1],
+    prefixSha: createHash("sha256").update(prefix).digest("hex"),
+  };
 }
 export function instruction(p: PythonContract, cut?: ReturnType<typeof splitFragment>) {
   return [
@@ -134,6 +179,13 @@ export function instruction(p: PythonContract, cut?: ReturnType<typeof splitFrag
       ? [
           "The previous answer ended early. The following complete prefix is already stored as data. Do not repeat it.",
           JSON.stringify(cut.prefix),
+          "Stored lines: " +
+            cut.used +
+            ". Remaining lines: " +
+            cut.remaining +
+            " including blank lines. Total limit: " +
+            p.maxLines +
+            ".",
           "Return the remaining module starting exactly with def " +
             cut.first +
             "(. Include the entire unfinished function and all later definitions.",

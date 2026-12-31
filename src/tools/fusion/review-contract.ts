@@ -138,6 +138,8 @@ export type Plan = {
   parentId?: string;
   mode: "full" | "assisted";
   mandate: string;
+  /** Optional private output instructions. Shared acceptance criteria stay in criteria. */
+  instructions?: Partial<Record<"Worker" | "Judge" | "Review", string>>;
   criteria: Criterion[];
   files: Attachment[];
   session?: string;
@@ -189,6 +191,19 @@ export function citedInputs(text: string) {
   }
   return [...names];
 }
+// Instructions may impose additional reads, even when only one role sees the text.
+function mandateTexts(plan: Pick<Plan, "mandate" | "instructions" | "source">) {
+  const values = [plan.mandate];
+  if (plan.instructions !== undefined) {
+    requireEvidence(plan.source === "runtime", "runtime instructions only");
+    shape(plan.instructions, ["Worker", "Judge", "Review"]);
+    for (const instruction of Object.values(plan.instructions)) {
+      requireEvidence(plain(instruction, 4096), "invalid role instruction");
+      values.push(safeTechnicalText(instruction));
+    }
+  }
+  return values;
+}
 // Runtime convenience form. There is deliberately no filesystem resolver.
 // Every byte comes from the operator, including the contents of the checklist.
 export function assembleDossier(
@@ -223,8 +238,9 @@ export function assembleDossier(
   const data = parts.join("");
   const digest = sha(data);
   const subject: Identity = plan.subject ?? { kind: "snapshot", sha256: digest, incrementSha256: digest };
+  const mandate = mandateTexts(plan).join("\n");
   const criteria = plan.criteria.map((c) => {
-    const refs = readObligations(plan.mandate + "\n" + c.requirement);
+    const refs = readObligations(mandate + "\n" + c.requirement);
     requireEvidence(refs, "unresolved mandatory reads");
     requireEvidence(
       c.reads === undefined || (Array.isArray(c.reads) && new Set(c.reads).size === c.reads.length),
@@ -234,7 +250,7 @@ export function assembleDossier(
       ...new Set([
         ...(c.reads ?? []),
         ...refs.map((r) => r.path),
-        ...citedInputs(plan.mandate + "\n" + c.requirement),
+        ...citedInputs(mandate + "\n" + c.requirement),
       ]),
     ];
     return { ...c, reads };
@@ -293,6 +309,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     "parentId",
     "mode",
     "mandate",
+    "instructions",
     "criteria",
     "files",
     "session",
@@ -309,6 +326,8 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     "close",
     "source",
   ]);
+  const texts = mandateTexts(plan);
+  const mandate = texts.join("\n");
   if (plan.trace !== undefined) {
     shape(plan.trace, ["taskId", "purpose"]);
     requireEvidence(label(plan.trace.taskId) && label(plan.trace.purpose), "invalid job identity");
@@ -451,7 +470,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     );
     if (plan.source === "runtime" && plan.mode === "assisted")
       requireEvidence(
-        citedInputs(plan.mandate + "\n" + c.requirement).every((n) => c.reads.includes(n)),
+        citedInputs(mandate + "\n" + c.requirement).every((n) => c.reads.includes(n)),
         "uncovered cited input",
       );
     keys.add(c.id);
@@ -459,7 +478,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
   // No inference can reduce an explicit full mandate. For an assisted
   // request, resolve every named read against the authorised inventory.
   if (plan.mode === "assisted") {
-    for (const text of [plan.mandate, ...plan.criteria.map((c) => c.requirement)]) {
+    for (const text of [...texts, ...plan.criteria.map((c) => c.requirement)]) {
       requireEvidence(
         !/\b(?:do not read|without reading|non leggere|senza leggere|integralmente|intero dossier|full dossier)\b/i.test(
           text,
