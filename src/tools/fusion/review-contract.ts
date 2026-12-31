@@ -115,7 +115,10 @@ export type ResponseCheck =
 
 import { verifyContract, type PythonContract } from "./review-python.js";
 import type { Measure } from "./review-obligations.js";
+import type { AdapterCheck } from "./review-adapter.js";
+import { batchSchema, type Batch } from "./review-batch.js";
 export type Fact =
+  | AdapterCheck
   | Measure
   | { kind: "axis"; file: string }
   | { kind: "gap"; file: string }
@@ -127,6 +130,7 @@ export type Fact =
 export type Plan = {
   trace?: TaskTrace;
   python?: PythonContract;
+  batch?: Batch;
   assurance?: "measured";
   cycleId: string;
   scope: "offline" | "native";
@@ -281,6 +285,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
   shape(plan, [
     "trace",
     "python",
+    "batch",
     "assurance",
     "cycleId",
     "scope",
@@ -407,6 +412,22 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
       "unbound response verifier",
     );
   }
+  if (plan.batch !== undefined) {
+    requireEvidence(
+      plan.source === "runtime" && !plan.python && !plan.outputReference && !plan.responseCheck,
+      "incompatible batch",
+    );
+    batchSchema(plan.batch);
+    const hidden = plan.batch.privateKey;
+    if (hidden !== undefined)
+      requireEvidence(
+        plan.mode === "assisted" &&
+          files.has(hidden) &&
+          !plan.criteria.some((c) => c.reads.includes(hidden)) &&
+          !plan.checks?.some((x) => x.file === hidden),
+        "expected batch must remain private",
+      );
+  }
   if (plan.outputReference !== undefined) {
     requireEvidence(
       plan.source === "runtime" &&
@@ -474,6 +495,10 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
 export function evidenceView(snapshot: Snapshot, extra: string[] = []) {
   const { plan, data } = snapshot;
   requireEvidence(!plan.outputReference || !extra.includes(plan.outputReference), "private output reference");
+  requireEvidence(
+    !plan.batch?.privateKey || !extra.includes(plan.batch.privateKey),
+    "private batch reference",
+  );
   const wanted = new Set([...plan.criteria.flatMap((c) => c.reads), ...extra]);
   const raw = Buffer.from(data);
   requireEvidence(

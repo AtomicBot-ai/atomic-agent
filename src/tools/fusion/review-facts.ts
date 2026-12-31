@@ -1,3 +1,5 @@
+import { checkAdapter } from "./review-adapter.js";
+import { validateBatch } from "./review-batch.js";
 import { readJson, requireEvidence as check, shape, plain } from "./review-contract.js";
 import type { Snapshot } from "./review-contract.js";
 
@@ -161,11 +163,18 @@ export function technical(s: Snapshot): Finding[] {
     const ref = source(s.plan.outputReference);
     check(matchResponse(ref, ref), "malformed output reference");
   }
+  if (s.plan.batch?.privateKey)
+    validateBatch(
+      source(s.plan.batch.privateKey),
+      { ...s.plan.batch, order: "by-id" },
+      source(s.plan.batch.privateKey),
+    );
   const specs = s.plan.checks ?? [];
   check(Array.isArray(specs) && specs.length <= 1024, "invalid check list");
   if (s.plan.scope === "native" && s.plan.source === "runtime") {
     check(
-      specs.some((f) => f.kind === "receipt") && specs.some((f) => f.kind === "suite"),
+      specs.some((f) => f.kind === "receipt" || f.kind === "nativePart") &&
+        specs.some((f) => f.kind === "suite"),
       "native receipt and test suite required",
     );
   }
@@ -175,6 +184,9 @@ export function technical(s: Snapshot): Finding[] {
       let ok = false;
       const differences: string[] = [];
       switch (spec.kind) {
+        case "nativePart":
+        case "capability":
+          return checkAdapter(spec, v);
         case "measure":
           return measure(s, spec, v);
         case "axis":

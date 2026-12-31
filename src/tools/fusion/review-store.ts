@@ -27,6 +27,7 @@ export type State =
   | "uncertain"
   | "revoked";
 export type Entry = {
+  originalOrder?: boolean;
   artifactSha256?: string;
   prefixSha256?: string;
   sourceRun?: string;
@@ -528,7 +529,7 @@ export class ReviewStore {
             "unresolved operation",
           );
         check(response && entry.transport === "ok" && entry.quality === "valid", "invalid completion");
-        if (t.phase === "Worker" && snap.plan.python)
+        if (t.phase === "Worker" && (snap.plan.python || snap.plan.batch))
           check(entry.artifactSha256 === sha(response), "missing Python verification");
         if (t.phase === "Review") {
           check(review, "missing review");
