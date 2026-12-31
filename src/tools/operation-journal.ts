@@ -45,11 +45,20 @@ export class OperationJournal {
     } finally { db.close(); }
   }
 
-  reserve(op:Operation) {
+  reserve(op:Operation,exclusiveResource?:string) {
     const prior=this.transaction(db=>{
       const row=db.prepare("SELECT id,state FROM calls WHERE id=? OR (fingerprint=? AND state NOT IN ('delivered','resolved')) LIMIT 1")
         .get(op.id,op.fingerprint);
       if(row)return row;
+      if(exclusiveResource!==undefined){
+        if(!exclusiveResource.trim()||exclusiveResource.length>256)throw new Error("Invalid operation resource");
+        const resource=hash(["resource",exclusiveResource]);
+        db.exec("CREATE TABLE IF NOT EXISTS resource_owners(resource TEXT PRIMARY KEY, call_id TEXT NOT NULL)");
+        const busy=db.prepare("SELECT c.id FROM resource_owners r JOIN calls c ON r.call_id=c.id WHERE r.resource=? AND c.state NOT IN ('delivered','resolved')")
+          .get(resource);
+        if(busy)return {id:busy.id,state:"resource-busy"};
+        db.prepare("INSERT OR REPLACE INTO resource_owners VALUES(?,?)").run(resource,op.id);
+      }
       db.prepare("INSERT INTO calls VALUES (?,?,?,?,?,'pending',NULL,NULL,?)")
         .run(op.id,op.attempt,op.owner,op.fingerprint,op.tool,Date.now());
       return undefined;
@@ -110,6 +119,12 @@ export class OperationJournal {
         .run(Date.now(),op.id,op.attempt);
       db.prepare("DELETE FROM calls WHERE state IN ('delivered','resolved') AND updated<?").run(Date.now()-30*86400000);
     });
+  }
+
+  /** A missing or ambiguous receipt cannot clear a dependency of a later review. */
+  settled(id:string,sessionId:string,workingDir:string) {
+    return this.transaction(db=>!!db.prepare("SELECT 1 FROM calls WHERE id=? AND owner=? AND state IN ('delivered','resolved')")
+      .get(id,hash([sessionId,workingDir])));
   }
 
   outstanding() {

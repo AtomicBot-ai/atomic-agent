@@ -12,6 +12,18 @@ describe("durable tool journal",()=>{
   beforeEach(()=>{dir=mkdtempSync(join(tmpdir(),"ops-"));});
   afterEach(()=>rmSync(dir,{recursive:true,force:true}));
   const op=identifyOperation("fixture",{value:1},ctx);
+  it("keeps the CAD session reserved across processes until delivery or verified resolution",()=>{
+    const first=new OperationJournal(dir),other=new OperationJournal(dir);
+    const second=identifyOperation("fixture",{value:2},{...ctx,workingDir:"elsewhere",turnId:"next"});
+    first.reserve(op,"solidworks-1");
+    expect(()=>other.reserve(second,"solidworks-1")).toThrow("resource-busy");
+    first.seal(op,receipt);
+    expect(()=>other.reserve(second,"solidworks-1")).toThrow("resource-busy");
+    first.acknowledge(op);
+    other.reserve(second,"solidworks-1");
+    expect(other.resolve(second.id,"pending")).toBe(true);
+    first.reserve(identifyOperation("fixture",{value:3},{...ctx,turnId:"next2"}),"solidworks-1");
+  });
   it("survives reopening without replaying or leaking raw arguments",async()=>{
     let effects=0;
     const registry=()=>{

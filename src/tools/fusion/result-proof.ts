@@ -47,6 +47,14 @@ export function resultRule(task: DelegateTask, request?: string): Rule | undefin
 
 // Transient, per attempt. Only consume completed authorized reads. Do not copy
 // source contents, derived values or their digests into the persisted trace.
+// Require the original byte sequence, including line terminators. A masked,
+// shortened, or otherwise ambiguous tool rendering cannot certify equality.
+function completeTextDigest(lines:string[],prefix:string) {
+  const versions=new Set([lines.join("\n"),lines.join("\r\n")]);
+  const matches=[...versions].filter(text=>hashReadContent(Buffer.from(text))===prefix);
+  return matches.length===1?resultHash(matches[0]!):undefined;
+}
+
 export class ResultProof {
   readonly gate: ResultGate = { mode:"result", due:false };
   private readonly values = new Map<string,{action:Action;value:string}>();
@@ -56,9 +64,9 @@ export class ResultProof {
     if (root) this.gate.resultWrite = new ResultDelivery(root, rule.output, proposal => {
       const expected = this.value();
       if (!expected || proposal === expected) return expected;
-      // Only a syntactically valid numeric or dimensional proposal may be
+      // Only a syntactically valid numeric or binary proposal may be
       // corrected. Never turn free text, an empty reply or refusal into work.
-      if (rule.kind === "tolerance" && /^(PASS|FAIL)$/.test(proposal)) return expected;
+      if ((rule.kind === "tolerance" || rule.kind === "identical") && /^(PASS|FAIL)$/.test(proposal)) return expected;
       if (["column","field","sum"].includes(rule.kind) &&
           /^[+-]?\d{1,40}(?:\.\d{1,9})?$/.test(proposal)) return expected;
       return;
@@ -67,6 +75,7 @@ export class ResultProof {
         const c = this.values.get(path)?.action.readCoverage;
         const bytes = await judgeFile(root,path);
         if (!c || !bytes || hashReadContent(bytes) !== c.prefixHash) return false;
+        if(rule.kind==="identical" && this.values.get(path)?.value!==createHash("sha256").update(bytes).digest("hex"))return false;
       }
       return true;
     }, stateDir);
@@ -80,6 +89,7 @@ export class ResultProof {
       case "code": return "Extract the code alone. Strip the Code: or Codice: label. Scrivi solo il codice, senza etichetta né spiegazioni.";
       case "field":
       case "column": return "Use the requested field only. Output a plain decimal with a dot and no units or trailing fractional zeros.";
+      case "identical": return "Compare complete files, including whitespace. Write only PASS or FAIL.";
       case "tolerance": return "Compare the absolute difference to the inclusive tolerance. Write only PASS or FAIL, even for an out-of-tolerance part.";
       default: return "";
     }
@@ -111,7 +121,9 @@ export class ResultProof {
             (!c.numbered || lines.every((s,i) => s.startsWith(String(i+c.startLine).padStart(6," ")+"|")))) {
           const content = lines.map(s => c.numbered ? s.slice(7) : s);
           const kind = this.rule.kind;
-          const value = kind === "column" || kind === "field" || kind === "tolerance"
+          const value = kind === "identical"
+            ? completeTextDigest(content,c.prefixHash)
+            : kind === "column" || kind === "field" || kind === "tolerance"
             ? technicalValue(kind,source.path,content,this.rule.field,source === this.rule.inputs[0])
             : kind === "sum"
             ? (content.every(s => /^[+-]?\d{1,40}$/.test(s)) ? content.reduce((v,s)=>v+BigInt(s),0n).toString() : undefined)
@@ -145,7 +157,10 @@ export class ResultProof {
       this.gate.due = true;
       this.gate.notice = "Repeated action without progress. Reply with the blocker. Do not claim completion.";
     } else {
-      this.gate.notice = !expected ? "Use the remaining required input. Avoid repeating a completed read."
+      const remaining=this.rule.inputs.find(r=>!this.values.has(r.path));
+      this.gate.notice = !expected && remaining && this.rule.inputs.length>1
+        ? "Read the next input now with os.fs.read "+JSON.stringify({path:remaining.path})+". Do not repeat a completed input."
+        : !expected ? "Use the remaining required input. Avoid repeating a completed read."
         : write ? "Saved value did not match the requested transformation. Recalculate before correcting it."
         : "Inputs obtained. Calculate the requested value and write only that value once.";
       if (expected && hint) this.gate.notice += " " + hint;
@@ -155,6 +170,7 @@ export class ResultProof {
     if (this.rule.literal !== undefined) return this.rule.literal;
     const parts = this.rule.inputs.map(r => this.values.get(r.path)?.value);
     if (!parts.every(v => v !== undefined)) return;
+    if(this.rule.kind==="identical")return parts[0]===parts[1]?"PASS":"FAIL";
     return this.rule.kind === "tolerance" ? withinTolerance(parts[0]!,parts[1]!) : parts.join("");
   }
   private expected() {

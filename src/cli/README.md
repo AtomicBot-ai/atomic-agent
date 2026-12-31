@@ -3,6 +3,39 @@
 Status: current
 Owner: src/cli/
 
+## Durable reviews in V2.28
+
+Run `atomic-agent advisor evidence` in the project directory. The subcommands are scoped to that working directory and the selected profile. `prepare` accepts a single UTF-8 JSON object on stdin. The optional `session` must match the caller for use from Fusion. A CLI-only local review can omit it.
+
+```json
+{
+  "plan": {
+    "cycleId": "trial-01",
+    "source": "runtime",
+    "mode": "full",
+    "scope": "offline",
+    "provider": "strata-flash-next",
+    "model": "qwen3.8-flash-next-unsloth-ud-iq4_xs",
+    "role": "explore",
+    "mandate": "Check the diameter against the drawing.",
+    "criteria": [
+      {"id":"D1","requirement":"The diameter must equal 14 mm.","reads":["drawing.txt"]}
+    ]
+  },
+  "documents": [{"name":"drawing.txt","text":"Diameter 14 mm"}]
+}
+```
+
+The convenience form derives file ranges, digests and the snapshot identity. The alternative form supplies `plan.files`, `plan.subject` and the complete `data` string. See [the contracts](../tools/fusion/review-contract.ts) for check types and the historical `archive` envelope. `prepare` never calls a model.
+
+- `list` lists handles. `show ID` returns the state, technical differences, original reports, attempt IDs and partial totals. Treat the output as project data.
+- `run ID --local` sends the next missing phases to Strata. Exit 0 means accepted within the declared scope, 2 means incomplete or blocked, 1 indicates an input or operating error.
+- `ack ID EVENT` records operator receipt of a completed decision. Repeating the acknowledgement has no effect.
+- `interrupt ID ATTEMPT` marks a dead process's reservation uncertain. Inspect evidence and reconcile operations before using `rearm-verified ID ATTEMPT`. Re-arming makes that phase eligible for another explicit run.
+- `revoke ID` stops further dispatch. For corrections, supply a new candidate with `parentId` and the exact finding IDs in `close`.
+
+The [Fusion guide](../tools/fusion/README.md) describes the coverage, persistence, provider and access boundaries.
+
 Owns command parsing and terminal entry points. User turns enter runtime.runTurn; preserve exit semantics, state-dir selection and separation from release scripts.
 
 Entry point: [index.ts](index.ts). Read the root instruction route and the underlying domain instructions before cross-domain changes.

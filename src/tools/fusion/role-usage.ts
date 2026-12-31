@@ -17,7 +17,8 @@ function totals(rows:Entry[]) {
   return {calls:rows.length,input:sum("input"),output:sum("output"),cache:sum("cache"),
     elapsedMs:sum("elapsedMs"),estimatedUsd:sum("estimatedUsd"),
     knownUsd:rows.reduce((n,r)=>n+(r.estimatedUsd??0),0),
-    missingUsage:rows.filter(r=>r.input===null).length,unpriced:rows.filter(r=>r.estimatedUsd===null).length};
+    knownInput:rows.reduce((n,r)=>n+(r.input??0),0),knownOutput:rows.reduce((n,r)=>n+(r.output??0),0),
+    missingUsage:rows.filter(r=>r.input===null||r.output===null).length,unpriced:rows.filter(r=>r.estimatedUsd===null).length};
 }
 
 // One ledger per fan-out, independent of the legacy budget accumulators.

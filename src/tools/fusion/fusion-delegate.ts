@@ -330,7 +330,7 @@ export function buildFusionDelegateTool(
   return {
     name: FUSION_DELEGATE_TOOL,
     description:
-      "Delegate independent tasks. Local workers run one at a time across the engine. Cloud workers can run concurrently within `maxWorkers` and the configured cloud limit. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. For mandatory reads use requiredReads: [{path, startLine?, endLine?}] with os.fs.read, omitting both bounds for a whole file. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
+      "Delegate independent tasks. Local workers run one at a time across the engine. Cloud workers can run concurrently within `maxWorkers` and the configured cloud limit. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. For mandatory reads use requiredReads: [{path, startLine?, endLine?}] with os.fs.read, omitting both bounds for a whole file. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. For an explicitly requested local evidence plan use { evidencePlanId } alone. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
       const delegateStarted = performance.now();
@@ -350,6 +350,32 @@ export function buildFusionDelegateTool(
           `fusion.delegate needs run mode "fusion" with a local worker provider; the run mode is "${mode.effective}". Do the work yourself.`,
           { reason: "not-fusion", effective: mode.effective },
         );
+      }
+      // Like resume, the handle is the entire request. A model cannot create
+      // grants, switch providers, attach tools or supply a replacement brief.
+      if(rawArgs&&typeof rawArgs==="object"&&"evidencePlanId" in rawArgs){
+        const id=rawArgs.evidencePlanId;
+        if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id)||Object.keys(rawArgs).length!==1||
+          !deps.agentStateDir||ctx.guest||ctx.incognito||mode.isolation==="worktree"||
+          !deps.resolveOriginalRequest?.(ctx.sessionId)?.includes(id))
+          return error("Explicit authorised evidence plan required.",{field:"evidencePlanId"});
+        try{
+          const {ReviewStore}=await import("./review-store.js");
+          const {runReview}=await import("./review-phases.js");
+          const {reviewChannels}=await import("./review-channels.js");
+          const ledger=new ReviewStore(deps.agentStateDir,ctx.workingDir);
+          const {plan}=ledger.snapshot(id);
+          if(plan.session!==ctx.sessionId||!plan.role||plan.provider!==workerProviderId||plan.model!==mode.workerModel)
+            return error("Mismatched plan session or local worker.",{field:"evidencePlanId"});
+          const result=await runReview(ledger,id,reviewChannels(plan,mode,deps.escalationComplete),ctx.signal);
+          const {delivery,facts}=ledger.view(id);
+          return compressToolResult({tool:FUSION_DELEGATE_TOOL,status:result.state==="accepted"?"ok":"error",
+            output:"Evidence "+id+" · "+result.scope+" · "+result.state,
+            details:{evidencePlanId:id,scope:result.scope,state:result.state,open:result.open,
+              steps:result.steps,delivery,technicalChecks:facts.length,roleUsage:result.usage.roles}});
+        }catch{
+          return error("Evidence plan unavailable or busy. Check advisor evidence show before resuming.",{field:"evidencePlanId"});
+        }
       }
       // A resume (ATO-617) replays the cut-off run's own arguments: the
       // finished tasks are reported from its checkpoint, the rest run.

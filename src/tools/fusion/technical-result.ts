@@ -1,6 +1,6 @@
 // Exact arithmetic on bounded, plain decimal inputs. Unsupported formats
 // fail closed instead of silently rounding a dimension or guessing a unit.
-export type TechnicalKind = "column" | "field" | "tolerance";
+export type TechnicalKind = "column" | "field" | "tolerance" | "identical";
 type TechnicalRule = { kind: TechnicalKind; paths: string[]; output: string; field?: string };
 
 export function technicalRule(text: string): TechnicalRule | undefined {
@@ -8,6 +8,13 @@ export function technicalRule(text: string): TechnicalRule | undefined {
   if (column) return {kind:"column", paths:[column[1]!], field:column[2]!, output:column[3]!};
   const field = /^(?:read all of|leggi integralmente) ([\w./-]+\.json) (?:and write the numeric value of|e scrivi il valore numerico di) ([a-z_]\w*) (?:to|in) ([\w./-]+)\. (?:reply with that number|rispondi con quel numero)\.?$/i.exec(text);
   if (field) return {kind:"field", paths:[field[1]!], field:field[2]!, output:field[3]!};
+  // Bind an unconditional whole-file comparison only. Normalised JSON,
+  // approximate equality and partial ranges are different operations.
+  const identical=/^(?:read all of|leggi integralmente) ([\w./-]+) (?:and|e) ([\w./-]+) (?:and write PASS if (?:their contents match exactly character for character|the files are identical), otherwise FAIL, to|e scrivi PASS se i file sono identici, altrimenti FAIL, in) ([\w./-]+)\. (?:reply with the same result|rispondi con lo stesso risultato)\.?$/i.exec(text);
+  if(identical && new Set(identical.slice(1).map(s=>s.toLowerCase())).size===3&&
+      text.includes(" PASS ")&&text.includes(" FAIL, ")){
+    return {kind:"identical",paths:[identical[1]!,identical[2]!],output:identical[3]!};
+  }
   const tolerance = /^(?:read all of|leggi integralmente) ([\w./-]+\.json) (?:and|e) ([\w./-]+\.json) (?:and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to|e scrivi PASS se actual_mm differisce da nominal_mm di al massimo tolerance_mm, altrimenti FAIL, in) ([\w./-]+)\. (?:reply with the same result|rispondi con lo stesso risultato)\.?$/i.exec(text);
   if (tolerance && tolerance[1] !== tolerance[2] && text.includes(" PASS ") && text.includes(" FAIL, ")) {
     return {kind:"tolerance", paths:[tolerance[1]!, tolerance[2]!], output:tolerance[3]!};
@@ -44,6 +51,7 @@ function object(text: string) {
 }
 
 export function technicalValue(kind: TechnicalKind, path: string, lines: string[], field: string | undefined, first: boolean) {
+  if (kind === "identical") return; // Requires verified whole-file hashes.
   if (kind === "column") {
     const md = /\.md$/i.test(path);
     const rows = [...lines];

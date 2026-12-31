@@ -1086,6 +1086,7 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         // the call's own arguments come from the run's checkpoint, so
         // `tasks` is not required here; `parseDelegateArgs` still
         // requires it on every call that is not a resume.
+        evidencePlanId: stringSchema,
         resume: stringSchema,
         confirm: { ...stringArraySchema, maxItems: 16 },
       },

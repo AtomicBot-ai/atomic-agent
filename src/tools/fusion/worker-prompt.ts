@@ -261,5 +261,16 @@ export function renderWorkerBrief(
         ]
       : []),
   );
+  if (task.requiredReads && task.requiredReads.length > 1) {
+    // Successful reads of distinct inputs can have identical bodies. The
+    // requested path and interval, never the body alone, identify the read.
+    lines.push("", "Read checklist, one successful read per entry in order:",
+      ...task.requiredReads.map((r, i) => (i + 1) + ". os.fs.read " + JSON.stringify({
+        path: r.path,
+        ...(r.startLine === undefined ? {} : { offset: r.startLine, limit: r.endLine! - r.startLine + 1 }),
+      })),
+      "After a complete read move to the next path, even if the contents match. Check the call history. " +
+      "Read additional pages for truncated inputs. After covering all entries, finish the requested task.");
+  }
   return lines.join("\n");
 }

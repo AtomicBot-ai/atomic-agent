@@ -140,6 +140,9 @@ export interface ToolContext {
 }
 
 export interface ToolDefinition {
+  /** Stable adapter-owned key shared by journalled calls using one CAD
+   * session. Never taken from arguments supplied by the caller. */
+  exclusiveResource?: string;
   /** Reauthorize and reconstruct a sealed result without reissuing the effect. */
   verifyReceipt?: (args:Record<string,unknown>, ctx:ToolContext,
     read:(path:string)=>Promise<CompressedToolResult>) => Promise<CompressedToolResult | undefined>;
@@ -325,11 +328,11 @@ export class ToolRegistry {
       if(this.journal && ctx.turnId && ctx.journalEffect && !ctx.incognito && !ctx.guest) {
         const candidate=identifyOperation(name,callArgs,ctx);
         try {
-          this.journal.reserve(candidate);
+          this.journal.reserve(candidate,tool.exclusiveResource);
           op=candidate;
         } catch(error) {
           const verify=this.verifyOperation;
-          if (!(error instanceof UnresolvedOperation)) throw error;
+          if (!(error instanceof UnresolvedOperation) || error.state==="resource-busy") throw error;
           const local = tool.verifyReceipt;
           if (!verify && (!local || error.state !== "ready")) throw error;
           const recovery=await this.journal.reconcile(error.operationId,candidate,ctx.signal,

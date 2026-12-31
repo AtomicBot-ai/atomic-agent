@@ -24,6 +24,8 @@ const cases = [
   ["Read all of part.json and write the numeric value of width_mm to answer.txt. Reply with that number.", {"part.json": "{\"height_mm\":55,\"width_mm\":24.125}"}, "24.125"],
   ["Read all of spec.json and actual.json and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to answer.txt. Reply with the same result.", {"spec.json": "{\"nominal_mm\":25,\"tolerance_mm\":0.02}", "actual.json": "{\"actual_mm\":25.02}"}, "PASS"],
   ["Read all of spec.json and actual.json and write PASS if actual_mm differs from nominal_mm by at most tolerance_mm, otherwise FAIL, to answer.txt. Reply with the same result.", {"spec.json": "{\"nominal_mm\":25,\"tolerance_mm\":0.02}", "actual.json": "{\"actual_mm\":24.979999999}"}, "FAIL"],
+  ["Read all of a.json and b.json and write PASS if their contents match exactly character for character, otherwise FAIL, to answer.txt. Reply with the same result.",{"a.json":"{\"k\":1}","b.json":"{\"k\":1.0}"},"FAIL"],
+  ["Leggi integralmente a.txt e b.txt e scrivi PASS se i file sono identici, altrimenti FAIL, in answer.txt. Rispondi con lo stesso risultato.",{"a.txt":"14 mm","b.txt":"14 mm"},"PASS"],
 ] as const;
 const taskFor=(goal:string)=>{
   const parsed=parseDelegateArgs({tasks:[{id:"job",instructions:"Produce the answer.",files:["answer.txt"]}]});

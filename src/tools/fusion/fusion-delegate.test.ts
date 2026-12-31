@@ -58,6 +58,51 @@ function ctx(over: Partial<ToolContext> = {}): ToolContext {
   };
 }
 
+describe("registered evidence plan",()=>{
+  it("binds the session and provider, has no tools and delivers once",async()=>{
+    const {ReviewStore}=await import("./review-store.js");
+    const {sha}=await import("./review-contract.js");
+    const {localModel:model}=await import("./review-local.js");
+    const root=mkdtempSync(join(tmpdir(),"plan-"));
+    const provider="strata-flash-next";
+    const store=new ReviewStore(root,root);
+    const data="Dimensions are 14 mm.";
+    const id=store.create({scope:"offline",mode:"full",session:"s-parent",role:"explore",source:"runtime",provider,model,
+      cycleId:"test",mandate:"Check dimensions",subject:{kind:"snapshot",sha256:sha(data),incrementSha256:sha("new")},
+      files:[{name:"in.txt",offset:0,bytes:data.length,sha256:sha(data)}],
+      criteria:[{id:"A",reads:["in.txt"],requirement:"14 mm"}]},data);
+    let count=0;
+    const mock=vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      if(String(url).endsWith("/status"))return Response.json({loaded:true,model,context:{max_positions:4096},structured_output:{formats:["json_schema"]}});
+      if(String(url).endsWith("/count_tokens"))return Response.json({input_tokens:300});
+      count++;
+      const body=JSON.parse(String(init?.body));
+      expect(body.tools).toBeUndefined();
+      expect(body.messages).toHaveLength(1);
+      const content=count===1?"14 mm":JSON.stringify({items:[{id:"A",grade:"PASS",reason:"exact",quotes:[{file:"in.txt",quote:"14 mm"}]}]});
+      return Response.json({model,choices:[{message:{content},finish_reason:"stop"}]});
+    });
+    try{
+      const data={evidencePlanId:id};
+      const make=(request:string,workerModel:string)=>buildFusionDelegateTool(deps({
+        agentStateDir:root,resolveOriginalRequest:()=>request,resolveRunMode:()=>fusionMode({workerProviderId:provider,workerModel}),
+        runTurn:async()=>{throw new Error("no workspace tools");},
+      }));
+      const tool=make(id,model),context=ctx({workingDir:root});
+      for(const context of [ctx({workingDir:root,guest:true}),ctx({workingDir:root,incognito:true}),ctx({workingDir:root,sessionId:"foreign"})])
+        expect((await tool.run(data,context)).status).toBe("error");
+      expect((await tool.run({...data,tasks:[]},context)).status).toBe("error");
+      expect((await make("other",model).run(data,context)).status).toBe("error");
+      expect((await make(id,"changed").run(data,context)).status).toBe("error");
+      expect(mock).not.toHaveBeenCalled();
+      expect((await tool.run(data,context)).status).toBe("ok");
+      expect((await tool.run(data,context)).status).toBe("ok");
+      expect(count).toBe(3);
+      expect(store.view(id).state).toBe("accepted");
+    }finally{mock.mockRestore();rmSync(root,{recursive:true,force:true});}
+  });
+});
+
 function deps(over: Partial<FusionDelegateDeps> = {}): FusionDelegateDeps {
   let minted = 0;
   return {
