@@ -599,6 +599,23 @@ Explicit named reads include references such as "riportati in misure.json".
 The parser cannot identify an unnamed file. Use full mode when the whole dossier
 is mandatory. In assisted mode each referenced input must exist in the inventory.
 
+### Workstation checks (RC OP1)
+
+Set optional `python.ocp` to `"8.0.1.1"` and include `OCP` in `imports` and at least one test.
+Use absolute trusted paths for ATOMIC_ADVISOR_PYTHON and ATOMIC_ADVISOR_OCP_ROOT
+(the directory containing the installed OCP package). Only the operator can
+configure these paths. The isolated parser checks known import and method
+mistakes including straightforward aliases and probes the fixed bindings
+and version in a separate process. Only enable this for an operator-controlled
+installation. This profile does not follow arbitrary control flow or dynamic
+imports. It does not execute generated code or guarantee geometric correctness.
+Keep independent STEP tests mandatory.
+
+A failed test may include measurements as documented in the CLI guide. The
+measurements are recorded with the failed digest, validated again on replay,
+and passed only to the correcting Worker. Each reviewer gets one copy of the
+mandate with the same required references and its own instructions.
+
 ### Role instructions and corrections
 
 Use `mandate` and `criteria` for shared requirements. Optional runtime

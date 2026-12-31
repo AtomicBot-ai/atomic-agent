@@ -15,6 +15,45 @@ import type { Plan, Review, Snapshot } from "./review-contract.js";
 import { technical } from "./review-facts.js";
 import { OperationJournal } from "../operation-journal.js";
 
+// Accept bounded operator measurements only. No raw test output, exception or
+// arbitrary diagnostic text may flow back into a provider prompt.
+function failedMeasurements(value: unknown, failed: string[]) {
+  if (value === undefined) return;
+  check(value && typeof value === "object" && !Array.isArray(value), "invalid measurements");
+  const rows = Object.entries(value);
+  check(rows.length > 0 && rows.length <= 32, "invalid measurements");
+  return Object.fromEntries(
+    rows.map(([id, m]) => {
+      check(
+        failed.includes(id) &&
+          m &&
+          typeof m === "object" &&
+          !Array.isArray(m) &&
+          Object.keys(m).every((key) => ["expected", "observed", "tolerance", "unit"].includes(key)) &&
+          Object.hasOwn(m, "expected") &&
+          Object.hasOwn(m, "observed") &&
+          Number.isFinite(m.expected) &&
+          Number.isFinite(m.observed) &&
+          (m.tolerance === undefined || (Number.isFinite(m.tolerance) && m.tolerance >= 0)) &&
+          (m.unit === undefined ||
+            (typeof m.unit === "string" &&
+              ["mm", "mm2", "mm3", "g", "kg", "deg", "rad", "count", "1"].includes(m.unit))) &&
+          Math.abs(m.expected - m.observed) > (m.tolerance ?? 0),
+        "invalid measurements",
+      );
+      return [
+        id,
+        {
+          expected: m.expected as number,
+          observed: m.observed as number,
+          tolerance: m.tolerance as number | undefined,
+          unit: m.unit as string | undefined,
+        },
+      ];
+    }),
+  );
+}
+
 export type Phase = "Worker" | "Judge" | "Review";
 export type State =
   | Phase
@@ -342,9 +381,12 @@ export class ReviewStore {
           ),
         "test evidence mismatch",
       );
+      const measurements = (value as { measurements?: unknown }).measurements;
+      check(failure || measurements === undefined, "unexpected measurements");
       if (failure) {
         const failed = tests.filter((t) => results[t] === "failed");
         check(failed.length, "missing failed test");
+        const checked = failedMeasurements(measurements, failed);
         const spent =
           db.prepare("SELECT 1 FROM attempts WHERE run=? AND phase='Worker' AND finish='invalid'").get(id) ||
           reportOf(db, id, "failed-Worker");
@@ -354,7 +396,7 @@ export class ReviewStore {
           spent ? "held" : "Worker",
           id,
         );
-        this.log(db, id, "operator-failed", JSON.stringify({ sha256, failed }));
+        this.log(db, id, "operator-failed", JSON.stringify({ sha256, failed, measurements: checked }));
         return sha256;
       }
       db.prepare("UPDATE runs SET state='accepted',version=version+1 WHERE id=?").run(id);
@@ -399,7 +441,7 @@ export class ReviewStore {
       const code = reportOf(db, id, "failed-Worker")?.response;
       const tests = bodyOf(row).plan.python?.tests;
       check(event && tests && code, "missing failed module");
-      const { sha256, failed } = JSON.parse(String(event.detail));
+      const { sha256, failed, measurements } = JSON.parse(String(event.detail));
       check(
         sha256 === sha(code) &&
           Array.isArray(failed) &&
@@ -408,7 +450,7 @@ export class ReviewStore {
           failed.every((t: unknown) => typeof t === "string" && tests.includes(t)),
         "test history corrupt",
       );
-      return { code, failed: failed as string[] };
+      return { code, failed: failed as string[], measurements: failedMeasurements(measurements, failed) };
     });
   }
   fragment(id: string) {

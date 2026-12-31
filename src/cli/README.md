@@ -245,6 +245,11 @@ map, using `"failed"` for each failing test. An unused Worker correction permits
 one rewrite, followed by a fresh Judge and Review. Use `run ID --local` for the
 local plan. An exhausted correction leaves the run in `held`. Old votes and
 results cannot release a replacement. Recheck all tests against the new digest.
+Optionally attach a top-level measurements object only to a failed report,
+for example {"measurements":{"numeric":{"expected":20,"observed":18,"tolerance":0.001,"unit":"mm3"}}}.
+Supply at most 32 failed IDs. Values are finite numbers, absolute tolerance is
+optional and nonnegative. The discrepancy must exceed that tolerance. Optional
+units are mm, mm2, mm3, g, kg, deg, rad, count or 1. Do not send error logs.
 An operator attestation records a decision. Atomic cannot infer who ran the tests.
 The operator is responsible for a safe final destination and a create-only write.
 

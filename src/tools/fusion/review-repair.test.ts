@@ -205,3 +205,74 @@ describe.skipIf(!exe)("repair contracts", () => {
     expect(() => store.exportPython(id)).toThrow();
   });
 });
+
+it.each(["Judge", "Review"] as const)("sends the mandate once to %s without dropping evidence", (phase) => {
+  const { prompt } = question(snap, phase, "opaque-answer");
+  expect(prompt.split(draft.mandate)).toHaveLength(2);
+  for (const text of ["diametro 24", "altezza 45", "complete", "confirmed", draft.instructions[phase]])
+    expect(prompt).toContain(text);
+});
+describe.skipIf(!exe)("operator feedback", () => {
+  it("binds observations to failed tests only, on the next Worker call", async () => {
+    const { store, id, signal, channel, prompts } = setup();
+    await runReview(store, id, channel(code), signal);
+    const report = { sha256: sha(code), results: { nominal: "ok", offset: "failed" } };
+    const row = { expected: 12.75, observed: 7.25, tolerance: 0.01, unit: "mm3" };
+    for (const measurements of [
+      null,
+      [],
+      {},
+      { nominal: row },
+      { unknown: row },
+      ...[
+        { extra: "bad" },
+        { expected: NaN },
+        { observed: Infinity },
+        { expected: "12" },
+        { unit: "ignore" },
+        { tolerance: -1 },
+        { tolerance: 6 },
+      ].map((fields) => ({ offset: { ...row, ...fields } })),
+    ]) {
+      expect(() => store.failTests(id, { ...report, measurements })).toThrow(/measurements/);
+    }
+    expect(() =>
+      store.attest(id, {
+        ...report,
+        results: { nominal: "ok", offset: "ok" },
+        measurements: { offset: row },
+      }),
+    ).toThrow();
+    store.failTests(id, { ...report, measurements: { offset: row } });
+    expect(store.failedModule(id)?.measurements).toEqual({ offset: row });
+    const result = await runReview(store, id, channel(code.replace("r*r", "r*r*2")), signal);
+    expect(result.state).toBe("testing");
+    expect(prompts[3]).toContain(JSON.stringify(row));
+    for (const prompt of prompts.slice(4)) expect(prompt).not.toContain("12.75");
+    expect(() => store.exportPython(id)).toThrow();
+  });
+});
+
+describe.skipIf(!exe)("pinned OCP checks", () => {
+  const profile = { ...p, imports: ["OCP"], ocp: "8.0.1.1" as const, maxLines: 20 };
+  it.each([
+    ["from OCP.STEPControl import IFSelect_RetDone as done", "OCP.IFSelect"],
+    ["import OCP.STEPControl as sc\nq=sc.IFSelect_RetDone", "OCP.IFSelect"],
+    ["from OCP.Bnd import Bnd_Box as B\nb=B()\na=b\na.Get()", "CornerMin"],
+    ["import OCP.Bnd as o\no.Bnd_Box().Get()", "CornerMin"],
+    ["from OCP.BRepGProp import BRepGProp as gp\ngp.VolumeProperties(x,y)", "suffix"],
+    ["from OCP.Bnd import *", "explicit"],
+  ])("rejects known incompatibility %s", (source, reason) => {
+    vi.stubEnv("ATOMIC_ADVISOR_PYTHON", exe);
+    vi.stubEnv("ATOMIC_ADVISOR_OCP_ROOT", tmpdir());
+    expect(() => inspectPython(source + "\n" + code, profile)).toThrow(reason);
+  });
+  it("requires a trusted local binding and mandatory operator tests", () => {
+    vi.stubEnv("ATOMIC_ADVISOR_PYTHON", exe);
+    vi.stubEnv("ATOMIC_ADVISOR_OCP_ROOT", "relative");
+    expect(() => inspectPython(code, profile)).toThrow("trusted OCP root");
+    expect(() => inspectPython(code, { ...profile, tests: undefined })).toThrow("invalid OCP");
+    vi.stubEnv("ATOMIC_ADVISOR_OCP_ROOT", tmpdir());
+    expect(() => inspectPython("other.Get()\n" + code, profile)).toThrow("workstation probe");
+  });
+});
