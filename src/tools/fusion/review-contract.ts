@@ -438,6 +438,35 @@ export function evidenceView(snapshot: Snapshot, extra: string[] = []) {
   requireEvidence(!wanted.size, "unread source");
   return { files, content: plan.mode === "full" ? data : parts.join("\n\n") };
 }
+/** Operator-only index for a separate, explicitly authorised multi-part reading.
+ * Never dispatch from this index or turn it into a coverage or review receipt. */
+export function dossierParts(snapshot: Snapshot, maxBytes: number) {
+  requireEvidence(snapshot.plan.mode === "full", "full dossier required");
+  requireEvidence(Number.isSafeInteger(maxBytes) && maxBytes > 0, "positive byte limit required");
+  const { files, content } = evidenceView(snapshot);
+  const bytes = Buffer.from(content);
+  const parts: { offset: number; bytes: number; sha256: string; files: string[] }[] = [];
+  let start = 0;
+  let names: string[] = [];
+  function commit(end: number) {
+    const data = bytes.subarray(start, end);
+    requireEvidence(names.length > 0 && data.length <= maxBytes, "attachment exceeds part size");
+    parts.push({ offset: start, bytes: data.length, sha256: sha(data), files: names });
+    start = end;
+    names = [];
+  }
+  for (const [i, file] of files.entries()) {
+    // All boundaries are validated UTF-8 offsets. Keep gaps, headers and the
+    // tail exactly once so concatenation restores the original byte sequence.
+    const end = files[i + 1]?.offset ?? bytes.length;
+    if (end - start > maxBytes && names.length) commit(file.offset);
+    requireEvidence(end - start <= maxBytes, "attachment exceeds part size");
+    names.push(file.name);
+  }
+  commit(bytes.length);
+  return { dossierSha256: snapshot.dossierSha256, bytes: bytes.length, parts };
+}
+
 export function overall(rows: Review["criteria"]): Grade {
   return rows.some((t) => t.grade === "FAIL")
     ? "FAIL"

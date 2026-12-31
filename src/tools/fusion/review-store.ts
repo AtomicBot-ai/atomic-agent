@@ -37,6 +37,9 @@ export type Entry = {
   ms?: number;
   transport: string;
   quality: string;
+  countedInput?: number;
+  reservedTokens?: number;
+  contextCapacity?: number;
   input?: number;
   output?: number;
   cache?: number;
@@ -72,7 +75,7 @@ function validEntry(e: Entry) {
     label(e.id) && label(e.role) && label(e.phase) && Number.isSafeInteger(e.at) && e.at >= 0,
     "attempt identity",
   );
-  for (const n of [e.input, e.output, e.cache, e.ms])
+  for (const n of [e.input, e.output, e.cache, e.ms, e.countedInput, e.reservedTokens, e.contextCapacity])
     check(n === undefined || n === null || (Number.isSafeInteger(n) && n >= 0), "invalid usage");
   check(e.costUsd == null || (Number.isFinite(e.costUsd) && e.costUsd >= 0), "invalid cost");
   safeTechnicalText(JSON.stringify(e));

@@ -31,6 +31,7 @@ The convenience form derives file ranges, digests and the snapshot identity. The
 - `list` lists handles. `show ID` returns the state, technical differences, original reports, attempt IDs and partial totals. Treat the output as project data.
 - `run ID --local` sends the next missing phases to Strata. Exit 0 means accepted within the declared scope, 2 means incomplete or blocked, 1 indicates an input or operating error.
 - `ack ID EVENT` records operator receipt of a completed decision. Repeating the acknowledgement has no effect.
+- `parts ID MAX_BYTES` indexes intact attachments of a full dossier in byte order. It reads no external files and never dispatches, approves or changes a plan. The byte limit is separate from the provider token budget. An oversized generation is blocked before dispatch with `context-limit`, a counted input, a reserved budget and the model capacity.
 - `interrupt ID ATTEMPT` marks a dead process's reservation uncertain. Inspect evidence and reconcile operations before using `rearm-verified ID ATTEMPT`. Re-arming makes that phase eligible for another explicit run.
 - `revoke ID` stops further dispatch. For corrections, supply a new candidate with `parentId` and the exact finding IDs in `close`.
 

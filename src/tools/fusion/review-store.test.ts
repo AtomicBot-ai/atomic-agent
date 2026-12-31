@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { identifyOperation, OperationJournal } from "../operation-journal.js";
-import { assembleDossier, freezePlan, sha, readJson, evidenceView } from "./review-contract.js";
+import { assembleDossier, freezePlan, sha, readJson, evidenceView, dossierParts } from "./review-contract.js";
 import type { Plan, Review } from "./review-contract.js";
 import { technical, receipt, axisStatus } from "./review-facts.js";
-import { adjudicate, question, runReview, step, TransportFailure } from "./review-phases.js";
+import { adjudicate, question, runReview, step, ContextLimit, TransportFailure } from "./review-phases.js";
 import type { Channel } from "./review-phases.js";
 import { ReviewStore } from "./review-store.js";
 
@@ -106,6 +106,43 @@ describe("evidence lifecycle", () => {
       (await step(store, id, { ...meta, send: async () => ({ content: pass, stop }) }, signal)).next,
     ).toBe(next);
   });
+  it("blocks an oversized request before generation and preserves the measured budget", async () => {
+    const id = create();
+    const roles: string[] = [];
+    const ch = channel([new ContextLimit(204000, 2560, 204800)], roles);
+    const v = await runReview(store, id, ch, signal);
+    expect(v.state).toBe("blocked");
+    expect(v.usage.entries[0]).toMatchObject({
+      transport: "not-sent", quality: "context-limit", countedInput: 204000,
+      reservedTokens: 2560, contextCapacity: 204800, input: 0, output: 0,
+    });
+    expect((await runReview(store, id, ch, signal)).steps).toHaveLength(0);
+    expect(roles).toEqual(["Worker"]);
+    expect(store.view(id).reports.Worker).toBeUndefined();
+  });
+
+  it("indexes intact UTF-8 attachments with every byte between them exactly once", () => {
+    const { plan } = setup();
+    const data = "à|αβ\n|123\n|🚀!";
+    plan.files = ["αβ", "123", "🚀"].map((s, i) => ({
+      name: ["req.txt", "two.txt", "three.txt"][i]!,
+      offset: Buffer.from(data).indexOf(s), bytes: Buffer.byteLength(s), sha256: sha(s),
+    }));
+    const snap = freezePlan(plan, data);
+    const r = dossierParts(snap, 10);
+    expect(r.parts.map((p) => p.files)).toEqual([["req.txt"], ["two.txt", "three.txt"]]);
+    const chunks = r.parts.map((part) => {
+      const buf = Buffer.from(data).subarray(part.offset, part.offset + part.bytes);
+      expect(sha(buf)).toBe(part.sha256);
+      return buf;
+    });
+    expect(sha(Buffer.concat(chunks))).toBe(snap.dossierSha256);
+    expect(() => dossierParts(snap, 5)).toThrow();
+    expect(() => dossierParts(snap, 1.5)).toThrow();
+    expect(() => dossierParts({ ...snap, data: data + "." }, 10)).toThrow();
+    expect(() => dossierParts(freezePlan({ ...plan, mode: "assisted" }, data), 10)).toThrow();
+  });
+
   it("stops on cancellation and rejects a different provider", async () => {
     const id = create(meta),
       aborted = AbortSignal.abort();

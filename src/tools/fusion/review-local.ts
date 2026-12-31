@@ -1,6 +1,6 @@
 import { requireEvidence as check } from "./review-contract.js";
 import type { Plan } from "./review-contract.js";
-import { TransportFailure } from "./review-phases.js";
+import { ContextLimit, TransportFailure } from "./review-phases.js";
 import type { Channel } from "./review-phases.js";
 
 // Opt-in, operator-created local review only. Never resolve a URL, a model
@@ -72,9 +72,13 @@ export function strata(plan: Plan): Channel {
       check(
         Number.isSafeInteger(count.input_tokens) &&
           count.input_tokens > 0 &&
-          count.input_tokens + limit + 512 <= state.context.max_positions,
-        "insufficient context",
+          Number.isSafeInteger(state.context.max_positions) &&
+          state.context.max_positions > 0,
+        "invalid context metadata",
       );
+      const reserved = limit + 512;
+      if (count.input_tokens + reserved > state.context.max_positions)
+        throw new ContextLimit(count.input_tokens, reserved, state.context.max_positions);
       const result = (await call("/chat/completions", body)) as {
         model: string;
         choices: { message: { content?: string; refusal?: string }; finish_reason: string }[];

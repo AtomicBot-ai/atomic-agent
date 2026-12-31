@@ -45,6 +45,16 @@ export class TransportFailure extends Error {
     super("Provider " + status);
   }
 }
+/** Counting succeeds before any generation request has been submitted. */
+export class ContextLimit extends Error {
+  constructor(
+    readonly tokens: number,
+    readonly reserved: number,
+    readonly capacity: number,
+  ) {
+    super(`Insufficient context (input ${tokens}, reserved ${reserved}, available ${capacity})`);
+  }
+}
 function schema(phase: Phase, ids: string[]) {
   const grades =
     phase === "Judge" ? ["PASS", "FAIL", "PARTIAL", "INSUFFICIENT_EVIDENCE"] : ["PASS", "FAIL", "RISERVA"];
@@ -303,6 +313,16 @@ export async function step(store: ReviewStore, id: string, ch: Channel, signal: 
     if (signal.aborted) {
       entry.transport = "cancelled";
       out.result = "cancelled";
+    } else if (e instanceof ContextLimit) {
+      // The generation never started. Preserve the measured budget separately
+      // from billable usage, and do not retry an identical, oversized request.
+      entry.transport = "not-sent";
+      entry.quality = "context-limit";
+      entry.countedInput = e.tokens;
+      entry.reservedTokens = e.reserved;
+      entry.contextCapacity = e.capacity;
+      entry.input = entry.output = entry.cache = entry.costUsd = 0;
+      out.result = "rejected";
     } else if (e instanceof TransportFailure) {
       entry.transport = "http-" + e.status;
       if (e.status === 429) out.result = "retry";

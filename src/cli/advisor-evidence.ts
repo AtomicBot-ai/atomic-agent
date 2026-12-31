@@ -1,6 +1,7 @@
 import { getConfig } from "../config/index.js";
 import {
   assembleDossier,
+  dossierParts,
   readJson,
   requireEvidence as check,
   shape,
@@ -45,6 +46,10 @@ export async function evidenceCommand(args: string[]) {
     }
     if (op === "list" && !id) return emit(store.list());
     if (id) {
+      if (op === "parts" && key && /^[1-9]\d*$/.test(key)) {
+        check(store.view(id).state !== "revoked", "revoked");
+        return emit(dossierParts(store.snapshot(id), Number(key)));
+      }
       if (op === "show" && !key) return emit(store.view(id));
       if (op === "revoke" && !key) {
         store.revoke(id);
@@ -75,7 +80,7 @@ export async function evidenceCommand(args: string[]) {
     return emit(
       {
         usage:
-          "advisor evidence prepare < request.json | list | show ID | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
+          "advisor evidence prepare < request.json | list | show ID | parts ID MAX_BYTES | run ID --local | revoke ID | ack ID EVENT | interrupt ID ATTEMPT | rearm-verified ID ATTEMPT",
       },
       1,
     );

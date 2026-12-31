@@ -584,3 +584,5 @@ the worker. An active owner, unexpected links, changes or ambiguous identity
 require inspection. Even `published` describes the artifact alone.
 Reconciliation confers no task approval. In-memory proposals before
 publication and sessions without persistent state have no durable receipt.
+
+The local review adapter blocks an over-budget prompt before generation. Counted input and the reserved budget are separate from consumed tokens. The operator can obtain a hash-bound index of contiguous ranges for separately authorised reads using `advisor evidence parts`. An index cannot establish coverage or relax a simultaneous reading mandate.
