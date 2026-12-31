@@ -20,7 +20,11 @@ const out = () => join(dir,"result.txt");
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(),"atomic-stage-")); });
 afterEach(async () => { await rm(dir,{recursive:true,force:true}); });
 
-async function prepare(actual = "24.979999999", candidate = "PASS", authorized = true) {
+async function prepare(actual = "24.979999999", candidate = "PASS", authorized = true, comparison = false) {
+  const request = comparison ? "Read all of spec.json and actual.json and write PASS if the files are identical, otherwise FAIL, to result.txt. Reply with the same result." : goal;
+  return prepareWithRequest(request, actual, candidate, authorized, comparison);
+}
+async function prepareWithRequest(goal:string,actual:string,candidate:string,authorized:boolean,comparison:boolean) {
   const parsed = parseDelegateArgs({tasks:[{id:"job",instructions:goal,files:["result.txt"]}]});
   if (!parsed.ok || !verifyReadPlan(parsed.tasks,goal).ok) throw Error(goal);
   const task = parsed.tasks[0]!;
@@ -34,7 +38,7 @@ async function prepare(actual = "24.979999999", candidate = "PASS", authorized =
   const parsedCall = (tool:string,args:unknown) => emit({ type:"tool_call_parsed",batchIndex:0,call:{tool,args} });
   const executed = (result:unknown) => emit({type:"tool_call_executed",batchIndex:0,result});
   for (const [path,body] of [["spec.json",'{"nominal_mm":25,"tolerance_mm":0.02}'],["actual.json",'{"actual_mm":'+actual+'}']] as const) {
-    await writeFile(join(dir,path),body);
+    await writeFile(join(dir,path),comparison ? (path==="spec.json"?"14":actual) : body);
     parsedCall("os.fs.read",{path});
     executed(await osFsReadTool.run({path},ctx));
   }
@@ -58,9 +62,15 @@ async function prepare(actual = "24.979999999", candidate = "PASS", authorized =
       target:{providerId:"local",model:"model",evidence:{fileChars:4096,totalChars:8192,instructionChars:2048,maxOutputTokens:512,recover:true}},
       pricing:undefined,complete:async({prompt})=>{
         expect(prompt).toContain("approved staged file");
+        if(comparison){
+          expect(prompt).not.toContain("identical check MATCH");
+          expect(prompt).toContain(reply==="PASS"?"contents are identical":"contents differ");
+          expect(prompt).toContain("required literal output is "+reply);
+        }else{
         const disposition = reply === "PASS" ? "within" : "outside";
         expect(prompt).toContain(`measurement ${disposition} tolerance. Required literal output: ${reply}.`);
         expect(prompt).not.toContain("tolerance check MATCH");
+        }
         expect(await readdir(dir)).not.toContain("result.txt");
         return {format:"schema",content:JSON.stringify({items:items.filter(i=>i.judged).map(i=>({id:i.id,verdict:pass?"PASS":"PARTIAL",why:"review"}))})};
       }});
@@ -69,6 +79,13 @@ async function prepare(actual = "24.979999999", candidate = "PASS", authorized =
 }
 
 describe("approved staged Fusion results",()=>{
+  it.each([["14","PASS"],["14.0","FAIL"]])("separates the comparison of %s from task compliance", async(actual,expected)=>{
+    const {vote,delivery}=await prepare(actual,expected,true,true);
+    const v=await vote(expected);
+    expect(v.execution?.resultCheck?.code).toBe("MATCH");
+    expect(v.green).toBe(true);
+    expect(await delivery.publish(()=>v.green)).toBe(true);
+  });
   it.each([["25.02","PASS","PASS"],["25.020000001","PASS","FAIL"],["24.979999999","PASS","FAIL"],["24.98","FAIL","PASS"]])(
     "stages actual %s from proposal %s, publishes %s",async(actual,proposal,expected)=>{
       const {delivery,previews,result,vote}=await prepare(actual,proposal);

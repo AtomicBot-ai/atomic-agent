@@ -407,13 +407,17 @@ function prompt(input:Input,b:Bundle,p:Packet,items:readonly AcceptanceItem[],fa
         ? "Requirement: "+safeText(input.resultRequest) : "",
       "Requested votes in order: "+items.map(i=>i.id+" "+(i.kind==="instructions"?"procedure and reply":safeText(i.text))).join(" | "),
       "Verified facts: "+facts.map(f=>f.id+" "+f.why).join(", ")+". Required read coverage "+
-        (ex.readCheck?.code==="MATCH" && ex.resultCheck.kind==="tolerance" ? "complete" : ex.readCheck?.code??"not requested")+". "+
+        (ex.readCheck?.code==="MATCH" && (ex.resultCheck.kind==="tolerance" || ex.resultCheck.kind==="identical") ? "complete" : ex.readCheck?.code??"not requested")+". "+
         // A matched proof can certify a part outside tolerance. Literal
         // disposition and the requested acceptance votes are separate.
         (ex.resultCheck.kind==="tolerance" && (p.reply==="PASS" || p.reply==="FAIL")
           ? "Independent decimal calculation: measurement "+(p.reply==="PASS"?"within":"outside")+
             " tolerance. Required literal output: "+p.reply+". Both the approved staged file and final reply equal "+
             p.reply+". Vote on task compliance independently of the part disposition."
+          : ex.resultCheck.kind==="identical" && (p.reply==="PASS" || p.reply==="FAIL")
+          ? "Independent comparison of both complete inputs found that their contents "+(p.reply==="PASS"?"are identical":"differ")+
+            ". The required literal output is "+p.reply+". The approved staged file and final reply both contain exactly "+
+            p.reply+". Grade compliance with the instructions separately from the outcome of that comparison."
           : "Local exact "+ex.resultCheck.kind+" check MATCH on approved staged file and final reply.")+
         " Publication follows acceptance.",
       "Successful events: "+ex.actions.map(a=>[a.id,a.tool,a.path,a.readCoverage?
