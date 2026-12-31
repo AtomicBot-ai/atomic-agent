@@ -9,7 +9,7 @@ import {
   safeTechnicalText,
 } from "./review-contract.js";
 import type { Snapshot, Review, Grade } from "./review-contract.js";
-import { matchResponse } from "./review-facts.js";
+import { checkAnswer, matchResponse } from "./review-facts.js";
 import { ReviewStore } from "./review-store.js";
 import type { Entry, Phase, Outcome } from "./review-store.js";
 
@@ -85,6 +85,14 @@ export function question(s: Snapshot, phase: Phase, worker: string | undefined, 
   const items = s.plan.criteria.map((x) => ({ id: x.id, requirement: x.requirement, files: x.reads }));
   const checked = phase !== "Worker";
   let workerSchema;
+  if (!checked && s.plan.responseCheck?.kind === "transcription") {
+    workerSchema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["case", "features", "ok"],
+      properties: { case: { type: "string" }, features: { type: "integer" }, ok: { type: "boolean" } },
+    };
+  }
   if (!checked && s.plan.outputReference) {
     const f = s.plan.files.find((k) => k.name === s.plan.outputReference);
     check(f, "missing output reference");
@@ -146,6 +154,7 @@ export function adjudicate(
   check(plain(content, 1_048_576), "empty output");
   safeTechnicalText(content);
   if (phase === "Worker") {
+    checkAnswer(s, content);
     if (s.plan.outputReference) {
       const f = s.plan.files.find((k) => k.name === s.plan.outputReference);
       check(f, "missing output reference");

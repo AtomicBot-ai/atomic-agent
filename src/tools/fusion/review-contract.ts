@@ -106,6 +106,12 @@ export type Grade = "PASS" | "RISERVA" | "FAIL";
 export type Identity = { kind: "patch" | "archiveAB" | "snapshot"; sha256: string; incrementSha256: string };
 export type Criterion = { id: string; requirement: string; reads: string[] };
 export type Attachment = { name: string; offset: number; bytes: number; sha256: string };
+export type ResponseCheck =
+  | { kind: "axis" | "gap" | "pitch"; file: string }
+  | { kind: "number"; file: string; path: string[] }
+  | { kind: "equal"; file: string; other: string }
+  | { kind: "receiptFields" | "transcription"; file: string; case: string; features: number };
+
 export type Fact =
   | { kind: "axis"; file: string }
   | { kind: "gap"; file: string }
@@ -130,6 +136,7 @@ export type Plan = {
   model?: string;
   operations?: string[];
   checks?: Fact[];
+  responseCheck?: ResponseCheck;
   outputReference?: string;
   originalInventory?: string;
   findings?: { id: string; criterion: string; file: string }[];
@@ -259,6 +266,7 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     "checks",
     "originalInventory",
     "reviewers",
+    "responseCheck",
     "outputReference",
     "findings",
     "close",
@@ -340,6 +348,17 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     );
     files.add(f.name);
     names.add(f.name.toLowerCase());
+  }
+  if (plan.responseCheck !== undefined) {
+    const rule = plan.responseCheck;
+    const required = plan.criteria.flatMap((c) => c.reads);
+    requireEvidence(
+      plan.source === "runtime" &&
+        !plan.outputReference &&
+        required.includes(rule.file) &&
+        (rule.kind !== "equal" || required.includes(rule.other)),
+      "unbound response verifier",
+    );
   }
   if (plan.outputReference !== undefined) {
     requireEvidence(

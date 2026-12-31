@@ -255,6 +255,38 @@ describe("evidence lifecycle", () => {
   });
 });
 describe("source and verdict contracts", () => {
+  it.each([
+    ["gap", '{"shift":1.000000001e-8}', "FAIL", "PASS"],
+    ["axis", '{"axis":[0.9999999989999999,8e-9,8e-9]}', "FAIL", "PASS"],
+    ["pitch", '{"height":-24,"turns":2}', "-12", "12"],
+    ["number", '{"points":[[12,3,14]]}', "14", "3"],
+    ["receiptFields", '{"case":"P","features":1.0,"bodies":0,"cad_verified":true}', "FAIL", "PASS"],
+    [
+      "transcription",
+      '{"case":"P","features":2,"bodies":0,"cad_verified":true}',
+      '{"case":"P","features":2,"ok":false}',
+      '{"case":"P","features":1,"ok":false}',
+    ],
+  ])("blocks a wrong Worker observation for %s", (kind, raw, good, bad) => {
+    const responseCheck = {
+      kind,
+      file: "req.txt",
+      ...(kind === "number" ? { path: ["points", "0", "2"] } : {}),
+      ...(["receiptFields", "transcription"].includes(kind) ? { case: "P", features: 1 } : {}),
+    } as Plan["responseCheck"];
+    const { plan, data } = setup({ responseCheck }, raw);
+    const snap = store.snapshot(store.create(plan, data));
+    expect(adjudicate(snap, "Worker", good).approved).toBe(true);
+    expect(() => adjudicate(snap, "Worker", bad)).toThrow();
+  });
+  it("uses the supplied inputs for equality even if the answer is valid text", () => {
+    const s = setup({ responseCheck: { kind: "equal", file: "req.txt", other: "second" } });
+    s.plan.files.push({ name: "second", offset: Buffer.byteLength(s.data), bytes: 3, sha256: sha("end") });
+    s.plan.criteria[0]!.reads.push("second");
+    const plan = freezePlan(s.plan, s.data + "end");
+    expect(() => adjudicate(plan, "Worker", "PASS")).toThrow();
+    expect(adjudicate(plan, "Worker", "FAIL").approved).toBe(true);
+  });
   it("assembles UTF-8 bytes and resolves missing mandatory dependencies", () => {
     const { files, subject, ...base } = setup().plan;
     expect(files.length).toBe(1);

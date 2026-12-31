@@ -54,7 +54,102 @@ export function matchResponse(text: string, reference: string) {
   );
 }
 
+// A provider's PASS is a claim. This check is driven by the operator's
+// original inputs. The expected value never enters a generation prompt.
+export function checkAnswer(s: Snapshot, answer?: string) {
+  const rule = s.plan.responseCheck;
+  if (!rule) return;
+  const source = (name: string) => {
+    const f = s.plan.files.find((x) => x.name === name);
+    check(f, "missing response source");
+    return Buffer.from(s.data)
+      .subarray(f.offset, f.offset + f.bytes)
+      .toString("utf8");
+  };
+  const raw = source(rule.file);
+  const verdict = (pass: boolean) => {
+    if (answer !== undefined) check(answer.trim() === (pass ? "PASS" : "FAIL"), "wrong measured verdict");
+  };
+  const numeric = (n: number) => {
+    check(typeof n === "number" && Number.isFinite(n), "missing finite measurement");
+    if (answer !== undefined) {
+      check(
+        /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(answer.trim()) && Number(answer) === n,
+        "wrong numeric answer",
+      );
+    }
+  };
+  if (rule.kind === "equal") {
+    shape(rule, ["kind", "file", "other"]);
+    check(rule.file !== rule.other, "same source");
+    return verdict(raw === source(rule.other));
+  }
+  const { tokens, value } = readJson(raw);
+  if (rule.kind === "number") {
+    shape(rule, ["kind", "file", "path"]);
+    check(Array.isArray(rule.path) && rule.path.length > 0 && rule.path.length <= 24, "invalid path");
+    let v = value;
+    for (const key of rule.path) {
+      if (Array.isArray(v)) {
+        check(
+          typeof key === "string" && /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < v.length,
+          "invalid array index",
+        );
+        v = v[Number(key)];
+        continue;
+      }
+      const o = map(v);
+      check(plain(key, 128) && Object.hasOwn(o, key), "missing field");
+      v = o[key];
+    }
+    check(typeof v === "number", "expected numeric field");
+    return numeric(v);
+  }
+  const v = map(value);
+  if (rule.kind === "receiptFields" || rule.kind === "transcription") {
+    shape(rule, ["kind", "file", "case", "features"]);
+    check(
+      s.plan.scope === "offline" &&
+        plain(rule.case, 128) &&
+        v.case === rule.case &&
+        Number.isSafeInteger(rule.features) &&
+        rule.features > 0 &&
+        Object.hasOwn(v, "features") &&
+        Object.hasOwn(v, "bodies") &&
+        Object.hasOwn(v, "cad_verified"),
+      "invalid receipt projection",
+    );
+    const ok =
+      tokens.get("/features") === String(rule.features) &&
+      tokens.get("/bodies") === "0" &&
+      v.cad_verified === true;
+    if (rule.kind === "receiptFields") return verdict(ok);
+    check(
+      Number.isSafeInteger(v.features) && tokens.get("/features") === String(v.features),
+      "integer transcription required",
+    );
+    if (answer !== undefined)
+      check(
+        matchResponse(answer, JSON.stringify({ case: v.case, features: v.features, ok })),
+        "incorrect transcription",
+      );
+    return;
+  }
+  shape(rule, ["kind", "file"]);
+  if (rule.kind === "axis") return verdict(axisStatus(v.axis).status === "resolved");
+  if (rule.kind === "gap") {
+    check(typeof v.shift === "number" && v.shift >= 0, "non-negative gap required");
+    return verdict(scaled(v.shift) <= scaled(1e-8));
+  }
+  if (rule.kind === "pitch") {
+    check(typeof v.height === "number" && typeof v.turns === "number" && v.turns > 0, "invalid pitch data");
+    return numeric(v.height / v.turns);
+  }
+  throw new Error("Evidence: unknown response verifier");
+}
+
 export function technical(s: Snapshot) {
+  checkAnswer(s);
   const raw = Buffer.from(s.data);
   function source(name: string) {
     const f = s.plan.files.find((x) => x.name === name);
