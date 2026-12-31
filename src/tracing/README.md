@@ -31,6 +31,7 @@ Example endpoints (check each backend's own docs for the current URL and auth):
 - Jaeger, local: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`.
 - Phoenix, local: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:6006`.
 - Langfuse Cloud: `OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel`, `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<base64 of public-key:secret-key>`.
+- LangWatch Cloud: `OTEL_EXPORTER_OTLP_ENDPOINT=https://app.langwatch.ai/api/otel`, `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<API key>`.
 - W&B Weave: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://trace.wandb.ai/otel/v1/traces`, `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<base64 of api:API-key>,project_id=<entity>/<project>`.
 
 ## Task-specific reading
