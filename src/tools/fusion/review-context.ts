@@ -51,3 +51,43 @@ export function inconsistentVote(grade: string, reason: string): boolean {
     );
   return !!conclusion && conclusion[1]!.toUpperCase() !== grade;
 }
+
+// Plain id-keyed tables only. A receipt proves which bytes were read, not
+// which measurement was found. Expose only numeric cells explicitly named by
+// the operator and never pass through adjacent text, unrequested rows or keys.
+export function requestedMeasurements(csv: string, request: string): string | undefined {
+  if (csv.length > 256 * 1024 || /["\0]/.test(csv)) return;
+  const [header, ...lines] = csv
+    .replace(/^\uFEFF/, "")
+    .trimEnd()
+    .split(/\r?\n/);
+  if (!header || !lines.length || lines.length > 4096) return;
+  const fields = header.split(",");
+  if (
+    fields.length > 64 ||
+    fields[0] !== "id" ||
+    new Set(fields).size !== fields.length ||
+    !fields.every((f) => /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(f))
+  )
+    return;
+  const mentioned = new Set(request.match(/[A-Za-z0-9_]+/g));
+  const indices = fields.flatMap((f, i) => (i && mentioned.has(f) ? [i] : []));
+  if (!indices.length || indices.length > 8) return;
+  const selected: string[][] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const row = line.split(",");
+    const id = row[0]!;
+    if (row.length !== fields.length || !/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(id) || seen.has(id)) return;
+    seen.add(id);
+    if (!mentioned.has(id)) continue;
+    const values = indices.map((i) => row[i]!);
+    if (selected.length >= 16 || !values.every((v) => /^[+-]?\d{1,15}(?:\.\d{1,15})?$/.test(v))) return;
+    selected.push([id, ...values]);
+  }
+  if (!selected.length) return;
+  return (
+    "Verified numeric CSV projection (other cells omitted):\n" +
+    [["id", ...indices.map((i) => fields[i])], ...selected].map((row) => row.join(",")).join("\n")
+  );
+}

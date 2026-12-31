@@ -487,6 +487,33 @@ describe("Portable Judge V2.24",()=>{
       expect(d.briefs).toHaveLength(0);
     }
   }));
+  it.each(["current","changed","changed-after","range"])("binds only the requested numeric cells from a verified CSV: %s",scenario=>temp(async dir=>{
+    const goal="Leggi misure.csv. P2 diff_mm3 con tolleranza 0.01 mm3";
+    const path="misure.csv";
+    const original="id,file,diff_mm3\nP2,private.step,456.000000\nP3,secret.step,222.000000";
+    writeFileSync(join(dir,path),original);
+    const prompts:string[]=[];
+    const d=deps(dir,async o=>{
+      prompts.push(o.prompt);
+      if(scenario==="changed-after")writeFileSync(join(dir,path),original.replace("456","654"));
+      return fileResponse("PASS");
+    },{resolveOriginalRequest:()=>scenario==="range"?"Leggi righe 1-2 di misure.csv. P2 diff_mm3":goal});
+    const old=d.runTurn;
+    d.runTurn=async(s,m,o)=>{
+      const emit=(event:unknown)=>o.eventHook?.({type:"llm_event",event} as never);
+      const args={path,offset:1,limit:scenario==="range"?2:10};
+      const result=await osFsReadTool.run(args,context(dir));
+      emit({type:"tool_call_parsed",batchIndex:0,call:{tool:"os.fs.read",args}});
+      emit({type:"tool_call_executed",batchIndex:0,result});
+      if(scenario==="changed")writeFileSync(join(dir,path),original.replace("456","654"));
+      return old(s,m,o);
+    };
+    const res=await buildFusionDelegateTool(d).run({tasks:[{id:"csv",instructions:"Leggi misure.csv e riporta il dato richiesto."}]},context(dir));
+    const text=prompts.join("\n");
+    expect(text.includes("P2,456.000000")).toBe(["current","changed-after"].includes(scenario));
+    expect(text).not.toMatch(/private\.step|secret\.step|222\.000000|654\.000000/);
+    if(scenario.startsWith("changed"))expect(res.details.tasks).toMatchObject([{judge:{green:false}}]);
+  }));
   it("rejects mandatory reads without an evidence Judge before dispatch", () => temp(async dir => {
     const d = deps(dir, async()=>fileResponse("PASS"));
     const res = await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,requiredReads:[{path:"input.txt"}]}))},context(dir));

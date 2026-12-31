@@ -619,6 +619,12 @@ The independent plan can bind a named reader to a single role and normalize
 workspace paths. Conflicts, ambiguous owners and out-of-scope paths fail.
 Use relative slash-separated paths in requiredReads.
 
+For plain comma-separated tables keyed by id, a complete verified read can
+supply the numeric cells the user named by file, row ID and column. The Judge
+gets a projection only, with the original file digest checked again after
+inference. Unsupported dialects, unlisted data, ranges, failed reads and
+unverified changes cannot supply measurements through this path.
+
 The details include judgeEvidence (standard, automatic or configured) and,
 when available, the SHA-256 and length of the trimmed, redacted request.
 Both Judge paths receive that context as quoted data, scoped to the current

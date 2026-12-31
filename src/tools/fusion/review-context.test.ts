@@ -1,3 +1,4 @@
+import { requestedMeasurements } from "./review-context.js";
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { directOnly, reviewerContext, inconsistentVote } from "./review-context.js";
@@ -110,3 +111,19 @@ describe("OP3 mandate", () => {
     expect(validVotes([{ id: "a", pass: true, why: "Quindi FAIL." }], ["a"], false)).toBe(false);
   });
 });
+
+it("understands explicit prohibitions in a mixed P3 job", () => {
+  const tasks = [
+    task("A", "Non leggere né scrivere file.", "build"),
+    task("B", "Rispondi senza strumenti.", "review"),
+  ];
+  const p = verifyReadPlan(tasks, "Nessuna scrittura o lettura di file e nessuna esecuzione.");
+  expect(p).toEqual({ ok: true, repairs: [] });
+  expect(verifyReadPlan([task("A", "Leggi a.txt")], "Nessuna scrittura o lettura di file.").ok).toBe(false);
+});
+it.each(["id,x\nA,1\nA,2", "id,x\nA,formula", "id,x\nA,1,3", "id,x,x\nA,1,2", 'id,x\nA,"4"', "id,x\nB,2"])(
+  "withholds ambiguous or unrequested cells %s",
+  (data) => {
+    expect(requestedMeasurements(data, "A x")).toBeUndefined();
+  },
+);

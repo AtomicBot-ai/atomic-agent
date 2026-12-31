@@ -15,7 +15,7 @@ export function readObligations(source:string, workspace?:string, assignments?:M
   const commands = /(?<!\.)\b(read|leggi|legge|lettura di|leggere|consultare|consulta|consult|esamina|examine)\b/gi;
   for (const match of source.matchAll(commands)) {
     const prefix=source.slice(Math.max(0,match.index-65),match.index);
-    if (/\b(?:not|never|don't|non|senza|without|no need to|already|già|non scrivere (?:o|né)|senza scrivere (?:o|né)|do not write or)\s*$/i.test(prefix)) continue;
+    if (/\b(?:not|never|don't|non|senza|without|no need to|already|già|nessuna(?:\s+scrittura\s+(?:o|né))?|no writing or|non scrivere (?:o|né)|senza scrivere (?:o|né)|do not write or)\s*$/i.test(prefix)) continue;
     const owner=/\b(explore|build|plan|review|utility)(?:\s+assegna\s+la)?\s*$/i.exec(prefix)?.[1]?.toLowerCase();
     const tail=source.slice(match.index+match[0].length).replace(/\bos\.fs\.read\b/gi," ").replace(/\bPASS\s+(?:o|or)\s+FAIL\b/gi," ");
     const clause=tail.split(/(?:[;\n!?]|\.(?=\s|$)|\b(?:then|poi|write|scrivi|create|crea|produce|genera|save|salva|without|senza|read|leggi|legge|lettura di|decide|restituisci|riporta)\b)/i,1)[0]!;
@@ -61,7 +61,7 @@ export function verifyReadPlan(tasks:DelegateTask[], request?:string, inferBrief
   const planned = tasks.map(t => inferBrief ? readObligations(t.instructions,workspace) : []);
   if (planned.some(p=>!p)) return failure;
   // A negative user instruction cannot be overruled by a proposed read.
-  if(request && /\b(?:do not read|without reading|no reading|non leggere|senza leggere|nessuna lettura)\b/i.test(request)
+  if(request && /\b(?:do not read|without reading|no reading|non leggere|senza leggere|nessuna(?: scrittura (?:o|né))? lettura)\b/i.test(request)
      && tasks.some((task,i)=>task.requiredReads?.length || planned[i]?.length)) return failure;
   const authoritative=tasks.map(()=>new Map<string,RequiredRead>());
   for(const item of source) {

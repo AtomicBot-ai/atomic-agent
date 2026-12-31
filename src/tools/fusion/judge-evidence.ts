@@ -5,10 +5,10 @@ import { checkRequiredReads, type ReadCheck } from "./required-reads.js";
 import {checkListings,type ListingCheck} from "./listing-prerequisites.js";
 import {checkTerminal, requiresReceipt, type TerminalCheck} from "./terminal-contract.js";
 import {listingProof, type ListingProof} from "./procedure-proof.js";
-import {parseReadCoverage} from "../os/fs/fs-read-coverage.js";
+import {hashReadContent,parseReadCoverage} from "../os/fs/fs-read-coverage.js";
 import { SessionEvidence, committedReply, readArguments, type LegInfo } from "./session-evidence.js";
 export type { LegInfo } from "./session-evidence.js";
-import { reviewerContext, safeText } from "./review-context.js";
+import { requestedMeasurements, reviewerContext, safeText } from "./review-context.js";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentLoopEvent } from "../../agent/agent-contract.js";
@@ -330,7 +330,27 @@ async function collect(input:Input):Promise<Bundle>{
     const proof=input.inputProofs?.find(p=>p.path===name);
     if(!proof || proof.digest!==files.find(f=>f.path===name)?.digest)blocked.push("unverified input "+name);
   }
-  return {files,blocked,...exactProof(input.task.instructions,files.filter(f=>!input.task.evidenceInputs?.includes(f.path)))};
+  const exact=exactProof(input.task.instructions,files.filter(f=>!input.task.evidenceInputs?.includes(f.path)));
+  const reads=input.execution?.readCheck;
+  if(reads?.code==="MATCH" && input.resultRequest && !input.resultProof && !paths.length){
+    const request=safeText(input.resultRequest);
+    const names=new Set(request.match(/[A-Za-z0-9_./-]+\.csv\b/gi));
+    for(const read of input.task.requiredReads??[]){
+      if(input.signal.aborted || read.startLine!==undefined || read.endLine!==undefined || !names.has(read.path))continue;
+      const actions=input.execution?.actions?.filter(a=>reads.actionIds.includes(a.id) && norm(a.path)===norm(read.path));
+      if(!actions?.length)continue;
+      try{
+        const buf=await judgeFile(input.workingDir,read.path);
+        if(!buf || buf.length>256*1024 || !actions.every(a=>a.readCoverage?.prefixHash===hashReadContent(buf))){
+          blocked.push(read.path);
+          continue;
+        }
+        const text=requestedMeasurements(new TextDecoder("utf-8",{fatal:true}).decode(buf),request);
+        if(text)files.push({path:read.path,text,digest:sha(buf)});
+      }catch{blocked.push(read.path);}
+    }
+  }
+  return {files,blocked,...exact};
 }
 
 // Allocate a fair share first, then redistribute space left by shorter files.
