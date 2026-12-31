@@ -168,9 +168,14 @@ export class ResultProof {
       if (expected && hint) this.gate.notice += " " + hint;
       if(expected && !write && this.rule.kind==="identical" && this.delivery){
         this.gate.writeReady=true;
-        this.gate.notice="Both required reads are complete. Next call os.fs.write on "+JSON.stringify(this.rule.output)+
-          " with exactly PASS for identical inputs or FAIL for different inputs. "+
-          "The requested file is still missing. Reply only after the write succeeds or if blocked.";
+        const call=(content:string)=>JSON.stringify({tool:"os.fs.write",args:{path:this.rule.output,content}});
+        this.gate.notice=[
+          "The two complete input reads are recorded. Reading is now disabled. Do not request more reads.",
+          "Choose the next os.fs.write call using the observed contents. Only one call.",
+          "For identical contents use "+call("PASS")+".",
+          "For different contents use "+call("FAIL")+".",
+          "Wait for the result of the write before replying. If blocked, describe the blocker instead.",
+        ].join("\n");
       }
     }
   }
