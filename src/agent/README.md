@@ -44,7 +44,7 @@ Read docs/batching.md for dispatch, docs/recovery.md for failures/progress, and 
 
 The injected [compaction control](compaction-control.ts) runs at a safe boundary before inference, after completed batches. The loop supplies the same pure prompt input as step inference, then drains late steering. Runtime owns subcalls and persistence; see [context compaction](../runtime/docs/compaction.md).
 
-## Fusion task receipts (Advisor 2.29 OP4)
+## Fusion task receipts (Advisor 2.29 Stable)
 
 [Turn receipts](fusion-receipts.ts) fold only execution metadata from completed
 delegations in the current orchestrator turn. A status request gets a short

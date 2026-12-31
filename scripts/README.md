@@ -22,6 +22,6 @@ Read [AGENTS.md](AGENTS.md) before script changes. [Bundling](docs/bundling.md) 
 
 [Advisor outcome labels](advisor-outcomes.mjs) project the pinned Windows
 renderer and turn summary assets. [The offline check](check-advisor-outcomes.mjs)
-takes the original 2.28 renderer folder and optionally the packaged OP4 folder.
+takes the original 2.28 renderer folder and optionally the packaged 2.29 Stable folder.
 It verifies both input digests, script parsing, mixed and single-call labels,
 and the separation of actual failures from holds, refusals and direct answers.

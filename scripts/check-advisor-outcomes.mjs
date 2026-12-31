@@ -13,8 +13,8 @@ const load = name => {
   new Script(text);
   if (process.argv[3]) {
     const expected=readFileSync(join(process.argv[3],name),"utf8");
-    assert.equal(text.replaceAll("2.28 Stable","2.29 RC OP4").replaceAll("2.28","2.29")
-      .replaceAll("v228-stable","v229-rc-op4").replaceAll("atomic-advisor-fusion-228","atomic-advisor-fusion-229")===expected,true);
+    assert.equal(text.replaceAll("2.28 Stable","2.29 Stable").replaceAll("2.28","2.29")
+      .replaceAll("v228-stable","v229-stable").replaceAll("atomic-advisor-fusion-228","atomic-advisor-fusion-229")===expected,true);
   }
   return text;
 };

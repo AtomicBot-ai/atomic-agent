@@ -599,7 +599,7 @@ Explicit named reads include references such as "riportati in misure.json".
 The parser cannot identify an unnamed file. Use full mode when the whole dossier
 is mandatory. In assisted mode each referenced input must exist in the inventory.
 
-### Workstation checks (RC OP4)
+### Workstation checks (2.29 Stable)
 
 A finished task releases its own ephemeral runtime state after its last leg.
 A requested completion summary is assembled from task statuses and Judge
@@ -730,7 +730,7 @@ can preserve a complete prefix and retry at the last named top-level definition
 or private helper. A second invalid attempt holds the run. Unknown completion
 suspends it for inspection. Keep tests outside the model session, in an isolated
 runner after operator review. Only accepted artifacts can be exported through
-the [operator commands](../../cli/README.md#advisor-229-rc-finale).
+the [operator commands](../../cli/README.md#advisor-229-stable).
 
 ### Accounting
 
