@@ -72,11 +72,13 @@ export async function advisorCommand(args:string[]):Promise<number> {
     }
     const review= (await import("../tools/fusion/review-self-test.js")).testReview(report.workingDir);
     const judgeGap=await (await import("../tools/fusion/judge-gap-self-test.js")).testJudgeGap(report.workingDir);
-    const proof={...evidence,scheduling,control,simulated,review,judgeGap,passed:judgeGap.passed && review.passed && simulated.join(",")==="judge/claude-cli,judge/chatgpt-sub-2,advisor/claude-cli,advisor/chatgpt-sub-2" && evidence.passed && scheduling.passed && control.passed};
+    const recovery228=await (await import("../tools/fusion/review-smoke.js")).testEvidenceRecovery(report.workingDir);
+    const proof={...evidence,scheduling,control,simulated,review,judgeGap,recovery228,passed:recovery228.passed && judgeGap.passed && review.passed && simulated.join(",")==="judge/claude-cli,judge/chatgpt-sub-2,advisor/claude-cli,advisor/chatgpt-sub-2" && evidence.passed && scheduling.passed && control.passed};
     const {writeFileSync}=await import("node:fs");
     const {join}=await import("node:path");
     writeFileSync(join(report.workingDir,"evidence-227.json"),JSON.stringify(proof,null,2),{flag:"wx"});
-    process.stdout.write(JSON.stringify({...report,evidence:proof},null,2)+"\n");
+    writeFileSync(join(report.workingDir,"evidence-228.json"),JSON.stringify(proof,null,2),{flag:"wx"});
+    process.stdout.write(JSON.stringify({...report,fixtureVersion:report.version,version:"2.28",evidence:proof},null,2)+"\n");
     return proof.passed && report.passed && report.negativePassed?0:1;
   }
   const hash=createHash("sha256");
