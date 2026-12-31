@@ -763,6 +763,10 @@ async function runOneTask(
   let advisorShell = false;
   // One latch per task, shared by its successive worker legs only.
   const receipt = receiptOnly(task) ? {due:false} : deps.resultGate?.(task.id);
+  // A verified, complete comparison needs only the already-authorised write
+  // or a terminal reply. Always keep refusal and hand-back possible.
+  const resultToolAllowed = (name:string) => name==="reply" || name==="os.fs.write" ||
+    (name==="os.fs.read" && !(receipt && "writeReady" in receipt && receipt.writeReady));
   const legs:WorkerLeg[] = [];
   let restartAfterAdvice = false;
   let fileOnly = true;
@@ -1501,7 +1505,7 @@ async function runOneTask(
       ...(options.turnModel === undefined ? {} : { model: options.turnModel }),
       maxSteps: remaining,
       taskMaxDurationMs: timeoutMs + queueBudgetMs,
-      toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+      toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? resultToolAllowed : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
       toolRole: WORKER_TOOL_ROLE,
       ...(options.workerReasoning === undefined
         ? {}
@@ -1738,7 +1742,7 @@ async function runOneTask(
         model: stage.model,
         maxSteps: limit,
         taskMaxDurationMs: timeoutMs,
-        toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+        toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? resultToolAllowed : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
         toolRole: WORKER_TOOL_ROLE,
         signal: AbortSignal.any([sharedSignal, cap.signal]),
         eventHook: (event) => {
@@ -2134,7 +2138,7 @@ async function runOneTask(
           ...(replacement.turnModel === undefined ? {} : { model: replacement.turnModel }),
           maxSteps: replacementSteps,
           taskMaxDurationMs: replacementMs,
-          toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? name=>["os.fs.read","os.fs.write","reply"].includes(name) : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
+          toolFilter: withParentToolFilter(withParentToolFilter(workerToolFilterFor(task.agentProfile?.tools), options.parentToolFilter), receipt && "resultWrite" in receipt && receipt.resultWrite ? resultToolAllowed : task.evidenceInputs?.length || task.repairOnly ? name=>["os.fs.read","os.fs.grep","os.fs.list","os.fs.write","os.fs.edit","reply","finish"].includes(name) : undefined),
           ...(receipt ? {fusionReceipt:receipt} : {}),
           toolRole: WORKER_TOOL_ROLE,
           signal: AbortSignal.any([

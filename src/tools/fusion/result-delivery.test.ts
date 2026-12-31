@@ -42,6 +42,11 @@ async function prepareWithRequest(goal:string,actual:string,candidate:string,aut
     parsedCall("os.fs.read",{path});
     executed(await osFsReadTool.run({path},ctx));
   }
+  if(comparison){
+    expect(proof.gate.writeReady).toBe(true);
+    expect(proof.gate.notice).toContain("os.fs.write");
+    expect(proof.gate.notice).toContain("result.txt");
+  }
   const previews:unknown[]=[];
   const gate = new ApprovalGate({emit:r=>{
     previews.push(r.preview);

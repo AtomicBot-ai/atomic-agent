@@ -12,7 +12,7 @@ type Kind = TechnicalKind | "literal" | "code" | "join" | "sum";
 type Rule = { kind: Kind; output: string; inputs: RequiredRead[]; literal?: string; field?: string };
 type Action = NonNullable<ExecutionEvidence["actions"]>[number];
 export type ResultCheck = { kind: Kind; code: "MATCH" | "UNPROVEN" | "FILE_MISMATCH" | "REPLY_MISMATCH" };
-export type ResultGate = { mode: "result"; due: boolean; notice?: string; resultWrite?: ResultDelivery };
+export type ResultGate = { mode: "result"; due: boolean; writeReady?:boolean; notice?: string; resultWrite?: ResultDelivery };
 export const resultHash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 // An entire, unconditional request must match. Never treat a fragment, example,
@@ -101,9 +101,11 @@ export class ResultProof {
     this.history.length = 0;
     this.gate.due = false;
     delete this.gate.notice;
+    delete this.gate.writeReady;
   }
   observe(a: Action, visible: string, writeHash?: string) {
     if (a.terminal) return;
+    delete this.gate.writeReady;
     if (this.gate.due) {
       this.written = undefined;
       return;
@@ -164,6 +166,12 @@ export class ResultProof {
         : write ? "Saved value did not match the requested transformation. Recalculate before correcting it."
         : "Inputs obtained. Calculate the requested value and write only that value once.";
       if (expected && hint) this.gate.notice += " " + hint;
+      if(expected && !write && this.rule.kind==="identical" && this.delivery){
+        this.gate.writeReady=true;
+        this.gate.notice="Both required reads are complete. Next call os.fs.write on "+JSON.stringify(this.rule.output)+
+          " with exactly PASS for identical inputs or FAIL for different inputs. "+
+          "The requested file is still missing. Reply only after the write succeeds or if blocked.";
+      }
     }
   }
   private value() {
