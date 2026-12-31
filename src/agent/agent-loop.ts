@@ -1378,7 +1378,7 @@ export class AgentLoop {
     if (delegated) for (const [model,p] of plannerUsage) {
       this.deps.onEvent?.({type:"fusion_worker",taskId:"fusion.delegate",title:"Fusion",
         role:"orchestrator",phase:"escalated",model,
-        summary:"Consumi V2.24 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
+        summary:"Consumi V2.29 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
           " out "+p.output+(p.missing?" (partial)":"")});
     }
     return finalizeAgentTurn({

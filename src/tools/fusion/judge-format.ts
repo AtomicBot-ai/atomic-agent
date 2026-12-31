@@ -1,3 +1,4 @@
+import { inconsistentVote } from "./review-context.js";
 import type { ResponseFormatJsonSchema } from "../../llm/provider/completion-types.js";
 
 export type JudgeFormat = { grammar:string; responseFormat:ResponseFormatJsonSchema };
@@ -35,6 +36,7 @@ export function validVotes(rows:unknown,ids:readonly string[],evidence:boolean):
   const pending=new Set(ids);
   return rows.every(row=>{
     if(!row || !pending.delete(row.id) || typeof row.why!=="string" || !row.why.trim())return false;
+    if(inconsistentVote(evidence ? row.verdict : row.pass ? "PASS" : "FAIL",row.why))return false;
     if(!evidence)return typeof row.pass==="boolean" && Object.keys(row).every(k=>["id","pass","why"].includes(k));
     return votes.includes(row.verdict) && Object.keys(row).every(k=>["id","verdict","why","quote","actionIds"].includes(k))
       && (row.quote==null || typeof row.quote==="string")

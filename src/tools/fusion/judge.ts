@@ -1,3 +1,4 @@
+import { reviewerContext } from "./review-context.js";
 import { judgeFormat, validVotes } from "./judge-format.js";
 import { legacyRead, type RequiredRead } from "./required-reads.js";
 import { evidenceJudge, type Decision } from "./judge-evidence.js";
@@ -292,6 +293,7 @@ export function renderJudgePrompt(input: {
   items: readonly AcceptanceItem[];
   facts: readonly ItemVerdict[];
   evidence: string;
+  request?: string | undefined;
 }): string {
   const judged = input.items.filter(
     (item) => !input.facts.some((fact) => fact.id === item.id),
@@ -299,6 +301,7 @@ export function renderJudgePrompt(input: {
   return [
     "You are a strict acceptance judge. A worker says it finished the task below. Do not trust it: find where the work does NOT meet each item. Rule only from the evidence shown. If the evidence does not show an item is met, it is not met.",
     "",
+    reviewerContext(input.request)?.prompt ?? "",
     "## Task",
     input.task.instructions.slice(0, 4_000),
     "",
@@ -431,6 +434,7 @@ export async function judgeTask(input: {
         task: input.task,
         items: input.items,
         facts: factVerdicts,
+        request: input.resultRequest,
         evidence,
       }),
       maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS,

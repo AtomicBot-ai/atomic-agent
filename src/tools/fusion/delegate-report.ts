@@ -76,7 +76,7 @@ export function delegateReport(
       text += "\nINCOMPLETE task rows; see trace taskVerdicts.";
       break;
     }
-    text += "\nAdvisor V2.24 " + compact[i]!;
+    text += "\nAdvisor V2.29 " + compact[i]!;
   }
   const names = issues.map(r=>r.id).join(",");
   const event = overall + (issues.length ? " review=" + (names.length<=135 ? names : issues.length + " tasks") : "");

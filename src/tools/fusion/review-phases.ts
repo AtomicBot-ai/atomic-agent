@@ -1,3 +1,4 @@
+import { inconsistentVote } from "./review-context.js";
 import { batchHint, batchSchema, validateBatch } from "./review-batch.js";
 import {
   evidenceView,
@@ -104,6 +105,8 @@ function diagnostic(error: unknown, phase: Phase) {
   if (error instanceof PythonFault) return error.diagnostic;
   const message = error instanceof Error ? error.message : "";
   switch (message) {
+    case "Evidence: contradictory conclusion":
+      return "Grade and conclusion conflict. Re-evaluate the evidence independently. Give one coherent grade and reason per criterion.";
     case "Evidence: invalid citation":
     case "Evidence: missing or duplicate item":
     case "Evidence: item count":
@@ -171,7 +174,7 @@ export function question(s: Snapshot, phase: Phase, worker: string | undefined, 
     "Obiettivo: " + s.plan.mandate,
     s.plan.instructions?.[phase],
     checked
-      ? "Solo JSON items in ordine (id, grade, reason breve, quotes). Tue citazioni, non del Worker: per ogni file in ordine una sola coppia file e quote breve copiata alla lettera."
+      ? "Solo JSON items in ordine (id, grade, reason breve coerente col voto, quotes). Tue citazioni, non del Worker: per ogni file in ordine una sola coppia file e quote breve copiata alla lettera."
       : "",
     repair ? (checked ? "Correggi il verbale di valutazione." : "Correggi il risultato tecnico.") : "",
   ]
@@ -248,6 +251,7 @@ export function adjudicate(
       );
     }
     allowed.delete(item.id);
+    check(!inconsistentVote(item.grade, item.reason as string), "contradictory conclusion");
     if (item.grade !== "PASS") approved = false;
     if (phase === "Judge") {
       check(["PASS", "FAIL", "PARTIAL", "INSUFFICIENT_EVIDENCE"].includes(item.grade), "invalid Judge vote");

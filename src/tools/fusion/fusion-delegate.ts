@@ -1,4 +1,6 @@
 import { RoleUsage } from "./role-usage.js";
+import { directOnly, reviewerContext } from "./review-context.js";
+import { ORIGINAL_REQUEST_CHAR_BUDGET } from "./worker-prompt.js";
 import { verifyReadPlan } from "./read-plan.js";
 import {delegateReport} from "./delegate-report.js";
 import { withReserve, type SideReserve, type SideSwitch } from "./side-standby.js";
@@ -343,7 +345,10 @@ export function buildFusionDelegateTool(
           { reason: "recursive-delegation" },
         );
       }
-      const mode = deps.resolveRunMode();
+      const currentRequest = deps.resolveOriginalRequest?.(ctx.sessionId);
+      if (directOnly(currentRequest)) return error("Direct answer requested. Do not retry delegation.", {reason:"DIRECT_ONLY"});
+      const configured = deps.resolveRunMode();
+      let mode = configured;
       const workerProviderId = mode.workerProviderId;
       if (mode.effective !== "fusion" || workerProviderId === null) {
         return error(
@@ -357,7 +362,7 @@ export function buildFusionDelegateTool(
         const id=rawArgs.evidencePlanId;
         if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id)||Object.keys(rawArgs).length!==1||
           !deps.agentStateDir||ctx.guest||ctx.incognito||mode.isolation==="worktree"||
-          !deps.resolveOriginalRequest?.(ctx.sessionId)?.includes(id))
+          !currentRequest?.includes(id))
           return error("Explicit authorised evidence plan required.",{field:"evidencePlanId"});
         try{
           const {ReviewStore}=await import("./review-store.js");
@@ -411,8 +416,24 @@ export function buildFusionDelegateTool(
       // own message is the person's "continue", not the job.
       const originalRequest =
         resumedFrom?.originalRequest ??
-        deps.resolveOriginalRequest?.(ctx.sessionId);
-      const readPlan = verifyReadPlan(parsed.tasks, originalRequest, !!mode.judge?.evidence);
+        currentRequest;
+      if (directOnly(originalRequest)) return error("Direct answer requested. Do not retry delegation.", {reason:"DIRECT_ONLY"});
+      const reviewContext = configured.judge ? reviewerContext(originalRequest) : undefined;
+      if(reviewContext && (originalRequest!.trim().length > ORIGINAL_REQUEST_CHAR_BUDGET ||
+        reviewContext.chars > (configured.judge?.evidence?.instructionChars ?? ORIGINAL_REQUEST_CHAR_BUDGET)))
+        return error("Request exceeds review context. Split it before delegating.",{reason:"REVIEW_CONTEXT_LIMIT"});
+      // Defaults apply only to this shared, read-only fan-out. Never opt in to
+      // output inspection, an external plan or an unconfigured provider.
+      const canInfer = !!reviewContext && !!configured.judge && !configured.judge.evidence &&
+        !!deps.escalationComplete && !ctx.guest && configured.isolation !== "worktree" &&
+        !parsed.contract && parsed.tasks.every(t=>!t.files?.length && !t.evidenceInputs && !t.reportFiles && !t.listingPrerequisites && !protectedTask(t));
+      const readPlan = verifyReadPlan(parsed.tasks, originalRequest, !!configured.judge?.evidence || canInfer, ctx.workingDir);
+      const automatic = readPlan.ok && canInfer && parsed.tasks.some(t=>t.requiredReads?.length);
+      if (automatic && configured.judge) {
+        mode = {...configured,judge:{...configured.judge,evidence:{
+          fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true
+        }}};
+      }
       if (!readPlan.ok) return error(readPlan.error, {field:"requiredReads",reason:"UNRESOLVED_READ"});
       for(const task of parsed.tasks){
         const issue=await checkRoot(ctx.workingDir,task);
@@ -1808,8 +1829,8 @@ export function buildFusionDelegateTool(
             };
             let verdict = await judgeTask({
               onJudgeUsage:record,
-              ...(proof && task.id === onlyTask?.id ? { resultProof:proof,
-                ...(originalRequest ? {resultRequest:originalRequest} : {}) } : {}),
+              ...(proof && task.id === onlyTask?.id ? { resultProof:proof } : {}),
+              ...(originalRequest ? {resultRequest:originalRequest} : {}),
               inputProofs:inputPins.get(task.id)??[],
               task,
               execution: actionTraces.get(row.id)?.snapshot(),
@@ -2025,7 +2046,7 @@ export function buildFusionDelegateTool(
             const u=part.usage;
             deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
               title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
-              summary:("Consumi V2.24 | "+row.id+" | "+a.kind+phase+" "+a.model+
+              summary:("Consumi V2.29 | "+row.id+" | "+a.kind+phase+" "+a.model+
                 " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
                 " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
                 .replace(/[\x00-\x1f]/g," ").slice(0,440)});
@@ -2059,7 +2080,7 @@ export function buildFusionDelegateTool(
         return {...row,...audit};
       });
       const audited = results.filter(r => r.advisorReport);
-      const label = v24 ? "V2.24" : "V2.2";
+      const label = "V2.29";
       const outcomeLabel = (r:WorkerTaskResult) => {
         if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
         const disk=r.advisorReport?.verdict;
@@ -2356,6 +2377,8 @@ export function buildFusionDelegateTool(
               peakCloudWorkers: workerGate.peakFor("cloud"),
             } : {}),
             wallMs,
+            ...(judging && reviewContext ? {reviewContext:{sha256:reviewContext.sha256,chars:reviewContext.chars}} : {}),
+            ...(judging ? {judgeEvidence:automatic?"automatic":v24?"configured":"standard"} : {}),
             slowestTaskMs: timings?.slowest?.durationMs ?? 0,
             queueSumMs: timings?.queuedMs ?? 0,
             ...(Number.isFinite(poolSize) ? { slotPoolSize: poolSize } : {}),

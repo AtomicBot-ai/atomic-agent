@@ -276,3 +276,9 @@ describe.skipIf(!exe)("pinned OCP checks", () => {
     expect(() => inspectPython("other.Get()\n" + code, profile)).toThrow("workstation probe");
   });
 });
+it.each(["Judge","Review"] as const)("holds a contradictory %s conclusion before recording the review",role=>{
+ const wrong=JSON.parse(verdict());
+ wrong.items[0].grade="FAIL";
+ wrong.items[0].reason="Entrambe le quote tornano. Quindi PASS.";
+ expect(()=>adjudicate(snap, role,JSON.stringify(wrong))).toThrow(/contradictory conclusion/);
+});

@@ -599,6 +599,40 @@ Explicit named reads include references such as "riportati in misure.json".
 The parser cannot identify an unnamed file. Use full mode when the whole dossier
 is mandatory. In assisted mode each referenced input must exist in the inventory.
 
+### Workstation checks (RC OP3)
+
+The delegation gate checks the active user turn before opening a plan, resuming
+a checkpoint or requesting workers. Explicit direct-only orders in supported
+Italian and English forms stop delegation. [The parser](review-context.ts)
+ignores quoted examples and fences. It is a bounded vocabulary, not a general
+natural-language policy. This gate covers Fusion delegation only.
+
+For a non-guest shared workspace with a configured, reachable Judge and an
+original request, an ordinary fan-out without declared outputs, protected
+operations, contracts, pinned inputs, reports or listing prerequisites can
+activate per-call evidence when a required read is detected. No provider or
+persistent preference changes. Explicit evidence limits take precedence.
+Automatic limits are 20,000 characters per file and brief, 80,000 total file
+characters and 2,400 response tokens, with one evidence recovery opportunity.
+The existing read scope, approval, trace coverage and integrity checks apply.
+The independent plan can bind a named reader to a single role and normalize
+workspace paths. Conflicts, ambiguous owners and out-of-scope paths fail.
+Use relative slash-separated paths in requiredReads.
+
+The details include judgeEvidence (standard, automatic or configured) and,
+when available, the SHA-256 and length of the trimmed, redacted request.
+Both Judge paths receive that context as quoted data, scoped to the current
+assignment, even without staged publication. Split requests longer than
+the worker context limit or an explicit smaller Judge instruction limit.
+The digest describes the prepared context and cannot attest provider attention.
+
+An explicit conflicting final grade in a reason invalidates a vote.
+A correct FAIL reported about a test can still earn a PASS. In a durable
+mandate the reviewer may correct its record within the existing retry budget.
+A repeated conflict holds the run. A conflicting classic or evidence Judge
+ballot cannot authorize publication. A diagnostic never flips a grade.
+Functional tests and a matching digest still gate Python delivery.
+
 ### Workstation checks (RC OP1)
 
 Set optional `python.ocp` to `"8.0.1.1"` and include `OCP` in `imports` and at least one test.

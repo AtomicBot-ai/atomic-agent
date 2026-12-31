@@ -470,6 +470,23 @@ describe("Portable Judge V2.24",()=>{
     }),
   );
 
+  it.each(["automatic","configured","off","guest","worktree","direct","long"])("OP3 checks the effective mandate before dispatch: %s",scenario=>temp(async dir=>{
+    const goal=scenario==="direct"?"Calcolo diretto senza deleghe":scenario==="long"?"x".repeat(16001):"Leggi source.txt. Diametro 24 mm";
+    const prompts:string[]=[];
+    const d=deps(dir,async o=>{prompts.push(o.prompt);return fileResponse("PASS");},{
+      resolveOriginalRequest:()=>goal,
+      resolveRunMode:()=>mode({judge:scenario==="off"?null:scenario==="configured"?target:TARGET,...(scenario==="worktree"?{isolation:"worktree" as const}:{})})
+    });
+    const res=await buildFusionDelegateTool(d).run({tasks:[{id:"t",instructions:"Leggi source.txt",requiredReads:[{path:"source.txt"}]}]},{...context(dir),guest:scenario==="guest"});
+    if(scenario==="automatic" || scenario==="configured"){
+      expect(d.briefs.length).toBe(1);
+      expect(res.details).toMatchObject({judgeEvidence:scenario,reviewContext:{chars:goal.length},tasks:[{judge:{decision:"INSUFFICIENT_EVIDENCE"}}]});
+      expect(d.resolveRunMode().judge?.evidence).toEqual(scenario==="configured"?evidence:undefined);
+    }else{
+      expect(res.status).toBe("error");
+      expect(d.briefs).toHaveLength(0);
+    }
+  }));
   it("rejects mandatory reads without an evidence Judge before dispatch", () => temp(async dir => {
     const d = deps(dir, async()=>fileResponse("PASS"));
     const res = await buildFusionDelegateTool(d).run({tasks:TASK.map(t=>({...t,requiredReads:[{path:"input.txt"}]}))},context(dir));
@@ -818,7 +835,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     expect(d.briefs.length).toBe(kind==="real"?2:1);
     expect(row.status).toBe(kind==="pass"?"ok":"needs_orchestrator");
     expect(row.judge.decision).toBe(kind==="pass"?"PASS":kind==="partial"?"PARTIAL":"INSUFFICIENT_EVIDENCE");
-    expect(lines.join("\n")).toContain("V2.24");
+    expect(lines.join("\n")).toContain("V2.29");
     if(kind==="real") {
       expect(lines.join("\n")).toContain("retry 1/1");
       expect(row).toMatchObject({judgeHistory:[{decision:"FAIL"},{decision:"INSUFFICIENT_EVIDENCE"}]});
@@ -881,7 +898,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     };
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect([calls,attempts]).toEqual([2,1]);
-    expect(result.summary).toContain("V2.24 t PASS");
+    expect(result.summary).toContain("V2.29 t PASS");
   }));
   it("keeps a failed contractual check red even if the model would pass it",()=>temp(async dir=>{
     let paid=0;
@@ -897,7 +914,7 @@ function exercise(trace:JudgeTrace, id:string, phase:"initial"|"resume"|"operate
     const result=await buildFusionDelegateTool(d).run({tasks:TASK},context(dir));
     expect(d.briefs.length).toBe(2);
     expect(d.briefs[1]).toContain("Never rewrite a correct file");
-    expect(result.summary).toContain("V2.24 t PASS");
+    expect(result.summary).toContain("V2.29 t PASS");
   }));
 
   it.each(["pass","missing","mutated"])("V2.24 T05B through Fusion: %s",scenario=>temp(async dir=>{
