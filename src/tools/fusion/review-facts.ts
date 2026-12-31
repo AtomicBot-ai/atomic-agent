@@ -148,7 +148,8 @@ export function checkAnswer(s: Snapshot, answer?: string) {
   throw new Error("Evidence: unknown response verifier");
 }
 
-export function technical(s: Snapshot) {
+import { measure, missingProofs, type Finding } from "./review-obligations.js";
+export function technical(s: Snapshot): Finding[] {
   checkAnswer(s);
   const raw = Buffer.from(s.data);
   function source(name: string) {
@@ -168,125 +169,130 @@ export function technical(s: Snapshot) {
       "native receipt and test suite required",
     );
   }
-  return specs.map((spec) => {
-    const v = source(spec.file);
-    let ok = false;
-    const differences: string[] = [];
-    switch (spec.kind) {
-      case "axis":
-      case "gap": {
-        shape(spec, ["file", "kind"]);
-        const rows = readJson(v).value;
-        check(Array.isArray(rows) && rows.length > 0, "empty samples");
-        const seen = new Set<string>();
-        for (const row of rows) {
-          check(
-            (plain(row.id, 128) || Number.isSafeInteger(row.id)) && !seen.has(String(row.id)),
-            "duplicate sample",
-          );
-          seen.add(String(row.id));
-          const obs = map(row.observed);
-          if (spec.kind === "axis") {
-            const exp = axisStatus(row.inputs.axis);
-            if (exp.status !== obs.status || !equal(exp.paths, obs.paths)) differences.push(String(row.id));
-          } else if (scaled(row.inputs.shift) <= scaled(1e-8) !== obs.G0) differences.push(String(row.id));
-        }
-        ok = !differences.length;
-        break;
-      }
-      case "receipt":
-        shape(spec, ["file", "kind", "case", "features"]);
-        check(plain(spec.case, 128), "missing expected case");
-        ok = receipt(v, spec.case, spec.features);
-        break;
-      case "series": {
-        shape(spec, ["file", "kind", "expected"]);
-        const reference = source(spec.expected);
-        check(spec.file !== spec.expected && reference !== v, "independent series required");
-        const rows = readJson(v).value,
-          targets = readJson(reference).value;
-        check(Array.isArray(rows) && Array.isArray(targets) && targets.length > 0, "invalid series");
-        const indexed = new Map<string, Record<string, unknown>>();
-        for (const row of rows) {
-          check(
-            (plain(row.id, 128) || Number.isSafeInteger(row.id)) && !indexed.has(String(row.id)),
-            "duplicate sample",
-          );
-          indexed.set(String(row.id), map(row.observed));
-        }
-        const checked = new Set<string>();
-        for (const target of targets) {
-          const id = String(target.id);
-          check(
-            (plain(target.id, 128) || Number.isSafeInteger(target.id)) && !checked.has(id),
-            "invalid reference id",
-          );
-          checked.add(id);
-          const expected = Object.entries(map(target.expected)),
-            actual = indexed.get(id);
-          check(expected.length > 0, "missing independent measurement");
-          if (!actual || expected.some(([k, v]) => !Object.hasOwn(actual, k) || !equal(v, actual[k])))
-            differences.push(id);
-          indexed.delete(id);
-        }
-        differences.push(...indexed.keys());
-        ok = !differences.length;
-        break;
-      }
-      case "suite":
-      case "fields": {
-        shape(spec, ["file", "kind", "expected"]);
-        check(
-          spec.file !== spec.expected && v !== source(spec.expected),
-          "expected input must be independent",
-        );
-        const actual = readJson(v),
-          expected = readJson(source(spec.expected));
-        const obs = map(actual.value),
-          ref = map(expected.value);
-        if (spec.kind === "suite") {
-          shape(obs, ["rows", "tests", "flags"]);
-          const ids = map(obs.rows),
-            want = map(ref.rows);
-          check(
-            Object.keys(want).length > 0 &&
-              Array.isArray(ref.flags) &&
-              (s.plan.scope === "offline" || ref.flags.length > 0) &&
-              ref.flags.every((f) => plain(f, 128)) &&
-              new Set(ref.flags).size === ref.flags.length,
-            "invalid expected suite",
-          );
-          const allowed = s.plan.scope === "native" ? ["ok"] : ["ok", "skipped"];
-          check(
-            Object.values(want).every((t) => allowed.includes(String(t)) && typeof t === "string"),
-            "invalid expected statuses",
-          );
-          for (const k of new Set([...Object.keys(want), ...Object.keys(ids)])) {
-            if (!Object.hasOwn(want, k) || !Object.hasOwn(ids, k) || want[k] !== ids[k]) differences.push(k);
-          }
-          ok =
-            !differences.length &&
-            actual.tokens.get("/tests") === String(Object.keys(want).length) &&
-            Array.isArray(obs.flags) &&
-            equal([...obs.flags].sort(), [...ref.flags].sort());
-        } else {
-          check(Object.keys(ref).length > 0, "empty expected data");
-          for (const [k, val] of Object.entries(ref)) {
-            const key = "/" + k.replaceAll("~", "~0").replaceAll("/", "~1");
-            if (
-              !Object.hasOwn(obs, k) ||
-              !equal(obs[k], val) ||
-              actual.tokens.get(key) !== expected.tokens.get(key)
-            )
-              differences.push(k);
+  return missingProofs(s.plan).concat(
+    specs.map((spec): Finding => {
+      const v = source(spec.file);
+      let ok = false;
+      const differences: string[] = [];
+      switch (spec.kind) {
+        case "measure":
+          return measure(s, spec, v);
+        case "axis":
+        case "gap": {
+          shape(spec, ["file", "kind"]);
+          const rows = readJson(v).value;
+          check(Array.isArray(rows) && rows.length > 0, "empty samples");
+          const seen = new Set<string>();
+          for (const row of rows) {
+            check(
+              (plain(row.id, 128) || Number.isSafeInteger(row.id)) && !seen.has(String(row.id)),
+              "duplicate sample",
+            );
+            seen.add(String(row.id));
+            const obs = map(row.observed);
+            if (spec.kind === "axis") {
+              const exp = axisStatus(row.inputs.axis);
+              if (exp.status !== obs.status || !equal(exp.paths, obs.paths)) differences.push(String(row.id));
+            } else if (scaled(row.inputs.shift) <= scaled(1e-8) !== obs.G0) differences.push(String(row.id));
           }
           ok = !differences.length;
+          break;
         }
-        break;
+        case "receipt":
+          shape(spec, ["file", "kind", "case", "features"]);
+          check(plain(spec.case, 128), "missing expected case");
+          ok = receipt(v, spec.case, spec.features);
+          break;
+        case "series": {
+          shape(spec, ["file", "kind", "expected"]);
+          const reference = source(spec.expected);
+          check(spec.file !== spec.expected && reference !== v, "independent series required");
+          const rows = readJson(v).value,
+            targets = readJson(reference).value;
+          check(Array.isArray(rows) && Array.isArray(targets) && targets.length > 0, "invalid series");
+          const indexed = new Map<string, Record<string, unknown>>();
+          for (const row of rows) {
+            check(
+              (plain(row.id, 128) || Number.isSafeInteger(row.id)) && !indexed.has(String(row.id)),
+              "duplicate sample",
+            );
+            indexed.set(String(row.id), map(row.observed));
+          }
+          const checked = new Set<string>();
+          for (const target of targets) {
+            const id = String(target.id);
+            check(
+              (plain(target.id, 128) || Number.isSafeInteger(target.id)) && !checked.has(id),
+              "invalid reference id",
+            );
+            checked.add(id);
+            const expected = Object.entries(map(target.expected)),
+              actual = indexed.get(id);
+            check(expected.length > 0, "missing independent measurement");
+            if (!actual || expected.some(([k, v]) => !Object.hasOwn(actual, k) || !equal(v, actual[k])))
+              differences.push(id);
+            indexed.delete(id);
+          }
+          differences.push(...indexed.keys());
+          ok = !differences.length;
+          break;
+        }
+        case "suite":
+        case "fields": {
+          shape(spec, ["file", "kind", "expected"]);
+          check(
+            spec.file !== spec.expected && v !== source(spec.expected),
+            "expected input must be independent",
+          );
+          const actual = readJson(v),
+            expected = readJson(source(spec.expected));
+          const obs = map(actual.value),
+            ref = map(expected.value);
+          if (spec.kind === "suite") {
+            shape(obs, ["rows", "tests", "flags"]);
+            const ids = map(obs.rows),
+              want = map(ref.rows);
+            check(
+              Object.keys(want).length > 0 &&
+                Array.isArray(ref.flags) &&
+                (s.plan.scope === "offline" || ref.flags.length > 0) &&
+                ref.flags.every((f) => plain(f, 128)) &&
+                new Set(ref.flags).size === ref.flags.length,
+              "invalid expected suite",
+            );
+            const allowed = s.plan.scope === "native" ? ["ok"] : ["ok", "skipped"];
+            check(
+              Object.values(want).every((t) => allowed.includes(String(t)) && typeof t === "string"),
+              "invalid expected statuses",
+            );
+            for (const k of new Set([...Object.keys(want), ...Object.keys(ids)])) {
+              if (!Object.hasOwn(want, k) || !Object.hasOwn(ids, k) || want[k] !== ids[k])
+                differences.push(k);
+            }
+            ok =
+              !differences.length &&
+              actual.tokens.get("/tests") === String(Object.keys(want).length) &&
+              Array.isArray(obs.flags) &&
+              equal([...obs.flags].sort(), [...ref.flags].sort());
+          } else {
+            check(Object.keys(ref).length > 0, "empty expected data");
+            for (const [k, val] of Object.entries(ref)) {
+              const key = "/" + k.replaceAll("~", "~0").replaceAll("/", "~1");
+              if (
+                !Object.hasOwn(obs, k) ||
+                !equal(obs[k], val) ||
+                actual.tokens.get(key) !== expected.tokens.get(key)
+              )
+                differences.push(k);
+            }
+            ok = !differences.length;
+          }
+          break;
+        }
+        default:
+          throw new Error("Evidence: unsupported verifier");
       }
-      default:
-        throw new Error("Evidence: unsupported verifier");
-    }
-    return { kind: spec.kind, file: spec.file, ok, differences };
-  });
+      return { kind: spec.kind, file: spec.file, ok, differences };
+    }),
+  );
 }

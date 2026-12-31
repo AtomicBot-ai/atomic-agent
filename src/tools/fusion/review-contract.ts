@@ -113,7 +113,9 @@ export type ResponseCheck =
   | { kind: "equal"; file: string; other: string }
   | { kind: "receiptFields" | "transcription"; file: string; case: string; features: number };
 
+import type { Measure } from "./review-obligations.js";
 export type Fact =
+  | Measure
   | { kind: "axis"; file: string }
   | { kind: "gap"; file: string }
   | { kind: "receipt"; file: string; case: string; features: number }
@@ -123,6 +125,7 @@ export type Fact =
 
 export type Plan = {
   trace?: TaskTrace;
+  assurance?: "measured";
   cycleId: string;
   scope: "offline" | "native";
   subject: Identity;
@@ -163,6 +166,22 @@ function safeName(name: string) {
     !/[\\:<>|?*"\r\n]/.test(name) &&
     name.split("/").every((p) => !!p && p !== "." && p !== ".." && !/[ .]$/.test(p))
   );
+}
+// Only supplied documents can be selected. A name in a result/write clause is
+// not permission to read a filesystem path. The parser is deliberately narrow.
+export function citedInputs(text: string) {
+  const names = new Set<string>();
+  const pattern =
+    /(?:^|[\s(])(?:riportat[iaeoi] in|indicat[ioae] in|contenuti in|secondo|come da|da allegato|according to|reported in|as shown in|provided in|from attachment)\s+["\x60']?([\p{L}\d_./-]+\.[a-z][\w-]*)(?=$|[\s"',.)\x60])/giu;
+  for (const m of text.matchAll(pattern)) {
+    const prefix = text.slice(Math.max(0, m.index - 80), m.index);
+    requireEvidence(
+      !/\b(?:non|senza|escludi|ignore|without|not|never)\b/i.test(prefix),
+      "ambiguous attachment reference",
+    );
+    names.add(m[1]!);
+  }
+  return [...names];
 }
 // Runtime convenience form. There is deliberately no filesystem resolver.
 // Every byte comes from the operator, including the contents of the checklist.
@@ -205,7 +224,13 @@ export function assembleDossier(
       c.reads === undefined || (Array.isArray(c.reads) && new Set(c.reads).size === c.reads.length),
       "invalid read list",
     );
-    const reads = [...new Set([...(c.reads ?? []), ...refs.map((r) => r.path)])];
+    const reads = [
+      ...new Set([
+        ...(c.reads ?? []),
+        ...refs.map((r) => r.path),
+        ...citedInputs(plan.mandate + "\n" + c.requirement),
+      ]),
+    ];
     return { ...c, reads };
   });
   return { plan: { ...plan, subject, files, criteria }, data };
@@ -253,6 +278,7 @@ export function inventoryDigest(plan: Plan, data: string) {
 export function freezePlan(plan: Plan, data: string): Snapshot {
   shape(plan, [
     "trace",
+    "assurance",
     "cycleId",
     "scope",
     "subject",
@@ -279,6 +305,10 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
     shape(plan.trace, ["taskId", "purpose"]);
     requireEvidence(label(plan.trace.taskId) && label(plan.trace.purpose), "invalid job identity");
   }
+  requireEvidence(
+    plan.assurance === undefined || (plan.source === "runtime" && plan.assurance === "measured"),
+    "invalid assurance",
+  );
   shape(plan.subject, ["kind", "sha256", "incrementSha256"]);
   requireEvidence(
     label(plan.cycleId) &&
@@ -388,6 +418,11 @@ export function freezePlan(plan: Plan, data: string): Snapshot {
         c.reads.every((p) => files.has(p)),
       "incomplete criterion",
     );
+    if (plan.source === "runtime" && plan.mode === "assisted")
+      requireEvidence(
+        citedInputs(plan.mandate + "\n" + c.requirement).every((n) => c.reads.includes(n)),
+        "uncovered cited input",
+      );
     keys.add(c.id);
   }
   // No inference can reduce an explicit full mandate. For an assisted
