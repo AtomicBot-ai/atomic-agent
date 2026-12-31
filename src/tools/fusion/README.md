@@ -599,6 +599,15 @@ Explicit named reads include references such as "riportati in misure.json".
 The parser cannot identify an unnamed file. Use full mode when the whole dossier
 is mandatory. In assisted mode each referenced input must exist in the inventory.
 
+### Workstation checks (RC OP4)
+
+A finished task releases its own ephemeral runtime state after its last leg.
+A requested completion summary is assembled from task statuses and Judge
+receipts at the orchestrator's terminal commit. An insufficient verdict stays
+open even when its explanation supports the arithmetic. Localised card labels
+use fixed runtime prefixes for a direct-only veto, refused approval or held
+review. Dispatch, role restrictions and export gates are unchanged.
+
 ### Workstation checks (RC OP3)
 
 The delegation gate checks the active user turn before opening a plan, resuming

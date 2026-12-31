@@ -182,10 +182,15 @@ export class ToolOutputSpill {
     return match?.[1] ?? null;
   }
 
-  /** Remove one session's folder. Best effort. */
-  removeSession(sessionId: string): void {
+  /** A finished worker cannot spill again. Preserve its files for trace readers. */
+  releaseCounters(sessionId: string): void {
     this.used.delete(sessionId);
     this.counters.delete(sessionId);
+  }
+
+  /** Remove one session's folder. Best effort. */
+  removeSession(sessionId: string): void {
+    this.releaseCounters(sessionId);
     const base = this.baseDir ?? toolOutputBaseDir();
     if (!isOwnPlainDir(base)) return;
     removeInside(base, this.dirFor(sessionId));

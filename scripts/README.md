@@ -19,3 +19,9 @@ Read [AGENTS.md](AGENTS.md) before script changes. [Bundling](docs/bundling.md) 
 [Advisor solid adapter](advisor-solid.mjs) projects Engineering-CAD 0.4.5 receipts. It does not open files or run a CAD application. The operator supplies verified artifact digests.
 
 [Advisor desktop adapter](advisor-desktop.mjs) reads the pinned 2.28 Markdown asset on stdin during local packaging. It preserves numeric products and appends separate recalculations to simple labelled arithmetic or equalities in plain paragraphs. Unsupported markup keeps the original renderer. A comparison checks arithmetic within the displayed last decimal, never the source dimensions, units or solid. Other asset digests are rejected. Run [the renderer check](check-advisor-desktop.mjs) with the seed renderer directory as its only argument.
+
+[Advisor outcome labels](advisor-outcomes.mjs) project the pinned Windows
+renderer and turn summary assets. [The offline check](check-advisor-outcomes.mjs)
+takes the original 2.28 renderer folder and optionally the packaged OP4 folder.
+It verifies both input digests, script parsing, mixed and single-call labels,
+and the separation of actual failures from holds, refusals and direct answers.

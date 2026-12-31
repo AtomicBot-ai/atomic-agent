@@ -255,3 +255,6 @@ The operator is responsible for a safe final destination and a create-only write
 
 See [technical mandates](../tools/fusion/README.md#technical-mandates-in-advisor-229)
 for bounds, assumptions and receipt semantics.
+
+The OP4 status fields workerRetirement, delegationReceipts and desktopOutcomes
+advertise the local worker cleanup and the corresponding desktop projections.

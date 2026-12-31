@@ -564,10 +564,22 @@ export async function runWorkerTasks(
           options.shouldStartTask?.() ??
           (options.signal.aborted ? "the turn was stopped" : undefined);
         if (stop === undefined) permit?.start();
-        results[i] =
-          stop === undefined
-            ? await runOneTask(deps, options, options.tasks[i]!)
-            : notStartedResult(options.tasks[i]!, stop);
+        // One task can mint multiple sessions (peer, resume, replacement).
+        // Keep only ids, and retire them after the last leg, even on setup failure.
+        if (stop !== undefined) {
+          results[i] = notStartedResult(options.tasks[i]!, stop);
+        } else {
+          const owned = new Set<string>();
+          try {
+            results[i] = await runOneTask(deps, options, options.tasks[i]!, (meta, dir, inherit) => {
+              const session = deps.createEphemeralSession(meta, dir, inherit);
+              if (session.id !== options.parentSessionId) owned.add(session.id);
+              return session;
+            });
+          } finally {
+            for (const id of owned) deps.releaseEphemeralSession?.(id, options.parentSessionId);
+          }
+        }
         try {
           options.onTaskFinished?.(results[i]!);
         } catch {
@@ -602,6 +614,7 @@ async function runOneTask(
   deps: WorkerRunnerDeps,
   options: RunWorkerTasksOptions,
   task: DelegateTask,
+  create: WorkerRunnerDeps["createEphemeralSession"],
 ): Promise<WorkerTaskResult> {
   const startedAt = Date.now();
   const collector = new WorkerRunCollector();
@@ -628,7 +641,7 @@ async function runOneTask(
   // Fusion fans out only from the operator session, so every worker it
   // spawns sits one level down (ATO-1666); a subagent run passes the
   // depth it computed from its caller's session (ATO-1670).
-  const freshSession = () => deps.createEphemeralSession({
+  const freshSession = () => create({
     parentSessionId: options.parentSessionId,
     taskId: task.id,
     depth: options.depth ?? FUSION_WORKER_DEFAULT_DEPTH,
@@ -2078,7 +2091,7 @@ async function runOneTask(
       lastTool = "";
     }
     const replaceStart=Date.now();
-    const replaceSession = deps.createEphemeralSession(
+    const replaceSession = create(
       {
         parentSessionId: options.parentSessionId,
         taskId: task.id,

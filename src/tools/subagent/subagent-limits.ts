@@ -124,6 +124,10 @@ export class MintedSessionMetadata {
     return session;
   }
 
+  forget(sessionId: string): void {
+    this.byId.delete(sessionId);
+  }
+
   read(sessionId: string): Record<string, unknown> | undefined {
     return this.byId.get(sessionId);
   }

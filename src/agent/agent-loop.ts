@@ -19,6 +19,7 @@ import { budgetStepPlan, costCeilingNotice, recordCompactionSpend, recordStepSpe
 export { formatTaskStoppedReply } from "./turn/turn-finalization.js";
 import { delegationProducedWork, recordDelegation, wouldRefuse as fusionGateWouldRefuse } from "./policies/fusion-orchestrator-mode.js";
 import { isRefusedResult, observeReviewStep, reviewStallSignal, reviewStallToolSet, takeReviewStallNotice, type ReviewStallSignal } from "./review-stall.js";
+import { FusionReceipts } from "./fusion-receipts.js";
 import { observeReplanStep, replanToolSet, takeReplanNotice } from "./fusion-replan.js";
 import type { StepToolSet } from "./policies/step-tool-set.js";
 
@@ -162,6 +163,7 @@ export class AgentLoop {
     const plannerUsage = new Map<string,{input:number;cache?:number;output:number;missing:number}>();
     const { fusionOrchestratorTurn, toolRole, claimEvidence, linkEvidence, progressNotes, unknownTools } = policies;
     let { fusionState, reviewStall, replan } = policies;
+    const receipts = fusionOrchestratorTurn ? new FusionReceipts(options.userMessage) : undefined;
     const turn = createTurnLoopState();
     // ATO-1417: tools a provider left out of this turn's requests (the
     // server refused their schema), each said once per turn.
@@ -396,6 +398,8 @@ export class AgentLoop {
         });
       }
       let noticeForThisStep = turn.pendingNotice;
+      const receiptNotice = receipts?.takeNotice();
+      if (receiptNotice) noticeForThisStep = [noticeForThisStep, receiptNotice].filter(Boolean).join("\n\n");
       turn.pendingNotice = undefined;
       // On the final allowed step only the two terminal tools may run, so
       // a long coding session ends with a summary of what was changed
@@ -646,7 +650,9 @@ export class AgentLoop {
               ? {
                   isFusionOrchestrator: () => true,
                   fusionState: () => fusionState,
+                  reconcileDelegations: (text) => receipts!.reconcile(text),
                   onDelegated: (result) => {
+                    receipts!.observe(result);
                     fusionState = recordDelegation(
                       fusionState,
                       delegationProducedWork(result),

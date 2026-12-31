@@ -34,6 +34,7 @@ import type { AgentRuntime, CreateAgentRuntimeOptions } from "./runtime-contract
 export type { AgentRuntime, CreateAgentRuntimeOptions, MemoryEmbeddingReconnect, RuntimeEventHandlers } from "./runtime-contract.js";
 export { managedLocalLlmHealthFailureHint } from "./composition/runtime-local-profile.js";
 import { createRuntimeObservability } from "./composition/runtime-observability.js";
+import { forgetPrivacyVault } from "../privacy/index.js";
 import { createRuntimeTraces } from "./composition/runtime-traces.js";
 import { prepareRuntimeLocalProfile, connectRuntimeLocalProfile } from "./composition/runtime-local-profile.js";
 import { connectRuntimeProviders, createRuntimeModelContext, connectRuntimeFallback, createRuntimeProviderReloads, catalogWindowOf } from "./composition/runtime-inference.js";
@@ -1087,6 +1088,22 @@ export async function createAgentRuntime(
 
   registerRuntimeFusionAndReadScope({
     config, toolRegistry, runTurn, createEphemeralSession, resolveOriginalRequest: (id) => turnRequests.get(id),
+    releaseEphemeralSession(id, parent) {
+      // The durable trace, parent vault and already booked usage survive.
+      dropRecorder(id);
+      traces.clearContextUsage(id);
+      sessionUsage.releaseWorker(id, parent);
+      toolOutputSpill.releaseCounters(id);
+      forgetPrivacyVault(id);
+      // Also covers exceptions during setup, before the normal disarm.
+      approvals.clearSessionPolicy(id);
+      approvals.fanoutScopes.clear(id);
+      approvals.clearSessionGrants(id);
+      declaredInputs.clear(id);
+      approvals.forgetDeclined(id);
+      approvals.clearUntrustedContent(id);
+      logger.info("fusion.worker.retired", { sessionId: id, parentSessionId: parent });
+    },
     declaredInputs, prepareLocalLink, emitAgentLoopEventFor, resolveCurrentRunMode,
     providerRegistry, llama, approvals, dangerous, slotManager, workingDir, logger,
     turnBudget: fusionTurnBudget,

@@ -993,6 +993,7 @@ export function registerRuntimeFusionAndReadScope(input: {
   toolRegistry: ToolRegistry;
   runTurn: FusionDelegateDeps["runTurn"];
   createEphemeralSession: FusionDelegateDeps["createEphemeralSession"];
+  releaseEphemeralSession?: FusionDelegateDeps["releaseEphemeralSession"];
   resolveOriginalRequest: (sessionId: string) => string | undefined;
   declaredInputs: DeclaredInputsRegistry;
   prepareLocalLink: FusionDelegateDeps["warmWorkerBackend"];
@@ -1030,6 +1031,11 @@ export function registerRuntimeFusionAndReadScope(input: {
   const mintedSessions = new MintedSessionMetadata();
   const createTrackedEphemeralSession: FusionDelegateDeps["createEphemeralSession"] = (meta, dir, inherit) =>
     mintedSessions.remember(createEphemeralSession(meta, dir, inherit));
+  const retireWorker = (id: string, parent: string): void => {
+    if (id === parent || !id.startsWith("s-w-")) return;
+    mintedSessions.forget(id);
+    input.releaseEphemeralSession?.(id, parent);
+  };
   // What a local worker leg is checked and renewed with after a worker on
   // it was cut off, for fusion.delegate and subagent.run alike (ATO-2430,
   // issue #490): both send their local workers through the same runner.
@@ -1086,6 +1092,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       runTurn: (session, userMessage, turnOptions) =>
         runTurn(session, userMessage, turnOptions),
       createEphemeralSession: createTrackedEphemeralSession,
+      releaseEphemeralSession: retireWorker,
       readSessionMetadata: (sessionId) => mintedSessions.read(sessionId),
       resolveOriginalRequest: resolveOriginalRequest,
       declaredInputs,
@@ -1243,6 +1250,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       runTurn: (session, userMessage, turnOptions) =>
         runTurn(session, userMessage, turnOptions),
       createEphemeralSession: createTrackedEphemeralSession,
+      releaseEphemeralSession: retireWorker,
       readSessionMetadata: (sessionId) => mintedSessions.read(sessionId),
       resolveOriginalRequest,
       approvals,

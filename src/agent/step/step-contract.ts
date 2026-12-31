@@ -204,6 +204,7 @@ export interface StepDependencies {
   isFusionOrchestrator?: () => boolean;
   fusionState?: () => import("../fusion-orchestrator-mode.js").FusionOrchestratorState;
   onDelegated?: (result: CompressedToolResult) => void;
+  reconcileDelegations?: (text: string) => string;
   /**
    * Claims need evidence (`claim-evidence.ts`). Per-turn state held by
    * the loop: whether this turn has already been told once that a reply

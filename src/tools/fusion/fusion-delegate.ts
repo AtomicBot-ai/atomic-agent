@@ -270,7 +270,8 @@ function error(
   return compressToolResult({
     tool: FUSION_DELEGATE_TOOL,
     status: "error",
-    output,
+    output: (details.reason === "DIRECT_ONLY" ? "[Fusion/VETO] " :
+      details.reason === "fan-out-denied" ? "[Fusion/DENIED] " : "") + output,
     details,
   });
 }
@@ -375,7 +376,7 @@ export function buildFusionDelegateTool(
           const result=await runReview(ledger,id,reviewChannels(plan,mode,deps.escalationComplete),ctx.signal);
           const {delivery,facts}=ledger.view(id);
           return compressToolResult({tool:FUSION_DELEGATE_TOOL,status:result.state==="accepted"?"ok":"error",
-            output:"Evidence "+id+" · "+result.scope+" · "+result.state,
+            output:(result.state==="held" || result.state==="testing" ? "[Fusion/REVIEW] " : "")+"Evidence "+id+" · "+result.scope+" · "+result.state,
             details:{evidencePlanId:id,scope:result.scope,state:result.state,open:result.open,
               steps:result.steps,delivery,technicalChecks:facts.length,roleUsage:result.usage.roles}});
         }catch{
@@ -2332,7 +2333,9 @@ export function buildFusionDelegateTool(
         {
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
-          output: (review ? review.text + "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
+          output: (outcome === "partial" && results.some(t => t.status === "needs_orchestrator" || t.status === "needs_input") &&
+            results.every(t => t.status === "ok" || t.status === "needs_orchestrator" || t.status === "needs_input")
+            ? "[Fusion/REVIEW] " : "") + (review ? review.text + "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
             legacySummary ? "Advisor " + label + " " + legacySummary + "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n" : "") +
             (switches.length ? "Build fallback: " + switches.map(e=>e.id + " " + e.from + " -> " + e.to + " (" + e.cause + ")").join(", ") + "\n" : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
                ? Math.min(3600,deps.outputCharCap) : deps.outputCharCap, {

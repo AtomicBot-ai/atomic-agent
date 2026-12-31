@@ -201,6 +201,7 @@ export function commitStepBatch(args: StepCommitArgs): StepOutcome {
     terminal,
     modelMode,
     onEvent: deps.onEvent,
+    reconcileDelegations: deps.reconcileDelegations,
     ...(replyChannel !== undefined && getConfig().agent.replyPolish !== false
       ? {
           replyPolish: {
@@ -295,6 +296,7 @@ export interface AppendBatchedTurnsParams {
    * recorded and emitted (ATO-967). Absent: the text is kept as written.
    */
   replyPolish?: PolishReplyOptions;
+  reconcileDelegations?: (text: string) => string;
 }
 
 
@@ -393,10 +395,11 @@ export function appendBatchedTurns(params: AppendBatchedTurnsParams): SessionSta
         : terminalResult.summary;
     // The final answer only: progress notes and streamed deltas never
     // reach here. `polishReply` returns its input on any failure.
-    const text =
+    const polished =
       params.replyPolish !== undefined
         ? polishReply(written, params.replyPolish)
         : written;
+    const text = params.reconcileDelegations?.(polished) ?? polished;
     // Attachments come from the tool *result*, not the call args: the
     // tool has already validated the paths exist and resolved them
     // against the working directory, so every consumer downstream gets

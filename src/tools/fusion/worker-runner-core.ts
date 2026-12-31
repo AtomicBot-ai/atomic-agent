@@ -66,6 +66,8 @@ export interface WorkerRunnerCoreDeps {
   ) => Promise<RunTurnResult>;
   /** `runtime.createEphemeralSession` — in-memory, never persisted. */
   createEphemeralSession: (meta: FusionWorkerMeta, workingDir?: string, inheritWorkspace?: boolean) => SessionState;
+  /** Release runtime-only state after the task, including all of its retry legs. */
+  releaseEphemeralSession?: (id: string, parent: string) => void;
   inheritWorkspace?: boolean;
   approvals: Pick<ApprovalGate, "setSessionPolicy" | "clearSessionPolicy"> &
     Partial<
