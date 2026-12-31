@@ -138,3 +138,19 @@ it("does not mistake the word file for a requested measurement", () => {
   expect(v).toContain("P2,456.000000");
   expect(v).not.toMatch(/test2|volume|222|P3/);
 });
+
+describe("OP3 CSV read boundaries", () => {
+  const request = "Al ruolo explore assegna la lettura di misure-0.csv. Al ruolo review assegna la lettura di misure-1.csv.";
+  const suffix = ", nessuna scrittura, shell o accesso ad altri file";
+  it("allows a closed restriction after the single assigned input without widening the read", () => {
+    const tasks = (["explore", "review"] as const).map((role, i) =>
+      task(role, 'Leggi esclusivamente misure-' + i + '.csv nel workspace mediante os.fs.read' + suffix + '. Riporta diff_mm3.', role),
+    );
+    expect(verifyReadPlan(tasks, request).ok).toBe(true);
+    expect(tasks.map((t) => t.requiredReads)).toEqual([[{ path: "misure-0.csv" }], [{ path: "misure-1.csv" }]]);
+  });
+  it.each([" o altro.csv", " o altro.csv" + suffix, suffix + " o altro.csv"])(
+    "keeps ambiguous alternatives blocked %s",
+    (tail) => expect(verifyReadPlan([task("x", "Leggi misure-0.csv" + tail)]).ok).toBe(false),
+  );
+});

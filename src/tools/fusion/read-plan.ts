@@ -18,7 +18,10 @@ export function readObligations(source:string, workspace?:string, assignments?:M
     if (/\b(?:not|never|don't|non|senza|without|no need to|already|già|nessuna(?:\s+scrittura\s+(?:o|né))?|no writing or|non scrivere (?:o|né)|senza scrivere (?:o|né)|do not write or)\s*$/i.test(prefix)) continue;
     const owner=/\b(explore|build|plan|review|utility)(?:\s+assegna\s+la)?\s*$/i.exec(prefix)?.[1]?.toLowerCase();
     const tail=source.slice(match.index+match[0].length).replace(/\bos\.fs\.read\b/gi," ").replace(/\bPASS\s+(?:o|or)\s+FAIL\b/gi," ");
-    const clause=tail.split(/(?:[;\n!?]|\.(?=\s|$)|\b(?:then|poi|write|scrivi|create|crea|produce|genera|save|salva|without|senza|read|leggi|legge|lettura di|decide|restituisci|riporta)\b)/i,1)[0]!;
+    // A closed ban on other files is not a choice between inputs. Keep any
+    // unrecognised continuation so real alternatives still fail closed.
+    const clause=tail.split(/(?:[;\n!?]|\.(?=\s|$)|\b(?:then|poi|write|scrivi|create|crea|produce|genera|save|salva|without|senza|read|leggi|legge|lettura di|decide|restituisci|riporta)\b)/i,1)[0]!
+      .replace(/,\s*nessuna scrittura,\s*shell o accesso ad altri file\s*$/i,"");
     if (/\b(?:or|oppure|o|except|tranne|instead|anziché)\b/i.test(clause)) return;
     if (/["`][^"`]*\s+[^"`]*["`]/.test(clause.replace(/(["`])[^"`\s]+\1/g,""))) return;
     let offset=0;
