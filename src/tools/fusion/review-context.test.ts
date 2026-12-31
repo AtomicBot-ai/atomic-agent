@@ -127,3 +127,14 @@ it.each(["id,x\nA,1\nA,2", "id,x\nA,formula", "id,x\nA,1,3", "id,x,x\nA,1,2", 'i
     expect(requestedMeasurements(data, "A x")).toBeUndefined();
   },
 );
+
+it("does not mistake the word file for a requested measurement", () => {
+  const data =
+    "id,file,volume_mm3,diff_mm3\nP2,test2.step,143605.557971,456.000000\nP3,test3.step,222.0,12.0\n";
+  const v = requestedMeasurements(
+    data,
+    "P2: diff_mm3 con tolleranza 0.01 mm3. Niente scritture, shell o altri file.",
+  );
+  expect(v).toContain("P2,456.000000");
+  expect(v).not.toMatch(/test2|volume|222|P3/);
+});

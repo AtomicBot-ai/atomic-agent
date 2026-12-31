@@ -488,7 +488,7 @@ describe("Portable Judge V2.24",()=>{
     }
   }));
   it.each(["current","changed","changed-after","range"])("binds only the requested numeric cells from a verified CSV: %s",scenario=>temp(async dir=>{
-    const goal="Leggi misure.csv. P2 diff_mm3 con tolleranza 0.01 mm3";
+    const goal="Leggi misure.csv. P2 diff_mm3 con tolleranza 0.01 mm3. Niente scritture, shell o altri file.";
     const path="misure.csv";
     const original="id,file,diff_mm3\nP2,private.step,456.000000\nP3,secret.step,222.000000";
     writeFileSync(join(dir,path),original);

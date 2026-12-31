@@ -71,7 +71,11 @@ export function requestedMeasurements(csv: string, request: string): string | un
   )
     return;
   const mentioned = new Set(request.match(/[A-Za-z0-9_]+/g));
-  const indices = fields.flatMap((f, i) => (i && mentioned.has(f) ? [i] : []));
+  const indices = fields.flatMap((f, i) =>
+    i && mentioned.has(f) && !/^(?:file|path|token|key|password|secret|account|phone|email)$/i.test(f)
+      ? [i]
+      : [],
+  );
   if (!indices.length || indices.length > 8) return;
   const selected: string[][] = [];
   const seen = new Set<string>();

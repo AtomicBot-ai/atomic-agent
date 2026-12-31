@@ -272,5 +272,9 @@ export function renderWorkerBrief(
       "After a complete read move to the next path, even if the contents match. Check the call history. " +
       "Read additional pages for truncated inputs. After covering all entries, finish the requested task.");
   }
+  if (task.requiredReads?.length && !task.files?.length && !options.contract && !receiptOnly) {
+    lines.push("Only read the required inputs for this task. After successful coverage reply immediately in the requested format. " +
+      "Respect any line limit. Include no extra paths, diagnostic details or commentary unless requested. Report blocked or missing evidence honestly.");
+  }
   return lines.join("\n");
 }
