@@ -106,22 +106,16 @@ describe("fusion.delegate end to end", () => {
     resetConfigCache();
   });
 
-  it("fans three workers out on the local leg and merges their replies", async () => {
+  it("serializes three workers on the local leg and merges their replies", async () => {
     const events: Array<{
       event: AgentLoopEvent;
       sessionId: string | undefined;
     }> = [];
     const approvals: ApprovalRequest[] = [];
 
-    // Worker concurrency probe. The first completion of each worker
-    // parks until two of them are inside, so "two were in flight" is
-    // observed rather than inferred from timing.
+    // Probe real worker overlaps even with four slots on the same backend.
     let inFlight = 0;
     let peakInFlight = 0;
-    let openGate = (): void => {};
-    const gate = new Promise<void>((resolve) => {
-      openGate = resolve;
-    });
 
     const steps = new Map<string, number>();
     const llamaComplete = async (params: LlmStreamParams) => {
@@ -132,10 +126,7 @@ describe("fusion.delegate end to end", () => {
         if (step === 1) {
           inFlight += 1;
           peakInFlight = Math.max(peakInFlight, inFlight);
-          if (inFlight >= 2) openGate();
-          // Bounded: a regression that serialises the pool must fail the
-          // concurrency assertion, not hang the suite.
-          await Promise.race([gate, new Promise((r) => setTimeout(r, 3000))]);
+          await new Promise(resolve => setTimeout(resolve, 25));
           inFlight -= 1;
           // One worker tries a write; at approval level 1 that is a
           // prompt nobody can answer, so the gate must refuse it.
@@ -229,12 +220,12 @@ describe("fusion.delegate end to end", () => {
         text: "merged all three parts",
       });
 
-      // Three workers really ran, and at least two at once.
+      // Three distinct sessions run sequentially.
       const workerSessions = [...steps.keys()].filter((id) =>
         id.startsWith(FUSION_WORKER_ID_PREFIX),
       );
       expect(workerSessions).toHaveLength(3);
-      expect(peakInFlight).toBeGreaterThanOrEqual(2);
+      expect(peakInFlight).toBe(1);
 
       // Progress reached the host handler tagged with the PARENT id —
       // the worker's own frame has no recorder and no hook, so an event
@@ -270,7 +261,9 @@ describe("fusion.delegate end to end", () => {
       ).toEqual([
         ["tool", "orchestrator-model"],
         ["finished", "orchestrator-model"],
+        ["escalated", "fake"],
       ]);
+      expect(orchestratorLines[2]?.event.summary).toContain("Consumi V2.29 | orchestrator");
 
       // No worker row in the session store: ephemeral means ephemeral.
       const stored = runtime.sessionStore.listRecent(50).map((s) => s.id);
@@ -301,6 +294,10 @@ describe("fusion.delegate end to end", () => {
       );
       expect(delegateResults).toHaveLength(1);
       expect(delegateResults[0]!.status).toBe("ok");
+      expect(delegateResults[0]!.details).toMatchObject({
+        maxWorkers: 1, peakWorkers: 1, localWorkerLimit: 1,
+        peakLocalWorkers: 1, peakCloudWorkers: 0, slotPoolSize: 4,
+      });
       const rows = delegateResults[0]!.details.tasks as WorkerTaskResult[];
       expect(rows.map((r) => r.id)).toEqual(["t1", "t2", "t3"]);
       expect(rows[0]!.status).toBe("ok");

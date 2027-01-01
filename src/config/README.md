@@ -73,3 +73,7 @@ Read [compatibility](docs/compatibility.md) for schema/default/migration changes
 ## Validation
 
 `npx vitest run src/config`; `npm run lint`; `npm run docs:check`. The production typecheck excludes tests; see [development checks](../../docs/development.md).
+
+## Portable Advisor 2.11
+
+The portable Fusion Judge can keep 16 to 256 tool actions per attempt via optional llm.runMode.fusion.judgeEvidence.maxActions. Omission selects 128. No existing profile is rewritten.

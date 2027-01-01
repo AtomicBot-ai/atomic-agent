@@ -1,3 +1,7 @@
+import { identifyOperation, type OperationJournal, type Operation, UnresolvedOperation } from "./operation-journal.js";
+
+const operationRef = Symbol("private operation receipt");
+type JournalResult = CompressedToolResult & { [operationRef]?: Operation };
 import { statSync } from "node:fs";
 import type { CompressedToolResult } from "../compressor/result-compressor.js";
 import { fullToolResult } from "../compressor/result-compressor.js";
@@ -28,7 +32,20 @@ export interface TurnSpendSeam {
   add(usd: number): void;
 }
 
+/** Ephemeral callback for a single verified Fusion result, never wire arguments. */
+export interface ResultWrite {
+  /** One pre-response structured rejection per Fusion result task. */
+  claimStructuredRetry?(): boolean;
+  acceptsReply(text: unknown): boolean;
+  prepare(target: string, proposal: string): string;
+  hold(target: string, proposal: string, approved: string,
+    committed: () => Promise<void>): void;
+}
 export interface ToolContext {
+  resultWrite?: ResultWrite;
+  /** Stable slot assigned by the dispatcher, never by model arguments. */
+  batchIndex?: number;
+  journalEffect?: boolean;
   workspaceSkills?: import("../skills/workspace-skills.js").WorkspaceSkills;
   modelMode?: "local" | "cloud";
   /**
@@ -123,6 +140,12 @@ export interface ToolContext {
 }
 
 export interface ToolDefinition {
+  /** Stable adapter-owned key shared by journalled calls using one CAD
+   * session. Never taken from arguments supplied by the caller. */
+  exclusiveResource?: string;
+  /** Reauthorize and reconstruct a sealed result without reissuing the effect. */
+  verifyReceipt?: (args:Record<string,unknown>, ctx:ToolContext,
+    read:(path:string)=>Promise<CompressedToolResult>) => Promise<CompressedToolResult | undefined>;
   name: string;
   description: string;
   readonly: boolean;
@@ -159,6 +182,10 @@ export class ToolNotFoundError extends Error {
  * registered explicitly (no dynamic discovery).
  */
 export interface ToolRegistryOptions {
+  journal?: OperationJournal;
+  /** Optional trusted, read-only status endpoint. Must check current authorization. */
+  verifyOperation?: (tool:string,args:Record<string,unknown>,ctx:ToolContext,
+    id:string,state:"pending"|"ready")=>Promise<CompressedToolResult|undefined>;
   /**
    * Saves the complete output of a clipped local result to a file and
    * puts the path in the summary (`tool-output-spill.ts`, ATO-663).
@@ -204,7 +231,37 @@ export class ToolRegistry {
   private readonly onUntrustedOutput: ToolRegistryOptions["onUntrustedOutput"];
   private readonly beforeInvoke: ToolRegistryOptions["beforeInvoke"];
 
+  private readonly journal: OperationJournal | undefined;
+  private readonly verifyOperation: ToolRegistryOptions["verifyOperation"];
+
+  private readonly deferred = new Map<string,Operation[]>();
+
+  /** Keep response receipts until a real session write succeeds. */
+  beginDurableTurn(sessionId:string) {
+    this.deferred.set(sessionId,[]);
+  }
+  checkpointOperations(sessionId:string) {
+    const ops=this.deferred.get(sessionId);
+    if(!ops)return;
+    for(const op of ops)this.journal?.acknowledge(op);
+    ops.length=0;
+  }
+  endDurableTurn(sessionId:string) {
+    this.deferred.delete(sessionId);
+  }
+  acknowledge(results:readonly JournalResult[],sessionId?:string) {
+    for(const result of results) {
+      const op=result[operationRef];
+      if(!op)continue;
+      const deferred=sessionId ? this.deferred.get(sessionId) : undefined;
+      if(deferred)deferred.push(op);
+      else this.journal?.acknowledge(op);
+    }
+  }
+
   constructor(options: ToolRegistryOptions = {}) {
+    this.journal=options.journal;
+    this.verifyOperation=options.verifyOperation;
     this.outputSpill = options.outputSpill;
     this.knownSecrets = options.knownSecrets ?? (() => knownSecretsFromEnv());
     this.onUntrustedOutput = options.onUntrustedOutput;
@@ -254,6 +311,7 @@ export class ToolRegistry {
     });
     const masks = !UNMASKED_TOOLS.has(name);
     let result: CompressedToolResult;
+    let op:Operation|undefined;
     try {
       // Models sometimes emit a JSON value one level over-encoded (a
       // number as "200000", an array as "[\"a.png\"]"). Unwrap those
@@ -267,8 +325,45 @@ export class ToolRegistry {
           // A hook never stops the call.
         }
       }
+      if(this.journal && ctx.turnId && ctx.journalEffect && !ctx.incognito && !ctx.guest) {
+        const candidate=identifyOperation(name,callArgs,ctx);
+        try {
+          this.journal.reserve(candidate,tool.exclusiveResource);
+          op=candidate;
+        } catch(error) {
+          const verify=this.verifyOperation;
+          if (!(error instanceof UnresolvedOperation) || error.state==="resource-busy") throw error;
+          const local = tool.verifyReceipt;
+          if (!verify && (!local || error.state !== "ready")) throw error;
+          const recovery=await this.journal.reconcile(error.operationId,candidate,ctx.signal,
+            async (id,state) => {
+              if (verify) return verify(name,callArgs,ctx,id,state);
+              if (!local || state !== "ready") return;
+              // Reuse the registered read with its current scope and masks.
+              // Never recurse into effect journaling or a replacement writer.
+              const reader = this.tools.get("os.fs.read");
+              if (!reader?.readonly) return;
+              try {
+                return await local(callArgs,ctx,path => reader.run({path},ctx));
+              } catch { return; }
+            },this.knownSecrets());
+          const source=tool.untrustedOutput??tool.externalSource;
+          if(source)this.onUntrustedOutput?.(ctx.sessionId,source);
+          const recovered:JournalResult=recovery.result;
+          recovered[operationRef]=recovery.op;
+          return recovered;
+        }
+      }
       result = await tool.run(callArgs, ctx);
     } catch (err) {
+      if (op && this.journal) {
+        if (err instanceof Error && (err.name==="ApprovalDeniedError" || err.name==="ToolNotFoundError")) {
+          // A local refusal never reached the tool.
+          this.journal.resolve(op.id,"pending");
+        } else if(!ctx.signal.aborted) {
+          throw new UnresolvedOperation(op.id,"pending");
+        }
+      }
       // Same error object (its class matters to callers), one more line.
       // A message that cannot be set (a getter-only DOMException) is left
       // as it is: the error itself must reach the caller unchanged.
@@ -293,11 +388,20 @@ export class ToolRegistry {
     if (untrusted !== undefined) result = markUntrustedResult(result, untrusted);
     const outside = untrusted ?? tool.externalSource;
     if (outside !== undefined) this.onUntrustedOutput?.(ctx.sessionId, outside);
-    return ctx.modelMode === "cloud"
+    const delivered:JournalResult = ctx.modelMode === "cloud"
       ? fullToolResult(result)
       : this.outputSpill
         ? await this.outputSpill.spill(name, ctx.sessionId, result)
         : result;
+    if(op && this.journal) {
+      if(result.details?.operationUncertain===true || result.details?.timedOut===true) {
+        return {...delivered,status:"error",summary:new UnresolvedOperation(op.id,"pending").message,
+          details:{...delivered.details,operationUncertain:true,operationId:op.id}};
+      }
+      this.journal.seal(op,delivered,this.knownSecrets());
+      delivered[operationRef]=op;
+    }
+    return delivered;
   }
 
   /**

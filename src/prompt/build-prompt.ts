@@ -591,7 +591,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   // loops (e.g. "I will write the response. I will check the response."
   // observed when the only trailing directive lived ~13k tokens upstream).
   // Byte-stable and short, so it does not meaningfully hurt cache reuse.
-  tailAfter.push(`### respond`, `Respond now.`, ``);
+  tailAfter.push(`### respond`, input.toolRole === "builder"
+    ? "Choose your next permitted action. If work remains, continue with a tool. Reply when complete, blocked or required to finish. Respect stop and final-step constraints."
+    : "Respond now.", ``);
   // The structured form stops here: the framing and prefill below are
   // text-completion artifacts a chat transport never sees (they are
   // suppressed for it anyway — `suppressReasoningPrefill`).

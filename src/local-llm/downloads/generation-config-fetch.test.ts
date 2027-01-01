@@ -1,10 +1,11 @@
+import { resolve as nativePath } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { getLocalModelDef, type LocalModelDef } from "../catalog/models-catalog.js";
 import { fetchGenerationConfigBeside, type GenerationConfigDeps } from "./generation-config-fetch.js";
 
 const QWEN = getLocalModelDef("qwen-3.5-4b"); // unsloth/Qwen3.5-4B-GGUF
-const WEIGHTS = "/data/models/qwen-3.5-4b/Qwen3.5-4B-Q4_K_M.gguf";
+const WEIGHTS = nativePath("/data/models/qwen-3.5-4b/Qwen3.5-4B-Q4_K_M.gguf");
 const GEN = JSON.stringify({ do_sample: true, temperature: 0.6, top_p: 0.95, top_k: 20 });
 
 function deps(over: Partial<GenerationConfigDeps> & { configs?: Record<string, string> }) {
@@ -32,7 +33,7 @@ describe("fetchGenerationConfigBeside (ATO-2482)", () => {
     const { d, asked, written } = deps({ configs: { "Qwen/Qwen3.5-4B": GEN } });
     expect(await fetchGenerationConfigBeside(QWEN, WEIGHTS, d)).toBe("saved");
     expect(asked).toEqual(["unsloth/Qwen3.5-4B-GGUF", "unsloth/Qwen3.5-4B", "Qwen/Qwen3.5-4B"]);
-    expect(written).toEqual([["/data/models/qwen-3.5-4b/generation_config.json", GEN]]);
+    expect(written).toEqual([[nativePath("/data/models/qwen-3.5-4b/generation_config.json"), GEN]]);
   });
 
   it("asks nothing when the header already names sampling", async () => {

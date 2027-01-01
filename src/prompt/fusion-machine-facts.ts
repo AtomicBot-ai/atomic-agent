@@ -29,6 +29,7 @@
  * already flips the fusion descriptor gate and drops the cache once.
  */
 
+import { isLocalWorkerProvider } from "../llm/provider/openai/local-server-url.js";
 import type { AtomicAgentConfig } from "../config/config-schema.js";
 import {
   DEFAULT_FUSION_WORKER_MAX_STEPS,
@@ -343,7 +344,8 @@ export function resolveFusionMachineFacts(
   }
 
   return {
-    workerLeg,
+    // External OpenAI-compatible local endpoints have no managed slot metadata.
+    workerLeg: isLocalWorkerProvider(workerEntry) ? "local" : workerLeg,
     workerSlots,
     workerTokenBudget,
     workerModel,

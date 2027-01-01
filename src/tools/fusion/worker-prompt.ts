@@ -1,3 +1,4 @@
+import {receiptOnly as isReceiptOnly} from "./wave-policy.js";
 import {
   isStoppedTurnMarker,
   type ConversationTurn,
@@ -207,6 +208,11 @@ export function renderWorkerBrief(
     commandsAuthorised?: boolean;
   },
 ): string {
+  // Only an explicit per-task protocol replaces the normal summary. Both
+  // markers must be in the task itself, never merely in the parent request.
+  const receiptOnly = isReceiptOnly(task);
+  const producer = options.contract?.provides?.some(item => item.task === task.id);
+  const checkOnly = !!options.contract && !producer && !receiptOnly;
   const request = options.originalRequest?.trim() ?? "";
   const lines: string[] = [
     `You are a worker agent executing one delegated task inside ${options.workingDir}; you have no memory of the parent conversation.`,
@@ -217,6 +223,11 @@ export function renderWorkerBrief(
     `TASK ${task.id}: ${task.title}`,
     ``,
     task.instructions,
+    ...(task.requiredReads ? ["Mandatory os.fs.read: "+task.requiredReads.map(r =>
+      JSON.stringify(r.path)+(r.startLine === undefined ? " (whole)" : " (lines "+r.startLine+"-"+r.endLine+" inclusive)")).join(", ")] : []),
+    ...(receiptOnly && task.listingPrerequisites?.length
+      ? ["Opening listing must attest these workspace entries (including contract dependencies): "+JSON.stringify(task.listingPrerequisites)]
+      : []),
   ];
   if (task.deliverable) {
     lines.push(``, `DELIVERABLE: ${task.deliverable}`);
@@ -236,12 +247,34 @@ export function renderWorkerBrief(
     `- Read files only inside ${options.workingDir} and the directories this task writes in; a read anywhere else is refused. Do not search other projects for context — ${request.length > 0 ? "your task, its FILES and the original request are" : "your task and its FILES are"} the context you have.`,
     siblingFilesRule(options.contract !== undefined),
     BROWSER_CODE_RULE,
-    `- Finish with \`reply\` carrying the concise result of this task (about ${WORKER_REPLY_CHAR_BUDGET} characters at most). That reply is the ONLY thing the orchestrator receives — findings, file paths, decisions and anything it needs to merge your part must be inside it.`,
-    ...(options.contract
+    checkOnly
+      ? "- Finish with a single reply giving the task result. Keep the requested output in its declared file."
+      : receiptOnly
+      ? "- End with a single reply. On confirmed shell success, output exactly the three receipt lines in TASK and stop after the third line. Omit all other text, lists, paths, numbers and formatting. If the command failed, was blocked or did not run, report the actual problem and never claim success or invent an exit code."
+      : `- Finish with \`reply\` carrying the concise result of this task (about ${WORKER_REPLY_CHAR_BUDGET} characters at most). That reply is the ONLY thing the orchestrator receives — findings, file paths, decisions and anything it needs to merge your part must be inside it.`,
+    ...(checkOnly ? [
+      "- Follow the TASK's exact reply format, including any one-line limit. Do not append a delivery list, path, or commentary unless requested. Fusion runs contract checks separately. A blocked or failed action must be reported honestly.",
+    ] : []),
+    ...(producer && !receiptOnly
       ? [
           `- End the reply with a \`PROVIDED:\` list of what you produced, one line per item, using the CONTRACT's exact names (kind, name, path). Name anything you provide differently from the contract, or could not provide, on its own line.`,
         ]
       : []),
   );
+  if (task.requiredReads && task.requiredReads.length > 1) {
+    // Successful reads of distinct inputs can have identical bodies. The
+    // requested path and interval, never the body alone, identify the read.
+    lines.push("", "Read checklist, one successful read per entry in order:",
+      ...task.requiredReads.map((r, i) => (i + 1) + ". os.fs.read " + JSON.stringify({
+        path: r.path,
+        ...(r.startLine === undefined ? {} : { offset: r.startLine, limit: r.endLine! - r.startLine + 1 }),
+      })),
+      "After a complete read move to the next path, even if the contents match. Check the call history. " +
+      "Read additional pages for truncated inputs. After covering all entries, finish the requested task.");
+  }
+  if (task.requiredReads?.length && !task.files?.length && !options.contract && !receiptOnly) {
+    lines.push("Only read the required inputs for this task. After successful coverage reply immediately in the requested format. " +
+      "Respect any line limit. Include no extra paths, diagnostic details or commentary unless requested. Report blocked or missing evidence honestly.");
+  }
   return lines.join("\n");
 }

@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { posix, join } from "node:path";
 
 /**
  * Where the `ast-grep` CLI lives, or null. ast-grep is not bundled: it
@@ -42,11 +42,11 @@ export function resolveAstGrepPath(
 
   const pathVar = env.PATH ?? env.Path ?? env.path ?? "";
   if (pathVar.length === 0) return null;
-  const separator = platform === "win32" ? ";" : delimiter;
+  const separator = platform === "win32" ? ";" : posix.delimiter;
   for (const segment of pathVar.split(separator)) {
     if (segment.length === 0) continue;
     if (platform !== "win32") {
-      const full = join(segment, "ast-grep");
+      const full = posix.join(segment, "ast-grep");
       if (fileExists(full)) return full;
       continue;
     }

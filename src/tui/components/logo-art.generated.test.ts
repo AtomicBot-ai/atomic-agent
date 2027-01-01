@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { CROSS_MARKS, type MarkScale } from "./logo-art.js";
@@ -11,7 +12,7 @@ describe("logo-art.ts", () => {
   it("is in sync with assets/logo.svg", () => {
     expect(() =>
       execFileSync("node", ["scripts/generate-logo-art.mjs", "--check"], {
-        cwd: new URL("../../../", import.meta.url).pathname,
+        cwd: fileURLToPath(new URL("../../../", import.meta.url)),
         stdio: "pipe",
       }),
     ).not.toThrow();

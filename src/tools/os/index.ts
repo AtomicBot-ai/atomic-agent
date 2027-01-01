@@ -204,7 +204,7 @@ export interface RegisterOsToolsOptions extends DangerousToolOptions {
   /** The agent's reply before the turn's user message, for the same refusal (ATO-860). */
   resolvePreviousReply?: (sessionId: string) => string | undefined;
   /** A fan-out's declared inputs per worker session (`fs-declared-inputs.ts`); omitted declares nothing. */
-  declaredInputs?: Pick<DeclaredInputsRegistry, "inputsOf">;
+  declaredInputs?: Pick<DeclaredInputsRegistry, "inputsOf"> & Partial<Pick<DeclaredInputsRegistry, "outputsOf">>;
   /**
    * Operator policy for the shell guard — today the git remote-sync
    * switch. Predicates rather than values so a toggle flipped live in

@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { assertPrivatePath } from "../../test-support/private-path.js";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -60,7 +61,7 @@ describe("atag doctor (ATO-577)", () => {
     expect(await run(["--fix"])).toBe(0);
     expect(read().llm.activeTextProvider).toBe("local-llama");
     expect(out).toMatch(/backed up config.json to .*doctor-backups/);
-    expect(statSync(cfgPath()).mode & 0o777).toBe(0o600);
+    assertPrivatePath(cfgPath(), 0o600);
 
     out = "";
     expect(await run(["--undo"])).toBe(0);
@@ -90,7 +91,7 @@ describe("atag doctor (ATO-577)", () => {
     await run([]);
     expect(out).toMatch(/warn {2}config-mode: config.json is mode 644/);
     await run(["--fix"]);
-    expect(statSync(cfgPath()).mode & 0o777).toBe(0o600);
+    assertPrivatePath(cfgPath(), 0o600);
   });
 
   it("an unknown option is a usage error", async () => {

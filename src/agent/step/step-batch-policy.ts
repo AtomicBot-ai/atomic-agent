@@ -229,7 +229,8 @@ export function createStepBatchPolicy(
         return { ok: true, batch: { ...batch, calls: [tail] } };
       }
     }
-    if (batchRunsUnattended(batch)) {
+    const singleShell = ctx.fusionReceipt && batch.calls.some(c=>c.tool==="os.shell.run");
+    if (!singleShell && batchRunsUnattended(batch)) {
       runInOrder = true;
       deps.logger?.info(
         "approval-gated batch runs whole, in emitted order (no call would prompt)",
@@ -253,7 +254,7 @@ export function createStepBatchPolicy(
     // Someone would be asked: run the batch behind approval barriers when
     // every call checks out, so nothing the model emitted has to be
     // emitted again — the next step reads the results, not a retry list.
-    if (batchRunsBehindBarriers(batch)) {
+    if (!singleShell && batchRunsBehindBarriers(batch)) {
       runBehindBarriers = true;
       deps.logger?.info("approval-gated batch runs behind approval barriers", {
         sessionId: ctx.session.id,
@@ -429,6 +430,7 @@ export interface BatchValidationFailure {
 export function validateBatch(
   batch: ToolCallBatch,
   registry: ToolRegistry,
+  resultWrite?: import("../../tools/tool-registry.js").ResultWrite,
 ): BatchValidation | BatchValidationFailure {
   const calls = batch.calls;
   const perCall: Array<string | null> = new Array(calls.length).fill(null);
@@ -442,7 +444,10 @@ export function validateBatch(
   // known name keeps its class whether or not it is registered.
   for (let i = 0; i < calls.length; i += 1) {
     const call = calls[i]!;
-    const terminalArgsError = validateTerminalArgs(call);
+    const terminalArgsError = validateTerminalArgs(call) ??
+      (call.tool === "reply" && resultWrite && !resultWrite.acceptsReply(call.args.text)
+        ? "Reply with only the exact value staged for review. Do not repeat the write."
+        : null);
     if (terminalArgsError !== null) {
       perCall[i] = terminalArgsError;
       firstError ??= terminalArgsError;

@@ -1,3 +1,4 @@
 # Preserve captured terminal output, patch fixtures and archived documents verbatim.
 docs/testing/evidence/** -whitespace
-docs/archive/** -whitespace
+docs/archive/** -whitespace text eol=lf
+docs/user/settings-reference.md text eol=lf

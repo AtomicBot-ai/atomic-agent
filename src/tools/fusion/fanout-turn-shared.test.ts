@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ApprovalGate, type ApprovalRequest } from "../../approval/approval-gate.js";
@@ -185,7 +186,7 @@ describe("fusion.delegate and subagent.run share one turn's approval decision (A
     ]);
     // That yes is the fan-out scope `os.shell.run` reads as the
     // operator's word for ordinary commands in the folder.
-    expect(asks[1]?.scope).toEqual(["/repo"]);
+    expect(asks[1]?.scope).toEqual([resolve("/repo")]);
   });
 
   it("lets the person's one yes stand for both tools in the turn, and no further", async () => {
@@ -212,7 +213,7 @@ describe("fusion.delegate and subagent.run share one turn's approval decision (A
     wants = ["shell_dangerous"];
     await delegate.run(FANOUT, ctx("turn-1", 3));
     expect(prompts).toHaveLength(1);
-    expect(asks.at(-1)).toEqual({ category: "shell_dangerous", approved: false, scope: ["/repo"] });
+    expect(asks.at(-1)).toEqual({ category: "shell_dangerous", approved: false, scope: [resolve("/repo")] });
 
     // The next turn starts from nothing, though no Fusion turn start
     // cleared the gate: the subagent asks again.

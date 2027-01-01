@@ -519,6 +519,11 @@ export class OpenAiProvider implements LlmProvider {
       model,
       this.reasoningFormat,
     );
+    if (request.responseFormat) {
+      normalised.structuredMode = sentBody?.response_format ? "schema" : "text";
+      const choice = (json.choices as {message?:{refusal?:unknown}}[]|undefined)?.[0];
+      if (choice?.message?.refusal) normalised.refused = true;
+    }
     return this.withRateLimits(withSentMaxTokens(
       vault ? unmaskCompletion(normalised, vault) : normalised,
       sentBody,

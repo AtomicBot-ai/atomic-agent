@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { GIT_HOOK_NAMES, findRepo, gitHookTargets, parseGitConfig } from "./git-hooks-path.js";
 import { buildOsSandboxPolicy, buildSeatbeltProfile, wrapWithOsSandbox } from "./os-sandbox.js";
@@ -57,7 +57,7 @@ describe("gitHookTargets", () => {
     writeFileSync(join(repo, "local.gitconfig"), "[core]\n\thooksPath = /opt/hooks\n");
     const found = gitHookTargets({ workRoots: [repo], home, env });
     expect(found).toEqual(
-      expect.arrayContaining([join(repo, "tools/hooks"), join(repo, "local.gitconfig"), "/opt/hooks"]),
+      expect.arrayContaining([join(repo, "tools/hooks"), join(repo, "local.gitconfig"), resolve("/opt/hooks")]),
     );
   });
 

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -18,7 +18,7 @@ describe("app names (the desktop's layout, ATO-2383)", () => {
       expect(isAppId(bad), String(bad)).toBe(false);
     }
     expect(appDir("/s/apps", "../etc")).toBeNull();
-    expect(appDir("/s/apps", "todo-a1b2c3")).toBe(join("/s/apps", "todo-a1b2c3"));
+    expect(appDir("/s/apps", "todo-a1b2c3")).toBe(resolve("/s/apps", "todo-a1b2c3"));
   });
 
   it("cleans names and makes ids from them as the desktop does", () => {

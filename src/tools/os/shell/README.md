@@ -33,3 +33,7 @@ The existing [shell-command-guard](../shell-command-guard/index.ts) owns command
 ## Validation
 
 Run `npx vitest run src/tools/os/shell src/tools/os/shell-command-guard` and affected runtime lifecycle seams for job ownership changes. Adjacent suites cover command policy, detach, jobs, result formatting, timeouts, argv glob expansion and node-check notices. Use disposable directories and fixtures. Run `npm run lint`, `npm run typecheck:tests` and `npm run imports:check`; preserve catalog/resource-class coverage when changing registration. Moving modules does not authorize changing tool descriptions, approval rules or process lifecycle.
+
+## Portable Advisor 2.12
+
+For a started command the result records the numeric timeout request (or null), resolved timeout and source. Execution policy is unchanged. Fusion retains bounded metadata for direct isolated Python fixture invocations. Arbitrary argv, stdout, environment and inline command text are excluded.

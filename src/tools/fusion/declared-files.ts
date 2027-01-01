@@ -133,10 +133,20 @@ export async function inspectDeclaredFiles(
   files: readonly string[],
   workingDir: string,
   startedAt: number,
+  staged?: (file: string) => Buffer | undefined,
 ): Promise<DeclaredFileReport> {
   const report: DeclaredFileReport = { missing: [], unchanged: [], modified: [] };
   for (const file of files) {
     if (GLOB_CHARS.test(file)) continue;
+    // A prepared result is checked here, but the delegate must still
+    // approve, publish and read back the final file before returning OK.
+    const pending = staged?.(file);
+    if (pending) {
+      const reason = describeDegenerateContent(pending.toString("utf8"));
+      if (!pending.length || reason) report.missing.push(file);
+      else report.modified.push(file);
+      continue;
+    }
     let absolute: string;
     try {
       absolute = resolveUserPath(file, workingDir);

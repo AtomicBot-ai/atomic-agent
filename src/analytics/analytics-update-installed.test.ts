@@ -1,3 +1,4 @@
+import { beforeEach as beforeAnalyticsTest, afterEach as afterAnalyticsTest } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,14 @@ function fakeClient() {
   const capture = vi.fn();
   return { client: { capture } as unknown as AnalyticsClient, capture };
 }
+
+// These cases inject a fake transport. Exercise both settings independently
+// of the operator's opt-out. The Vitest guard still blocks live clients.
+beforeAnalyticsTest(() => {
+  vi.stubEnv("ATOMIC_AGENT_ANALYTICS", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+});
+afterAnalyticsTest(() => { vi.unstubAllEnvs(); });
 
 describe("update_installed (terminal)", () => {
   it("sends the installed version without its v, and how the update ran", () => {

@@ -126,3 +126,17 @@ describe("placeTasks (ATO-2815)", () => {
     expect(out[0]!.reason).toMatch(/no output estimate to price it/);
   });
 });
+
+describe("serial local estimates by wave", () => {
+  const serialWave = new Map([["a",0],["b",0],["c",1]]);
+  it("counts a pin ahead but leaves a later wave independent", () => {
+    const tasks=[task("a",9000,{pinned:true}),task("b",4000),task("c",4000)];
+    expect(kinds(input(tasks,{serialWave}))).toEqual(["a:keep","b:cloud","c:keep"]);
+    expect(kinds(input(tasks,{serialWave,budgetLeftUsd:0,canAsk:false}))).toEqual(["a:keep","b:keep","c:keep"]);
+  });
+  it("honours explicit selections and unknown speed", () => {
+    const tasks=[task("a",11000),task("b",4000,{pinned:true})];
+    expect(kinds(input(tasks,{serialWave}))).toEqual(["a:keep","b:keep"]);
+    expect(kinds(input(tasks,{serialWave,tokensPerSecond:null}))).toEqual(["a:keep","b:keep"]);
+  });
+});

@@ -35,7 +35,7 @@ describe("string arguments under a reasoning profile (F37)", () => {
 
   it("keeps the plain profile's grammar byte-identical to the file", async () => {
     const grammar = await buildGrammar(PLAIN_INSTRUCT_PROFILE);
-    expect(grammar).toBe(await readFile(GRAMMAR_FILE, "utf8"));
+    expect(grammar).toBe((await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n"));
     expect(grammar).not.toContain("str-neutral");
   });
 
@@ -1089,7 +1089,7 @@ describe("the base grammar's vocabulary", () => {
     grammar.includes(`"\\"tool\\"" ws ":" ws "\\"${name}\\""`);
 
   it("admits every default tool descriptor, so a local model can call it", async () => {
-    const grammar = await readFile(GRAMMAR_FILE, "utf8");
+    const grammar = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const missing = DEFAULT_TOOL_DESCRIPTORS.map((d) => d.name).filter(
       (name) => !NOT_YET_IN_GRAMMAR.has(name) && !admits(grammar, name),
     );
@@ -1097,7 +1097,7 @@ describe("the base grammar's vocabulary", () => {
   });
 
   it("admits the plan and screen tools through the generic branch", async () => {
-    const grammar = await readFile(GRAMMAR_FILE, "utf8");
+    const grammar = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     for (const name of [
       "plan.update",
       "os.screen.point",

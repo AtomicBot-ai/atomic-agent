@@ -21,3 +21,27 @@ On an ordinary step, a reply batched with actual work can be extracted as a prog
 
 - [Step orchestration](../step-executor.ts), [batch policy](../step/step-batch-policy.ts), [admission](../step/step-evidence.ts), [ordered commit](../step/step-commit.ts), [synchronous gates](../dispatch/batch-gates.ts), [scheduler](../dispatch/batch-scheduler.ts), [resource classes](../tool-resource-class.ts), [progress note policy](../progress-note-reply.ts).
 - [Batch tests](../batch-executor.test.ts), [step tests](../step-executor.test.ts), [class completeness](../tool-resource-class.test.ts).
+
+### Fusion receipt-only calls
+A worker-only mutable fusionReceipt state follows the turn. Shell requests in this mode use the single-call path. The dispatch gate latches the first shell request and refuses subsequent tools except reply, including a sibling in the same batch. Provider tool narrowing reduces invalid proposals. It cannot replace the dispatch gate or the execution proof.
+
+### Fusion result checks
+
+For a recognised single-output request the worker may supply a result gate
+via `fusionReceipt.mode`. In this mode a shell call alone never closes the
+gate. A verified write payload or repeated unsuccessful progress requests a
+reply-only step. The notice follows the conversation, and the final dispatch
+gate still refuses other tools. Only the independent post-turn checks decide
+whether the task can pass.
+
+### Staged Fusion delivery
+
+When the worker receives a result writer, the dispatch boundary also rejects
+alternate mutations. Only reads, the approved single write and reply are
+eligible, subject to all ordinary policies. A conflicting final reply uses
+the existing bounded validation repair. The candidate stays private to this
+attempt. See [Fusion delivery](../../tools/fusion/README.md#v227-rc5-staged-results).
+
+For a staged Fusion result only, an adjacent successful progress note
+may retain the verified write in the same step. It stays intermediate.
+The next terminal reply is checked independently against the candidate.

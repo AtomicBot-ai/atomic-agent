@@ -1,3 +1,4 @@
+import { OperationJournal } from "../../tools/operation-journal.js";
 import type { AtomicAgentConfig } from "../../config/index.js";
 import type { ToolProgressSlide } from "../../agent/agent-contract.js";
 import { DEFAULT_MAX_AUDIO_BYTES, getConfig, getStateSecretDirectories, getStateSecretPaths, getTrustConfigPaths } from "../../config/index.js";
@@ -18,7 +19,7 @@ import { audioInputAllowedOn } from "../vision-route.js";
 import { resolveModelPricingFor } from "../resolve-model-pricing.js";
 import type { SessionUsageLedger } from "../../session/usage-meter.js";
 import type { CostAccumulator } from "../../llm/provider/cost-accumulator.js";
-import { isLocalServerUrl } from "../../llm/provider/openai/local-server-url.js";
+import { isLocalServerUrl, isLocalWorkerProvider } from "../../llm/provider/openai/local-server-url.js";
 import { ToolRegistry } from "../../tools/tool-registry.js";
 import { FileCheckpointStore, fileCheckpointsRoot } from "../../tools/os/fs/fs-checkpoint-store.js";
 import { checkpointBeforeInvoke } from "../../tools/os/fs/fs-checkpoint-targets.js";
@@ -146,6 +147,7 @@ export function createRuntimeToolRegistry(
 
 
   const toolRegistry = new ToolRegistry({
+    journal: new OperationJournal(config.paths.stateDir),
     ...(outputSpill ? { outputSpill } : {}),
     knownSecrets: () => runtimeKnownSecrets(getConfig()),
     // Outside text read on a session holds its risky silent approvals
@@ -991,6 +993,7 @@ export function registerRuntimeFusionAndReadScope(input: {
   toolRegistry: ToolRegistry;
   runTurn: FusionDelegateDeps["runTurn"];
   createEphemeralSession: FusionDelegateDeps["createEphemeralSession"];
+  releaseEphemeralSession?: FusionDelegateDeps["releaseEphemeralSession"];
   resolveOriginalRequest: (sessionId: string) => string | undefined;
   declaredInputs: DeclaredInputsRegistry;
   prepareLocalLink: FusionDelegateDeps["warmWorkerBackend"];
@@ -1028,6 +1031,11 @@ export function registerRuntimeFusionAndReadScope(input: {
   const mintedSessions = new MintedSessionMetadata();
   const createTrackedEphemeralSession: FusionDelegateDeps["createEphemeralSession"] = (meta, dir, inherit) =>
     mintedSessions.remember(createEphemeralSession(meta, dir, inherit));
+  const retireWorker = (id: string, parent: string): void => {
+    if (id === parent || !id.startsWith("s-w-")) return;
+    mintedSessions.forget(id);
+    input.releaseEphemeralSession?.(id, parent);
+  };
   // What a local worker leg is checked and renewed with after a worker on
   // it was cut off, for fusion.delegate and subagent.run alike (ATO-2430,
   // issue #490): both send their local workers through the same runner.
@@ -1064,6 +1072,11 @@ export function registerRuntimeFusionAndReadScope(input: {
     },
   };
 
+  // Share the admission policy across sessions and both worker entry points.
+  const isLocalWorker = (id: string) => isLocalWorkerProvider(
+    resolveLlmConfig(getConfig()).providers.find((provider) => provider.id === id),
+  ) || providerRegistry.getProvider(id)?.capabilities.supportsSlotAffinity === true;
+
   // The orchestrator's fan-out. Registered UNCONDITIONALLY: the tool
   // re-reads `resolveRunMode()` on every call and refuses when fusion is
   // not effective, which is the correct and only gate it needs. A boot
@@ -1079,6 +1092,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       runTurn: (session, userMessage, turnOptions) =>
         runTurn(session, userMessage, turnOptions),
       createEphemeralSession: createTrackedEphemeralSession,
+      releaseEphemeralSession: retireWorker,
       readSessionMetadata: (sessionId) => mintedSessions.read(sessionId),
       resolveOriginalRequest: resolveOriginalRequest,
       declaredInputs,
@@ -1119,7 +1133,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       // Escalation (ATO-942): one completion pinned to the configured
       // escalation provider — never the fallback chain, so it cannot
       // land on a model the operator did not pick for it.
-      escalationComplete: async ({ providerId, model, prompt, maxOutputTokens, signal, sessionId }) => {
+      escalationComplete: async ({ providerId, model, prompt, maxOutputTokens, signal, sessionId, judgeFormat }) => {
         // ATO-1560: the escalation's / judge's own model on that provider
         // runs on the provider's copy built for it, like a per-turn model.
         const provider =
@@ -1133,10 +1147,10 @@ export function registerRuntimeFusionAndReadScope(input: {
               : `escalation provider ${providerId} cannot run model ${model}`,
           );
         }
+        const localGrammar = !!judgeFormat && provider.capabilities?.toolTransport === "grammar";
         const result = await provider.complete({
-          prompt,
-          maxOutputTokens,
-          signal,
+          prompt, maxOutputTokens, signal,
+          ...(judgeFormat ? localGrammar ? {grammar:judgeFormat.grammar} : {responseFormat:judgeFormat.responseFormat} : {}),
         });
         // These calls go straight to the provider, past the seam that
         // feeds the session's readout, so they are counted here on the
@@ -1178,6 +1192,12 @@ export function registerRuntimeFusionAndReadScope(input: {
         }
         return {
           content: result.content,
+          ...(judgeFormat ? {
+            ...(result.modelId ? {modelId:result.modelId} : {}),
+            format:localGrammar ? (result.grammarSkipped ? "text" as const : "grammar" as const) : result.structuredMode ?? "text" as const,
+            ...(result.truncated || result.finishReason==="length" ? {invalid:"truncated" as const} :
+              result.refused || result.finishReason==="content_filter" ? {invalid:"refused" as const} : {}),
+          } : {}),
           ...(result.usage === undefined ? {} : { usage: result.usage }),
         };
       },
@@ -1192,6 +1212,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       approvalRequired: dangerous.approvalRequired,
       slotManager,
       resolveRunMode: resolveCurrentRunMode,
+      isLocalWorker,
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,
@@ -1229,6 +1250,7 @@ export function registerRuntimeFusionAndReadScope(input: {
       runTurn: (session, userMessage, turnOptions) =>
         runTurn(session, userMessage, turnOptions),
       createEphemeralSession: createTrackedEphemeralSession,
+      releaseEphemeralSession: retireWorker,
       readSessionMetadata: (sessionId) => mintedSessions.read(sessionId),
       resolveOriginalRequest,
       approvals,
@@ -1252,6 +1274,7 @@ export function registerRuntimeFusionAndReadScope(input: {
           models: (entry.userModels ?? []).map((m) => m.id),
           local: entry.kind === "llama-server" || isLocalServerUrl(entry.baseUrl ?? entry.url),
         })),
+      isLocalWorker,
       workerSupportsSlotAffinity: (providerId) =>
         providerRegistry.getProvider(providerId)?.capabilities
           .supportsSlotAffinity ?? false,

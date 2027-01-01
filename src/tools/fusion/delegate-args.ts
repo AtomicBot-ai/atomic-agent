@@ -1,3 +1,4 @@
+import {deriveListings} from "./wave-policy.js";
 /**
  * Argument parsing for `fusion.delegate`.
  *
@@ -66,6 +67,9 @@ import {
   type DelegateContract,
 } from "./contract.js";
 import { readContractInputs } from "./contract-inputs.js";
+import { validRequiredReads, type RequiredRead } from "./required-reads.js";
+import {validPrerequisites} from "./listing-prerequisites.js";
+import {validPin} from "./delivery.js";
 import { parseProvideExample } from "./contract-example.js";
 import { readOutputEstimate } from "./worker-fit.js";
 import {
@@ -117,6 +121,17 @@ export interface DelegateTask {
   outputLines?: number;
   /** Paths the worker should start from. */
   files?: string[];
+  /** Explicit deliverables for automatic, file-only continuation. */
+  requiredOutputs?: string[];
+  listingPrerequisites?: string[];
+  requiredReads?: RequiredRead[];
+  evidenceInputs?: string[];
+  reportFiles?: string[];
+  /** Internal allowlist for a targeted documentary repair, never parsed from the wire. */
+  repairOnly?: string[];
+  workspaceName?: string;
+  outputRoot?: string;
+  localDelivery?: boolean;
   /**
    * Step budget for THIS task, when the orchestrator judges it needs
    * more than the install's default. Clamped at the runner against a
@@ -347,6 +362,22 @@ function readJsonArg(value: unknown): unknown {
   } catch {
     return value;
   }
+}
+
+// Validate decoded values, including the JSON-in-string wire variant.
+// Never silently repair a damaged instruction or echo its contents.
+function corruptPlanText(value: unknown): boolean {
+  const todo: unknown[] = [value];
+  const seen = new Set<object>();
+  while (todo.length) {
+    const item = todo.pop();
+    if (typeof item === "string" && /[\u0000\ud800-\udfff]/u.test(item)) return true;
+    if (item && typeof item === "object" && !seen.has(item)) {
+      seen.add(item);
+      for (const [k,v] of Object.entries(item)) todo.push(k,v);
+    }
+  }
+  return false;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -594,6 +625,9 @@ export function parseDelegateArgs(
     );
   }
 
+  const damaged = rawTasks.findIndex(corruptPlanText);
+  if (damaged >= 0) return fail("tasks[" + damaged + "] contains NUL or unpaired Unicode. Check the original plan before dispatch.");
+  if (corruptPlanText(readJsonArg(raw.contract))) return fail("contract contains NUL or unpaired Unicode. Check the original plan before dispatch.");
   const problems: string[] = [];
   const tasks: DelegateTask[] = [];
   // Every task whose id parsed, whatever else was wrong with it: the
@@ -627,6 +661,45 @@ export function parseDelegateArgs(
       );
     }
     const files = readFiles(entry.files, label, problems);
+    for (const key of ["workspaceName","outputRoot"] as const) {
+      if(entry[key] !== undefined && !validPin(entry[key]))problems.push("OUTPUT_PATH_MISMATCH "+label+"."+key+" must be a single directory name");
+    }
+    if(entry.localDelivery!==undefined && typeof entry.localDelivery!=="boolean")problems.push(label+".localDelivery must be boolean");
+    const listingPrerequisites = validPrerequisites(entry.listingPrerequisites,files,
+      validPin(entry.outputRoot)?entry.outputRoot:undefined) ? entry.listingPrerequisites : undefined;
+    if(entry.listingPrerequisites!==undefined && !listingPrerequisites)
+      problems.push(label+".listingPrerequisites must contain 1-12 distinct safe workspace paths separate from outputs");
+    const requiredReads = validRequiredReads(entry.requiredReads, files,
+      validPin(entry.outputRoot) ? entry.outputRoot : undefined) ? entry.requiredReads : undefined;
+    // Some compatible servers emit [] for an absent optional field. Treat it
+    // as omitted only when the brief explicitly states that no read is needed.
+    // The independent request check still restores any real obligations.
+    const emptyByInstruction = Array.isArray(entry.requiredReads) && entry.requiredReads.length === 0 &&
+      /(?:^|[.,!]\s+)(?:no reading is needed|senza leggere file|nessuna lettura richiesta)[.!]?$/i.test(instructions ?? "");
+    if (entry.requiredReads !== undefined && !requiredReads && !emptyByInstruction)
+      problems.push(label + ".requiredReads needs 1-12 distinct workspace inputs with optional inclusive startLine and endLine");
+    const evidenceInputs = readFiles(entry.evidenceInputs,label+".evidenceInputs",problems);
+    const reportFiles = readFiles(entry.reportFiles,label+".reportFiles",problems);
+    for(const [key,paths] of Object.entries({evidenceInputs,reportFiles})){
+      if(entry[key]==null)continue;
+      if(!paths.length || paths.length>12 || !files.length ||
+         new Set(paths.map(p=>p.toLowerCase())).size!==paths.length ||
+         [...paths,...files].some(p=>p.length>240 || p.split("/").some(part=>!validPin(part) ||
+             /^[.~]/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) ||
+         (key==="reportFiles" ? paths.some(p=>!files.includes(p)||!/\.(md|txt|rst)$/i.test(p)) :
+          paths.some(p=>!/\.(log|txt|md|json|jsonl|csv|rst)$/i.test(p) ||
+            /(?:^|\/)(?:config|settings|secrets?|credentials?|tokens?|passwords?|private|auth|node_modules)(?:[._\/-]|$)/i.test(p) ||
+            files.some(out=>out.toLowerCase()===p.toLowerCase()) ||
+            (validPin(entry.outputRoot) && !p.startsWith(entry.outputRoot+"/")))))
+        problems.push(label+" invalid "+key+" or output boundary");
+    }
+    const requiredOutputs = readFiles(entry.requiredOutputs, label + ".requiredOutputs", problems);
+    if (entry.requiredOutputs != null && (!requiredOutputs.length ||
+        new Set(requiredOutputs).size !== requiredOutputs.length ||
+        requiredOutputs.some(p => !files.includes(p) || /[\\:\x00-\x1f*?"<>|]/.test(p) ||
+          p.split("/").some(part => !part || part==="." || part===".." || /[ .]$/.test(part) || part.startsWith("~"))))) {
+      problems.push(label + ".requiredOutputs must be a non-empty subset of files with distinct relative slash paths");
+    }
     const deliverable = readString(entry.deliverable);
     const etaSeconds = readEtaSeconds(entry.etaSeconds);
     const outputEstimate = readOutputEstimate(entry, label, problems);
@@ -662,6 +735,14 @@ export function parseDelegateArgs(
       id,
       title: readString(entry.title) ?? humaniseTaskId(id),
       instructions,
+      ...(validPin(entry.workspaceName)?{workspaceName:entry.workspaceName}:{}),
+      ...(validPin(entry.outputRoot)?{outputRoot:entry.outputRoot}:{}),
+      ...(entry.localDelivery===true?{localDelivery:true}:{}),
+      ...(requiredReads ? { requiredReads } : {}),
+      ...(listingPrerequisites?{listingPrerequisites}:{}),
+      ...(evidenceInputs.length?{evidenceInputs}:{}),
+      ...(reportFiles.length?{reportFiles}:{}),
+      ...(requiredOutputs.length ? {requiredOutputs} : {}),
       ...(deliverable === null ? {} : { deliverable }),
       ...(etaSeconds === null ? {} : { etaSeconds }),
       ...outputEstimate,
@@ -676,6 +757,10 @@ export function parseDelegateArgs(
 
   const maxWorkers = readMaxWorkers(raw.maxWorkers, problems);
   const contract = readContract(raw.contract, bindable, problems);
+  if (!problems.length) {
+    try { deriveListings(tasks,contract); }
+    catch (e) { problems.push(e instanceof Error ? e.message : "Contract listing rejected"); }
+  }
   if (problems.length > 0) return failAll(problems);
   return {
     ok: true,

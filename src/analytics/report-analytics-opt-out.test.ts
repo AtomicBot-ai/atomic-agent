@@ -1,9 +1,18 @@
+import { beforeEach as beforeAnalyticsTest, afterEach as afterAnalyticsTest } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { reportAnalyticsOptOut } from "./report-analytics-opt-out.js";
+
+// These cases inject a fake transport. Exercise both settings independently
+// of the operator's opt-out. The Vitest guard still blocks live clients.
+beforeAnalyticsTest(() => {
+  vi.stubEnv("ATOMIC_AGENT_ANALYTICS", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+});
+afterAnalyticsTest(() => { vi.unstubAllEnvs(); });
 
 describe("reportAnalyticsOptOut", () => {
   let dir: string;

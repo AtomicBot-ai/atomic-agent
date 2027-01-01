@@ -1,6 +1,8 @@
+import { hashReadContent, parseReadCoverage } from "./fs-read-coverage.js";
+import {assertOutputPath} from "./fs-declared-inputs.js";
 import { OS_FS_WRITE_CONTRACT, parseWriteArgs } from "./fs-write-contract.js";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { lstat, realpath, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { compressToolResult } from "../../../compressor/result-compressor.js";
 import { resolveUserPath } from "../expand-home.js";
 import { categorizeFsMutation } from "./fs-approval-scope.js";
@@ -55,16 +57,56 @@ export function buildOsFsWriteTool(
     name: OS_FS_WRITE_CONTRACT.name,
     description: OS_FS_WRITE_CONTRACT.description,
     readonly: OS_FS_WRITE_CONTRACT.readonly,
+    // Only the exact receipt for a simple new workspace file is reconstructible.
+    // Append, retarget, replacement, warning, link and pending cases stay held.
+    async verifyReceipt(rawArgs,ctx,read) {
+      const {path,content,mode,overwrite} = parseWriteArgs(rawArgs);
+      if (mode !== "replace" || overwrite || ctx.signal.aborted ||
+          !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}\.(?:txt|md|csv)$/i.test(path) ||
+          !content.length || Buffer.byteLength(content)>8192) return;
+      const target = resolve(ctx.workingDir,path);
+      const bytes = Buffer.byteLength(content);
+      await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,target);
+      const outcome = await requireFsApproval(options,{
+        kind:"write", paths:[target], sessionId:ctx.sessionId, tool:"os.fs.write",
+        reason:"Verify the existing write receipt for "+target+" without writing",
+        affectedResources:[target], targetPaths:[target], workingDir:ctx.workingDir,
+        trustConfigPaths:options.trustConfigPaths,
+      },ctx.signal);
+      if (ctx.signal.aborted || outcome.pathOverride !== undefined || outcome.category !== "fs_write_workspace") return;
+      const before = await lstat(target);
+      if (!before.isFile() || before.nlink !== 1 || before.size !== bytes || await realpath(target) !== target) return;
+      const observed = await read(path);
+      const seen = parseReadCoverage(observed.details);
+      if (!seen || seen.path!==target || seen.truncated || seen.contentHash!==hashReadContent(Buffer.from(content))) return;
+      const after = await lstat(target);
+      if (ctx.signal.aborted || observed.status !== "ok" || observed.truncated ||
+          observed.details.truncated !== false || observed.details.path !== target ||
+          observed.details.bytesRead !== bytes || observed.summary !== content ||
+          !after.isFile() || after.nlink !== 1 || after.ino !== before.ino ||
+          after.ctimeMs !== before.ctimeMs || after.size !== bytes || await realpath(target) !== target) return;
+      return compressToolResult({tool:"os.fs.write",status:"ok",
+        output:'wrote '+bytes+' bytes to '+target+' ('+describeWrite(mode,null,countLines(content))+')',details:{}});
+    },
     async run(rawArgs, ctx) {
-      const { path, content, mode, overwrite } = parseWriteArgs(rawArgs);
+      const { path, content: proposal, mode, overwrite } = parseWriteArgs(rawArgs);
       const absolute = resolveUserPath(path, ctx.workingDir);
+
+      const delivery = ctx.resultWrite;
+      if (delivery && mode !== "replace") throw Error("Verified results do not support append");
+      // The exact approved bytes, including any numeric correction, must be
+      // used for all input checks, the permission preview and the final link.
+      const content = delivery ? delivery.prepare(absolute, proposal) : proposal;
 
       // A file the request names as an input is not replaced, whatever
       // `overwrite` says (F51, ATO-851, `fs-input-guard.ts`). Decided on the
       // model's own target before the operator is asked, so no prompt is
       // raised for a write that will not run; a target the operator
       // moves the write to from the prompt is their choice.
+      const bytesWritten = Buffer.byteLength(content,"utf8");
+      await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,absolute);
       const existing = await readPriorFile(absolute);
+      if (delivery && existing !== null) throw Error("A verified result needs a new destination");
       // A `[redacted:…]` marker the model copied out of masked tool
       // output must not land over the real secret (ATO-1077).
       const priorText = existing?.content?.toString("utf8") ?? "";
@@ -106,6 +148,7 @@ export function buildOsFsWriteTool(
       let target = absolute;
       let redirects = 0;
       for (;;) {
+        await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,target);
         const outcome = await requireFsApproval(
           options,
           {
@@ -113,7 +156,7 @@ export function buildOsFsWriteTool(
             paths: [target],
             sessionId: ctx.sessionId,
             tool: "os.fs.write",
-            reason: `${mode} ${content.length} bytes into ${target}`,
+            reason: `${mode} ${bytesWritten} bytes into ${target}`,
             preview,
             affectedResources: [target],
             redirectablePath: target,
@@ -150,8 +193,24 @@ export function buildOsFsWriteTool(
             `os.fs.write: refusing to redirect into the agent's own config: ${next}`,
           );
         }
+        await assertOutputPath(options.declaredInputs,ctx.sessionId,ctx.workingDir,next);
         target = next;
         if (nextCategory === outcome.category) break;
+      }
+
+      if (delivery) {
+        ctx.signal.throwIfAborted();
+        if (target !== absolute || redirects || existing !== null)
+          throw Error("A verified result needs a new, unchanged destination");
+        delivery.hold(target, proposal, content, async () => {
+          await recordOwnWrite(ctx.fileVersions, target);
+          await noteCreated(options.restore, ctx.sessionId, target);
+        });
+        return compressToolResult({
+          tool: "os.fs.write", status: "ok",
+          output: "Result staged for review. Reply with this value only: " + content,
+          details: { path: target, staged: true, corrected: content !== proposal, bytes: bytesWritten, mode },
+        });
       }
 
       // What is there now, read before it is gone: the line counts the
@@ -217,11 +276,11 @@ export function buildOsFsWriteTool(
             status: "ok",
             output:
               target === absolute
-                ? `wrote ${content.length} bytes to ${target} (${wording})`
-                : `wrote ${content.length} bytes to ${target} (${wording}); the operator moved this write from ${absolute}`,
+                ? `wrote ${bytesWritten} bytes to ${target} (${wording})`
+                : `wrote ${bytesWritten} bytes to ${target} (${wording}); the operator moved this write from ${absolute}`,
             details: {
               path: target,
-              bytes: content.length,
+              bytes: bytesWritten,
               mode,
               lines: linesAfter,
               existed: prior !== null,

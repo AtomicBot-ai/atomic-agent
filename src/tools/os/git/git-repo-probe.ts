@@ -1,3 +1,4 @@
+import { normalize } from "node:path";
 import { runGit } from "./git-runner.js";
 
 /**
@@ -43,7 +44,8 @@ export async function resolveGitToplevel(
       message: stderr || `not a git repository: ${result.repoRoot}`,
     };
   }
-  return { ok: true, root };
+  // Git for Windows emits forward slashes even for native paths.
+  return { ok: true, root: normalize(root) };
 }
 
 /**

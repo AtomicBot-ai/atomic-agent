@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { openFileIndexDb, FILE_INDEX_SCHEMA_VERSION } from "./file-index-schema.js";
@@ -193,6 +193,6 @@ describe("FileVectorStore for the sqlite-vec path (ATO-1052)", () => {
 
 describe("likePrefix", () => {
   it("escapes LIKE wildcards in the folder path", () => {
-    expect(likePrefix("/a_b%c")).toBe("/a\\_b\\%c/%");
+    expect(likePrefix("/a_b%c")).toBe("/a\\_b\\%c"+(sep === "\\" ? "\\\\" : "/")+"%");
   });
 });

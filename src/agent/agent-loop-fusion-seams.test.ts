@@ -106,6 +106,88 @@ describe("AgentLoop fusion seams", () => {
     rmSync(workingDir, { recursive: true, force: true });
   });
 
+  it("receipt worker accepts only reply after its shell, including a model that still proposes reads",async()=>{
+    const seen:LlmStreamParams[]=[];
+    const calls:string[]=[];
+    const reg=new ToolRegistry();
+    const tools=[...TOOLS,{name:"os.shell.run",summary:"Test command",argsSchema:'{"cmd": string}'}];
+    for (const {name} of tools) reg.register({name,description:name,readonly:name!=="os.shell.run",
+      async run() {
+        calls.push(name);
+        return {tool:name,status:"ok",summary:"ok",details:{},truncated:false};
+      }});
+    const receipt={due:false};
+    const script=[
+      {tool:"os.shell.run",args:{cmd:"fixture"}},
+      {tool:"os.fs.read",args:{path:"result.json"}},
+      {tool:"reply",args:{text:"done"}},
+    ];
+    const loop=new AgentLoop({
+      registry:reg,slotManager:new SlotManager(2),
+      grammar:await buildGrammar(PLAIN_INSTRUCT_PROFILE),profile:PLAIN_INSTRUCT_PROFILE,
+      llmComplete:async params=>{
+        const call=script[seen.length]??script[2];
+        seen.push(params);
+        return makeCompletion(JSON.stringify([call]));
+      },
+      toolDescriptors:tools,capabilities:CAPS,skillCatalog:SKILLS,
+    });
+    await loop.runTurn(createEmptySessionState({id:"s-receipt",workingDir}),
+      turnOptions({fusionReceipt:receipt,maxSteps:5,autoContinue:false}));
+    expect(receipt.due).toBe(true);
+    expect(calls.filter(n=>n==="os.shell.run")).toHaveLength(1);
+    expect(calls).not.toContain("os.fs.read");
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
+  });
+
+  it("keeps the compact result scaffold stable when a verified write closes the tool set", async () => {
+    const seen: LlmStreamParams[] = [];
+    const receipt = { mode: "result" as const, due: false, notice: "Read the source." };
+    const registry = new ToolRegistry();
+    for (const { name } of TOOLS) registry.register({
+      name, description: name, readonly: true,
+      async run() {
+        if (name === "os.fs.read") {
+          receipt.due = true;
+          receipt.notice = "Return the result.";
+        }
+        return {tool:name,status:"ok",summary:"ok",details:{},truncated:false};
+      },
+    });
+    const loop = new AgentLoop({
+      registry, slotManager: new SlotManager(2),
+      grammar: await buildGrammar(PLAIN_INSTRUCT_PROFILE), profile: PLAIN_INSTRUCT_PROFILE,
+      llmComplete: async params => {
+        seen.push(params);
+        const call = seen.length === 1 ? {tool:"os.fs.read",args:{path:"input.txt"}} : {tool:"reply",args:{text:"done"}};
+        return makeCompletion(JSON.stringify([call]));
+      },
+      toolDescriptors: TOOLS, capabilities: CAPS, skillCatalog: SKILLS,
+    });
+    await loop.runTurn(createEmptySessionState({id:"result-worker",workingDir}),
+      turnOptions({fusionReceipt:receipt,maxSteps:4,autoContinue:false}));
+    expect(seen).toHaveLength(2);
+    const head = (p:string) => p.split("### conversation")[0]!;
+    expect(head(seen[0]!.prompt)).toEqual(head(seen[1]!.prompt));
+    expect(head(seen[0]!.prompt)).toContain("os.fs.read");
+    expect(seen[1]!.prompt).toContain("Return the result.");
+    expect(Array.from(grammarToolNames(seen[1]!.grammar)??[])).toEqual(["reply"]);
+  });
+
+  it("uses reply-only grammar for a verified output without asking for a shell receipt",async()=>{
+    const seen:LlmStreamParams[]=[];
+    const loop=new AgentLoop({registry:buildDefaultToolRegistry(),slotManager:new SlotManager(2),
+      grammar:await buildGrammar(PLAIN_INSTRUCT_PROFILE),profile:PLAIN_INSTRUCT_PROFILE,
+      llmComplete:async params=>{seen.push(params);return makeCompletion(JSON.stringify([{tool:"reply",args:{text:"YES"}}]));},
+      toolDescriptors:TOOLS,capabilities:CAPS,skillCatalog:SKILLS});
+    await loop.runTurn(createEmptySessionState({id:"s-result",workingDir}),
+      turnOptions({fusionReceipt:{mode:"result",due:true,notice:"Verified output saved."},maxSteps:3,autoContinue:false}));
+    expect(Array.from(grammarToolNames(seen[0]!.grammar)??[])).toEqual(["reply"]);
+    expect(seen[0]!.prompt).toContain("Verified output saved.");
+    expect(seen[0]!.prompt).not.toContain("Shell step closed");
+  });
+
   it("a pinned turn is built for the resolved slice and forwards providerId to llmComplete", async () => {
     const seen: LlmStreamParams[] = [];
     const modes: Array<ResolvedModelMode | undefined> = [];

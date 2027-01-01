@@ -11,6 +11,13 @@ import { describe, expect, it, vi } from "vitest";
  */
 const SHIM = "C:\\npm\\claude.cmd";
 
+// Exercise spawn's exception path even on a host that would intercept
+// a missing .cmd in its resolver before spawn is reached.
+vi.mock("./host-environment.js", async (load) => ({
+  ...await load<typeof import("./host-environment.js")>(),
+  hostPlatform: () => "linux",
+}));
+
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {

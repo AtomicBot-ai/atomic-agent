@@ -73,7 +73,7 @@ function homeOperand(
   for (const word of words) {
     const expanded = paths.expand(word);
     let path: string | null;
-    if (expanded.startsWith("/")) path = expanded;
+    if (expanded.startsWith("/") || /^[a-z]:\//i.test(expanded)) path = expanded;
     else path = base === null ? paths.absolute(word) : posix.join(base, expanded);
     if (path !== null && namesWholeHome(path, home)) return word;
   }
@@ -144,7 +144,7 @@ function segmentHit(words: readonly string[], paths: ShellPathTracker, home: str
 }
 
 export function matchHomeArchive(input: NormalisedCommand, raw: GuardInput): ArgScanFinding | null {
-  const home = stripSlashes(homedir()).toLowerCase();
+  const home = stripSlashes(homedir().replaceAll("\\", "/")).toLowerCase();
   const paths = new ShellPathTracker(raw.cwd);
   for (const words of splitCommandSegments(input.joined)) {
     paths.step(words);

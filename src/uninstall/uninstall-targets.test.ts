@@ -124,6 +124,15 @@ describe("isSafeToRemove", () => {
     expect(isSafeToRemove("/Users/op/", home)).toBe(false);
   });
 
+  it("protects the home parent even below multiple path segments", () => {
+    expect(isSafeToRemove("/srv/users/people", "/srv/users/people/operator")).toBe(false);
+    expect(isSafeToRemove("/srv/users/people2", "/srv/users/people/operator")).toBe(true);
+    if (process.platform === "win32") {
+      expect(isSafeToRemove("C:\\Windows", "C:\\Users\\op")).toBe(false);
+      expect(isSafeToRemove("C:\\Users\\OP", "C:\\Users\\op")).toBe(false);
+    }
+  });
+
   it("refuses the filesystem root", () => {
     expect(isSafeToRemove("/", home)).toBe(false);
   });

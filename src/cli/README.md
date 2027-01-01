@@ -3,6 +3,40 @@
 Status: current
 Owner: src/cli/
 
+## Durable reviews in V2.28
+
+Run `atomic-agent advisor evidence` in the project directory. The subcommands are scoped to that working directory and the selected profile. `prepare` accepts a single UTF-8 JSON object on stdin. The optional `session` must match the caller for use from Fusion. A CLI-only local review can omit it.
+
+```json
+{
+  "plan": {
+    "cycleId": "trial-01",
+    "source": "runtime",
+    "mode": "full",
+    "scope": "offline",
+    "provider": "strata-flash-next",
+    "model": "qwen3.8-flash-next-unsloth-ud-iq4_xs",
+    "role": "explore",
+    "mandate": "Check the diameter against the drawing.",
+    "criteria": [
+      {"id":"D1","requirement":"The diameter must equal 14 mm.","reads":["drawing.txt"]}
+    ]
+  },
+  "documents": [{"name":"drawing.txt","text":"Diameter 14 mm"}]
+}
+```
+
+The convenience form derives file ranges, digests and the snapshot identity. The alternative form supplies `plan.files`, `plan.subject` and the complete `data` string. See [the contracts](../tools/fusion/review-contract.ts) for check types and the historical `archive` envelope. `prepare` never calls a model.
+
+- `list` lists handles. `show ID` returns the state, technical differences, original reports, attempt IDs and partial totals. Treat the output as project data.
+- `run ID --local` sends the next missing phases to Strata. Exit 0 means accepted within the declared scope, 2 means incomplete or blocked, 1 indicates an input or operating error.
+- `ack ID EVENT` records operator receipt of a completed decision. Repeating the acknowledgement has no effect.
+- `parts ID MAX_BYTES` indexes intact attachments of a full dossier in byte order. It reads no external files and never dispatches, approves or changes a plan. The byte limit is separate from the provider token budget. An oversized generation is blocked before dispatch with `context-limit`, a counted input, a reserved budget and the model capacity.
+- `interrupt ID ATTEMPT` marks a dead process's reservation uncertain. Inspect evidence and reconcile operations before using `rearm-verified ID ATTEMPT`. Re-arming makes that phase eligible for another explicit run.
+- `revoke ID` stops further dispatch. For corrections, supply a new candidate with `parentId` and the exact finding IDs in `close`.
+
+The [Fusion guide](../tools/fusion/README.md) describes the coverage, persistence, provider and access boundaries.
+
 Owns command parsing and terminal entry points. User turns enter runtime.runTurn; preserve exit semantics, state-dir selection and separation from release scripts.
 
 Entry point: [index.ts](index.ts). Read the root instruction route and the underlying domain instructions before cross-domain changes.
@@ -137,3 +171,90 @@ Over HTTP, `serve` answers the same read-only set on `/mcp` (MCP Streamable HTTP
 - stdout carries frames only: `process.stdout.write` is pointed at stderr for the life of the command, and runtime warnings and errors are logged to stderr.
 - Not yet: `session/load`, modes, the client's `mcpServers` (logged and ignored), the client's file system and terminals.
 
+## Advisor diagnostics
+
+- `atomic-agent advisor status --json` lists the engine capabilities and receipt grammar version.
+- `atomic-agent advisor test --json` runs the offline self-test in a temporary directory.
+- `atomic-agent advisor receipt --json` reads one UTF-8 reply from stdin and emits a [receipt proof](../tools/fusion/README.md#reporting-a-single-shell-result-v214v217) with its digest and redacted diagnostics. It does not run the operation or change the task verdict.
+
+V2.18 reports `shellArgvUtf8` and `shellSondaEvidence` in the status
+output. To check [isolated Python argument evidence](../tools/fusion/README.md#isolated-python-argument-evidence-v218),
+inspect `evidence.shellArguments` in the test output. Its four positive
+and sixteen negative cases use synthetic tool events. They cover
+argument order, missing metadata, path restrictions and privacy.
+To check a particular run, inspect its recorded shell action.
+
+Pipe the original bytes without rewrapping the reply. The CLI rejects more
+than 512 KiB with exit code 2. Above 131,072 UTF-16 code units within that
+byte limit, the parser returns a `LIMIT` diagnostic. An exit code of zero
+means parsing completed. Check the returned fields and diagnostics for
+conflicts and incomplete evidence.
+
+## Advisor V2.27 receipts
+
+Use `advisor operations --json` to list unresolved operations on the current
+private profile. `advisor recover <id> --json` reads an intact saved receipt.
+It does not execute a tool or change the operation state. For a pending entry,
+inspect the external service or resulting artifacts. Once the original process
+is no longer active and the outcome has been independently checked, an operator
+can run `advisor resolve <id> <state> --verified` with the current state from
+the listing. This discards the saved receipt and releases the hold. It does not
+mark the task successful. Keep the private profile intact between attempts.
+
+Advisor build `v227-stable` promotes the qualified final RC with unchanged execution and recovery rules.
+The status reports `stagedBatchReply`, `workerStructuredRetry`,
+`publicationJournal`, `stagedResults`, `numericCorrection`,
+`compactResultJudge`, `technicalResults`, `structuredRecovery`
+and `compactResultWorker` under `advisor status --json`. See the [technical
+checks](../tools/fusion/README.md#v227-rc4-technical-result-checks) for the
+supported table, numeric field and dimensional inputs.
+
+### Interrupted Fusion publications
+
+Under the original profile, `atomic-agent advisor publications --json`
+lists pending receipts by hash. In the original workspace run
+`atomic-agent advisor reconcile-publication <relative-output> --json`
+to verify one artifact and clean up its owned temporary name where safe.
+Inspect held receipts manually. No tool or task is replayed. See
+[Fusion recovery](../tools/fusion/README.md#v227-rc6-recovery).
+
+## Advisor 2.29 Stable
+
+In the authorised project directory, `atomic-agent advisor evidence submit --local`
+reads a UTF-8 request from stdin. It prepares the dossier, applies preflight checks
+and uses the configured local Strata channel. This command requires a runtime plan
+with the local provider and exact model. It does not configure Strata. The existing
+`prepare` and `run ID --local` commands remain available separately. Use the same
+state directory and working directory to resume or inspect a plan.
+
+| Command after `advisor evidence` | Input and output |
+| --- | --- |
+| `meter ID` | Read a JSON array of external usage receipts. Return the number imported and cumulative usage. |
+| `costs` | Summarise the current workspace by outcome, role and purpose. Direct calls and legacy receipts are separate. |
+| `show ID` | Inspect reports, checks, attempt state, usage and any delivery event. A Worker response may still be a draft. |
+| `attest ID` | Read the operator's test results for a Python module in state `testing`. |
+| `fail-tests ID` | Record one or more failed tests against the exact module in `testing`. Return the next state. |
+| `export ID` | Return the approved module as JSON with its relative name, code and SHA-256. No file is overwritten. |
+
+For a plan with required tests, the intermediate `testing` state returns exit code 2
+from the local run. Test the exact UTF-8 bytes in an authorised isolated environment.
+Pass a JSON object such as `{"sha256":"<64 lowercase hex digits>","results":{"numeric":"ok"}}`
+only after checking the result independently. Supply every declared test exactly once.
+If a check fails, use `fail-tests` with the same digest and the complete results
+map, using `"failed"` for each failing test. An unused Worker correction permits
+one rewrite, followed by a fresh Judge and Review. Use `run ID --local` for the
+local plan. An exhausted correction leaves the run in `held`. Old votes and
+results cannot release a replacement. Recheck all tests against the new digest.
+Optionally attach a top-level measurements object only to a failed report,
+for example {"measurements":{"numeric":{"expected":20,"observed":18,"tolerance":0.001,"unit":"mm3"}}}.
+Supply at most 32 failed IDs. Values are finite numbers, absolute tolerance is
+optional and nonnegative. The discrepancy must exceed that tolerance. Optional
+units are mm, mm2, mm3, g, kg, deg, rad, count or 1. Do not send error logs.
+An operator attestation records a decision. Atomic cannot infer who ran the tests.
+The operator is responsible for a safe final destination and a create-only write.
+
+See [technical mandates](../tools/fusion/README.md#technical-mandates-in-advisor-229)
+for bounds, assumptions and receipt semantics.
+
+The 2.29 Stable status fields workerRetirement, delegationReceipts and desktopOutcomes
+advertise the local worker cleanup and the corresponding desktop projections.

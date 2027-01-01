@@ -41,7 +41,7 @@ describe("cli entry import order", () => {
       "utf8",
     );
     const firstImport = entry
-      .split("\n")
+      .split(/\r?\n/)
       .find((line) => line.startsWith("import "));
 
     expect(firstImport).toBe('import "./node-env-bootstrap.js";');

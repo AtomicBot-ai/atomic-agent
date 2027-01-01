@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import {
   ensureSandboxCacheRoot,
@@ -10,23 +10,23 @@ import {
   withSandboxCacheEnv,
 } from "./sandbox-cache-env.js";
 
-const ROOT = "/var/tmp-op/atomic-agent-sandbox-cache-501";
+const ROOT = join("/var/tmp-op","atomic-agent-sandbox-cache-501");
 
 // ATO-1651: inside the sandbox every package tool writes its cache to a
 // private folder under temp, never the shared one in the home folder.
 describe("withSandboxCacheEnv", () => {
   it("points every known cache variable into the sandbox cache", () => {
     const env = withSandboxCacheEnv({ PATH: "/usr/bin", HOME: "/home/op" }, ROOT);
-    expect(env.npm_config_cache).toBe(`${ROOT}/npm`);
-    expect(env.PIP_CACHE_DIR).toBe(`${ROOT}/pip`);
-    expect(env.GOMODCACHE).toBe(`${ROOT}/go-mod`);
-    expect(env.GOCACHE).toBe(`${ROOT}/go-build`);
-    expect(env.CARGO_HOME).toBe(`${ROOT}/cargo`);
-    expect(env.GRADLE_USER_HOME).toBe(`${ROOT}/gradle`);
-    expect(env.YARN_CACHE_FOLDER).toBe(`${ROOT}/yarn`);
-    expect(env.MAVEN_OPTS).toBe(`-Dmaven.repo.local=${ROOT}/m2`);
+    expect(env.npm_config_cache).toBe(join(ROOT, "npm"));
+    expect(env.PIP_CACHE_DIR).toBe(join(ROOT, "pip"));
+    expect(env.GOMODCACHE).toBe(join(ROOT, "go-mod"));
+    expect(env.GOCACHE).toBe(join(ROOT, "go-build"));
+    expect(env.CARGO_HOME).toBe(join(ROOT, "cargo"));
+    expect(env.GRADLE_USER_HOME).toBe(join(ROOT, "gradle"));
+    expect(env.YARN_CACHE_FOLDER).toBe(join(ROOT, "yarn"));
+    expect(env.MAVEN_OPTS).toBe(`-Dmaven.repo.local=${join(ROOT,"m2")}`);
     for (const name of Object.keys(SANDBOX_CACHE_VARS)) {
-      expect(env[name]?.startsWith(`${ROOT}/`)).toBe(true);
+      expect(env[name]?.startsWith(`${ROOT}${sep}`)).toBe(true);
     }
     expect(env.PATH).toBe("/usr/bin");
     expect(env.HOME).toBe("/home/op");
@@ -43,9 +43,9 @@ describe("withSandboxCacheEnv", () => {
       ROOT,
     );
     expect(env.NPM_CONFIG_CACHE).toBeUndefined();
-    expect(env.npm_config_cache).toBe(`${ROOT}/npm`);
-    expect(env.GOMODCACHE).toBe(`${ROOT}/go-mod`);
-    expect(env.CARGO_HOME).toBe(`${ROOT}/cargo`);
+    expect(env.npm_config_cache).toBe(join(ROOT, "npm"));
+    expect(env.GOMODCACHE).toBe(join(ROOT, "go-mod"));
+    expect(env.CARGO_HOME).toBe(join(ROOT, "cargo"));
     expect(Object.values(env).some((v) => v.startsWith("/home/op/."))).toBe(false);
   });
 
@@ -55,7 +55,7 @@ describe("withSandboxCacheEnv", () => {
       ROOT,
     );
     expect(env.MAVEN_OPTS).toBe(
-      `-Xmx2g -Dmaven.repo.local=/home/op/.m2/repository -Dmaven.repo.local=${ROOT}/m2`,
+      `-Xmx2g -Dmaven.repo.local=/home/op/.m2/repository -Dmaven.repo.local=${join(ROOT,"m2")}`,
     );
   });
 

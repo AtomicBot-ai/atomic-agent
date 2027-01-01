@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellWriteAnalysis } from "./write-targets.js";
 
@@ -10,7 +10,7 @@ import { shellWriteAnalysis } from "./write-targets.js";
  */
 describe("shellWriteAnalysis on every platform (ATO-2505 round 3)", () => {
   const cwd = process.cwd();
-  const home = homedir();
+  const home = resolve(homedir());
 
   it.each(["tar xzf p.tgz -C ~", "tar xfC x.tar ~", "tar xCf ~ x.tar", "unzip x.zip -d ~", "cd ~ && tar xf x.tar"])(
     "names home as where an extract lands: %s",

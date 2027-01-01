@@ -85,3 +85,44 @@ describe("dispatch gate owner seams", () => {
     expect(tracker.check(input.call.tool, input.call.args).count).toBe(2);
   });
 });
+
+describe("Fusion receipt dispatch boundary", () => {
+  it("prevents a post-shell read and a second shell even in one batch",async()=>{
+    const reg=new ToolRegistry();
+    const run=vi.fn(async()=>result("os.shell.run"));
+    const read=vi.fn(async()=>result("os.fs.read"));
+    reg.register({name:"os.shell.run",description:"fixture",readonly:false,run});
+    reg.register({name:"os.fs.read",description:"fixture",readonly:true,run:read});
+    const ctx=context({fusionReceipt:{due:false}});
+    const batch=toBatchInputs([{tool:"os.shell.run",args:{}},{tool:"os.fs.read",args:{path:"result.json"}}]);
+    await executeBatch(batch,reg,ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(ctx.fusionReceipt?.due).toBe(true);
+    await executeBatch(batch,reg,ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    await executeBatch(toBatchInputs([{tool:"os.fs.read",args:{path:"test"}}]),reg,context());
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+  it("allows reply but rejects other terminal actions",async()=>{
+    const {runFinalStepGate}=await import("./batch-gates.js");
+    for(const tool of ["reply","finish","ask","os.fs.list","os.shell.run"]){
+      const ctx=context({fusionReceipt:{due:true}});
+      const [call]=toBatchInputs([{tool,args:{}}]);
+      expect(runFinalStepGate(call!,ctx).proceed).toBe(tool==="reply");
+    }
+  });
+});
+
+it("prevents alternate writes and shell execution on the staged result path",async()=>{
+  const reg=new ToolRegistry();
+  const run=vi.fn(async()=>result("os.fs.edit"));
+  for (const name of ["os.fs.edit","os.shell.run","os.fs.delete"])
+    reg.register({name,description:"fixture",readonly:false,run});
+  const ctx=context({fusionReceipt:{mode:"result",due:false,resultWrite:{
+    acceptsReply:()=>false,prepare:()=>"",hold:()=>{},
+  }}});
+  for(const name of ["os.fs.edit","os.shell.run","os.fs.delete"])
+    await executeBatch(toBatchInputs([{tool:name,args:{}}]),reg,ctx);
+  expect(run).not.toHaveBeenCalled();
+});

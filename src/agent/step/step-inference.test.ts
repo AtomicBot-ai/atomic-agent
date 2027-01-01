@@ -303,3 +303,62 @@ describe("working_dir after a live folder switch (issue #1121)", () => {
     expect(again.prompt.stablePrefix).toBe(after.prompt.stablePrefix);
   });
 });
+
+describe("Fusion structured rejection before completion", () => {
+  const error = () => Error('HTTP 502 {"error":{"code":"structured_output_failed"}}');
+  function request() {
+    const {ctx,deps}=fixture();
+    let used=false;
+    const prepared=prepareStepInference(ctx,deps);
+    ctx.fusionReceipt={mode:"result",due:false,resultWrite:{
+      acceptsReply:()=>true, prepare:(_path,body)=>body, hold:()=>{},
+      claimStructuredRetry:()=>{ if (used) return false; used=true; return true; },
+    }};
+    return {ctx,deps,run:()=>runInitialCompletion({ctx,deps,...prepared})};
+  }
+
+  it("uses the identical constrained request and at most one retry across steps",async()=>{
+    const r=request();
+    const seen: unknown[]=[];
+    r.deps.llmComplete=async p=>{
+      seen.push(p);
+      if (seen.length===2) return completion();
+      throw error();
+    };
+    expect((await r.run()).completion.content).toContain("reply");
+    expect(seen[1]).toBe(seen[0]);
+    await expect(r.run()).rejects.toThrow("HTTP 502");
+    expect(seen).toHaveLength(3);
+  });
+  it.each(["aborted","generic","bad-code","ordinary","cooldown","deadline"])("does not retry %s",async cause=>{
+    const r=request();
+    const abort=new AbortController();
+    if (cause==="ordinary") delete r.ctx.fusionReceipt;
+    if (cause==="aborted") r.ctx.signal=abort.signal;
+    if (cause==="deadline") r.ctx.requestSignal=abort.signal;
+    let attempts=0;
+    r.deps.llmComplete=async()=>{
+      ++attempts;
+      abort.abort();
+      if (cause==="generic") throw Error("HTTP 502 invalid JSON");
+      if (cause==="bad-code") throw Error('HTTP 502 {"error":{"message":"structured_output_failed"}}');
+      if (cause==="cooldown") throw Object.assign(error(),{retryAfterMs:60000});
+      throw error();
+    };
+    await expect(r.run()).rejects.toThrow();
+    expect(attempts).toBe(1);
+  });
+  it.each([false,true])("retries only before any stream frame, committed=%s",async committed=>{
+    const r=request();
+    let attempts=0;
+    r.deps.llmCompleteStream=async function*(){
+      attempts++;
+      if (committed) yield {delta:"[",reasoningDelta:"",done:false};
+      if (attempts===1) throw Object.assign(Error("provider"),{status:502,body:{code:"structured_output_failed"}});
+      return completion();
+    };
+    if (committed) await expect(r.run()).rejects.toThrow("provider");
+    else await r.run();
+    expect(attempts).toBe(committed?1:2);
+  });
+});

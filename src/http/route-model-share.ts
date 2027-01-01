@@ -1,6 +1,6 @@
 import { getConfig } from "../config/index.js";
 import { lanUrls } from "../cli/serve-args.js";
-import { ensureModelShareKey, rotateModelShareKey } from "./model-share-key.js";
+import { ensureModelShareKey, rotateModelShareKeyAsync } from "./model-share-key.js";
 import type { ModelShareListener, ShareListenerState } from "./model-share-listener.js";
 import {
   isModelShareMode,
@@ -79,6 +79,7 @@ export function createModelShareHandlers(deps: ModelShareRouteDeps): { get: Http
     sendJson(res, 200, answerOf(settings.mode, settings.port, key, deps.listener?.current() ?? null, lanOrigins));
   };
 
+  let pending = Promise.resolve();
   const set: HttpHandler = async (req, res) => {
     let body: { mode?: unknown; rotate?: unknown };
     try {
@@ -97,25 +98,37 @@ export function createModelShareHandlers(deps: ModelShareRouteDeps): { get: Http
       return;
     }
     const mode = body.mode;
-    const config = getConfig();
-    let key: string | null = null;
-    if (mode !== "off") {
-      key = body.rotate === true ? rotateModelShareKey(config.paths.stateDir) : ensureModelShareKey(config.paths.stateDir);
-      if (key === null) {
-        sendError(res, 500, openaiError("The share key could not be saved, so sharing stayed as it was", "server_error", null, "share_key_unwritable"));
+    // A later mode change must not overtake a rotation waiting for Windows.
+    const previous = pending;
+    let release!: () => void;
+    pending = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      if (res.destroyed) return;
+      const config = getConfig();
+      let key: string | null = null;
+      if (mode !== "off") {
+        key = body.rotate === true
+          ? await rotateModelShareKeyAsync(config.paths.stateDir, () => !res.destroyed)
+          : ensureModelShareKey(config.paths.stateDir);
+        if (key === null) {
+          sendError(res, 500, openaiError("The share key could not be saved, so sharing stayed as it was", "server_error", null, "share_key_unwritable"));
+          return;
+        }
+      }
+      try {
+        writeModelShareMode(config.paths.userConfigFile, mode);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        sendError(res, 500, openaiError(`could not save the sharing setting: ${message}`, "server_error", null, "share_setting_unwritable"));
         return;
       }
+      const settings = readModelShareSettings(config.paths.userConfigFile);
+      const listener = deps.listener ? await deps.listener.apply(settings) : null;
+      sendJson(res, 200, answerOf(settings.mode, settings.port, key, listener, lanOrigins));
+    } finally {
+      release();
     }
-    try {
-      writeModelShareMode(config.paths.userConfigFile, mode);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      sendError(res, 500, openaiError(`could not save the sharing setting: ${message}`, "server_error"));
-      return;
-    }
-    const settings = readModelShareSettings(config.paths.userConfigFile);
-    const listener = deps.listener ? await deps.listener.apply(settings) : null;
-    sendJson(res, 200, answerOf(settings.mode, settings.port, key, listener, lanOrigins));
   };
 
   return { get, set };

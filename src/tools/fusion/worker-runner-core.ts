@@ -57,6 +57,7 @@ export interface WorkerRunnerCoreDeps {
       taskMaxDurationMs?: number;
       toolFilter?: (name: string) => boolean;
       toolRole?: ToolRole;
+      fusionReceipt?: { due: boolean; mode?: "result"; notice?: string };
       reasoningEffort?: ReasoningEffort;
       maxOutputTokens?: number;
       signal?: AbortSignal;
@@ -65,6 +66,8 @@ export interface WorkerRunnerCoreDeps {
   ) => Promise<RunTurnResult>;
   /** `runtime.createEphemeralSession` — in-memory, never persisted. */
   createEphemeralSession: (meta: FusionWorkerMeta, workingDir?: string, inheritWorkspace?: boolean) => SessionState;
+  /** Release runtime-only state after the task, including all of its retry legs. */
+  releaseEphemeralSession?: (id: string, parent: string) => void;
   inheritWorkspace?: boolean;
   approvals: Pick<ApprovalGate, "setSessionPolicy" | "clearSessionPolicy"> &
     Partial<
@@ -95,6 +98,7 @@ export interface WorkerRunnerCoreDeps {
 
 /** Fusion's dependencies on top of the core. Each one absent does nothing. */
 export interface FusionWorkerRunnerDepsExtras {
+  roleUsage?: import("./role-usage.js").RoleUsage;
   /**
    * Where a worker's declared inputs (the contract's `inputs`, F51) are
    * registered for its session so `os.fs.write` refuses to replace
@@ -283,7 +287,7 @@ export interface FusionWorkerRunnerOptionsExtras {
    * Where a stuck worker may be escalated, and that model's price when
    * known (ATO-942). Absent: no escalation of any kind.
    */
-  escalation?: { target: FusionEscalationTarget; pricing?: WorkerPricing };
+  escalation?: { reserve?: import("./side-standby.js").SideReserve; target: FusionEscalationTarget; resolvePricing?: (id: string, model: string) => WorkerPricing | undefined; pricing?: WorkerPricing };
   /** What an escalation cost, as it lands, for the turn's cap. */
   onEscalationSpend?: (taskId: string, usd: number) => void;
   /** The worker model's price, for the live $ on its row. Absent: tokens only. */

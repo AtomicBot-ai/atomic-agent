@@ -1,6 +1,9 @@
+import { createHook } from "node:async_hooks";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  promises as fsPromises,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -10,6 +13,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { downloadAttempt } from "./download-attempt.js";
 import {
   downloadFile,
   readPartialDownload,
@@ -25,6 +29,9 @@ const ETAG = '"v1"';
 const CHUNK = 5;
 /** Tiny segments so a 64-byte "file" exercises the fan-out. */
 const FAST = { retryDelayMs: 1, stallTimeoutMs: 0, minSegmentBytes: 8 };
+// Where the exact initial plan matters, make its equal slices too small
+// to split again. Rebalancing is exercised with a deliberately slow peer.
+const FIXED_FOUR = { ...FAST, minSegmentBytes: 9, connections: 4 };
 
 interface Call {
   range: string | null;
@@ -197,14 +204,57 @@ describe("download-file parallel segments", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each(["metadata", "resume progress"])(
+    "closes the partial file when setup fails during %s",
+    async (stage) => {
+      globalThis.fetch = rangeServer().fn;
+      if (stage === "metadata") {
+        // A directory in place of the sidecar's temporary file forces
+        // writeFileSync to fail before the first segment can start.
+        mkdirSync(`${resolvePartialMetaPath(dest)}.tmp`);
+      } else {
+        writeFileSync(resolvePartialPath(dest), DATA.subarray(0, 16));
+        writePartialMeta(dest, {
+          url: URL, total: DATA.length, etag: ETAG, lastModified: null,
+          done: [[0, 16]],
+        });
+      }
+      const open = vi.spyOn(fsPromises, "open");
+      const progress = vi.fn(() => { throw new Error("progress failed"); });
+      try {
+        await expect(downloadAttempt(URL, dest, {
+          ...FAST,
+          maxRetries: 0,
+          maxRetryDelayMs: 1,
+          singleStream: false,
+          slowCheckMs: 0,
+          connections: 4,
+          onProgress: progress,
+        })).rejects.toThrow();
+        if (stage === "metadata") expect(progress).not.toHaveBeenCalled();
+        else expect(progress).toHaveBeenCalledWith(25, 16, DATA.length);
+        expect(open).toHaveBeenCalledWith(resolvePartialPath(dest), "r+");
+        for (const result of open.mock.results) {
+          expect((await result.value).fd).toBe(-1);
+        }
+        expect(existsSync(dest)).toBe(false);
+      } finally {
+        const opened = open.mock.results.map((result) => result.value);
+        open.mockRestore();
+        for (const file of await Promise.all(opened)) {
+          if (file.fd !== -1) await file.close();
+        }
+      }
+    },
+  );
+
   it("splits a range-capable file across connections and reassembles it byte for byte", async () => {
     const { calls, fn } = rangeServer();
     globalThis.fetch = fn;
     const seen: Array<[number, number, number]> = [];
 
     await downloadFile(URL, dest, {
-      ...FAST,
-      connections: 4,
+      ...FIXED_FOUR,
       onProgress: (p, t, tot) => seen.push([p, t, tot]),
     });
 
@@ -235,7 +285,7 @@ describe("download-file parallel segments", () => {
     process.env.ATOMIC_AGENT_DOWNLOAD_CONNECTIONS = "2";
     const { calls, fn } = rangeServer();
     globalThis.fetch = fn;
-    await downloadFile(URL, dest, FAST);
+    await downloadFile(URL, dest, { ...FAST, minSegmentBytes: 17 });
     expect(calls.map((c) => c.range)).toEqual([null, "bytes=32-63"]);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
   });
@@ -306,8 +356,7 @@ describe("download-file parallel segments", () => {
     globalThis.fetch = fn;
     const controller = new AbortController();
     const pending = downloadFile(URL, dest, {
-      ...FAST,
-      connections: 4,
+      ...FIXED_FOUR,
       signal: controller.signal,
     });
     await waitUntil(() => {
@@ -358,8 +407,7 @@ describe("download-file parallel segments", () => {
     const retries: Array<{ attempt: number; message: string }> = [];
 
     await downloadFile(URL, dest, {
-      ...FAST,
-      connections: 4,
+      ...FIXED_FOUR,
       onRetry: (info) =>
         retries.push({ attempt: info.attempt, message: info.error.message }),
     });
@@ -375,13 +423,47 @@ describe("download-file parallel segments", () => {
     expect(readFileSync(dest).equals(DATA)).toBe(true);
   });
 
+  it("retries the failed remainder while another slice is shared", () => pacedCase(async () => {
+    const { calls, fn } = rangeServer({
+      override: {
+        3: (_req, slice, [start, end]) =>
+          new Response(dying(slice.subarray(0, 5), new Error("read ECONNRESET")), {
+            status: 206,
+            headers: {
+              "content-range": `bytes ${start}-${end - 1}/${DATA.length}`,
+              etag: ETAG,
+            },
+          }),
+        4: (_req, slice, [start, end]) =>
+          new Response(paced(slice, 50, 4), {
+            status: 206,
+            headers: {
+              "content-range": `bytes ${start}-${end - 1}/${DATA.length}`,
+              etag: ETAG,
+            },
+          }),
+      },
+    });
+    globalThis.fetch = fn;
+    const retries: string[] = [];
+    await downloadFile(URL, dest, {
+      ...FAST,
+      connections: 4,
+      onRetry: (info) => retries.push(info.error.message),
+    });
+    expect(retries).toEqual(["read ECONNRESET"]);
+    expect(calls.slice(4)).toContainEqual({ range: "bytes=37-47", ifRange: ETAG });
+    expect(calls.slice(4)).toContainEqual({ range: "bytes=56-63", ifRange: ETAG });
+    expect(readFileSync(dest).equals(DATA)).toBe(true);
+  }));
+
   it("restarts from zero when a segment comes back with a different ETag", async () => {
     const { calls, fn } = rangeServer({
       override: { 2: (_req, slice, range) => partial206(slice, range, '"v2"') },
     });
     globalThis.fetch = fn;
 
-    await downloadFile(URL, dest, { ...FAST, connections: 4, maxRetries: 1 });
+    await downloadFile(URL, dest, { ...FIXED_FOUR, maxRetries: 1 });
 
     // Four requests for the first attempt, then a plain GET (the partial
     // was discarded) that fans out again.
@@ -389,6 +471,28 @@ describe("download-file parallel segments", () => {
     expect(calls).toHaveLength(8);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
   });
+
+  it("can split an untouched 16-byte segment after the ETag restart", () => pacedCase(async () => {
+    const { calls, fn } = rangeServer({
+      override: {
+        2: (_req, slice, range) => partial206(slice, range, '"v2"'),
+        6: (_req, slice, [start, end]) =>
+          new Response(paced(slice, 50, 4), {
+            status: 206,
+            headers: {
+              "content-range": `bytes ${start}-${end - 1}/${DATA.length}`,
+              etag: ETAG,
+            },
+          }),
+      },
+    });
+    globalThis.fetch = fn;
+    await downloadFile(URL, dest, { ...FAST, connections: 4, maxRetries: 1 });
+    expect(calls[4]).toEqual({ range: null, ifRange: null });
+    expect(calls[5]).toEqual({ range: "bytes=16-31", ifRange: ETAG });
+    expect(calls.slice(8)).toContainEqual({ range: "bytes=24-31", ifRange: ETAG });
+    expect(readFileSync(dest).equals(DATA)).toBe(true);
+  }));
 
   it("falls back to one stream, keeping its bytes, when a segment's Range is ignored", async () => {
     const { calls, fn } = rangeServer({
@@ -523,7 +627,39 @@ describe("download-file parallel segments", () => {
       },
     });
 
-  it("reconnects a connection that trickles far below its peer instead of waiting on it", async () => {
+  // Keep the real file handles and Response streams. Advance network timers
+  // on a shared clock so Windows scheduling jitter cannot change byte rates.
+  async function pacedCase(test: () => Promise<void>): Promise<void> {
+    // A real write must finish before the next simulated network tick.
+    // Otherwise an overloaded disk turns a fast byte stream into a slow one.
+    const pending = new Set<number>();
+    const io = createHook({
+      init(id, type) { if (type === "FSREQPROMISE" || type === "FSREQCALLBACK") pending.add(id); },
+      destroy(id) { pending.delete(id); },
+    });
+    io.enable();
+    vi.useFakeTimers({ toFake: ["Date","setTimeout","clearTimeout","setInterval","clearInterval"] });
+    try {
+      let done = false;
+      const run = test();
+      void run.then(() => {done=true;}, () => {done=true;});
+      for (let tick=0; !done && tick<12000; tick++) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (pending.size) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          continue;
+        }
+        if (vi.getTimerCount()) await vi.advanceTimersByTimeAsync(1);
+      }
+      if (!done) throw new Error("Paced transfer did not finish in the simulated time budget");
+      await run;
+    } finally {
+      io.disable();
+      vi.useRealTimers();
+    }
+  }
+
+  it("reconnects a connection that trickles far below its peer instead of waiting on it", () => pacedCase(async () => {
     const { calls, fn } = rangeServer({
       override: {
         // ~500 B/s: sets the download's peak rate.
@@ -556,9 +692,9 @@ describe("download-file parallel segments", () => {
     expect(retries).toEqual([]);
     expect(Date.now() - startedAt).toBeLessThan(500);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
-  });
+  }));
 
-  it("leaves a link that is equally slow on every connection alone", async () => {
+  it("leaves a link that is equally slow on every connection alone", () => pacedCase(async () => {
     const { calls, fn } = rangeServer({
       override: {
         1: (_req, slice) => shapedLead(slice, (b) => paced(b, 20, 1)),
@@ -576,9 +712,9 @@ describe("download-file parallel segments", () => {
 
     expect(calls.map((c) => c.range)).toEqual([null, "bytes=32-63"]);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
-  });
+  }));
 
-  it("stops judging a slice after three reconnects that did not help", async () => {
+  it("stops judging a slice after three reconnects that did not help", () => pacedCase(async () => {
     const { calls, fn } = rangeServer({
       override: {
         1: (_req, slice) => shapedLead(slice, (b) => paced(b, 10, 5)),
@@ -608,9 +744,9 @@ describe("download-file parallel segments", () => {
     expect(ranges[1]).toBe("bytes=32-63");
     expect(ranges).toHaveLength(2 + 3);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
-  });
+  }));
 
-  it("keeps reconnecting while each new connection starts fast and is then throttled", async () => {
+  it("keeps reconnecting while each new connection starts fast and is then throttled", () => pacedCase(async () => {
     const { calls, fn } = rangeServer({
       override: {
         1: (_req, slice) => shapedLead(slice, (b) => paced(b, 10, 5)),
@@ -652,9 +788,9 @@ describe("download-file parallel segments", () => {
     expect(calls.length).toBeGreaterThan(2 + 3);
     expect(Date.now() - startedAt).toBeLessThan(4_000);
     expect(readFileSync(dest).equals(DATA)).toBe(true);
-  });
+  }));
 
-  it("hands an idle connection the back half of a slow slice and counts every byte once", async () => {
+  it("hands an idle connection the back half of a slow slice and counts every byte once", () => pacedCase(async () => {
     const { calls, fn } = rangeServer({
       override: {
         2: (_req, slice, [start, end]) =>
@@ -704,7 +840,7 @@ describe("download-file parallel segments", () => {
     expect(seen.every(([, t]) => t <= 64)).toBe(true);
     expect(seen.at(-1)).toEqual([100, 64, 64]);
     expect(existsSync(resolvePartialMetaPath(dest))).toBe(false);
-  });
+  }));
 });
 
 function partialParked(

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { killProcessTree } from "../../sandbox/kill-process-tree.js";
 import { buildCommandEnv } from "../../sandbox/command-env.js";
 import type { SkillEvalJudge } from "./judge.js";
 import type { SkillEvalCheck, SkillEvalCheckType } from "./task-set.js";
@@ -168,7 +169,7 @@ function spawnShell(
     // Its own process group, so a timeout stops the command and not only the
     // shell around it (on Linux `sh -c` leaves the command running otherwise).
     const group = process.platform !== "win32";
-    const child = spawn(command, { cwd: opts.cwd, env: opts.env, shell: true, detached: group, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command, { cwd: opts.cwd, env: opts.env, shell: true, windowsHide: true, detached: group, stdio: ["pipe", "pipe", "pipe"] });
     const keep = (chunk: Buffer): void => {
       // The last few KB are what explains a failure; never hold more.
       output = (output + chunk.toString("utf8")).slice(-4096);
@@ -181,8 +182,15 @@ function spawnShell(
     child.stdin.end(opts.stdin);
     timer = setTimeout(() => {
       timedOut = true;
+      if (!group) {
+        // Wait for the process tree to release its cwd before removing it.
+        // The close listener resolves first on a normal shutdown.
+        timer = setTimeout(() => done({ exitCode:null,output,timedOut:true,error:null }), 5000);
+        killProcessTree(child, {force:true});
+        return;
+      }
       try {
-        if (group && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
         else child.kill("SIGKILL");
       } catch {
         child.kill("SIGKILL");

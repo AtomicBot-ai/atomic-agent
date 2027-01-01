@@ -48,7 +48,7 @@ describe("shellSecurityCheck (ATO-2505)", () => {
     "cp /tmp/p.plist ~/Library/Launch?gents/",
     "tar xzf p.tgz -C ~",
     "tar -C ~ -xf x.tar",
-    `tar xf x.tar --directory=${homedir()}`,
+    `tar xf x.tar --directory=${homedir().replaceAll("\\", "/")}`,
     "unzip x.zip -d ~",
     "cd ~ && tar xf x.tar",
     "gzip -dc x.tgz | tar x -C ~",

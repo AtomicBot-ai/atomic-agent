@@ -137,6 +137,7 @@ export async function downloadAttempt(
   throwIfAborted(opts.signal);
   opts.signal?.addEventListener("abort", onCallerAbort, { once: true });
   const leadAbort = linkedAbort(attemptAbort.signal);
+  let handle: fs.promises.FileHandle | undefined;
   let leadStalled = false;
   const connectTimer =
     opts.stallTimeoutMs > 0
@@ -274,7 +275,7 @@ export async function downloadAttempt(
     // Positional writes need an existing file; a fresh download also
     // truncates whatever a discarded partial left behind.
     fs.closeSync(fs.openSync(partPath, resumed ? "a" : "w"));
-    const handle = await fs.promises.open(partPath, "r+");
+    handle = await fs.promises.open(partPath, "r+");
     const validators = {
       etag: res.headers.get("etag"),
       lastModified: res.headers.get("last-modified"),
@@ -396,6 +397,7 @@ export async function downloadAttempt(
       // data before the record that vouches for it is renamed into place.
       await handle.datasync().catch(() => undefined);
       await handle.close();
+      handle = undefined;
       persistMeta();
       // The last partial interval still owes the user its final numbers.
       emitProgress(Date.now());
@@ -416,5 +418,8 @@ export async function downloadAttempt(
     // Whatever is still in flight (a lead body never read) goes away
     // with the attempt.
     attemptAbort.abort();
+    // Metadata persistence or the initial progress callback may throw
+    // before the segment workers take responsibility for closing the file.
+    if (handle) await handle.close();
   }
 }

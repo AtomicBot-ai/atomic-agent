@@ -1,3 +1,4 @@
+import { resolve as nativePath } from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -26,9 +27,9 @@ function wire() {
   return { client: new LspConnectionClient(connection), received, send, until };
 }
 
-const FILE = "/repo/src/a.ts";
+const FILE = nativePath("/repo/src/a.ts");
 const URI = pathToFileURL(FILE).href;
-const OTHER = "/repo/src/b.ts";
+const OTHER = nativePath("/repo/src/b.ts");
 const OTHER_URI = pathToFileURL(OTHER).href;
 const range = (line: number, character: number) => ({
   start: { line, character },

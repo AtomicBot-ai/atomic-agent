@@ -79,16 +79,16 @@ describe("os.code.lsp (ATO-2373)", () => {
       params: { position: { line: 1, character: 14 } },
     });
     expect(client.synced[0]).toContain("const value = helper();");
-    expect(result.summary).toContain("1 definition of src/a.ts:2:15");
-    expect(result.summary).toContain("src/b.ts:2:17: export function helper() {");
+    expect(result.summary.replaceAll("\\", "/")).toContain("1 definition of src/a.ts:2:15");
+    expect(result.summary.replaceAll("\\", "/")).toContain("src/b.ts:2:17: export function helper() {");
   });
 
   it("caps references and says how many were left out", async () => {
     const hits = Array.from({ length: 60 }, (_, i) => location(join(repo, "src", "b.ts"), i % 3, i));
     const { tool, ctx } = setup(() => hits);
     const result = await tool.run({ action: "references", path: "src/a.ts", line: 1, col: 10, maxResults: 5 }, ctx);
-    expect(result.summary).toContain("60 references to src/a.ts:1:10 in 1 file (first 5 shown; raise maxResults to see more)");
-    expect(result.summary.split("\n").filter((l) => l.startsWith("src/b.ts:"))).toHaveLength(5);
+    expect(result.summary.replaceAll("\\", "/")).toContain("60 references to src/a.ts:1:10 in 1 file (first 5 shown; raise maxResults to see more)");
+    expect(result.summary.replaceAll("\\", "/").split("\n").filter((l) => l.startsWith("src/b.ts:"))).toHaveLength(5);
     expect(result.details).toMatchObject({ total: 60, shown: 5 });
   });
 
@@ -105,8 +105,8 @@ describe("os.code.lsp (ATO-2373)", () => {
     ]);
     const result = await tool.run({ action: "symbols", path: "src/b.ts" }, ctx);
     expect(client.requests[0]!.method).toBe("textDocument/documentSymbol");
-    expect(result.summary).toContain("1 symbol in src/b.ts");
-    expect(result.summary).toContain("src/b.ts:2: function helper");
+    expect(result.summary.replaceAll("\\", "/")).toContain("1 symbol in src/b.ts");
+    expect(result.summary.replaceAll("\\", "/")).toContain("src/b.ts:2: function helper");
   });
 
   it("answers a missing server with an error that says nothing is installed", async () => {

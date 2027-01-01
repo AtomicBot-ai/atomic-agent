@@ -1,3 +1,4 @@
+import { resolve as nativePath } from "node:path";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,63 +87,63 @@ describe("missingPathMessage", () => {
 });
 
 describe("candidateRoots", () => {
-  const home = "/Users/u";
+  const home = nativePath("/Users/u");
   const exists = async (path: string) =>
-    ["/Users/u/work", "/Users/u/work/projects", "/Users/u"].includes(path);
+    [nativePath("/Users/u/work"), nativePath("/Users/u/work/projects"), nativePath("/Users/u")].includes(path);
 
   it("searches the working folder and the nearest existing ancestor, never home itself", async () => {
     const plan = await candidateRoots({
-      missing: "/Users/u/work/projects/gone/backlinks_demo",
-      workingDir: "/Users/u/work",
+      missing: nativePath("/Users/u/work/projects/gone/backlinks_demo"),
+      workingDir: nativePath("/Users/u/work"),
       home,
       platform: "darwin",
       exists,
     });
     const dirs = plan.roots.map((r) => r.dir);
-    expect(dirs).toContain("/Users/u/work");
-    expect(dirs).toContain("/Users/u/work/projects");
+    expect(dirs).toContain(nativePath("/Users/u/work"));
+    expect(dirs).toContain(nativePath("/Users/u/work/projects"));
     expect(dirs).not.toContain(home);
     expect(dirs).not.toContain("/");
   });
 
   it("blocks Desktop, Documents and Downloads the session has not touched", async () => {
     const plan = await candidateRoots({
-      missing: "/Users/u/work/backlinks_demo",
-      workingDir: "/Users/u/work",
+      missing: nativePath("/Users/u/work/backlinks_demo"),
+      workingDir: nativePath("/Users/u/work"),
       home,
       platform: "darwin",
       exists,
     });
     expect(plan.blocked).toEqual(
-      expect.arrayContaining(["/Users/u/Desktop", "/Users/u/Documents", "/Users/u/Pictures"]),
+      expect.arrayContaining([nativePath("/Users/u/Desktop"), nativePath("/Users/u/Documents"), nativePath("/Users/u/Pictures")]),
     );
-    expect(plan.roots.map((r) => r.dir)).not.toContain("/Users/u/Desktop");
+    expect(plan.roots.map((r) => r.dir)).not.toContain(nativePath("/Users/u/Desktop"));
   });
 
   it("searches a protected folder the missing path is already inside", async () => {
     const plan = await candidateRoots({
-      missing: "/Users/u/Desktop/Atomic Agent/backlinks_demo",
-      workingDir: "/Users/u/work",
+      missing: nativePath("/Users/u/Desktop/Atomic Agent/backlinks_demo"),
+      workingDir: nativePath("/Users/u/work"),
       home,
       platform: "darwin",
       exists,
     });
-    expect(plan.blocked).not.toContain("/Users/u/Desktop");
-    expect(plan.roots).toContainEqual({ dir: "/Users/u/Desktop", depth: 3 });
+    expect(plan.blocked).not.toContain(nativePath("/Users/u/Desktop"));
+    expect(plan.roots).toContainEqual({ dir: nativePath("/Users/u/Desktop"), depth: 3 });
   });
 
   // ATO-1333: a crowded parent must not use up the working folder's budget.
   it("marks folders above the working folder as outer, and the working folder as near", async () => {
     const plan = await candidateRoots({
-      missing: "/Users/u/work/projects/backlinks_demo",
-      workingDir: "/Users/u/work/projects",
-      home: "/Users/u/home",
+      missing: nativePath("/Users/u/work/projects/backlinks_demo"),
+      workingDir: nativePath("/Users/u/work/projects"),
+      home: nativePath("/Users/u/home"),
       platform: "darwin",
       exists,
     });
-    expect(plan.roots).toContainEqual({ dir: "/Users/u/work/projects", depth: 3 });
-    expect(plan.roots).toContainEqual({ dir: "/Users/u/work", depth: 1, outer: true });
-    expect(plan.roots).toContainEqual({ dir: "/Users/u", depth: 1, outer: true });
+    expect(plan.roots).toContainEqual({ dir: nativePath("/Users/u/work/projects"), depth: 3 });
+    expect(plan.roots).toContainEqual({ dir: nativePath("/Users/u/work"), depth: 1, outer: true });
+    expect(plan.roots).toContainEqual({ dir: nativePath("/Users/u"), depth: 1, outer: true });
   });
 });
 

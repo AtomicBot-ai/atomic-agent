@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ApprovalGate, type ApprovalRequest } from "../../approval/approval-gate.js";
@@ -177,7 +178,7 @@ describe("askFanoutWrite (ATO-2446)", () => {
         question(gate, {
           allowQuiet: true,
           tasks: [
-            { id: "a", title: "Elsewhere", instructions: "Do it.", files: ["/other/x.ts"] },
+            { id: "a", title: "Elsewhere", instructions: "Do it.", files: [resolve("/other/x.ts")] },
           ],
         }),
       );

@@ -70,6 +70,9 @@ export class WrittenFilesTracker {
     return this.count !== before;
   }
 
+  get outputs(): string[] { return [...this.paths]; }
+  get hasUnknown(): boolean { return this.unnamed > 0; }
+
   get count(): number {
     return this.paths.size + this.unnamed;
   }

@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { posix, win32 } from "node:path";
 import { withToolchainEnv } from "../../sandbox/command-toolchain-env.js";
 
 /**
@@ -68,7 +68,7 @@ export function findExecutable(
   const exts = platform === "win32"
     ? ["", ...(env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)]
     : [""];
-  const sep = platform === "win32" ? ";" : delimiter;
+  const { delimiter: sep, join } = platform === "win32" ? win32 : posix;
   for (const name of names) {
     for (const dir of pathValue.split(sep)) {
       if (dir.length === 0) continue;
@@ -93,7 +93,7 @@ function resolveBinary(
   const isExecutable = options.isExecutable ?? defaultIsExecutable;
   const configured = env[envVar]?.trim();
   if (configured) {
-    if (!isAbsolute(configured)) {
+    if (!(platform === "win32" ? win32 : posix).isAbsolute(configured)) {
       return { found: false, reason: `${envVar} must be an absolute path (got "${configured}")` };
     }
     if (!isExecutable(configured, platform)) {

@@ -58,7 +58,7 @@ export interface FsDangerousToolOptions extends DangerousToolOptions {
    * session (`fs-declared-inputs.ts`), which `os.fs.write` never
    * replaces. Omitted declares nothing.
    */
-  declaredInputs?: Pick<DeclaredInputsRegistry, "inputsOf">;
+  declaredInputs?: Pick<DeclaredInputsRegistry, "inputsOf"> & Partial<Pick<DeclaredInputsRegistry, "outputsOf">>;
   /**
    * Language-server diagnostics after a write, edit or patch (ATO-503,
    * `lsp/`): the errors the change added, appended to the parse

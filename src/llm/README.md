@@ -36,3 +36,11 @@ Read [router/README.md](router/README.md) for the opt-in rule-based model router
 ## Validation
 
 `npx vitest run src/llm`; `npm run lint`; `npm run docs:check`. The production typecheck excludes tests; see [development checks](../../docs/development.md).
+
+## Windows portable transport
+
+The direct pool on Windows with Node 25.7.0 negotiates HTTP/1.1 for HTTPS
+on chatgpt.com port 443 to avoid runaway memory during subscription stream
+teardown. Other hosts, local Strata, TLS checks and the configured proxy
+route keep their existing behavior. Recheck desktop and CLI shutdown on a
+replacement Node runtime before removing the exception.

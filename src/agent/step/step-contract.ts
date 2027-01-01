@@ -204,6 +204,7 @@ export interface StepDependencies {
   isFusionOrchestrator?: () => boolean;
   fusionState?: () => import("../fusion-orchestrator-mode.js").FusionOrchestratorState;
   onDelegated?: (result: CompressedToolResult) => void;
+  reconcileDelegations?: (text: string) => string;
   /**
    * Claims need evidence (`claim-evidence.ts`). Per-turn state held by
    * the loop: whether this turn has already been told once that a reply
@@ -430,6 +431,7 @@ export interface StepContext {
    * call would run: a non-terminal call gets a refusal as its tool
    * result (`batch-executor.ts`), a tail terminal still lands.
    */
+  fusionReceipt?: { due: boolean; mode?: "result"; notice?: string; resultWrite?: import("../../tools/tool-registry.js").ResultWrite };
   terminalOnly?: boolean;
   /**
    * The only tool names this step may emit or run (`step-tool-set.ts`)

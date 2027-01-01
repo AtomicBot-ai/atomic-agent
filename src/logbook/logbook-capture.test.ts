@@ -1,3 +1,4 @@
+import { normalize } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderCapabilities, VisionRequest } from "../llm/provider/llm-provider.js";
@@ -75,9 +76,9 @@ describe("captureLogbookFrame", () => {
     expect(p.describeImage).toHaveBeenCalledTimes(1);
     const request = p.describeImage.mock.calls[0]![0] as VisionRequest;
     expect(request.images[0]!.mimeType).toBe("image/jpeg");
-    expect(h.commands.some((c) => c.startsWith("screencapture -x -t jpg /state/logbook/frames/frame-"))).toBe(true);
+    expect(h.commands.some((c) => c.startsWith("screencapture -x -t jpg "+normalize("/state/logbook/frames/frame-")))).toBe(true);
     expect(h.removed).toHaveLength(1);
-    expect(h.removed[0]).toMatch(/^\/state\/logbook\/frames\/frame-\d+\.jpg$/);
+    expect(h.removed[0]?.replace(/\\/g,"/")).toMatch(/^\/state\/logbook\/frames\/frame-\d+\.jpg$/);
   });
 
   it("takes no screenshot while a protected app is in front", async () => {

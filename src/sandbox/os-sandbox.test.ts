@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import {
   buildOsSandboxPolicy,
@@ -22,12 +22,12 @@ import {
   wrapWithOsSandbox,
 } from "./os-sandbox.js";
 
-const HOME = "/home/op";
-const TMP = "/var/tmp-op";
+const HOME = resolve("/home/op");
+const TMP = resolve("/var/tmp-op");
 
-function policy(network = false, stateDir = "/home/op/.atomic-agent") {
+function policy(network = false, stateDir = join(HOME, ".atomic-agent")) {
   return buildOsSandboxPolicy({
-    workspaceRoots: ["/home/op/project"],
+    workspaceRoots: [join(HOME, "project")],
     stateDir,
     network,
     home: HOME,
@@ -58,7 +58,7 @@ describe("readOsSandboxSettings (ATO-469)", () => {
 describe("buildOsSandboxPolicy", () => {
   it("writes go to the project and temp only", () => {
     const p = policy();
-    expect(p.writableRoots[0]).toBe("/home/op/project");
+    expect(p.writableRoots[0]).toBe(join(HOME, "project"));
     expect(p.writableRoots).toContain(TMP);
     expect(p.writableRoots).not.toContain(HOME);
     expect(p.narrowedRoots).toBeUndefined();
@@ -68,7 +68,7 @@ describe("buildOsSandboxPolicy", () => {
   // sandbox (`npx`, `mvn`, `gradle`, `cargo`), so none is writable.
   it("never makes a shared package cache in the home folder writable", () => {
     const p = policy();
-    expect(p.writableRoots.filter((dir) => dir.startsWith(`${HOME}/`))).toEqual(["/home/op/project"]);
+    expect(p.writableRoots.filter((dir) => dir.startsWith(`${HOME}${sep}`))).toEqual([join(HOME, "project")]);
     for (const dir of [
       ".npm/_cacache",
       ".npm/_npx",
@@ -79,20 +79,20 @@ describe("buildOsSandboxPolicy", () => {
       ".cache/pip",
       "Library/Developer/Xcode/DerivedData",
     ]) {
-      expect(p.writableRoots).not.toContain(`/home/op/${dir}`);
+      expect(p.writableRoots).not.toContain(join(HOME, dir));
     }
   });
 
   // ATO-1651: a session in ~ (or /) would make every dotfile writable.
   it("leaves out a working folder that is the home folder or above it", () => {
-    for (const root of [HOME, "/home", "/"]) {
+    for (const root of [HOME, resolve("/home"), resolve("/")]) {
       const p = buildOsSandboxPolicy({ workspaceRoots: [root], network: false, home: HOME, tmp: TMP });
       expect(p.writableRoots).not.toContain(root);
       expect(p.writableRoots).toContain(TMP);
       expect(p.narrowedRoots).toEqual([root]);
       expect(p.reopen).toEqual([]);
     }
-    expect(isTooBroadWorkspaceRoot("/home/op/project", HOME)).toBe(false);
+    expect(isTooBroadWorkspaceRoot(join(HOME, "project"), HOME)).toBe(false);
     expect(isTooBroadWorkspaceRoot("/home/opera", HOME)).toBe(false);
     expect(isTooBroadWorkspaceRoot("/home/op/", HOME)).toBe(true);
   });
@@ -139,43 +139,43 @@ describe("buildOsSandboxPolicy", () => {
 
   it("hides credential folders and the agent's state", () => {
     const p = policy();
-    expect(p.denyRead).toContain("/home/op/.ssh");
-    expect(p.denyRead).toContain("/home/op/.aws");
-    expect(p.denyRead).toContain("/home/op/.atomic-agent");
+    expect(p.denyRead).toContain(join(HOME, ".ssh"));
+    expect(p.denyRead).toContain(join(HOME, ".aws"));
+    expect(p.denyRead).toContain(join(HOME, ".atomic-agent"));
   });
 
   it("reopens only a working folder inside the state dir, not the state dir", () => {
     const p = buildOsSandboxPolicy({
-      workspaceRoots: ["/home/op/.atomic-agent/workspace"],
-      stateDir: "/home/op/.atomic-agent",
+      workspaceRoots: [join(HOME, ".atomic-agent/workspace")],
+      stateDir: join(HOME, ".atomic-agent"),
       network: false,
       home: HOME,
       tmp: TMP,
     });
-    expect(p.denyRead).toContain("/home/op/.atomic-agent");
-    expect(p.reopen).toEqual([{ path: "/home/op/.atomic-agent/workspace", write: true }]);
+    expect(p.denyRead).toContain(join(HOME, ".atomic-agent"));
+    expect(p.reopen).toEqual([{ path: join(HOME, ".atomic-agent/workspace"), write: true }]);
   });
 
   it("reopens a keep-readable folder read-only and keeps its parent denied", () => {
     const p = buildOsSandboxPolicy({
-      workspaceRoots: ["/home/op/project"],
-      stateDir: "/home/op/.atomic-agent",
-      keepReadable: ["/home/op/.atomic-agent/plugins/installed/p"],
+      workspaceRoots: [join(HOME, "project")],
+      stateDir: join(HOME, ".atomic-agent"),
+      keepReadable: [join(HOME, ".atomic-agent/plugins/installed/p")],
       network: true,
       home: HOME,
       tmp: TMP,
     });
-    expect(p.denyRead).toContain("/home/op/.atomic-agent");
+    expect(p.denyRead).toContain(join(HOME, ".atomic-agent"));
     expect(p.reopen).toEqual([
-      { path: "/home/op/.atomic-agent/plugins/installed/p", write: false },
+      { path: join(HOME, ".atomic-agent/plugins/installed/p"), write: false },
     ]);
   });
 
   it("never reopens a denied folder itself or anything in a credential folder", () => {
     const p = buildOsSandboxPolicy({
-      workspaceRoots: ["/home/op/project"],
-      stateDir: "/home/op/.atomic-agent",
-      keepReadable: ["/home/op/.atomic-agent", "/home/op/.ssh", "/home/op/.ssh/known_hosts"],
+      workspaceRoots: [join(HOME, "project")],
+      stateDir: join(HOME, ".atomic-agent"),
+      keepReadable: [join(HOME, ".atomic-agent"), join(HOME, ".ssh"), join(HOME, ".ssh/known_hosts")],
       network: true,
       home: HOME,
       tmp: TMP,
@@ -233,7 +233,7 @@ describe("buildSeatbeltProfile", () => {
 describe("ssh-agent socket (ATO-620)", () => {
   const agentPolicy = (sshAuthSock?: string) =>
     buildOsSandboxPolicy({
-      workspaceRoots: ["/home/op/project"],
+      workspaceRoots: [join(HOME, "project")],
       network: true,
       hideSshAgent: true,
       ...(sshAuthSock === undefined ? {} : { sshAuthSock }),
@@ -242,7 +242,7 @@ describe("ssh-agent socket (ATO-620)", () => {
     });
 
   it("denies reading and connecting to the launchd and ssh-agent sockets on macOS", () => {
-    const profile = buildSeatbeltProfile(agentPolicy("/home/op/agent.sock"));
+    const profile = buildSeatbeltProfile(agentPolicy(join(HOME, "agent.sock")));
     expect(profile).toContain('(regex #"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/")');
     expect(profile).toContain('(literal (param "S0"))');
     expect(profile).toMatch(/^\(deny network-outbound .*launchd/m);
@@ -251,12 +251,12 @@ describe("ssh-agent socket (ATO-620)", () => {
     const lines = profile.split("\n");
     const last = Math.max(...lines.map((l, i) => (l.startsWith("(allow file-read*") ? i : -1)));
     expect(lines.findIndex((l) => l.startsWith("(deny network-outbound") && l.includes("launchd"))).toBeGreaterThan(last);
-    const w = wrapWithOsSandbox("ls", [], agentPolicy("/home/op/agent.sock"), {
+    const w = wrapWithOsSandbox("ls", [], agentPolicy(join(HOME, "agent.sock")), {
       platform: "darwin",
       seatbeltAvailable: true,
     });
     if (!w.ok) throw new Error(w.reason);
-    expect(w.args).toContain("S0=/home/op/agent.sock");
+    expect(w.args).toContain("S0="+join(HOME,"agent.sock"));
   });
 
   it("covers the SSH_AUTH_SOCK path with /dev/null on Linux", () => {
@@ -288,7 +288,7 @@ describe("wrapWithOsSandbox", () => {
     expect(w.ok).toBe(true);
     if (!w.ok) return;
     expect(w.command).toBe(SANDBOX_EXEC);
-    expect(w.args).toContain("W0=/home/op/project");
+    expect(w.args).toContain("W0="+join(HOME,"project"));
     expect(w.args.slice(-3)).toEqual(["/bin/sh", "-c", "ls"]);
   });
 
@@ -350,7 +350,7 @@ describe("wrapWithOsSandbox", () => {
 describe("MCP extras (ATO-620)", () => {
   const mcpPolicy = (extra: { hideDocker?: boolean; dockerHost?: string } = {}) =>
     buildOsSandboxPolicy({
-      workspaceRoots: ["/home/op/project"],
+      workspaceRoots: [join(HOME, "project")],
       network: true,
       extraDenyRead: MCP_SECRET_HOME_PATHS,
       ...extra,
@@ -361,18 +361,18 @@ describe("MCP extras (ATO-620)", () => {
   it("hides ~/.npmrc and the shell rc and history files", () => {
     const p = mcpPolicy();
     for (const f of [".npmrc", ".zshrc", ".bashrc", ".bash_profile", ".profile", ".zsh_history", ".bash_history"]) {
-      expect(p.denyRead).toContain(`/home/op/${f}`);
+      expect(p.denyRead).toContain(join(HOME, f));
     }
   });
 
   it("keeps them for the shell tool, which does not pass extraDenyRead", () => {
-    expect(policy().denyRead).not.toContain("/home/op/.npmrc");
+    expect(policy().denyRead).not.toContain(join(HOME, ".npmrc"));
   });
 
   it("denies the Docker sockets and a unix DOCKER_HOST, without the ssh rule", () => {
     const p = mcpPolicy({ hideDocker: true, dockerHost: "unix:///home/op/custom/docker.sock" });
     expect(p.denySockets).toContain("/var/run/docker.sock");
-    expect(p.denySockets).toContain("/home/op/.docker/run/docker.sock");
+    expect(p.denySockets).toContain(join(HOME, ".docker/run/docker.sock"));
     expect(p.denySockets).toContain("/home/op/custom/docker.sock");
     const profile = buildSeatbeltProfile(p);
     expect(profile).toContain('(literal (param "S0"))');
@@ -413,7 +413,7 @@ describe("MCP extras (ATO-620)", () => {
 // path (Docker, Podman, D-Bus, ssh-agent) reachable, so without network
 // the Linux sandbox covers them.
 describe("local sockets without network on Linux (ATO-1652)", () => {
-  function socketPolicy(network: boolean, runtimeDir: string, sock: string, work = "/home/op/project") {
+  function socketPolicy(network: boolean, runtimeDir: string, sock: string, work = join(HOME, "project")) {
     return buildOsSandboxPolicy({
       workspaceRoots: [work],
       network,

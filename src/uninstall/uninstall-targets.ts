@@ -1,5 +1,7 @@
 import {
   basename,
+  parse,
+  relative,
   dirname,
   posix as pathPosix,
   resolve,
@@ -169,12 +171,14 @@ export function planUninstallTargets(
 export function isSafeToRemove(path: string, homeDir: string): boolean {
   const target = resolve(path);
   const home = resolve(homeDir);
-  if (target === home) return false;
+  const toHome = relative(target,home);
+  // A case-only alias on Windows and every ancestor of home are unsafe.
+  if (!toHome || (toHome !== ".." && !toHome.startsWith(".."+sep) && !pathWin32.isAbsolute(toHome))) return false;
   // Root of a POSIX filesystem or of a Windows drive: `dirname` of a
   // root is the root itself, which is the only fixed point there is.
   if (dirname(target) === target) return false;
   if (basename(target).length === 0) return false;
-  const segments = target.split(sep).filter((part) => part.length > 0);
+  const segments = target.slice(parse(target).root.length).split(sep).filter((part) => part.length > 0);
   // `/usr`, `/etc`, `C:\Windows` — one segment deep and outside home is
   // never something we installed.
   if (segments.length < 2 && !target.startsWith(`${home}${sep}`)) return false;

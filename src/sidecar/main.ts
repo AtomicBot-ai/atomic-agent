@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
+import { isDirectEntry } from "./direct-entry.js";
 
 import { approvalRequestPayload, resolveApprovalResponse } from "./approval-payload.js";
 import { MessageRouter } from "./message-router.js";
@@ -519,7 +520,7 @@ export async function bootstrapSidecar(): Promise<{
   };
 }
 
-const invokedDirectly = import.meta.url === `file://${process.argv[1]}`;
+const invokedDirectly = isDirectEntry(import.meta.url,process.argv[1]);
 if (invokedDirectly) {
   // The sidecar does not go through `src/cli/index.ts`, so it installs
   // the floor itself — see `installTransportDeadlines`. Idempotent and

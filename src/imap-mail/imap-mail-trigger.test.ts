@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { assertPrivatePath } from "../../test-support/private-path.js";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -148,7 +149,7 @@ describe("ImapMailTrigger (ATO-601)", () => {
     expect(created).toHaveLength(0);
     const state = JSON.parse(readFileSync(join(stateDir, IMAP_TRIGGER_STATE_FILENAME), "utf8"));
     expect(state.bindings.gmail).toMatchObject({ uidValidity: 42, lastUid: 1 });
-    expect(statSync(join(stateDir, IMAP_TRIGGER_STATE_FILENAME)).mode & 0o777).toBe(0o600);
+    assertPrivatePath(join(stateDir, IMAP_TRIGGER_STATE_FILENAME), 0o600);
 
     const uid = server.deliver(rawMail({ subject: "new one" }));
     await tick();
@@ -264,7 +265,7 @@ describe("ImapMailTrigger (ATO-601)", () => {
     expect(created).toHaveLength(1);
     const msg = created[0]!.userMessage;
     expect(msg).toContain("[attachments]");
-    const path = /- (\/\S+report\.pdf) /.exec(msg)?.[1];
+    const path = /- ((?:[A-Za-z]:)?[\\/]\S+report\.pdf) /.exec(msg)?.[1];
     expect(path).toBeDefined();
     expect(path!.startsWith(join(stateDir, "inbox", "email", "gmail"))).toBe(true);
     expect(readFileSync(path!, "latin1")).toBe("%PDF-1.4 x");

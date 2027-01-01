@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,10 @@ import { afterEach, describe, expect, it } from "vitest";
 const script = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), "install.sh"),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
+const gitShell = process.platform === "win32" && process.env.ProgramFiles
+  ? join(process.env.ProgramFiles, "Git", "bin", "sh.exe") : undefined;
+const shell = gitShell && existsSync(gitShell) ? gitShell : "sh";
 
 function extractFunction(name: string): string {
   const start = script.indexOf(`${name}() {`);
@@ -37,8 +40,8 @@ function run(teamLine: string, expected: string): { status: number | null; stder
   writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' 'Identifier=atomic-agent' '${teamLine}' >&2\n`);
   chmodSync(stub, 0o755);
   const body = `set -eu\nEXPECTED_TEAM_ID='${expected}'\n${extractFunction("verify_team_id")}\nverify_team_id /bin/sh\necho passed\n`;
-  const res = spawnSync("sh", ["-c", body], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+  const res = spawnSync(shell, ["-c", body], {
+    env: { ...process.env, PATH: `${dir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}` },
     encoding: "utf8",
   });
   return { status: res.status, stderr: res.stderr };
@@ -55,7 +58,7 @@ describe("install.sh Team ID pin", () => {
   it("resolves ATOMIC_AGENT_TEAM_ID='' to no pin and unset to ours", () => {
     const teamFor = (env: Record<string, string>) =>
       spawnSync(
-        "sh",
+        shell,
         ["-c", 'TEAM_ID_DEFAULT=MU9G7XKJUL; printf "[%s]" "${ATOMIC_AGENT_TEAM_ID-$TEAM_ID_DEFAULT}"'],
         { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8" },
       ).stdout;

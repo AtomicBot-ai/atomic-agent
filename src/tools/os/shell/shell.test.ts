@@ -208,14 +208,23 @@ describe("os.shell.run says when it ran with no arguments (F40)", () => {
   it("notes a bare invocation when args is absent", async () => {
     // The live case was `python3` with its script under an unknown key:
     // exit 0, nothing done, and nothing in the output said so.
-    const result = await tool().run({ cmd: "echo" }, makeCtx());
+    // echo is a cmd.exe built-in on Windows. Use a direct executable there.
+    const cmd = process.platform === "win32" ? "hostname" : "echo";
+    const result = await tool().run({ cmd }, makeCtx());
     expect(result.status).toBe("ok");
-    expect(result.summary).toContain("$ echo (ran with no arguments)\nexit: 0");
+    expect(result.summary).toContain(`$ ${cmd} (ran with no arguments)\nexit: 0`);
   });
 
   it("notes a bare invocation when args is empty", async () => {
-    const result = await tool().run({ cmd: "echo", args: [] }, makeCtx());
-    expect(result.summary).toContain("$ echo (ran with no arguments)");
+    const cmd = process.platform === "win32" ? "hostname" : "echo";
+    const result = await tool().run({ cmd, args: [] }, makeCtx());
+    expect(result.summary).toContain(`$ ${cmd} (ran with no arguments)`);
+  });
+
+  it.runIf(process.platform === "win32")("keeps a bare cmd.exe built-in on the shell path", async () => {
+    const result = await tool().run({ cmd: "echo" }, makeCtx());
+    expect(result.status).toBe("ok");
+    expect(result.summary).not.toContain("ran with no arguments");
   });
 
   it("stays silent when arguments were passed", async () => {

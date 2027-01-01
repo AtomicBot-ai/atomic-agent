@@ -12,7 +12,7 @@ import type { WorkerPricing } from "./worker-result.js";
  * worker carries on. The replacement path (behind `escalationReplace`)
  * re-runs the task on the escalation model with what was found.
  *
- * Escalation only ever goes to `ResolvedRunMode.escalation`, a provider
+ * Escalation goes to the configured target or its optional quota reserve, a provider
  * the operator configured (the orchestrator leg by default), and every
  * call is priced before and after: a call whose worst case is over the
  * per-escalation cap is not made, and the row says what it cost.
@@ -36,6 +36,9 @@ export function describeTrigger(trigger: EscalationTrigger): string {
 
 /** One escalation completion, on a pinned provider, no fallback. */
 export type EscalationComplete = (input: {
+  judgeFormat?: import("./judge-format.js").JudgeFormat;
+  taskId?: string;
+  phase?: "initial" | "review";
   providerId: string;
   /**
    * The model to ask that provider for, when it is not the entry's own
@@ -51,12 +54,13 @@ export type EscalationComplete = (input: {
    * (ATO-1388). Set by `fusion.delegate`, never by the callers below it.
    */
   sessionId?: string;
-}) => Promise<{ content: string; usage?: CompletionUsage }>;
+}) => Promise<{ content: string; format?: "grammar"|"schema"|"text"; invalid?: "truncated"|"refused"; modelId?: string; usage?: CompletionUsage; used?: {pricing:WorkerPricing | undefined} }>;
 
 export function renderAdvisorPrompt(input: {
   brief: string;
   trigger: EscalationTrigger;
   findings: string;
+  previousHint?: string;
 }): string {
   const brief =
     input.brief.length > ADVISOR_BRIEF_CHARS
@@ -71,6 +75,12 @@ export function renderAdvisorPrompt(input: {
     "",
     "## Why it looks stuck",
     describeTrigger(input.trigger),
+    ...(input.previousHint === undefined ? [] : [
+      "",
+      "## Advice already sent to the worker",
+      input.previousHint.slice(0, ADVISOR_BRIEF_CHARS),
+      "Use the latest tool results below to assess what the worker tried since that advice. Give one concrete next action and how to verify it. If the results do not show whether the earlier advice was tried, say so.",
+    ]),
     "",
     "## What it has done so far",
     input.findings,
@@ -142,10 +152,11 @@ export async function requestAdvice(input: {
       maxOutputTokens: ADVISOR_MAX_OUTPUT_TOKENS,
       signal: input.signal,
     });
+    const billed = answer.used ? answer.used.pricing : pricing;
     const costUsd =
-      pricing === undefined || answer.usage === undefined
+      billed === undefined || answer.usage === undefined
         ? null
-        : estimateUsageCostUsd(answer.usage, pricing);
+        : estimateUsageCostUsd(answer.usage, billed);
     const hint = answer.content.trim();
     if (hint.length === 0) {
       return { ok: false, reason: "the escalation model sent no answer", costUsd };
@@ -179,7 +190,7 @@ export function formatCost(usd: number | null): string {
 export interface LiveWorkerControls {
   stop(): void;
   /** Resolves with what happened, in one line for the feed. */
-  escalate(): Promise<string>;
+  escalate(action?: string): Promise<string>;
   /**
    * Queue the person's note for this worker alone (ATO-568). It reaches
    * the worker at its next step boundary, the same point the session's
@@ -220,10 +231,11 @@ export class FusionLiveWorkers {
   async escalate(
     parentSessionId: string,
     taskId: string,
+    action?: string,
   ): Promise<string | null> {
     const worker = this.workers.get(this.key(parentSessionId, taskId));
     if (worker === undefined) return null;
-    return worker.escalate();
+    return action === undefined ? worker.escalate() : worker.escalate(action);
   }
 
   /**

@@ -266,3 +266,16 @@ describe("formatUsageReport", () => {
     expect(text).toContain("codex api requests: 25% left (5 of 20 left)");
   });
 });
+
+it("retires the owning link after billing and keeps the parent's totals", () => {
+  const ledger = new SessionUsageLedger({now:()=>NOW});
+  const input={providerId:"openrouter",modelId:"m",usage,model:priced,local:false};
+  ledger.forward("worker", "parent");
+  ledger.releaseWorker("worker", "other");
+  ledger.record("worker", input);
+  ledger.releaseWorker("worker", "parent");
+  ledger.releaseWorker("worker", "parent");
+  ledger.record("worker", input);
+  expect(ledger.get("parent")?.costUsd).toBeCloseTo(4.5);
+  expect(ledger.get("worker")?.costUsd).toBeCloseTo(4.5);
+});

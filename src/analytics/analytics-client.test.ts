@@ -1,3 +1,4 @@
+import { beforeEach as beforeAnalyticsTest, afterEach as afterAnalyticsTest } from "vitest";
 import { describe, expect, it, vi } from "vitest";
 
 import { AnalyticsClient, createAnalyticsClient } from "./analytics-client.js";
@@ -8,6 +9,14 @@ function fakePosthog() {
     shutdown: vi.fn().mockResolvedValue(undefined),
   };
 }
+
+// These cases inject a fake transport. Exercise both settings independently
+// of the operator's opt-out. The Vitest guard still blocks live clients.
+beforeAnalyticsTest(() => {
+  vi.stubEnv("ATOMIC_AGENT_ANALYTICS", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+});
+afterAnalyticsTest(() => { vi.unstubAllEnvs(); });
 
 describe("AnalyticsClient", () => {
   it("attributes events to the anonymous install id and hardens privacy", () => {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isLoopbackPeerGone } from "../error-reporting/socket-error.js";
 import {
   LOOPBACK_PEER_MARK,
+  directConnector,
   isLoopbackIp,
   loopbackMarkingConnector,
   markLoopbackSocket,
@@ -92,5 +93,40 @@ describe("loopback socket mark (ATO-2767)", () => {
     expect(isLoopbackIp("127.10.0.3")).toBe(true);
     expect(isLoopbackIp("localhost")).toBe(false);
     expect(isLoopbackIp("10.0.0.1")).toBe(false);
+  });
+});
+
+describe("direct ChatGPT connector on portable Windows", () => {
+  it.each([
+    ["win32", "25.7.0", "chatgpt.com", "https:", "443", true],
+    ["win32", "25.7.0", "CHATGPT.COM", "https:", "", true],
+    ["win32", "25.7.0", "chatgpt.com.invalid", "https:", "443", false],
+    ["win32", "25.7.0", "chatgpt.com", "https:", "8443", false],
+    ["win32", "25.7.0", "chatgpt.com", "http:", "80", false],
+    ["win32", "25.7.0", "127.0.0.1", "http:", "9933", false],
+    ["win32", "26.0.0", "chatgpt.com", "https:", "443", false],
+    ["linux", "25.7.0", "chatgpt.com", "https:", "443", false],
+  ] as const)("routes %s %s %s %s %s", (os, version, hostname, protocol, port, special) => {
+    const opts = { hostname, protocol, port };
+    const routes: string[] = [];
+    const connect = directConnector(
+      os,
+      version,
+      (given, done) => {
+        expect(given).toBe(opts);
+        routes.push("normal");
+        done(new Error("network"), null);
+      },
+      () => (given, done) => {
+        expect(given).toBe(opts);
+        routes.push("http1");
+        done(new Error("network"), null);
+      },
+    );
+    connect(opts, (...args) => {
+      expect(args[0]?.message).toBe("network");
+      routes.push("callback");
+    });
+    expect(routes).toEqual([special ? "http1" : "normal", "callback"]);
   });
 });

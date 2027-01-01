@@ -46,7 +46,7 @@ function moePairs() {
 }
 
 function stage(dataDir: string): void {
-  const binPath = resolveServerBinPath(dataDir, "llama-server");
+  const binPath = resolveServerBinPath(dataDir, process.platform === "win32" ? "llama-server.exe" : "llama-server");
   mkdirSync(dirname(binPath), { recursive: true });
   writeFileSync(binPath, "#!/bin/sh\n", "utf-8");
   writeBackendVersion(dataDir, {

@@ -744,6 +744,7 @@ export interface RunTurnOptions {
    * byte-identical to before roles existed.
    */
   toolRole?: ToolRole;
+  fusionReceipt?: { due: boolean; mode?: "result"; notice?: string; resultWrite?: import("../tools/tool-registry.js").ResultWrite };
   /**
    * What the turn does when the managed local model runs out of memory
    * (ATO-334): `ask` the person first (a chat they are watching), or

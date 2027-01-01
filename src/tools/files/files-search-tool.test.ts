@@ -1,5 +1,6 @@
+import {pathToFileURL} from "node:url";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ToolContext } from "../tool-registry.js";
@@ -50,7 +51,7 @@ describe("files.search", () => {
     const { index, calls } = fakeIndex();
     const result = await buildFilesSearchTool({ index }).run({ query: "termination", topK: 5 }, ctx());
     expect(result.status).toBe("ok");
-    expect(result.summary).toContain("cite: [report.pdf, p. 12](file:///Users/me/My%20Docs/report.pdf#page=12)");
+    expect(result.summary).toContain("cite: [report.pdf, p. 12](" + pathToFileURL(PDF).href + "#page=12)");
     expect(result.summary).toContain(`file: ${PDF} (page 12)`);
     expect(result.summary).toContain("the «termination» clause");
     expect(result.details.hits).toEqual([HIT]);
@@ -63,7 +64,7 @@ describe("files.search", () => {
     const tool = buildFilesSearchTool({ index });
     await tool.run({ query: "x", folder: "~/Docs" }, ctx());
     await tool.run({ query: "x", folder: "reports" }, ctx("/w"));
-    expect(calls.map((c) => c.folder)).toEqual([join(homedir(), "Docs"), "/w/reports"]);
+    expect(calls.map((c) => c.folder)).toEqual([join(homedir(), "Docs"), resolve("/w","reports")]);
   });
 
   it("says how to add a folder when My files is empty, without searching", async () => {
@@ -101,7 +102,7 @@ describe("files.search", () => {
 
   it("turns a folder outside My files into a validation error", async () => {
     const reject = new FolderRejectedError("not_found", "/elsewhere is not in My files");
-    const result = await buildFilesSearchTool(fakeIndex({ reject })).run({ query: "x", folder: "/elsewhere" }, ctx());
+    const result = await buildFilesSearchTool(fakeIndex({ reject })).run({ query: "x", folder: resolve("/elsewhere") }, ctx());
     expect(result.status).toBe("error");
     expect(result.summary).toContain("validation: folder: /elsewhere is not in My files");
   });

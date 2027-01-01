@@ -54,6 +54,9 @@ describe("config shape map (ATO-764)", () => {
       "llm.fallback",
       "llm.runMode",
       "llm.runMode.fusion",
+      "llm.runMode.fusion.judgeEvidence",
+      "llm.runMode.fusion.escalationChain",
+      "llm.runMode.fusion.escalationTriggers",
     ]);
     const stale = [...FIXED_CONFIG_BRANCHES].filter((path) => !branches.has(path));
     expect(stale).toEqual([]);
@@ -92,12 +95,17 @@ describe("config shape map (ATO-764)", () => {
       "workerProvider",
       "workerModel",
       "escalationProvider",
+      "escalationChain",
+      "escalationTriggers",
+      "judgeEvidence",
       "judgeProvider",
       "roles",
     ]) {
       expect(fusion.has(key)).toBe(true);
     }
     expect(fusion.has("futureKey")).toBe(false);
+    expect(knownConfigKeys("llm.runMode.fusion.escalationTriggers").has("maxAutoAdvice")).toBe(true);
+    expect(knownConfigKeys("llm.runMode.fusion.escalationTriggers").has("sameTestFailures")).toBe(true);
     // ATO-1667: known under runMode, and a map whose removed entries stay removed.
     expect(knownConfigKeys("llm.runMode").has("agentProfiles")).toBe(true);
     expect(configBranchKind("llm.runMode.agentProfiles")).toBe("dictionary");

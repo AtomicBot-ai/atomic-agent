@@ -33,3 +33,11 @@ There is no outer startup try/catch rollback. A factory failure can leave resour
 
 - [Assembly](../bootstrap.ts), [shutdown](../composition/runtime-lifecycle.ts), [FIFO](../turn-controller.ts), [steering](../steering-inbox.ts), [approval routing](../../approval/approval-router.ts).
 - [FIFO tests](../turn-controller.test.ts), [steering tests](../steering-inbox.test.ts), [shutdown tests](../bootstrap.test.ts), [worker wiring](../bootstrap-fusion-seams.test.ts).
+
+### End of a Fusion task
+
+The runner owns the ids minted for one task, including assistance, retries and
+replacement sessions. After the last leg settles the runtime retires their
+trace recorder cache, usage forwarding, privacy aliases, temporary approval
+state and spill counters. The worker trace and spill files stay readable under
+normal retention. Never retire the parent, the parent vault or booked usage.

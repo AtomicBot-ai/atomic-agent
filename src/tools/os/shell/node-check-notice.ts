@@ -56,7 +56,9 @@ function expand(pattern: string, cwd: string): string[] {
     }).slice(0, MAX_GLOB_MATCHES);
     // A pattern that matches nothing passes through verbatim — what a
     // POSIX shell does without `nullglob`, and what node then sees.
-    return matches.length > 0 ? matches.sort() : [pattern];
+    return matches.length > 0
+      ? matches.map(p=>process.platform === "win32" && !pattern.includes("\\") ? p.replaceAll("\\", "/") : p).sort()
+      : [pattern];
   } catch {
     return [pattern];
   }

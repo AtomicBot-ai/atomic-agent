@@ -28,6 +28,17 @@ describe("/api/sessions/{id}/fusion/workers", () => {
       body: body === undefined ? "{}" : JSON.stringify(body),
     });
 
+  it("only accepts explicit V2 actions for the addressed task",async()=>{
+    const spy=vi.spyOn(harness.runtime.fusionWorkers,"escalate").mockResolvedValue("ok");
+    const path="/api/sessions/s-1/fusion/workers/ui/escalate";
+    expect((await post(path,{action:"surprise"})).status).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+    for (const action of ["first","second","replace","handBack"]) {
+      expect((await post(path,{action})).status).toBe(200);
+      expect(spy).toHaveBeenLastCalledWith("s-1","ui",action);
+    }
+  });
+
   it("lists the running workers of that session and the actions it accepts", async () => {
     const running = vi
       .spyOn(harness.runtime.fusionWorkers, "running")

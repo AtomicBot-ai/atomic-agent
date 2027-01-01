@@ -99,6 +99,9 @@ export async function executeBatch(
   // first as a normal grouped batch and the terminal runs strictly
   // after the barrier. Validator pins the terminal to `lastIdx`.
   const tailIsTerminal =
+    // A terminal in a receipt batch must also pass the latch. A finish
+    // appended to a shell is not a reply, even on an unattended turn.
+    !(ctx.fusionReceipt && (ctx.fusionReceipt.due || inputs.some(x=>x.call.tool==="os.shell.run"))) &&
     inputs.length > 1 &&
     inputs[inputs.length - 1]!.resourceClass === "terminal";
   const nonTerminalInputs = tailIsTerminal ? inputs.slice(0, -1) : inputs;
@@ -253,6 +256,8 @@ export async function executeBatch(
         workingDir: ctx.workingDir,
         sessionId: ctx.sessionId,
         stepIndex: ctx.stepIndex,
+        batchIndex: input.batchIndex,
+        journalEffect: input.resourceClass !== "pure_read" && input.resourceClass !== "terminal",
         signal: ctx.signal,
         ...(ctx.toolRole !== undefined ? { toolRole: ctx.toolRole } : {}),
         ...(ctx.toolFilter !== undefined ? { toolFilter: ctx.toolFilter } : {}),
@@ -267,6 +272,8 @@ export async function executeBatch(
         ...(ctx.turnId !== undefined ? { turnId: ctx.turnId } : {}),
         ...(ctx.turnSpend !== undefined ? { turnSpend: ctx.turnSpend } : {}),
         ...(ctx.tracker ? { fileVersions: ctx.tracker.fileVersions } : {}),
+        ...(ctx.fusionReceipt?.resultWrite && input.call.tool === "os.fs.write"
+          ? { resultWrite: ctx.fusionReceipt.resultWrite } : {}),
       }));
     } catch (err) {
       if (ctx.signal.aborted) {

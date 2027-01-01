@@ -328,6 +328,9 @@ export type CompletionEarlyStop =
     };
 
 export interface CompletionResult {
+  /** Final unary response mode after a schema fallback, if known. */
+  structuredMode?: "schema" | "text";
+  refused?: true;
   servedModelMode?: import("../model-mode.js").ResolvedModelMode;
   content: string;
   reasoningContent: string;

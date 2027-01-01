@@ -229,6 +229,11 @@ export class SessionUsageLedger {
     }
   }
 
+  /** Only the owning task may release the link, after its final usage event. */
+  releaseWorker(worker: string, parent: string): void {
+    if (this.forwards.get(worker) === parent) this.forwards.delete(worker);
+  }
+
   record(sessionId: string, input: UsageRecordInput): SessionUsageState {
     sessionId = this.forwards.get(sessionId) ?? sessionId;
     const now = this.now();

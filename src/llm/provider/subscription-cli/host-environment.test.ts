@@ -7,7 +7,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const faults = vi.hoisted(()=>({denied:""}));
+vi.mock("node:fs",async load=>{
+  const fs = await load<typeof import("node:fs")>();
+  return {...fs,statSync:(file:string,...args:[])=>{
+    if (faults.denied && file === faults.denied) throw Object.assign(new Error("denied"),{code:"EACCES"});
+    return fs.statSync(file,...args);
+  }};
+});
 
 import { hostFileStatus, readShimHead } from "./host-environment.js";
 
@@ -135,10 +144,14 @@ describe("hostFileStatus", () => {
     mkdirSync(locked);
     const path = join(locked, "claude.cmd");
     writeFileSync(path, "@echo off");
-    chmodSync(locked, 0o000);
+    // chmod does not set a directory ACL on Windows. Inject the exact
+    // denial at the stat boundary while keeping the real POSIX probe.
+    if(process.platform === "win32") faults.denied=path;
+    else chmodSync(locked, 0o000);
     try {
       expect(hostFileStatus(path)).toBe("unknown");
     } finally {
+      faults.denied="";
       chmodSync(locked, 0o700);
     }
   });

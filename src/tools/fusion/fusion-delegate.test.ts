@@ -5,9 +5,9 @@ import {
 } from "../../approval/approval-gate.js";
 import { FanoutScopeRegistry } from "../../approval/fanout-scope.js";
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { RunTurnResult } from "../../agent/agent-loop.js";
 import { resetConfigCache } from "../../config/index.js";
@@ -57,6 +57,51 @@ function ctx(over: Partial<ToolContext> = {}): ToolContext {
     ...over,
   };
 }
+
+describe("registered evidence plan",()=>{
+  it("binds the session and provider, has no tools and delivers once",async()=>{
+    const {ReviewStore}=await import("./review-store.js");
+    const {sha}=await import("./review-contract.js");
+    const {localModel:model}=await import("./review-local.js");
+    const root=mkdtempSync(join(tmpdir(),"plan-"));
+    const provider="strata-flash-next";
+    const store=new ReviewStore(root,root);
+    const data="Dimensions are 14 mm.";
+    const id=store.create({scope:"offline",mode:"full",session:"s-parent",role:"explore",source:"runtime",provider,model,
+      cycleId:"test",mandate:"Check dimensions",subject:{kind:"snapshot",sha256:sha(data),incrementSha256:sha("new")},
+      files:[{name:"in.txt",offset:0,bytes:data.length,sha256:sha(data)}],
+      criteria:[{id:"A",reads:["in.txt"],requirement:"14 mm"}]},data);
+    let count=0;
+    const mock=vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      if(String(url).endsWith("/status"))return Response.json({loaded:true,model,context:{max_positions:4096},structured_output:{formats:["json_schema"]}});
+      if(String(url).endsWith("/count_tokens"))return Response.json({input_tokens:300});
+      count++;
+      const body=JSON.parse(String(init?.body));
+      expect(body.tools).toBeUndefined();
+      expect(body.messages).toHaveLength(1);
+      const content=count===1?"14 mm":JSON.stringify({items:[{id:"A",grade:"PASS",reason:"exact",quotes:[{file:"in.txt",quote:"14 mm"}]}]});
+      return Response.json({model,choices:[{message:{content},finish_reason:"stop"}]});
+    });
+    try{
+      const data={evidencePlanId:id};
+      const make=(request:string,workerModel:string)=>buildFusionDelegateTool(deps({
+        agentStateDir:root,resolveOriginalRequest:()=>request,resolveRunMode:()=>fusionMode({workerProviderId:provider,workerModel}),
+        runTurn:async()=>{throw new Error("no workspace tools");},
+      }));
+      const tool=make(id,model),context=ctx({workingDir:root});
+      for(const context of [ctx({workingDir:root,guest:true}),ctx({workingDir:root,incognito:true}),ctx({workingDir:root,sessionId:"foreign"})])
+        expect((await tool.run(data,context)).status).toBe("error");
+      expect((await tool.run({...data,tasks:[]},context)).status).toBe("error");
+      expect((await make("other",model).run(data,context)).status).toBe("error");
+      expect((await make(id,"changed").run(data,context)).status).toBe("error");
+      expect(mock).not.toHaveBeenCalled();
+      expect((await tool.run(data,context)).status).toBe("ok");
+      expect((await tool.run(data,context)).status).toBe("ok");
+      expect(count).toBe(3);
+      expect(store.view(id).state).toBe("accepted");
+    }finally{mock.mockRestore();rmSync(root,{recursive:true,force:true});}
+  });
+});
 
 function deps(over: Partial<FusionDelegateDeps> = {}): FusionDelegateDeps {
   let minted = 0;
@@ -185,7 +230,7 @@ describe("fusion.delegate", () => {
   it("refuses a fan-out that would write in the agent's state directory (ATO-1267)", async () => {
     const runTurn = vi.fn(async () => turnResult());
     const tool = buildFusionDelegateTool(
-      deps({ runTurn, agentStateDir: "/home/u/.atomic-agent" }),
+      deps({ runTurn, agentStateDir: resolve("/home/u/.atomic-agent") }),
     );
     const result = await tool.run(
       {
@@ -193,7 +238,7 @@ describe("fusion.delegate", () => {
           {
             id: "t1",
             title: "Tweak skills",
-            instructions: "Write /home/u/.atomic-agent/skills/x/SKILL.md",
+            instructions: "Write " + resolve("/home/u/.atomic-agent/skills/x/SKILL.md"),
           },
         ],
       },
@@ -1546,7 +1591,9 @@ describe("fusion.delegate", () => {
   describe("waves ordered by the contract (F45)", () => {
     it("is byte-identical without a contract: one wave, no wave plan on the head line or in the details", async () => {
       const tool = buildFusionDelegateTool(deps());
-      const result = await tool.run({ tasks: TASKS, maxWorkers: 2 }, ctx());
+      // Pin the tie for the snapshot. Real sub-millisecond workers can finish in either order.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      const result = await tool.run({ tasks: TASKS, maxWorkers: 2 }, ctx()).finally(() => clock.mockRestore());
       const rows = (result.details.tasks as WorkerTaskResult[]).map(
         // Both are wall-clock readings and neither is what this snapshot
         // is pinning.
@@ -1561,14 +1608,19 @@ describe("fusion.delegate", () => {
         "2 tasks: 2 ok
         - [t1] ok — One
         - [t2] ok — Two
-        timing: 0s wall, slowest [t1] 0s
+        timing: 0s wall, peak 2/2, slowest [t1] 0s
         [t1] ok — One (1 steps, 0s, 0 tool calls, 0 errors)
         (the worker produced no reply)
         [t2] ok — Two (1 steps, 0s, 0 tool calls, 0 errors)
         (the worker produced no reply)"
       `);
       expect(result.details).not.toHaveProperty("waves");
-      const { criticalPath, ...details } = result.details;
+      const { criticalPath, wallMs, slowestTaskMs, queueSumMs, peakWorkers, ...details } = result.details;
+      const measured = result.details.tasks as WorkerTaskResult[];
+      expect(peakWorkers).toBe(2);
+      expect(wallMs).toBeGreaterThanOrEqual(0);
+      expect(slowestTaskMs).toEqual(Math.max(...measured.map(t => t.durationMs)));
+      expect(queueSumMs).toEqual(measured.reduce((n,t) => n + (t.queueWaitMs ?? 0), 0));
       expect(criticalPath).toMatchObject({ tasks: [expect.stringMatching(/^t[12]$/)] });
       expect({ ...details, tasks: rows }).toMatchInlineSnapshot(`
         {
@@ -1834,7 +1886,7 @@ describe("fusion.delegate", () => {
             id: "t2",
             title: "Two",
             instructions: "x",
-            files: ["/elsewhere/b.js"],
+            files: [resolve("/elsewhere/b.js")],
           },
         ],
       },
@@ -1867,7 +1919,7 @@ describe("fusion.delegate — contract inputs (F51)", () => {
       ctx(),
     );
     expect(result.status).toBe("ok");
-    const input = join("/repo", "sales.csv");
+    const input = resolve("/repo", "sales.csv");
     for (const id of ["s-w-1", "s-w-2"]) {
       const declared = log.indexOf(`declare ${id} ${input}`);
       const turned = log.indexOf(`turn ${id} briefed`);
@@ -2669,7 +2721,7 @@ describe("fusion.delegate in auto mode (ATO-1689)", () => {
       deps({ approvalRequired: true, approvals: gate }),
     );
     await tool.run(
-      { tasks: [{ id: "t1", title: "One", instructions: "Write /elsewhere/b.js" }] },
+      { tasks: [{ id: "t1", title: "One", instructions: "Write " + resolve("/elsewhere/b.js") }] },
       ctx(),
     );
     expect(prompts).toHaveLength(1);
@@ -2793,5 +2845,62 @@ describe("fusion.delegate refuses a worker by depth, not by name (ATO-1740)", ()
     expect(result.status).toBe("error");
     expect(result.details.reason).toBe("not-fusion");
     expect(runTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("V2.2 mandatory acceptance on the final workspace", () => {
+  const escalation: NonNullable<ResolvedRunMode["escalation"]> = {
+    providerId:"sub",model:"sol",auto:true,replace:false,maxUsd:1,
+    chain:{enabled:true,workerProvider:"local-llama",workerModel:"small",stages:[
+      {action:"advisor", providerId:"sub",model:"sol"},
+      {action:"advisor", providerId:"cli",model:"opus"},
+      {action:"replace",providerId:"sub",model:"astra",maxSteps:12,timeoutMs:30000},
+      {action:"handBack"},
+    ]},
+  };
+  it.each([
+    ["green","ok","VERIFIED"],["syntax","failed","FAILED"],["empty","failed","FAILED"],
+    ["missing","failed","FAILED"],["unchanged","no_changes","PARTIAL"],
+    ["no-test","needs_orchestrator","PARTIAL"],["red","failed","FAILED"],
+    ["global-red","failed","FAILED"],["skipped","needs_orchestrator","PARTIAL"],
+    ["stale","needs_orchestrator","PARTIAL"],["document","ok","VERIFIED"],
+    ["unknown","needs_orchestrator","PARTIAL"],["missing-symbol","failed","FAILED"],
+    ["sibling","failed","FAILED"],["time-ceiling","max_steps","PARTIAL"],
+    ["legacy","ok",undefined],["inspect","ok",undefined],
+  ])("%s",async(mode,status,verdict)=>{
+    const dir=mkdtempSync(join(tmpdir(),"advisor-"));
+    const file=mode==="document"?"notes.md":mode==="unknown"?"x.blob":"part.json";
+    const path=join(dir,file);
+    const logs:string[]=[];
+    const noTest=["legacy","document","no-test","inspect"].includes(mode!);
+    const runChecks=vi.fn(async()=>{
+      if(mode==="stale")writeFileSync(path,'{"late":true}');
+      if(mode==="skipped")throw Error("refused");
+      const ok=!mode!.includes("red");
+      return {ok,results:[{ok,summary:ok?"exit 0":"exit 1"}]};
+    });
+    try {
+      if(mode==="unchanged"){writeFileSync(path,"{}");utimesSync(path,1,1);}
+      const tool=buildFusionDelegateTool(deps({
+        workingDir:dir,resolveRunMode:()=>fusionMode(mode==="legacy"?{}:{escalation}),
+        emitEvent:(_id,e)=>{if(e.type==="fusion_worker"&&e.role==="orchestrator")logs.push(e.summary??"");},
+        runChecks,runTurn:async()=>{
+          if(!["missing","inspect","unchanged"].includes(mode!))
+            writeFileSync(path,mode==="empty"?"":mode==="syntax"?"{broken":'{"ok":1}');
+          if(mode==="sibling")writeFileSync(join(dir,"other.json"),"{bad");
+          return mode==="time-ceiling"?turnResult({reason:"max_steps",stopCause:"time_ceiling"}):turnResult();
+        },
+      }));
+      const r=await tool.run({tasks:[{...TASKS[0],...(mode==="inspect"?{}:{files:[file]})}],
+        ...(noTest?{}:{contract:{checks:[{...(mode==="global-red"?{}:{task:"t1"}),kind:"command",cmd:"node",args:["test.js"]}],
+          ...(mode==="missing-symbol"?{provides:[{task:"t1",kind:"symbol",name:"MissingSymbol",in:file}]}:{})}})},
+        ctx({workingDir:dir}));
+      const row=(r.details.tasks as WorkerTaskResult[])[0]!;
+      expect(row.status,JSON.stringify(row)).toBe(status);
+      expect(row.advisorReport?.verdict).toBe(verdict);
+      expect(runChecks).toHaveBeenCalledTimes(noTest?0:1);
+      if(verdict)expect(logs.at(-1)).toContain(verdict);
+      if(mode==="sibling")expect(row.advisorReport?.files.map(f=>f.name)).toContain("other.json");
+    }finally{rmSync(dir,{recursive:true,force:true});}
   });
 });

@@ -89,7 +89,11 @@ describe("node --check over several paths (F9a)", () => {
     expect(structured.summary.startsWith("node --check checks only the first file (js/a.js)")).toBe(true);
     expect(structured.summary).toContain("$ node --check js/a.js js/b.js");
 
-    const subshell = await tool.run({ cmd: "node --check js/*.js" }, ctx);
+    // A Windows command shell passes a wildcard literally to node. Use
+    // explicit operands for the successful shell invocation on that host.
+    const subshell = await tool.run({
+      cmd: process.platform === "win32" ? "node --check js/a.js js/b.js" : "node --check js/*.js",
+    }, ctx);
     expect(subshell.status).toBe("ok");
     expect(subshell.summary.startsWith("node --check checks only the first file (js/a.js)")).toBe(true);
 

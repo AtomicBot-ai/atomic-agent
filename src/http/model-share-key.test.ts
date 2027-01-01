@@ -9,7 +9,9 @@ import {
   MODEL_SHARE_KEY_FILE,
   modelShareKeyPath,
   readModelShareKey,
+  replaceShareKey,
   rotateModelShareKey,
+  rotateModelShareKeyAsync,
 } from "./model-share-key.js";
 
 /** ATO-2336: the share key is its own owner-only file, apart from serve's key. */
@@ -53,9 +55,64 @@ describe("model share key", () => {
     }
   });
 
+  it("leaves the old key alone after disconnect", async () => {
+    const old = ensureModelShareKey(stateDir);
+    expect(await rotateModelShareKeyAsync(stateDir, () => false)).toBeNull();
+    expect(readModelShareKey(stateDir) === old).toBe(true);
+  });
+
   it("rotates into a state dir that has no key yet", () => {
     const key = rotateModelShareKey(stateDir);
     expect(key).not.toBeNull();
     expect(readModelShareKey(stateDir)).toBe(key);
+  });
+});
+
+describe("share key replacement", () => {
+  it("uses the same private file after a Windows sharing violation", () => {
+    const moves: string[][] = [];
+    const waits = [...replaceShareKey("private", "key", (from, to) => {
+      moves.push([String(from), String(to)]);
+      if (moves.length < 3) throw Object.assign(new Error(), { code: "EBUSY" });
+    }, "win32")];
+    expect(waits).toEqual([25, 50]);
+    expect(moves).toEqual(Array(3).fill(["private", "key"]));
+  });
+
+  it("can finish an HTTP rotation after three seconds of Windows contention", () => {
+    let elapsed = 0;
+    for (const delay of replaceShareKey("private", "key", () => {
+      if (elapsed < 3300) throw Object.assign(new Error(), { code: "EPERM" });
+    }, "win32", true)) elapsed += delay;
+    expect(elapsed).toBe(4425);
+  });
+
+  it("bounds the asynchronous Windows retry budget and preserves permanent errors", () => {
+    for (const [platform, code, limit] of [
+      ["win32", "EACCES", 6675], ["win32", "EIO", 0], ["linux", "EBUSY", 0],
+    ] as const) {
+      let elapsed = 0;
+      const err = Object.assign(new Error(code), { code });
+      expect(() => {
+        for (const delay of replaceShareKey("private", "key", () => {
+          throw err;
+        }, platform, true)) elapsed += delay;
+      }).toThrow(err);
+      expect(elapsed).toBe(limit);
+    }
+  });
+
+  it.each([
+    ["win32", "EACCES", 9],
+    ["win32", "ENOSPC", 1],
+    ["linux", "EPERM", 1],
+  ] as const)("bounds failures on %s for %s", (os, code, limit) => {
+    let count = 0;
+    const err = Object.assign(new Error(code), { code });
+    expect(() => [...replaceShareKey("private", "key", () => {
+      count++;
+      throw err;
+    }, os)]).toThrow(err);
+    expect(count).toBe(limit);
   });
 });

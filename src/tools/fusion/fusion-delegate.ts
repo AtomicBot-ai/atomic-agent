@@ -1,3 +1,17 @@
+import { RoleUsage } from "./role-usage.js";
+import { directOnly, reviewerContext } from "./review-context.js";
+import { ORIGINAL_REQUEST_CHAR_BUDGET } from "./worker-prompt.js";
+import { verifyReadPlan } from "./read-plan.js";
+import {delegateReport} from "./delegate-report.js";
+import { withReserve, type SideReserve, type SideSwitch } from "./side-standby.js";
+import {scheduleWave, verdicts, receiptOnly} from "./wave-policy.js";
+import {basename} from "node:path";
+import {pinInputs,type InputProof} from "./evidence-inputs.js";
+import {checkRoot} from "./delivery.js";
+import { protectedTask } from "./operation-recovery.js";
+import type { Attempt } from "./worker-result.js";
+import { ResultProof, resultRule } from "./result-proof.js";
+import { JudgeTrace } from "./judge-evidence.js";
 import type { ApprovalCategory } from "../../approval/approval-level.js";
 import {
   FUSION_WORKER_APPROVAL_REFUSED,
@@ -5,6 +19,8 @@ import {
   workerRefusalFor,
 } from "./worker-tool-policy.js";
 import { askFanoutWrite } from "./fanout-approval.js";
+import { acceptsStandby, beforeWork, PAUSED, ReviewPool, tryStandby, type SwitchEvent, type SwitchReason } from "./standby.js";
+import { LOCAL_ROUTE, LOCAL_WORKER_LIMIT, WorkerGate, workerWidth, type WorkerRoute } from "./global-workers.js";
 import { coreWorkerOptions, legWorkerWidth } from "./worker-leg-options.js";
 import { compressToolResult } from "../../compressor/result-compressor.js";
 import type { CompressedToolResult } from "../../compressor/result-compressor.js";
@@ -28,6 +44,7 @@ import {
   type ContractCheckRunner,
   type ContractReport,
 } from "./contract-checks.js";
+import { gate, outputsOf, snapshot } from "./advisor-verification.js";
 import { checksWithExamples } from "./contract-example.js";
 import {
   completedWaveNotes,
@@ -121,6 +138,7 @@ import {
 import {
   delegateOutcome,
   fanoutSpend,
+  fanoutTimings,
   formatDelegateOutput,
   taskSpendUsd,
   type WorkerPricing,
@@ -149,6 +167,8 @@ export interface FusionDelegateDeps extends WorkerRunnerDeps {
   servedModelOf?: (providerId: string) => Promise<string | null>;
   /** Does the worker leg keep KV-cache affinity per slot? */
   workerSupportsSlotAffinity: (providerId: string) => boolean;
+  /** Desktop engine policy, independent of transport-level slot affinity. */
+  isLocalWorker?: (providerId: string) => boolean;
   /** The fallback seam's `prepareLink`: warm the local backend once. */
   warmWorkerBackend: (providerId: string) => Promise<void>;
   /** Budget for the rendered result block. */
@@ -250,7 +270,8 @@ function error(
   return compressToolResult({
     tool: FUSION_DELEGATE_TOOL,
     status: "error",
-    output,
+    output: (details.reason === "DIRECT_ONLY" ? "[Fusion/VETO] " :
+      details.reason === "fan-out-denied" ? "[Fusion/DENIED] " : "") + output,
     details,
   });
 }
@@ -312,9 +333,10 @@ export function buildFusionDelegateTool(
   return {
     name: FUSION_DELEGATE_TOOL,
     description:
-      "Delegate independent parts of the work to local worker agents that run concurrently. You choose how many run at once with `maxWorkers`. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
+      "Delegate independent tasks. Local workers run one at a time across the engine. Cloud workers can run concurrently within `maxWorkers` and the configured cloud limit. A task that needs more room than the default can say so with `maxSteps` / `timeoutMs`; both are clamped to a multiple of the configured default and the result tells you when that happened. An optional `contract` (owners, provides, requires, checks) is prepended to every brief and checked after the fan-out. Give each `provides` entry a one-line `shape` (a signature, a return shape, what a field means): it is pasted into the brief of every worker that relies on it, and matching names is not matching meaning. For a function another task calls, also give an `example`: { call, expect, page? } — one small call (`PHYS.corners({x:0,y:0,w:2,h:2,a:0})`) and a JS condition over its result `r` (`r.length === 8 && 'w' in r[0]`); it is run once after the fan-out and a result that does not match fails the providing task. Browser code: set `page` to the HTML file that loads it (the call runs in that page's global scope); otherwise the provide's `in` file is loaded under node. A task may name a subagent `profile` (built-in: explore, review, research, all read-only; or one the user defined): the worker gets that profile's instructions and tool list. Args: { tasks: [{ id, instructions, title?, deliverable?, files?, maxSteps?, timeoutMs?, profile? }], maxWorkers?, contract? }. For mandatory reads use requiredReads: [{path, startLine?, endLine?}] with os.fs.read, omitting both bounds for a whole file. Optional evidenceInputs are pinned UTF-8 logs or text files for one file-only task (no shell), separate from outputs. Optional reportFiles is the subset of files assessed as documentation. Optional task workspaceName pins the active directory basename. outputRoot pins an existing direct child and requires that prefix on every output. localDelivery requests a single local continuation on verified partial progress. For file-only work, optional requiredOutputs is a subset of files for automatic continuation on incomplete delivery. Exclude inputs, external dependencies and protected operations. For a single non-repeatable operation declare files in one fresh relative folder named by operationId: operation.lock (exclusive JSON), operation.log (JSONL), result.json and exit_code.txt. Include operationId in each JSON record and matching final PASS/FAIL status in log and result, integer exit code last. On timeout only internal read-only recovery runs, never replay. For an explicitly requested local evidence plan use { evidencePlanId } alone. To continue a run cut off by a restart: { resume: runId, confirm?: [taskId] } and nothing else.",
     readonly: false,
     async run(rawArgs, ctx): Promise<CompressedToolResult> {
+      const delegateStarted = performance.now();
       // By depth, not by the id's prefix (ATO-1740): a subagent's session
       // is a worker one level down whatever its id, and a worker id still
       // counts as depth 1 when its stamp is missing or broken.
@@ -324,13 +346,42 @@ export function buildFusionDelegateTool(
           { reason: "recursive-delegation" },
         );
       }
-      const mode = deps.resolveRunMode();
+      const currentRequest = deps.resolveOriginalRequest?.(ctx.sessionId);
+      if (directOnly(currentRequest)) return error("Direct answer requested. Do not retry delegation.", {reason:"DIRECT_ONLY"});
+      const configured = deps.resolveRunMode();
+      let mode = configured;
       const workerProviderId = mode.workerProviderId;
       if (mode.effective !== "fusion" || workerProviderId === null) {
         return error(
           `fusion.delegate needs run mode "fusion" with a local worker provider; the run mode is "${mode.effective}". Do the work yourself.`,
           { reason: "not-fusion", effective: mode.effective },
         );
+      }
+      // Like resume, the handle is the entire request. A model cannot create
+      // grants, switch providers, attach tools or supply a replacement brief.
+      if(rawArgs&&typeof rawArgs==="object"&&"evidencePlanId" in rawArgs){
+        const id=rawArgs.evidencePlanId;
+        if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id)||Object.keys(rawArgs).length!==1||
+          !deps.agentStateDir||ctx.guest||ctx.incognito||mode.isolation==="worktree"||
+          !currentRequest?.includes(id))
+          return error("Explicit authorised evidence plan required.",{field:"evidencePlanId"});
+        try{
+          const {ReviewStore}=await import("./review-store.js");
+          const {runReview}=await import("./review-phases.js");
+          const {reviewChannels}=await import("./review-channels.js");
+          const ledger=new ReviewStore(deps.agentStateDir,ctx.workingDir);
+          const {plan}=ledger.snapshot(id);
+          if(plan.session!==ctx.sessionId||!plan.role||plan.provider!==workerProviderId||plan.model!==mode.workerModel)
+            return error("Mismatched plan session or local worker.",{field:"evidencePlanId"});
+          const result=await runReview(ledger,id,reviewChannels(plan,mode,deps.escalationComplete),ctx.signal);
+          const {delivery,facts}=ledger.view(id);
+          return compressToolResult({tool:FUSION_DELEGATE_TOOL,status:result.state==="accepted"?"ok":"error",
+            output:(result.state==="held" || result.state==="testing" ? "[Fusion/REVIEW] " : "")+"Evidence "+id+" · "+result.scope+" · "+result.state,
+            details:{evidencePlanId:id,scope:result.scope,state:result.state,open:result.open,
+              steps:result.steps,delivery,technicalChecks:facts.length,roleUsage:result.usage.roles}});
+        }catch{
+          return error("Evidence plan unavailable or busy. Check advisor evidence show before resuming.",{field:"evidencePlanId"});
+        }
       }
       // A resume (ATO-617) replays the cut-off run's own arguments: the
       // finished tasks are reported from its checkpoint, the rest run.
@@ -359,6 +410,50 @@ export function buildFusionDelegateTool(
       const delegateArgs = resumedFrom?.args ?? rawArgs;
       const parsed = parseDelegateArgs(delegateArgs);
       if (!parsed.ok) return error(parsed.error, { field: "tasks" });
+      // The orchestrator's brief is a summary, and summaries were thin
+      // enough that workers built the wrong thing or scavenged the disk
+      // for the missing spec. Every worker also gets what was asked.
+      // A resumed run keeps the request it was started for: this turn's
+      // own message is the person's "continue", not the job.
+      const originalRequest =
+        resumedFrom?.originalRequest ??
+        currentRequest;
+      if (directOnly(originalRequest)) return error("Direct answer requested. Do not retry delegation.", {reason:"DIRECT_ONLY"});
+      const reviewContext = configured.judge ? reviewerContext(originalRequest) : undefined;
+      if(reviewContext && (originalRequest!.trim().length > ORIGINAL_REQUEST_CHAR_BUDGET ||
+        reviewContext.chars > (configured.judge?.evidence?.instructionChars ?? ORIGINAL_REQUEST_CHAR_BUDGET)))
+        return error("Request exceeds review context. Split it before delegating.",{reason:"REVIEW_CONTEXT_LIMIT"});
+      // Defaults apply only to this shared, read-only fan-out. Never opt in to
+      // output inspection, an external plan or an unconfigured provider.
+      const canInfer = !!reviewContext && !!configured.judge && !configured.judge.evidence &&
+        !!deps.escalationComplete && !ctx.guest && configured.isolation !== "worktree" &&
+        !parsed.contract && parsed.tasks.every(t=>!t.files?.length && !t.evidenceInputs && !t.reportFiles && !t.listingPrerequisites && !protectedTask(t));
+      const readPlan = verifyReadPlan(parsed.tasks, originalRequest, !!configured.judge?.evidence || canInfer, ctx.workingDir);
+      const automatic = readPlan.ok && canInfer && parsed.tasks.some(t=>t.requiredReads?.length);
+      if (automatic && configured.judge) {
+        mode = {...configured,judge:{...configured.judge,evidence:{
+          fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true
+        }}};
+      }
+      if (!readPlan.ok) return error(readPlan.error, {field:"requiredReads",reason:"UNRESOLVED_READ"});
+      for(const task of parsed.tasks){
+        const issue=await checkRoot(ctx.workingDir,task);
+        if(issue)return error(issue,{field:"tasks",taskId:task.id,reason:"OUTPUT_PATH_MISMATCH"});
+      }
+      const protectedRun=parsed.tasks.some(protectedTask);
+      const inputPins=new Map<string,InputProof[]>();
+      for(const task of parsed.tasks){
+        if (task.requiredReads && (ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || mode.isolation === "worktree"))
+          return error("Required reads need an evidence Judge and a shared workspace", {field: "requiredReads"});
+        if(task.listingPrerequisites && (ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || mode.isolation==="worktree"))
+          return error("Listing prerequisites require a guarded Judge and a shared workspace",{field:"listingPrerequisites"});
+        if(!task.evidenceInputs && !task.reportFiles)continue;
+        if(ctx.guest || !mode.judge?.evidence || !deps.escalationComplete || !deps.declaredInputs || protectedRun ||
+            mode.isolation==="worktree" || (task.evidenceInputs && (parsed.tasks.length!==1 || parsed.contract || resumeRequest)))
+          return error("Evidence requires a guarded Judge. Pinned inputs require a single, fresh file-only task.",{field:"tasks"});
+      }
+      if(protectedRun && (parsed.tasks.length!==1 || parsed.contract || mode.isolation==="worktree"))
+        return error("Protected operation requires one standalone task without contract or worktree",{field:"tasks"});
       // What the run spent before the restart counts toward this turn's
       // cap: a resume is the same run, not a fresh allowance.
       if (resume !== undefined && resume.carriedSpendUsd > 0) {
@@ -533,51 +628,33 @@ export function buildFusionDelegateTool(
         }
       }
 
+      // Resolve once for each selected provider in this call. No model-name heuristics.
+      const destinations = new Map<string, boolean>();
+      const serial = (provider: string): boolean => {
+        if (!destinations.has(provider)) {
+          destinations.set(provider, deps.isLocalWorker?.(provider) === true);
+        }
+        return destinations.get(provider)!;
+      };
       const slotAffine = deps.workerSupportsSlotAffinity(workerProviderId);
       const poolSize = slotAffine
         ? Math.max(1, deps.slotManager.poolSize())
         : Number.POSITIVE_INFINITY;
-      // The ORCHESTRATOR decides the width. It is the party that knows
-      // what this fan-out is made of, and the `### fusion` block tells
-      // it what the machine can serve, so `runMode.workers` is only the
-      // default for a call that named nothing — never a ceiling on a
-      // larger number the model asked for. What is left bounding it is
-      // physical: you cannot run more workers than there are tasks, and
-      // on a slot-affine leg you cannot run more than the server has
-      // request slots (the rest would queue and evict each other's KV
-      // cache rather than run).
-      // A call that named no width on a LOCAL leg runs one worker at a
-      // time unless the operator pinned `runMode.fusion.workers`: the
-      // slots share one GPU, and the benchmark measured two local
-      // workers at 2.6-2.9 tok/s each against 6.4 for one — parallel is
-      // not faster there until a measurement says so, while a fan-out
-      // that overflows the shared context loses every worker at once.
-      // A cloud leg has no such pool and takes the configured default.
+      // maxWorkers sets a call-wide ceiling. Local admission is applied
+      // after placement so a local primary never throttles cloud roles.
       const requested =
         parsed.maxWorkers ??
-        (slotAffine ? (mode.workersPinned ? mode.workers : 1) : mode.workers);
+        (slotAffine && !deps.isLocalWorker ? (mode.workersPinned ? mode.workers : 1) : mode.workers);
       // Tasks a role model takes (ATO-943) are not this leg's to queue.
       const legTaskCount =
         roleLegs.size === 0
           ? parsed.tasks.length
           : parsed.tasks.filter((t) => taskLegs.get(t.id)?.isWorkerLeg !== false)
               .length;
-      const wanted = Math.max(1, Math.min(requested, legTaskCount));
-      // A cloud leg has no slot pool, so nothing physical bounds the
-      // width — only the bill. `cloudWorkers` is that bound: a
-      // `maxWorkers` above it is clamped, and the result says so, since
-      // the orchestrator is the party that can re-plan around it.
-      const cloudCap = Number.isFinite(poolSize)
-        ? Number.POSITIVE_INFINITY
-        : (mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS);
-      const maxWorkers = Math.max(1, Math.min(wanted, poolSize, cloudCap));
-      const cloudCapIsBinding = maxWorkers < wanted && maxWorkers === cloudCap;
-      // The pool held this fan-out down when it ran fewer at a time than
-      // there was work for — whether the orchestrator asked for a wider
-      // number or simply had more tasks than the machine has slots.
-      const poolIsBinding =
-        !cloudCapIsBinding &&
-        (maxWorkers < wanted || maxWorkers < legTaskCount);
+      const cloudCap = mode.cloudWorkers ?? DEFAULT_FUSION_CLOUD_WORKERS;
+      const primaryWidth = Math.max(
+        1, Math.min(requested, legTaskCount, serial(workerProviderId) ? 1 : slotAffine ? poolSize : cloudCap),
+      );
 
       const orchestratorModel =
         mode.orchestratorModel ??
@@ -604,7 +681,7 @@ export function buildFusionDelegateTool(
       // A local worker's time limit is sized from the machine's measured
       // speed (F19); a cloud leg has no such measurement and keeps the
       // configured ceiling.
-      const localTokensPerSecond = Number.isFinite(poolSize)
+      const localTokensPerSecond = Number.isFinite(poolSize) || serial(workerProviderId)
         ? (deps.localTokensPerSecond?.() ?? null)
         : null;
       const localBudgetMsFor = (t: Pick<DelegateTask, "timeoutMs">): number =>
@@ -615,12 +692,15 @@ export function buildFusionDelegateTool(
       // Local or cloud (ATO-2816): with `autoPlace` on, a task that will
       // not fit its local limit moves to the configured target, within
       // what is left of the turn's spend cap. Off: returns at once.
+      const earlyWaves = planWaves(parsed.tasks.map(t=>t.id),parsed.contract);
+      const serialWave = new Map(earlyWaves.waves.flatMap((w,k)=>w.map(id=>[id,k] as const)));
       const placed = applyAutoPlace({
+        ...(serial(workerProviderId) ? {serialWave} : {}),
         autoPlace: mode.autoPlace,
         tasks: parsed.tasks,
         taskLegs,
         tokensPerSecond: localTokensPerSecond,
-        concurrency: maxWorkers,
+        concurrency: primaryWidth,
         budgetMsFor: localBudgetMsFor,
         budgetLeftUsd:
           limits.usd === undefined
@@ -653,6 +733,51 @@ export function buildFusionDelegateTool(
           }
         }
       }
+      // Count all assigned tasks after automatic placement. Different cloud
+      // providers share one quota. The desktop shares a single local lane
+      // even across different providers. Standalone embedders without the
+      // desktop policy retain the slot-based scheduling of their own pool.
+      const routeFor = (provider: string): WorkerRoute =>
+        serial(provider) ? LOCAL_ROUTE : deps.workerSupportsSlotAffinity(provider)
+          ? { pool: "local:" + provider, limit: provider === workerProviderId ? poolSize : 1 }
+          : { pool: "cloud", limit: cloudCap };
+      const routes = parsed.tasks.map((task) =>
+        routeFor(taskLegs.get(task.id)?.providerId ?? workerProviderId),
+      );
+      const wanted = Math.min(requested, parsed.tasks.length);
+      const control = mode.control;
+      const maxWorkers = workerWidth(Math.min(requested, control?.total ?? requested), routes);
+      const workerGate = new WorkerGate(maxWorkers, control?.total);
+      const localJudge = !!mode.judge && serial(mode.judge.providerId);
+      const reviewGate = new ReviewPool(localJudge ? 1 : control?.judges ?? 1, localJudge ? "local" : "review:judge");
+      const localAdvice = new ReviewPool(1,"local");
+      const adviceGate = new ReviewPool(control?.advisors ?? 1, "review:advisor");
+      const switches: SwitchEvent[] = [];
+      const depleted = new Map<string, SwitchReason>();
+      const [origin, ...reserves] = control?.standby ?? [];
+      const eligible = new Set(parsed.tasks.filter(task =>
+        !ctx.guest && !resume && origin && !serial(origin) &&
+        acceptsStandby(task,protectedRun) && taskLegs.get(task.id)?.providerId === origin &&
+        mode.roles?.byRole.build?.providerId === origin).map(t=>t.id));
+      const alternatives: TaskLeg[] = [];
+      // Only a configured role or the default worker may serve as a reserve.
+      // Reuse role resolution to enforce the local-model and pin rules.
+      const sample = parsed.tasks.find(t=>eligible.has(t.id));
+      if (sample) {
+        for (const id of reserves) {
+          const leg = resolveTaskLegs([{...sample, model:id}], workerLegRef, mode.roles).get(sample.id);
+          if (!leg || leg.providerId !== id || leg.note ||
+              (serial(id) && id !== workerProviderId)) break;
+          alternatives.push({...leg, role:"build"});
+        }
+      }
+      const accepting = new Set(alternatives.length ? [origin, ...alternatives.map(v=>v.providerId)] : []);
+      const servedOnce = new Set<string>();
+      const cloudCapIsBinding = maxWorkers < wanted && routes.every(r => r.pool === "cloud");
+      const localCount = routes.filter(r => r.pool === "local").length;
+      const poolIsBinding = slotAffine && wanted > poolSize &&
+        routes.every(r => r.pool === "local:" + workerProviderId);
+
       // Will each task's stated output fit its time limit at that speed
       // (ATO-1363)? Advisory only: every task is dispatched. One over its
       // limit gets a warning on its row; one no allowed limit could hold
@@ -663,7 +788,7 @@ export function buildFusionDelegateTool(
           (t) => taskLegs.get(t.id)?.isWorkerLeg !== false,
         ),
         tokensPerSecond: localTokensPerSecond,
-        concurrency: maxWorkers,
+        concurrency: Math.min(maxWorkers, poolSize),
         budgetMsFor: localBudgetMsFor,
         maxBudgetMs: mode.workerTimeoutMs * WORKER_BUDGET_CEILING_FACTOR,
       });
@@ -723,6 +848,10 @@ export function buildFusionDelegateTool(
           reason: "fan-out-denied",
         });
       }
+      for(const t of parsed.tasks)if(t.evidenceInputs){
+        try {inputPins.set(t.id,await pinInputs(ctx.workingDir,t.evidenceInputs));}
+        catch{return error("Evidence missing, unsafe, too large or invalid UTF-8",{field:"evidenceInputs",taskId:t.id});}
+      }
       const writeScope = asked.writeScope;
       const workersHoldScope = asked.workersHoldScope;
       // A quiet fan-out's workers hold no scope; a command they are
@@ -752,14 +881,6 @@ export function buildFusionDelegateTool(
             },
           };
 
-      // The orchestrator's brief is a summary, and summaries were thin
-      // enough that workers built the wrong thing or scavenged the disk
-      // for the missing spec. Every worker also gets what was asked.
-      // A resumed run keeps the request it was started for: this turn's
-      // own message is the person's "continue", not the job.
-      const originalRequest =
-        resumedFrom?.originalRequest ??
-        deps.resolveOriginalRequest?.(ctx.sessionId);
       // The reply cap the local pool was divided by (`workerSlotFootprint`
       // sizes each worker's reply at `workerReplyAllowance`, not at the raw
       // `completionMaxTokens`). A cap above that allowance is sent as the
@@ -780,10 +901,9 @@ export function buildFusionDelegateTool(
       // is not sent to wait for a file that does not exist yet. Without
       // a contract, or without a satisfiable `requires`, the plan is one
       // wave holding every task — the fan-out as it always ran.
-      const plan = planWaves(
-        parsed.tasks.map((t) => t.id),
-        parsed.contract,
-      );
+      const plan = earlyWaves;
+      const dispatchPlan: ReturnType<typeof scheduleWave>[]=[];
+      const routeId=(id:string)=>taskLegs.get(id)?.providerId ?? workerProviderId;
       const ordered = plan.dependencies.size > 0;
       // What the waves add to the contract's own warnings: a cycle, and
       // every provider that had not delivered when its dependent ran.
@@ -845,6 +965,15 @@ export function buildFusionDelegateTool(
           : {};
       // Escalation (ATO-942): only to the configured target, priced with
       // the same resolver as the workers, and counted in the turn's cap.
+      const sideSwitches: SideSwitch[] = [];
+      const alternate = mode.sideStandby;
+      const alternatePricing = alternate && deps.resolveWorkerPricing?.(alternate.providerId,alternate.model);
+      const reserve: SideReserve | undefined = alternate && !ctx.guest && !serial(alternate.providerId) &&
+        (limits.usd === undefined || alternatePricing !== undefined) ? {
+          ...alternate, pricing:alternatePricing,
+          active:()=> !budgetStop() && !stoppedBy && !ctx.signal.aborted,
+          notify:event=>{sideSwitches.push(event);},
+        } : undefined;
       const escalationTarget = mode.escalation ?? null;
       const escalationPricing =
         escalationTarget === null
@@ -860,6 +989,8 @@ export function buildFusionDelegateTool(
           : {
               escalation: {
                 target: escalationTarget,
+                ...(control?.advisorStandby && reserve ? {reserve} : {}),
+                ...(deps.resolveWorkerPricing ? { resolvePricing: deps.resolveWorkerPricing } : {}),
                 ...(escalationPricing === undefined
                   ? {}
                   : { pricing: escalationPricing }),
@@ -877,12 +1008,48 @@ export function buildFusionDelegateTool(
         : ctx.signal;
       // Escalation and judge calls name the delegating session, so they
       // count in its spend readout like the workers' own calls (ATO-1388).
+      const roleUsage=new RoleUsage(ctx.sessionId);
       const sideComplete: FusionDelegateDeps["escalationComplete"] =
         deps.escalationComplete === undefined
           ? undefined
-          : (call) => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId });
-      const workerDeps: FusionDelegateDeps =
-        sideComplete === undefined ? deps : { ...deps, escalationComplete: sideComplete };
+          : roleUsage.side(call => deps.escalationComplete!({ ...call, sessionId: ctx.sessionId }),deps.resolveWorkerPricing);
+      const actionTraces = new Map<string,JudgeTrace>();
+      const v24 = !!mode.judge?.evidence && !!sideComplete;
+      const onlyTask = parsed.tasks.length === 1 && !parsed.contract && !resumeRequest &&
+        mode.isolation !== "worktree" && v24 ? parsed.tasks[0] : undefined;
+      const rule = onlyTask && !receiptOnly(onlyTask) ? resultRule(onlyTask, originalRequest) : undefined;
+      const proof = rule ? new ResultProof(rule, ctx.workingDir, ctx.incognito || ctx.guest ? undefined : deps.agentStateDir) : undefined;
+      const workerDeps: FusionDelegateDeps = sideComplete === undefined ? {...deps, roleUsage} : {
+        ...deps, roleUsage, escalationComplete: control ? call => adviceGate.use(call.signal, () => {
+          if (budgetStop() || runSignal.aborted) throw Error("Advisor stopped by parent");
+          if (serial(call.providerId)) {
+            // An advisor must not queue behind its own worker.
+            if (WorkerGate.hasLocalWorker) throw Error("Local slot in use. Advice skipped.");
+            return localAdvice.use(call.signal,()=>sideComplete(call));
+          }
+          return sideComplete(call);
+        }) : sideComplete,
+        ...(proof ? {resultGate:(id:string) => id === onlyTask?.id ? proof.gate : undefined} : {}),
+        ...(v24 ? {observeJudgeAction:(id,dir,leg,event,info) => {
+          let trace = actionTraces.get(id);
+          if (!trace) {
+            const task=parsed.tasks.find(t=>t.id===id);
+            trace = new JudgeTrace(mode.judge?.evidence?.maxActions,task?.files,task?.listingPrerequisites,id === onlyTask?.id ? proof : undefined);
+            actionTraces.set(id, trace);
+          }
+          trace.observe(ctx.workingDir,dir,leg,event,info);
+        }} : {}),
+      };
+      // The desktop renders the existing summary frame verbatim. Keep the
+      // worker counter and controls separate from independent Judge activity.
+      const notice = (id:string, line:string) => {
+        if (!v24) return;
+        deps.emitEvent(ctx.sessionId,{
+          type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,title:id,role:"orchestrator",
+          phase:"escalated",model:orchestratorModel,
+          summary:("Judge V2.27 "+id+" "+line).replace(/[\x00-\x1f]/g," ").slice(0,440),
+        });
+      };
 
       // The judge's acceptance lists (ATO-944), built before any work so
       // every brief carries its own, read-only. Off: no list, no suffix.
@@ -893,7 +1060,7 @@ export function buildFusionDelegateTool(
         judging
           ? parsed.tasks.map((t) => [
               t.id,
-              buildAcceptanceChecklist(t, parsed.contract),
+              buildAcceptanceChecklist(t, parsed.contract, v24),
             ])
           : [],
       );
@@ -1015,8 +1182,10 @@ export function buildFusionDelegateTool(
           ...checkpoint,
           // The breaker only gates new tasks; the budget's own check
           // still governs escalations and cuts (ATO-1406).
-          shouldStartTask: () => breaker.stopReason(),
+          shouldStartTask: () => depleted.has(providerId) ? PAUSED : breaker.stopReason(),
           onTaskFinished: (result: WorkerTaskResult): void => {
+            const cause = beforeWork(result);
+            if (cause && accepting.has(providerId)) depleted.set(providerId,cause);
             breaker.observe(result);
             checkpoint.onTaskFinished?.(result);
             logOutcome(result);
@@ -1076,6 +1245,7 @@ export function buildFusionDelegateTool(
         briefSuffix: ((taskId: string) => string | undefined) | undefined,
         allowSplit = false,
       ): Promise<WorkerTaskResult[]> => {
+        if(protectedRun || tasks.some(t=>t.evidenceInputs || t.repairOnly)) allowSplit=false;
         if (mode.isolation !== "worktree") {
           return runAcrossLegs(tasks, contract, briefSuffix, undefined, allowSplit);
         }
@@ -1124,11 +1294,12 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
+            admission: () => workerGate.enter(routeFor(workerProviderId), runSignal),
             // The options every leg gets (ATO-2446, `worker-leg-options.ts`).
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers,
+              maxWorkers: Math.min(maxWorkers, routeFor(workerProviderId).limit),
               // ATO-1560: the workers run on the model they are shown with.
               leg: {
                 providerId: workerProviderId,
@@ -1167,8 +1338,8 @@ export function buildFusionDelegateTool(
           },
         );
       // A role model's leg (ATO-943): its own provider, label, price and
-      // width. A cloud leg takes the cloud cap; a second local server is
-      // one at a time, since its slots are nobody's measurement. The
+      // per-leg width, also subject to the delegate gate. A secondary
+      // affine server has no measured capacity and runs serially. The
       // escalation target is dropped where it is this very model.
       const rolePricing = new Map(
         [...roleLegs.values()].map((leg) => [
@@ -1210,10 +1381,12 @@ export function buildFusionDelegateTool(
               : {}),
           },
           {
+            admission: () => workerGate.enter(routeFor(leg.providerId), runSignal),
             ...coreWorkerOptions({
               parentSessionId: ctx.sessionId,
               tasks,
-              maxWorkers: legWorkerWidth(local, tasks.length, mode.cloudWorkers),
+              maxWorkers: Math.min(maxWorkers, serial(leg.providerId) ? 1 : local && leg.providerId === workerProviderId
+                ? poolSize : legWorkerWidth(local, tasks.length, mode.cloudWorkers)),
               leg: {
                 providerId: leg.providerId,
                 workerModel:
@@ -1268,31 +1441,64 @@ export function buildFusionDelegateTool(
           | undefined,
         allowSplit: boolean,
       ): Promise<WorkerTaskResult[]> => {
-        if (roleLegs.size === 0) {
+        if (roleLegs.size === 0 && !alternatives.length) {
           return runOnLeg(tasks, contract, briefSuffix, taskWorkspace, allowSplit);
         }
         const onWorkerLeg = tasks.filter(
           (t) => taskLegs.get(t.id)?.isWorkerLeg !== false,
         );
-        const groups = await Promise.all([
-          onWorkerLeg.length === 0
-            ? Promise.resolve<WorkerTaskResult[]>([])
-            : runOnLeg(onWorkerLeg, contract, briefSuffix, taskWorkspace, allowSplit),
-          ...[...roleLegs.values()].map((leg) => {
-            const mine = tasks.filter((t) => {
-              const own = taskLegs.get(t.id);
-              return own?.isWorkerLeg === false && legKey(own) === legKey(leg);
-            });
-            return mine.length === 0
-              ? Promise.resolve<WorkerTaskResult[]>([])
-              : runOnRoleLeg(leg, mine, contract, briefSuffix, taskWorkspace, allowSplit);
-          }),
-        ]);
-        const byId = new Map(groups.flat().map((r) => [r.id, r]));
-        return tasks.flatMap((t) => {
-          const row = byId.get(t.id);
-          return row === undefined ? [] : [row];
+        const lanes: {first:number; launch:()=>Promise<WorkerTaskResult[]>}[]=[];
+        if (onWorkerLeg.length) lanes.push({
+          first:tasks.indexOf(onWorkerLeg[0]!),
+          launch:()=>runOnLeg(onWorkerLeg,contract,briefSuffix,taskWorkspace,allowSplit),
         });
+        for (const leg of roleLegs.values()) {
+          const mine=tasks.filter(t=>{
+            const own=taskLegs.get(t.id);
+            return own?.isWorkerLeg===false && legKey(own)===legKey(leg);
+          });
+          if (mine.length) lanes.push({
+            first:tasks.indexOf(mine[0]!),
+            launch:()=>runOnRoleLeg(leg,mine,contract,briefSuffix,taskWorkspace,allowSplit),
+          });
+        }
+        // Keep the legacy leg order when the wave has no usable estimates.
+        if (dispatchPlan.at(-1)?.some(t=>t.tokens || t.typicalMs)) lanes.sort((a,b)=>a.first-b.first);
+        const groups=await Promise.all(lanes.map(lane=>lane.launch()));
+        const byId = new Map(groups.flat().map((r) => [r.id, r]));
+        const orderedRows = tasks.flatMap(t => {
+          const row = byId.get(t.id);
+          return row ? [{task:t,row}] : [];
+        });
+        if (!alternatives.length) return orderedRows.map(v=>v.row);
+        return Promise.all(orderedRows.map(async ({task,row}) => {
+          if (!eligible.has(task.id) || servedOnce.has(task.id)) return row;
+          servedOnce.add(task.id);
+          const primary=taskLegs.get(task.id)!;
+          const changed = await tryStandby({
+            task, initial:row, primary, alternatives, depleted,
+            timeout:task.timeoutMs ?? mode.workerTimeoutMs,
+            stop:()=>runSignal.aborted || !!budgetStop() || !!stoppedBy,
+            notify(event) {
+              switches.push(event);
+              deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
+                title:task.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
+                summary:"Fallback Build " + task.id + " | " + event.from + " -> " + event.to + " | " + event.cause});
+            },
+            async run(leg,remaining) {
+              if (!rolePricing.has(legKey(leg))) rolePricing.set(legKey(leg),deps.resolveWorkerPricing?.(leg.providerId,leg.model));
+              if (!leg.isWorkerLeg) roleLegs.set(legKey(leg),leg);
+              taskLegs.set(task.id,leg);
+              const batch=[{...task, timeoutMs:Math.max(1,remaining)}];
+              const rows = leg.isWorkerLeg
+                ? await runOnLeg(batch,contract,briefSuffix,taskWorkspace,false)
+                : await runOnRoleLeg(leg,batch,contract,briefSuffix,taskWorkspace,false);
+              return rows[0]!;
+            },
+          });
+          if (changed !== row) run?.recordTask(changed);
+          return changed;
+        }));
       };
       // A proposal's children: run through the same runner (width, caps,
       // approval scope), then their own contract is checked before their
@@ -1362,8 +1568,9 @@ export function buildFusionDelegateTool(
         return expanded;
       };
 
-      // The fan-out's wall clock, for the critical-path line (ATO-1586).
-      const fanoutStartedAt = Date.now();
+      const baseline = escalationTarget?.chain?.enabled || inputPins.size>0 || (v24 && protectedRun)
+        ? await snapshot(ctx.workingDir, parsed.tasks.flatMap(t => t.files ?? [])) : undefined;
+      let testedSnapshot: Awaited<ReturnType<typeof snapshot>> | undefined;
       let results: WorkerTaskResult[];
       try {
         // A resume starts with what finished before the restart, and with
@@ -1434,6 +1641,11 @@ export function buildFusionDelegateTool(
               !held.includes(t.id) &&
               !finished.has(t.id),
           );
+          const estimates=scheduleWave(waveTasks, id=>routeId(id)+"|"+(taskLegs.get(id)?.model??""),
+            finished,id=>serial(routeId(id)),localTokensPerSecond);
+          dispatchPlan.push(estimates);
+          const priority=new Map(estimates.map((v,i)=>[v.id,i]));
+          waveTasks.sort((a,b)=>priority.get(a.id)!-priority.get(b.id)!);
           const waveResults = await expandWave(
             waveTasks,
             await runTasks(waveTasks, contract, waveSuffix, true),
@@ -1529,6 +1741,10 @@ export function buildFusionDelegateTool(
         // (ATO-1362). Examples come last so the judge's indices into
         // `contract.checks` still land on the declared ones.
         const allChecks = checksWithExamples(parsed.contract);
+        if (baseline && allChecks.length > 0) {
+          testedSnapshot = await snapshot(ctx.workingDir,
+            parsed.tasks.flatMap(t => outputsOf(t, allRows.find(r => t.id === r.id))));
+        }
         const checks = await runContractChecks(
           allChecks,
           deps.runChecks,
@@ -1564,6 +1780,8 @@ export function buildFusionDelegateTool(
       // red list is re-run once with the findings, and a list still red
       // after that is a failed task, item by item. Its spend counts
       // toward the turn's cap.
+      const history=new Map<string,JudgeVerdict[]>();
+      const judgeAttempts=new Map<string,Attempt[]>();
       let judgeSpendUsd = 0;
       if (judging && judgeTarget !== null) {
         const judgePricing = deps.resolveWorkerPricing?.(
@@ -1578,8 +1796,8 @@ export function buildFusionDelegateTool(
           rows: readonly WorkerTaskResult[],
         ): Promise<Map<string, JudgeVerdict>> => {
           const verdicts = new Map<string, JudgeVerdict>();
-          for (const row of rows) {
-            if (!judgeable(row)) continue;
+          const assess = async (row:WorkerTaskResult) => {
+            if (!judgeable(row)) return;
             const task = parsed.tasks.find((t) => t.id === row.id)!;
             const stop = budgetStop();
             if (stop !== undefined || ctx.signal.aborted) {
@@ -1592,10 +1810,35 @@ export function buildFusionDelegateTool(
                     : `not judged: ${stop.message}`,
                 costUsd: null,
               });
-              continue;
+              return;
             }
-            const verdict = await judgeTask({
+            const charge = (usd:number) => {
+              judgeSpendUsd += usd;
+              run?.addSpend(usd);
+              turnBudget.addWorkerSpend(ctx.sessionId, usd);
+            };
+            let judgeStart=Date.now();
+            const calls=judgeAttempts.get(row.id)??[];
+            judgeAttempts.set(row.id,calls);
+            const previous=calls.length;
+            let actual: {providerId:string;model?:string|null} = judgeTarget;
+            const record=(usage?:Attempt["usage"])=>{
+              calls.push({id:row.id+"-judge-"+(calls.length+1),kind:"judge",provider:actual.providerId,
+                model:actual.model??actual.providerId,steps:0,durationMs:Date.now()-judgeStart,
+                status:"evidence requested",...(usage?{usage}:{})});
+              judgeStart=Date.now();
+            };
+            let verdict = await judgeTask({
+              onJudgeUsage:record,
+              ...(proof && task.id === onlyTask?.id ? { resultProof:proof } : {}),
+              ...(originalRequest ? {resultRequest:originalRequest} : {}),
+              inputProofs:inputPins.get(task.id)??[],
               task,
+              execution: actionTraces.get(row.id)?.snapshot(),
+              trace: actionTraces.get(row.id)?.text() ?? "No tool trace available.",
+              canRecover: () => budgetStop() === undefined && !ctx.signal.aborted,
+              onCharge: charge,
+              onRecover: () => notice(row.id,"INSUFFICIENT EVIDENCE — reviewing evidence (no worker retry)"),
               items: acceptance.get(row.id) ?? [],
               facts: {
                 checkOutcomes,
@@ -1606,21 +1849,72 @@ export function buildFusionDelegateTool(
               workingDir: ctx.workingDir,
               target: judgeTarget,
               pricing: judgePricing,
-              complete: sideComplete!,
+              complete: async call => {
+                actual=judgeTarget;
+                const route=withReserve(sideComplete!,control?.judgeStandby ? reserve : undefined,
+                  "judge",row.id,event=>{
+                    record();
+                    calls.at(-1)!.status="failed";
+                    actual={providerId:event.to,model:event.model};
+                  });
+                try { return await route(call); }
+                catch (error) { record(); throw error; }
+              },
               signal: ctx.signal,
             });
-            if (verdict.costUsd !== null && verdict.costUsd > 0) {
-              judgeSpendUsd += verdict.costUsd;
-              run?.addSpend(verdict.costUsd);
-              turnBudget.addWorkerSpend(ctx.sessionId, verdict.costUsd);
+            const delivery = proof?.delivery;
+            if (delivery?.pending) {
+              const published = row.status === "ok" && verdict.green && verdict.decision === "PASS" &&
+                verdict.integrity === "MATCH" && verdict.execution?.resultCheck?.code === "MATCH" &&
+                await delivery.publish(() => !runSignal.aborted && budgetStop() === undefined);
+              verdict = { ...verdict, publication: published ? "published" : "held", corrected: delivery.corrected };
+              if (!published && verdict.green) {
+                verdict = { ...verdict, green:false, decision:"INSUFFICIENT_EVIDENCE", integrity:"UNVERIFIED",
+                  technical:"INSUFFICIENT_EVIDENCE", unverified:"Publication held. Verify inputs and destination before retry.",
+                  criteria:{...verdict.criteria, fact:"INSUFFICIENT_EVIDENCE"},
+                  items:verdict.items.map(item => item.by !== "fact" ? item : {
+                    ...item, pass:false, decision:"INSUFFICIENT_EVIDENCE", why:"Publication could not be verified",
+                  }) };
+              }
+              notice(row.id, (published ? "Verified result published" : "Publication held") +
+                (delivery.corrected ? " (numeric proposal corrected)" : ""));
             }
+            if (!v24 && verdict.costUsd !== null && verdict.costUsd > 0) charge(verdict.costUsd);
+            const reason = verdict.unverified ?? redItems(verdict).map(v => v.id+" "+v.why).join(", ");
+            notice(row.id,verdict.unverified ?? ((verdict.decision ?? "UNVERIFIED")+(reason?" — "+reason:"")));
+            if(v24 && verdict.technical) notice(row.id,"technical "+verdict.technical+" | documentation "+(verdict.criteria?.documentation??"n.d.")+
+              " | procedure "+(verdict.criteria?.procedure??"n.d.")+" | integrity "+(verdict.integrity??"n.d."));
+            if(previous!==calls.length) calls.at(-1)!.status=verdict.decision??verdict.unverified??(verdict.green?"PASS":"FAIL");
             verdicts.set(row.id, verdict);
+          };
+          const assessAll = async (row:WorkerTaskResult) => {
+            if (!control || !judgeable(row)) return assess(row);
+            try { await reviewGate.use(ctx.signal,()=>assess(row)); }
+            catch(err) {
+              if (!ctx.signal.aborted) throw err;
+              verdicts.set(row.id,{green:false,items:[],unverified:"the turn was cancelled",costUsd:null});
+            }
+          };
+          if (!control) {
+            for (const row of rows) await assess(row);
+          } else {
+            await Promise.all(rows.map(assessAll));
+            // Preserve input order for history and the optional retry wave.
+            for (const row of rows) {
+              const v = verdicts.get(row.id);
+              if (v) { verdicts.delete(row.id); verdicts.set(row.id,v); }
+            }
           }
+          for(const [id,v] of verdicts) history.set(id,[...(history.get(id)??[]),v]);
           return verdicts;
         };
         const first = await judgeRows(results);
         const red = [...first].filter(
-          ([, v]) => !v.green && v.unverified === undefined,
+          ([id, v]) => !protectedRun && !v.green && v.publication !== "held" &&
+            !parsed.tasks.find(t=>t.id===id)?.instructions.includes("[ATOMIC_NO_RETRY]") &&
+            // A confirmed historical procedure violation cannot be undone by another worker.
+            !v.items.some(i=>i.category==="procedure" && i.decision==="FAIL" && i.actionIds?.length) &&
+            v.unverified === undefined && (!v24 || v.decision === "FAIL"),
         );
         const retryIds = new Set(
           budgetStop() === undefined && !ctx.signal.aborted
@@ -1637,7 +1931,18 @@ export function buildFusionDelegateTool(
           );
           // The retry keeps the right to split: a task judged red for being
           // too big would only fail again in one piece.
-          const retryTasks = parsed.tasks.filter((t) => retryIds.has(t.id));
+          for (const id of retryIds) {
+            notice(id,"retry 1/1 — confirmed defect");
+            // The original first action remains evidence even when a repair follows.
+            actionTraces.get(id)?.retry();
+          }
+          const retryTasks = parsed.tasks.filter((t) => retryIds.has(t.id)).map(t=>{
+            const v=first.get(t.id)!;
+            if(!t.reportFiles || !v.items.some(i=>i.decision==="FAIL") ||
+                v.items.some(i=>i.decision==="FAIL" && i.category!=="documentation"))return t;
+            return {...t,repairOnly:t.reportFiles,files:t.reportFiles,requiredOutputs:t.reportFiles,
+              instructions:"Only correct the cited documentary discrepancies. Use existing evidence. Preserve code and all prior logs. Do not execute commands. Original brief for reference only:\n"+t.instructions};
+          });
           const retried = await expandWave(
             retryTasks,
             await runTasks(
@@ -1656,7 +1961,18 @@ export function buildFusionDelegateTool(
             // The first attempt's files stay changed in the folder: the
             // retry starts from them, so the card lists both (ATO-1700).
             const diffstats = sumDiffStats([r, again]);
-            return diffstats.length === 0 ? again : { ...again, diffstats };
+            const updated = {...again,...(diffstats.length?{diffstats}:{}),
+              ...(v24?{stepCount:r.stepCount+again.stepCount,durationMs:r.durationMs+again.durationMs,
+                queueWaitMs:(r.queueWaitMs??0)+(again.queueWaitMs??0)}:{}),
+              attempts:[...(r.attempts??[]),...(again.attempts??[])]};
+            if(v24 && r.replacedInputs?.length) {
+              // Preserve any real user-file warning across retry, even if the second run writes nothing.
+              updated.replacedInputs=[...r.replacedInputs,...(again.replacedInputs??[])];
+            }
+            return baseline ? { ...updated,
+              advisorPaths: [...new Set([...(r.advisorPaths ?? []), ...(again.advisorPaths ?? [])])],
+              advisorUnknown: r.advisorUnknown || again.advisorUnknown,
+            } : updated;
           });
           // The checkpoint keeps the same list (ATO-2488), or a resume
           // would report the retry's files alone.
@@ -1692,6 +2008,97 @@ export function buildFusionDelegateTool(
           return verdict === undefined ? r : applyJudgeVerdict(r, verdict, false);
         });
       }
+      // Final disk after merges and any Judge retry. A green reply or a
+      // previous check cannot override missing or stale verification.
+      if (baseline && !results.some(r=>r.recovery)) {
+        results = await gate(ctx.workingDir, parsed.tasks, results, baseline, testedSnapshot,
+          contract, ctx.signal);
+      }
+      for(const [id,pins] of inputPins){
+        let stable=false;
+        try{ stable=JSON.stringify(pins)===JSON.stringify(await pinInputs(ctx.workingDir,pins.map(p=>p.path))); }catch{}
+        if(!stable)results=results.map(row=>row.id!==id?row:{...row,status:"failed" as const,
+          error:"Read-only input changed or unavailable",
+          ...(row.advisorReport?{advisorReport:{...row.advisorReport,integrity:"UNVERIFIED" as const,
+            verdict:"FAILED" as const,fileVerdict:"FAILED" as const,issues:[...row.advisorReport.issues,"Read-only input changed or unavailable"]}}:{})});
+      }
+      results=results.map(row=>{
+        const attempts=[...(row.attempts??[]),...(judgeAttempts.get(row.id)??[])];
+        if(!attempts.length) return row;
+        const totals={buildAttempts:0,buildSteps:0,judgeMs:0,advisorMs:0,steps:0,workerMs:0,knownInput:0,knownOutput:0,knownCache:0,missingUsage:0};
+        for(const a of attempts) {
+          totals.steps+=a.steps;
+          if(a.kind==="worker"){totals.buildAttempts++;totals.buildSteps+=a.steps;}
+          if(a.kind==="judge")totals.judgeMs+=a.durationMs;
+          if(a.kind==="advisor"||a.kind==="operate")totals.advisorMs+=a.durationMs;
+          if(a.kind==="worker" || a.kind==="takeover") totals.workerMs+=a.durationMs;
+          if(!a.usage && a.kind!=="recovery") totals.missingUsage++;
+          totals.knownInput+=a.usage?.promptTokens??0;
+          totals.knownOutput+=a.usage?.completionTokens??0;
+          totals.knownCache+=a.usage?.cachedTokens??0;
+        }
+        if (v24 || attempts.some(a=>a.legs?.length)) for (const a of attempts) {
+          if (a.kind==="recovery") continue;
+          const items = a.legs?.length ? a.legs : [a];
+          for (const part of items) {
+            const phase = "phase" in part ? " "+part.phase : "";
+            const incomplete = "missingUsage" in part && part.missingUsage ? " (partial)" : "";
+            const usd = "costUsd" in part && part.costUsd != null ? "$"+part.costUsd.toFixed(5) : "n.d.";
+            const u=part.usage;
+            deps.emitEvent(ctx.sessionId,{type:"fusion_worker",taskId:FUSION_DELEGATE_TOOL,
+              title:row.id,role:"orchestrator",phase:"escalated",model:orchestratorModel,
+              summary:("Consumi V2.29 | "+row.id+" | "+a.kind+phase+" "+a.model+
+                " | in "+(u?.promptTokens??"n.d.")+" cache "+(u?.cachedTokens??"n.d.")+
+                " out "+(u?.completionTokens??"n.d.")+incomplete+" | "+part.durationMs+" ms | "+usd)
+                .replace(/[\x00-\x1f]/g," ").slice(0,440)});
+          }
+        }
+        if(v24 && totals.buildAttempts>1)notice(row.id,"Cumulative Build attempts "+totals.buildAttempts+
+          " | Build steps "+totals.buildSteps+" | worker/takeover "+totals.workerMs+" ms | Judge "+totals.judgeMs+
+          " ms | Advisor "+totals.advisorMs+" ms (overlap possible) | known input "+totals.knownInput+
+          " cache "+totals.knownCache+" out "+totals.knownOutput+" | missing usage "+totals.missingUsage);
+        const assessment = v24 && row.judge ? {
+          documentation:row.judge.criteria?.documentation??"NOT_ASSESSED",
+          technical:technicalStatus(row),
+          procedure:row.judge.criteria?.procedure??"NOT_ASSESSED",
+          integrity:row.advisorReport?.integrity??row.judge.integrity??"UNVERIFIED",
+          judge:row.judge.decision??"INSUFFICIENT_EVIDENCE",
+          judgeIntegrity:row.judge.integrity??"UNVERIFIED",
+          scopeVerdict:row.advisorReport?.scope?.verdict??"NOT_ASSESSED",
+          fileVerdict:row.advisorReport?.fileVerdict??"NOT_ASSESSED",
+          ...(row.advisorReport?.operation?{operation:row.advisorReport.operation}:{}),
+          disk:row.advisorReport?.verdict??"NOT_ASSESSED",
+        } : undefined;
+        const audit={attempts,totals,...(inputPins.has(row.id)?{inputProofs:inputPins.get(row.id)}:{}),...(row.delivery?{delivery:row.delivery}:{}),...(assessment?{assessment}:{}),judgeHistory:history.get(row.id)??[],
+          ...(v24 && !row.judge?.execution && actionTraces.has(row.id)
+            ? {actionEvidence:actionTraces.get(row.id)!.snapshot()}:{})};
+        run?.recordAudit(row.id,audit);
+        // Preserve the plain worker response contract. Audit data remains in the checkpoint.
+        if(!protectedRun && !v24 && !judging && attempts.length===1 && row.status==="ok"){
+          const {attempts:_attempts,...plain}=row;
+          return plain;
+        }
+        return {...row,...audit};
+      });
+      const audited = results.filter(r => r.advisorReport);
+      const label = "V2.29";
+      const outcomeLabel = (r:WorkerTaskResult) => {
+        if(r.recovery) return "TIMEOUT / "+r.recovery.decision+" / technical "+(r.recovery.technicalResult??"unknown");
+        const disk=r.advisorReport?.verdict;
+        const judged=r.judge?.decision;
+        if(!v24)return disk;
+        if (judged==="FAIL") return "FAIL";
+        if (disk==="FAILED" && r.advisorReport?.files.some(f=>f.failed)) return "FAIL";
+        if (judged==="INSUFFICIENT_EVIDENCE" || r.judge?.unverified && !judged) return "INSUFFICIENT EVIDENCE";
+        if (disk==="FAILED") return "FAIL";
+        if (judged==="PARTIAL" || disk==="PARTIAL" || r.status!=="ok" || !judged) return "PARTIAL";
+        return "PASS";
+      };
+      const legacySummary = v24 ? "" : audited.map(r => r.id + " " + outcomeLabel(r)).join(", ").slice(0,360);
+      if(v24) for (const r of audited) {
+        const issues=r.advisorReport!.issues;
+        if(issues.length) notice(r.id,"disk verification — "+issues.join(", "));
+      }
       // Automatic replanning (ATO-941): what did not close, from the
       // facts above, with the attempts it has left. The planner's next
       // step is held to `fusion.delegate` by the loop while any task is
@@ -1703,12 +2110,14 @@ export function buildFusionDelegateTool(
         resume?.needsConfirmation.map((r) => r.id) ?? [],
       );
       const replan =
-        autoReplan > 0 &&
+        !protectedRun && !inputPins.size && autoReplan > 0 &&
+        !parsed.tasks.some(t=>t.instructions.includes("[ATOMIC_NO_RETRY]")) &&
         stoppedBy === undefined &&
         trips.length === 0 &&
         !ctx.signal.aborted
           ? describeReplan(
-              results.filter((r) => !awaitingYes.has(r.id)),
+              results.filter((r) => !awaitingYes.has(r.id) &&
+                (!v24 || r.judge?.decision==="FAIL")),
               (id) => turnBudget.attempts(ctx.sessionId, id),
               autoReplan,
             )
@@ -1783,21 +2192,28 @@ export function buildFusionDelegateTool(
         parsed.tasks,
         results,
         localTokensPerSecond,
-        maxWorkers,
+        Math.min(maxWorkers, poolSize),
       );
       const estimateNote = renderEstimateBlock(estimates);
       // Critical path, total work and idle local slot time (ATO-1586).
       // Report only; tasks carried over from before a restart did not run
       // in this fan-out's clock.
       const carriedIds = new Set(resume?.carried.map((r) => r.id) ?? []);
+      // Monotonic elapsed time through all waves, checks and verdicts.
+      const wallMs = Math.ceil(performance.now() - delegateStarted);
+      const current = results.filter((r) => !carriedIds.has(r.id));
+      const timings = fanoutTimings(current);
+      const timing = { wallMs, peakWorkers: workerGate.peakWorkers, maxWorkers, timings };
       const pathReport = fanoutPathReport({
-        tasks: results.filter((r) => !carriedIds.has(r.id)),
+        tasks: current,
         dependencies: plan.dependencies,
-        wallMs: Date.now() - fanoutStartedAt,
-        localSlots: Number.isFinite(poolSize)
+        wallMs,
+        localSlots: localCount ? 1 : Number.isFinite(poolSize)
           ? Math.min(maxWorkers, poolSize)
           : null,
-        isLocal: (id) => taskLegs.get(id)?.isWorkerLeg !== false,
+        isLocal: (id) => deps.isLocalWorker
+          ? serial(taskLegs.get(id)?.providerId ?? workerProviderId)
+          : taskLegs.get(id)?.isWorkerLeg !== false,
       });
       const pathNote = renderPathLine(pathReport);
 
@@ -1845,6 +2261,14 @@ export function buildFusionDelegateTool(
       // …and takes the turn back. One line, so the operator can see the
       // spend return to the cloud leg instead of guessing which of the
       // lines above was the last worker.
+      const outcome = delegateOutcome(results);
+      const review = v24 ? delegateReport(results, {
+        runId: run?.runId, outcome, requested, limit: maxWorkers, peak: workerGate.peakWorkers,
+        cloud: deps.isLocalWorker ? workerGate.peakFor("cloud") : undefined,
+        local: deps.isLocalWorker ? workerGate.peakFor("local") : undefined,
+        wallMs, queueMs: timings?.queuedMs ?? 0, slowestMs: timings?.slowest?.durationMs ?? 0,
+        buildChanges: switches.length, reviewChanges: sideSwitches.length, contract,
+      }, outcomeLabel, technicalStatus, deps.outputCharCap) : undefined;
       const okCount = results.filter((r) => r.status === "ok").length;
       deps.emitEvent(ctx.sessionId, {
         type: "fusion_worker",
@@ -1853,7 +2277,7 @@ export function buildFusionDelegateTool(
         phase: "finished",
         role: "orchestrator",
         model: orchestratorModel,
-        summary: `${okCount}/${results.length} ok — merging`,
+        summary: okCount + "/" + results.length + " ok — " + (review ? label + " " + review.event : legacySummary ? label + " " + legacySummary : "merging"),
       });
 
       // When the pool is what held the fan-out down, the orchestrator is
@@ -1861,7 +2285,9 @@ export function buildFusionDelegateTool(
       // or by telling the operator which knob to turn. So the note names
       // all three things it needs: what was wanted, what actually ran
       // concurrently, and the config key that changes the second number.
-      const hint = poolIsBinding
+      const hint = localCount > 1 && wanted > 1
+        ? "\n\nLocal workers share one engine slot. Cloud workers retain the available parallel capacity."
+        : poolIsBinding
         ? `\n\nNote: ${Math.max(wanted, legTaskCount)} workers' worth of work was sent but the local server has ${poolSize} request slot${poolSize === 1 ? "" : "s"}, so only ${maxWorkers} ran at a time and the rest queued. That number comes from the machine — every slot draws on one shared llama-server context pool (\`localModels.managed.parallel\`, \`"auto"\` by default). Split into fewer, larger tasks if the queueing is costing more than the parallelism buys.`
         : cloudCapIsBinding
           ? `\n\nNote: maxWorkers ${wanted} was clamped to ${maxWorkers}, the cloud worker cap (\`llm.runMode.fusion.cloudWorkers\`); the rest queued behind them.`
@@ -1871,7 +2297,6 @@ export function buildFusionDelegateTool(
       // reading only the status merged nothing as if it were something.
       // Workers that were never served or timed out before a single step
       // count as nothing delivered too (ATO-234).
-      const outcome = delegateOutcome(results);
       const changedFiles = sumDiffStats(results);
       // What the fan-out cost on the worker leg, when its model is priced
       // (a cloud leg with a catalogue entry); a local leg resolves to no
@@ -1908,13 +2333,20 @@ export function buildFusionDelegateTool(
         {
           tool: FUSION_DELEGATE_TOOL,
           status: outcome === "all_failed" ? "error" : "ok",
-          output: `${formatDelegateOutput(results, deps.outputCharCap, {
+          output: (outcome === "partial" && results.some(t => t.status === "needs_orchestrator" || t.status === "needs_input") &&
+            results.every(t => t.status === "ok" || t.status === "needs_orchestrator" || t.status === "needs_input")
+            ? "[Fusion/REVIEW] " : "") + (review ? review.text + "\nOnly PASS closes a task. On evidence gaps inspect existing artifacts, without rerunning the worker. Preserve valid changes.\n" :
+            legacySummary ? "Advisor " + label + " " + legacySummary + "\nRecover partial changes in place. Check the diff and new files. Re-delegate only missing work. No acceptance on PARTIAL or FAILED.\n" : "") +
+            (switches.length ? "Build fallback: " + switches.map(e=>e.id + " " + e.from + " -> " + e.to + " (" + e.cause + ")").join(", ") + "\n" : "") + `${formatDelegateOutput(results, v24 && results.length===1 && results[0]?.delivery && !contract && !results[0]?.replacedInputs?.length && !results[0]?.question
+               ? Math.min(3600,deps.outputCharCap) : deps.outputCharCap, {
+            timing,
             ...(contractLine === undefined ? {} : { contractLine }),
             spend,
             ...(ordered ? { waves: plan.waves } : {}),
+            ...(readPlan.repairs.length ? { readPlanRepairs: readPlan.repairs } : {}),
           })}${hint}${fit.plannerNote ?? ""}${placed.plannerNote}${estimateNote}${
             escalationSpendUsd > 0
-              ? `\n\nEscalations to ${escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
+              ? `\n\nEscalations to ${escalationTarget?.chain ? "Advisor V2" : escalationTarget?.model ?? escalationTarget?.providerId ?? "the escalation model"} cost ${formatUsd(escalationSpendUsd)} this fan-out (each worker's row says what for).`
               : ""
           }${
             judgeSpendUsd > 0
@@ -1926,14 +2358,37 @@ export function buildFusionDelegateTool(
               : ""
           }${sayModelMismatch()}${renderLegSpeedLine(turnBudget.speeds(ctx.sessionId))}${pathNote}${treeNote}${replan === undefined ? "" : renderReplanBlock(replan)}${renderMergeBlock(merges)}${resumeNote}${budgetNote}${breakerNote}`,
           details: {
+            ...(parsed.tasks.some(t=>t.requiredOutputs?.length)?{workspaceName:basename(ctx.workingDir)}:{}),
             tasks: results,
+            ...(proof?.delivery ? { workerStructuredRetries:proof.delivery.structuredRetries } : {}),
+            ...(roleUsage.hasCalls ? {roleUsage:roleUsage.report()} : {}),
+            ...(v24 || parsed.contract || parsed.tasks.some(receiptOnly) ? {
+            taskVerdicts: verdicts(results),
+            listingByTask: parsed.tasks.filter(t=>t.listingPrerequisites?.length)
+              .map(t=>({id:t.id,paths:t.listingPrerequisites})),
+            dispatchPlan,
+          } : {}),
             outcome,
             maxWorkers,
             requestedWorkers: requested,
+            ...(control ? {fusionControl:control, buildSwitches:switches, sideSwitches,
+              peakJudges:reviewGate.peak, peakAdvisorCalls:adviceGate.peak} : {}),
+            peakWorkers: workerGate.peakWorkers,
+            ...(deps.isLocalWorker ? {
+              localWorkerLimit: LOCAL_WORKER_LIMIT,
+              peakLocalWorkers: workerGate.peakFor("local"),
+              peakCloudWorkers: workerGate.peakFor("cloud"),
+            } : {}),
+            wallMs,
+            ...(judging && reviewContext ? {reviewContext:{sha256:reviewContext.sha256,chars:reviewContext.chars}} : {}),
+            ...(judging ? {judgeEvidence:automatic?"automatic":v24?"configured":"standard"} : {}),
+            slowestTaskMs: timings?.slowest?.durationMs ?? 0,
+            queueSumMs: timings?.queuedMs ?? 0,
             ...(Number.isFinite(poolSize) ? { slotPoolSize: poolSize } : {}),
             // The wave plan, for the orchestrator and the trace's tool
             // row alike — only when the contract ordered anything.
             ...(ordered ? { waves: plan.waves } : {}),
+            ...(readPlan.repairs.length ? { readPlanRepairs: readPlan.repairs } : {}),
             ...(contract === undefined ? {} : { contract }),
             ...(spend === null ? {} : { workerSpendUsd: spend.usd }),
             ...(escalationSpendUsd > 0 ? { escalationSpendUsd } : {}),
@@ -2000,7 +2455,7 @@ export function buildFusionDelegateTool(
                 }),
           },
         },
-        { maxSummaryLength: deps.outputCharCap + 400, maxTailLines: 2000 },
+        { maxSummaryLength: deps.outputCharCap + 400, maxTailLines: review ? Number.MAX_SAFE_INTEGER : 2000 },
       );
     },
   };
@@ -2036,4 +2491,11 @@ function checkpointArgs(
   return Object.fromEntries(
     Object.entries(args).filter(([key]) => key !== "resume" && key !== "confirm"),
   );
+}
+
+function technicalStatus(row:WorkerTaskResult) {
+  const operation=row.advisorReport?.operation;
+  if(operation?.technical==="FAIL" || row.judge?.technical==="FAIL")return "FAIL";
+  if(operation && operation.format!=="VALID")return "INSUFFICIENT_EVIDENCE";
+  return row.judge?.technical??"INSUFFICIENT_EVIDENCE";
 }

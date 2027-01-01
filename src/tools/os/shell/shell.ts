@@ -561,6 +561,9 @@ export function buildOsShellTool(options: OsShellToolOptions): ToolDefinition {
     const plainSpawn = resolveShellSpawn(runCmd, runArgs, useShell);
     const spawnSpec = plainSpawn;
     const facts: ShellCommandFacts = {
+      requestedTimeoutMs:typeof rawArgs.timeoutMs==="number" && Number.isSafeInteger(rawArgs.timeoutMs)
+        ? rawArgs.timeoutMs : null,
+      timeout,
       cmd,
       args: execArgs,
       rawArgs: rawArgList,

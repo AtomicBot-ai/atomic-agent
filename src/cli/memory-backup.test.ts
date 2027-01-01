@@ -61,6 +61,6 @@ describe("atomic-agent memory backup (ATO-46)", () => {
   it("no memory yet is a plain failure; the default folder sits under the state dir", async () => {
     expect(await runMemoryBackup(join(dir, "x"), { memoryDbFile: join(dir, "nope.sqlite"), stateDir: dir, ...quiet() })).toBe(1);
     expect(existsSync(join(dir, "x"))).toBe(false);
-    expect(defaultBackupDir("/s", new Date(2026, 10, 18, 9, 5, 7))).toBe("/s/backups/memory-20261118-090507");
+    expect(defaultBackupDir("/s", new Date(2026, 10, 18, 9, 5, 7))).toBe(join("/s","backups","memory-20261118-090507"));
   });
 });

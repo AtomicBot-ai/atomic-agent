@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { win32, posix } from "node:path";
 
 import { FolderRejectedError } from "./file-index-types.js";
 
@@ -58,10 +58,10 @@ export async function validateFolder(
   addedFolders: readonly string[],
   options: FolderValidationOptions = {},
 ): Promise<string> {
-  if (typeof raw !== "string" || raw.trim().length === 0 || !isAbsolute(raw)) {
+  if (typeof raw !== "string" || raw.trim().length === 0 || !pathApi(options.platform).isAbsolute(raw)) {
     throw new FolderRejectedError("not_absolute", "pass the folder as an absolute path");
   }
-  const requested = resolve(raw);
+  const requested = pathApi(options.platform).resolve(raw);
   rejectTooBroad(requested, options);
   let info;
   try {
@@ -90,15 +90,16 @@ export async function validateFolder(
 
 function rejectTooBroad(path: string, options: FolderValidationOptions): void {
   const platform = options.platform ?? process.platform;
-  const home = resolve(options.home ?? homedir());
-  const root = parse(path).root;
-  const broad = [root, home, ...(platform === "win32" ? [resolve(root, "Users")] : POSIX_HOMES_ROOTS)];
+  const api = pathApi(platform);
+  const home = api.resolve(options.home ?? homedir());
+  const root = api.parse(path).root;
+  const broad = [root, home, ...(platform === "win32" ? [api.resolve(root, "Users")] : POSIX_HOMES_ROOTS)];
   if (broad.some((dir) => samePath(path, dir, platform))) {
     throw new FolderRejectedError("too_broad", `${path} is too broad; pick a folder inside it`);
   }
   const system =
     options.systemDirs ??
-    (platform === "win32" ? WINDOWS_SYSTEM_DIRS.map((name) => resolve(root, name)) : POSIX_SYSTEM_DIRS);
+    (platform === "win32" ? WINDOWS_SYSTEM_DIRS.map((name) => api.resolve(root, name)) : POSIX_SYSTEM_DIRS);
   for (const dir of [...system, ...(options.protectedDirs ?? [])]) {
     if (samePath(path, dir, platform) || isInside(path, dir, platform)) {
       throw new FolderRejectedError("too_broad", `${path} is a system or app folder and cannot be indexed`);
@@ -108,8 +109,13 @@ function rejectTooBroad(path: string, options: FolderValidationOptions): void {
 
 /** Whether `path` is strictly inside `dir`. */
 export function isInside(path: string, dir: string, platform?: NodeJS.Platform): boolean {
-  const rel = relative(norm(dir, platform), norm(path, platform));
-  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel) && rel.split(sep)[0] !== "..";
+  const api = pathApi(platform);
+  const rel = api.relative(norm(dir, platform), norm(path, platform));
+  return rel.length > 0 && !api.isAbsolute(rel) && rel.split(api.sep)[0] !== "..";
+}
+
+function pathApi(platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" ? win32 : posix;
 }
 
 function samePath(a: string, b: string, platform?: NodeJS.Platform): boolean {
@@ -118,6 +124,6 @@ function samePath(a: string, b: string, platform?: NodeJS.Platform): boolean {
 
 /** macOS and Windows file systems are case-insensitive by default. */
 function norm(path: string, platform: NodeJS.Platform = process.platform): string {
-  const resolved = resolve(path);
+  const resolved = pathApi(platform).resolve(path);
   return platform === "darwin" || platform === "win32" ? resolved.toLowerCase() : resolved;
 }

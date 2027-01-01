@@ -981,6 +981,18 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
               instructions: stringSchema,
               deliverable: stringSchema,
               files: { ...stringArraySchema, maxItems: 32 },
+              requiredReads: {
+                type: "array", minItems: 1, maxItems: 12,
+                items: obj({
+                  path: stringSchema,
+                  startLine: { type: "integer", minimum: 1 },
+                  endLine: { type: "integer", minimum: 1 },
+                }, ["path"]),
+              },
+              listingPrerequisites: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              evidenceInputs: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              reportFiles: { ...stringArraySchema, minItems: 1, maxItems: 12 },
+              requiredOutputs: { ...stringArraySchema, minItems: 1, maxItems: 32 },
               // The planner's time estimate (ATO-1363). Lower bound only,
               // like the budgets: `readEtaSeconds` drops an estimate over
               // a day silently, and a schema maximum would turn that
@@ -1074,6 +1086,7 @@ const DEFAULT_TOOL_ARGS_SCHEMAS: ReadonlyMap<string, Schema> = new Map<
         // the call's own arguments come from the run's checkpoint, so
         // `tasks` is not required here; `parseDelegateArgs` still
         // requires it on every call that is not a resume.
+        evidencePlanId: stringSchema,
         resume: stringSchema,
         confirm: { ...stringArraySchema, maxItems: 16 },
       },

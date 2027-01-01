@@ -43,3 +43,12 @@ Read docs/batching.md for dispatch, docs/recovery.md for failures/progress, and 
 [reply-polish.ts](reply-polish.ts) (ATO-967) cleans the model's final `reply` text once, at commit, when the turn names a chat surface (`RunTurnOptions.answerChannel`, the same field that picks `### answer-style`: terminal, desktop, Telegram, Discord). It is deterministic and never rewrites fenced or inline code. The recorded turn and the `assistant_reply` event carry the polished text; the event's `rawText` keeps what streamed. CLI, plain HTTP, scheduler and fusion-worker replies are left as written. `ATOMIC_AGENT_REPLY_POLISH=0` turns it off. [close-streaming-markdown.ts](close-streaming-markdown.ts) is shared with the TUI's streaming bubble.
 
 The injected [compaction control](compaction-control.ts) runs at a safe boundary before inference, after completed batches. The loop supplies the same pure prompt input as step inference, then drains late steering. Runtime owns subcalls and persistence; see [context compaction](../runtime/docs/compaction.md).
+
+## Fusion task receipts (Advisor 2.29 Stable)
+
+[Turn receipts](fusion-receipts.ts) fold only execution metadata from completed
+delegations in the current orchestrator turn. A status request gets a short
+notice. The terminal commit projects receipt counts to both event and history,
+keeping streamed text as rawText. At most four calls and eight pending names per
+call are displayed. Numeric verdicts on objects remain independent. Explicit
+structured contracts, code blocks and progress notes retain their original text.

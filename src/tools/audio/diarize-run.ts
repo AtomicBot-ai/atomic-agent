@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { dirname, join } from "node:path";
+import { posix, win32 } from "node:path";
 import type { Readable } from "node:stream";
 
 /**
@@ -71,8 +71,9 @@ export function diarizeArgs(o: DiarizeArgsInput): string[] {
  * on macOS), in front of what was there.
  */
 export function diarizeEnv(binary: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const bin = dirname(binary);
-  const lib = join(dirname(bin), "lib");
+  const paths = platform === "win32" && binary.includes("\\") ? win32 : posix;
+  const bin = paths.dirname(binary);
+  const lib = paths.join(paths.dirname(bin), "lib");
   const key = platform === "win32" ? "Path" : platform === "darwin" ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
   const sep = platform === "win32" ? ";" : ":";
   const existingKey = platform === "win32" ? Object.keys(env).find((k) => k.toLowerCase() === "path") ?? key : key;

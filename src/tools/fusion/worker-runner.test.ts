@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { AgentLoopEvent, RunTurnResult } from "../../agent/agent-loop.js";
 import {
@@ -1793,12 +1793,12 @@ describe("runWorkerTasks — declared inputs (F51)", () => {
         ...BASE,
         tasks: tasks(1),
         maxWorkers: 1,
-        contract: { inputs: ["sales.csv", "data/*.csv", "/abs/x.json"] },
+        contract: { inputs: ["sales.csv", "data/*.csv", resolve("/abs/x.json")] },
         signal: new AbortController().signal,
       },
     );
     expect(log).toEqual([
-      `declare s-w-1 ${join("/repo", "sales.csv")},/abs/x.json`,
+      `declare s-w-1 ${resolve("/repo", "sales.csv")},${resolve("/abs/x.json")}`,
       "turn s-w-1",
       "clear s-w-1",
     ]);
@@ -2061,5 +2061,35 @@ describe("a stopped worker's abort reason (ATO-1677)", () => {
     expect((reason as Error).message).toBe(
       "handed back early: no file written by half the budget",
     );
+  });
+});
+
+describe("retire ephemeral workers at task boundaries", () => {
+  it("retires every concurrent worker once after successful and failed turns", async () => {
+    const retired = new Set<string>();
+    const {deps,calls} = harness(async ({session})=>{
+      expect(retired.has(session.id)).toBe(false);
+      if (session.id.endsWith("2")) throw Error("offline");
+      return turnResult();
+    });
+    const release = vi.fn((id:string)=>{retired.add(id);});
+    await runWorkerTasks({...deps,releaseEphemeralSession:release},{...BASE,tasks:tasks(32),maxWorkers:4,signal:new AbortController().signal});
+    expect(release).toHaveBeenCalledTimes(32);
+    expect(retired).toEqual(new Set(calls.map(c=>c.session.id)));
+    expect(retired.has(BASE.parentSessionId)).toBe(false);
+  });
+  it("does not release the operator if a faulty factory returns the parent",async()=>{
+    const {deps}=harness(async()=>turnResult());
+    const release=vi.fn();
+    await runWorkerTasks({...deps,createEphemeralSession:()=>createEmptySessionState({id:BASE.parentSessionId,workingDir:"/repo"}),releaseEphemeralSession:release},
+      {...BASE,tasks:tasks(1),maxWorkers:1,signal:new AbortController().signal});
+    expect(release).not.toHaveBeenCalled();
+  });
+  it("retires a freshly created session when setup throws before runTurn",async()=>{
+    const {deps}=harness(async()=>turnResult());
+    const release=vi.fn();
+    deps.approvals.setSessionPolicy=()=>{throw Error("setup")};
+    await expect(runWorkerTasks({...deps,releaseEphemeralSession:release},{...BASE,tasks:tasks(1),maxWorkers:1,signal:new AbortController().signal})).rejects.toThrow("setup");
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });

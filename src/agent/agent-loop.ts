@@ -19,6 +19,7 @@ import { budgetStepPlan, costCeilingNotice, recordCompactionSpend, recordStepSpe
 export { formatTaskStoppedReply } from "./turn/turn-finalization.js";
 import { delegationProducedWork, recordDelegation, wouldRefuse as fusionGateWouldRefuse } from "./policies/fusion-orchestrator-mode.js";
 import { isRefusedResult, observeReviewStep, reviewStallSignal, reviewStallToolSet, takeReviewStallNotice, type ReviewStallSignal } from "./review-stall.js";
+import { FusionReceipts } from "./fusion-receipts.js";
 import { observeReplanStep, replanToolSet, takeReplanNotice } from "./fusion-replan.js";
 import type { StepToolSet } from "./policies/step-tool-set.js";
 
@@ -158,8 +159,11 @@ export class AgentLoop {
     state = await refreshMemoryContext(this.deps, state, options);
     await preparedTurn.profileSynced;
     const policies = prepareTurnPolicies(session.id, options, this.deps);
+    let delegated = false;
+    const plannerUsage = new Map<string,{input:number;cache?:number;output:number;missing:number}>();
     const { fusionOrchestratorTurn, toolRole, claimEvidence, linkEvidence, progressNotes, unknownTools } = policies;
     let { fusionState, reviewStall, replan } = policies;
+    const receipts = fusionOrchestratorTurn ? new FusionReceipts(options.userMessage) : undefined;
     const turn = createTurnLoopState();
     // ATO-1417: tools a provider left out of this turn's requests (the
     // server refused their schema), each said once per turn.
@@ -394,6 +398,8 @@ export class AgentLoop {
         });
       }
       let noticeForThisStep = turn.pendingNotice;
+      const receiptNotice = receipts?.takeNotice();
+      if (receiptNotice) noticeForThisStep = [noticeForThisStep, receiptNotice].filter(Boolean).join("\n\n");
       turn.pendingNotice = undefined;
       // On the final allowed step only the two terminal tools may run, so
       // a long coding session ends with a summary of what was changed
@@ -458,6 +464,12 @@ export class AgentLoop {
               ? taken.notice
               : `${noticeForThisStep}\n\n${taken.notice}`;
         }
+      }
+      if (options.fusionReceipt?.mode === "result") {
+        noticeForThisStep = [noticeForThisStep,options.fusionReceipt.notice].filter(Boolean).join("\n\n") || undefined;
+      } else if (options.fusionReceipt?.due) {
+        const receiptNotice="Shell step closed. Now use reply only, with the three required receipt lines. Report any failure truthfully.";
+        noticeForThisStep=[noticeForThisStep,receiptNotice].filter(Boolean).join("\n\n");
       }
       let stallSignal: ReviewStallSignal | null = null;
       if (reviewStall !== null && !finalizationStep) {
@@ -560,8 +572,11 @@ export class AgentLoop {
                     .join("\n\n"),
                 }
               : {}),
-            ...(finalizationStep ? { terminalOnly: true } : {}),
-            ...(replanSet !== null
+            ...(options.fusionReceipt ? {fusionReceipt:options.fusionReceipt} : {}),
+            ...(finalizationStep && !options.fusionReceipt?.due ? { terminalOnly: true } : {}),
+            ...(options.fusionReceipt?.due
+              ? { toolSet: {names:["reply"], reason:options.fusionReceipt.mode==="result" ? "Result reply is due" : "Shell receipt is due"} }
+              : replanSet !== null
               ? { toolSet: replanSet }
               : stallSignal?.phase === "cut"
                 ? { toolSet: reviewStallToolSet() }
@@ -635,7 +650,9 @@ export class AgentLoop {
               ? {
                   isFusionOrchestrator: () => true,
                   fusionState: () => fusionState,
+                  reconcileDelegations: (text) => receipts!.reconcile(text),
                   onDelegated: (result) => {
+                    receipts!.observe(result);
                     fusionState = recordDelegation(
                       fusionState,
                       delegationProducedWork(result),
@@ -729,6 +746,7 @@ export class AgentLoop {
                 !isRefusedResult(event.result)
               ) {
                 toolsRan.push(event.result.tool);
+                if (fusionOrchestratorTurn && event.result.tool==="fusion.delegate") delegated = true;
               }
               // Every completion the provider bills is priced (ATO-1108),
               // not only the one a step commits: a repair attempt, an
@@ -737,6 +755,17 @@ export class AgentLoop {
               // all cost money, and they are the runaway cases the
               // spend ceiling exists for.
               if (event.type === "llm_completed") {
+                if (fusionOrchestratorTurn) {
+                  const name=event.completion.modelId || turnModel || contextProviderId || "n.d.";
+                  const p=plannerUsage.get(name)??{input:0,output:0,missing:0};
+                  const u=event.completion.usage;
+                  if (u) {
+                    p.input+=u.promptTokens;
+                    p.output+=u.completionTokens;
+                    if (u.cachedTokens!==undefined) p.cache=(p.cache??0)+u.cachedTokens;
+                  } else p.missing++;
+                  plannerUsage.set(name,p);
+                }
                 const spendBefore = turn.spendUsd;
                 recordStepSpend(turn, event.completion, contextProviderId, this.deps.priceCompletion);
                 completionSpendUsd += turn.spendUsd - spendBefore;
@@ -1352,6 +1381,12 @@ export class AgentLoop {
       }
     }
 
+    if (delegated) for (const [model,p] of plannerUsage) {
+      this.deps.onEvent?.({type:"fusion_worker",taskId:"fusion.delegate",title:"Fusion",
+        role:"orchestrator",phase:"escalated",model,
+        summary:"Consumi V2.29 | orchestrator "+model+" | in "+p.input+" cache "+(p.cache??"n.d.")+
+          " out "+p.output+(p.missing?" (partial)":"")});
+    }
     return finalizeAgentTurn({
       state, options, reason: turn.reason, stepsTaken: turn.stepsTaken, turnIndex, turnStartedAt,
       taskStartedAt, stepCeiling, stopCause: turn.stopCause, creditStop: turn.creditStop, endedOnFinalizationStep: turn.endedOnFinalizationStep,

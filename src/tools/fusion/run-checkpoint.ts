@@ -107,7 +107,7 @@ export function toolHasSideEffects(tool: string): boolean {
 }
 
 /** What a finished task left in the checkpoint. */
-export interface CheckpointTaskResult {
+export interface CheckpointTaskResult extends Pick<WorkerTaskResult,"attempts"|"recovery"|"totals"|"judgeHistory"> {
   status: WorkerTaskStatus;
   reply: string;
   stepCount: number;
@@ -433,6 +433,8 @@ export class FusionRunRecorder {
     }
     task.result = {
       status: result.status,
+      ...(result.attempts?{attempts:result.attempts}:{}),
+      ...(result.recovery?{recovery:result.recovery}:{}),
       reply: result.reply.slice(0, CHECKPOINT_REPLY_CHARS),
       stepCount: result.stepCount,
       durationMs: result.durationMs,
@@ -455,6 +457,11 @@ export class FusionRunRecorder {
    * first attempt's. A row with no result (one the retry left
    * unsettled) is not touched.
    */
+  recordAudit(id:string, audit:Pick<WorkerTaskResult,"attempts"|"totals"|"judgeHistory">):void {
+    const row=this.checkpoint.tasks.find(t=>t.id===id);
+    if(!this.ended && row?.result) Object.assign(row.result,audit);
+  }
+
   recordFiles(taskId: string, diffstats: readonly FileDiffStat[]): void {
     if (this.ended || diffstats.length === 0) return;
     const task = this.checkpoint.tasks.find((t) => t.id === taskId);

@@ -31,7 +31,7 @@ const meta = (server: string, rawName: string): McpToolMeta => ({
  */
 describe("mcp.* tool names follow the MCP catalog (ATO-1029)", () => {
   it("admits no per-server MCP name when there are no MCP tools", async () => {
-    const file = await readFile(GRAMMAR_FILE, "utf8");
+    const file = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const plain = await buildGrammar(PLAIN_INSTRUCT_PROFILE);
     const gemma = withoutReasoningPrelude(await buildGrammar(GEMMA4_THINK_PROFILE));
     const empty = await buildGrammar(PLAIN_INSTRUCT_PROFILE, undefined, { mcpToolNameRule: buildMcpToolNameRule([]) });
@@ -65,7 +65,7 @@ describe("mcp.* tool names follow the MCP catalog (ATO-1029)", () => {
     expect(off).not.toMatch(/^tool-name ::= .*mcp-native-tool/m);
     expect(gbnfAccepts(off, "root", JSON.stringify([{ tool: "finish", args: { summary: "Done." } }]))).toBe(true);
     // Turned back on (a server added live): the file's rule exactly.
-    const file = await readFile(GRAMMAR_FILE, "utf8");
+    const file = (await readFile(GRAMMAR_FILE, "utf8")).replaceAll("\r\n", "\n");
     const on = buildGrammar(PLAIN_INSTRUCT_PROFILE, undefined, { mcpNativeTools: true });
     expect(await on).toBe(file);
   });

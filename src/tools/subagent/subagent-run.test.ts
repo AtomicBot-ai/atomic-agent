@@ -843,3 +843,17 @@ describe("subagent.run under the turn's spend ceiling (ATO-1670)", () => {
     expect(result.details).not.toHaveProperty("stoppedBy");
   });
 });
+
+it("shares the engine local worker lane with Fusion even without slot affinity", async () => {
+  const { WorkerGate, LOCAL_ROUTE } = await import("../fusion/global-workers.js");
+  const owner = await new WorkerGate(1).enter(LOCAL_ROUTE);
+  owner.start();
+  const {deps,calls} = harness({isLocalWorker:()=>true});
+  const result = buildSubagentRunTool(deps).run(ONE_TASK,ctx());
+  try {
+    await new Promise(resolve => setTimeout(resolve,12));
+    expect(calls).toHaveLength(0);
+  } finally { owner.release(); }
+  await result;
+  expect(calls).toHaveLength(1);
+});

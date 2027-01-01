@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,12 +84,12 @@ describe("FileIndex: add a folder, index it, search it", () => {
     const hits = await fileIndex.search({ query: "thirty days notice" });
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ path: join(docs, "contract.pdf"), page: 2 });
-    expect(hits[0]!.cite).toBe(`[contract.pdf, p. 2](file://${join(docs, "contract.pdf")}#page=2)`);
+    expect(hits[0]!.cite).toBe(`[contract.pdf, p. 2](${pathToFileURL(join(docs, "contract.pdf")).href}#page=2)`);
     const both = await fileIndex.search({ query: "termination" });
     expect(both.map((hit) => hit.path).sort()).toEqual([join(docs, "contract.pdf"), join(docs, "notes.md")].sort());
     const notes = both.find((hit) => hit.path.endsWith("notes.md"))!;
     expect(notes.page).toBeUndefined();
-    expect(notes.cite).toBe(`[notes.md](file://${join(docs, "notes.md")})`);
+    expect(notes.cite).toBe(`[notes.md](${pathToFileURL(join(docs, "notes.md")).href})`);
   });
 
   it("hands back the indexed text of a file or of one PDF page (ATO-2507)", async () => {
@@ -268,7 +269,7 @@ describe("FileIndex with local embeddings", () => {
     expect(client.calls.filter((p) => p === "document")).toHaveLength(2);
     const hits = await fileIndex.search({ query: "kitten" });
     expect(hits.map((hit) => hit.path)).toEqual([join(docs, "notes.md")]);
-    expect(hits[0]!.cite).toBe(`[notes.md](file://${join(docs, "notes.md")})`);
+    expect(hits[0]!.cite).toBe(`[notes.md](${pathToFileURL(join(docs, "notes.md")).href})`);
   });
 
   it("falls back to keywords when the embedding model does not answer", async () => {
@@ -384,7 +385,7 @@ describe("FileIndex: scanned PDFs (ATO-2205)", () => {
     const hits = await fileIndex.search({ query: "тридцать дней" });
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ path: join(scans, "lease-scan.pdf"), page: 2 });
-    expect(hits[0]!.cite).toBe(`[lease-scan.pdf, p. 2](file://${join(scans, "lease-scan.pdf")}#page=2)`);
+    expect(hits[0]!.cite).toBe(`[lease-scan.pdf, p. 2](${pathToFileURL(join(scans, "lease-scan.pdf")).href}#page=2)`);
   });
 
   it("without an engine counts the scan as skipped, and finds nothing in it", async () => {

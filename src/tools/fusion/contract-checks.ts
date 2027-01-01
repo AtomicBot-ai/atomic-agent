@@ -322,10 +322,12 @@ export async function runContractChecks(
     if (result === undefined) {
       return { ...task, ok: false, detail: "the runner returned no result" };
     }
-    const detail = head(
-      result.error ?? result.summary ?? (result.ok ? "passed" : "failed"),
-      CHECK_DETAIL_CHARS,
-    );
+    const text=result.error ?? result.summary ?? (result.ok ? "passed" : "failed");
+    // Make an unlabeled assertion diagnosable without guessing a missing expression.
+    const detail = !result.ok && /AssertionError/.test(text)
+      ? head("check #"+(i+1)+" "+(check.task??"global")+" | "+
+        text.split(/\r?\n/).filter(s=>/AssertionError|^\s*assert\b|line \d+/.test(s)).slice(-3).join(" ").trim(),CHECK_DETAIL_CHARS)
+      : head(text,CHECK_DETAIL_CHARS);
     return { ...task, ok: result.ok, detail };
   });
   return { outcomes };

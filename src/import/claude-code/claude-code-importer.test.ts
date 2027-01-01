@@ -474,5 +474,7 @@ describe("ClaudeCodeImporter", () => {
     expect(decodeProjectSlug("-Users-me--config-x", isDir)).toBe("/Users/me/.config/x");
     expect(decodeProjectSlug("-Users-me-gone", isDir)).toBeNull();
     expect(decodeProjectSlug("C--work", isDir)).toBeNull();
+    const win = new Set(["D:\\work","D:\\work\\shop-app"]);
+    expect(decodeProjectSlug("D--work-shop-app", p=>win.has(p))).toBe("D:\\work\\shop-app");
   });
 });

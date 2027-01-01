@@ -72,8 +72,28 @@ export function loopbackMarkingConnector(
     });
 }
 
-/** Agent options with the marking connector added. */
-export function withLoopbackMark<T extends object>(options: T): T & { connect: Connector } {
-  return { ...options, connect: loopbackMarkingConnector() };
+// In the Windows portable runtime Node 25.7.0 can spin in native HTTP/2
+// teardown after a completed subscription stream. Select the ALPN list
+// before connecting. Keep the same TLS validation, timeouts and host.
+export function directConnector(
+  platform: NodeJS.Platform = process.platform,
+  version: string = process.versions.node,
+  normal: Connector = loopbackMarkingConnector(),
+  http1: () => Connector = () => loopbackMarkingConnector({ allowH2: false }),
+): Connector {
+  if (platform !== "win32" || version !== "25.7.0") return normal;
+  const subscription = http1();
+  return (opts, callback) => {
+    const special =
+      opts.protocol === "https:" &&
+      opts.hostname.toLowerCase() === "chatgpt.com" &&
+      (!opts.port || opts.port === "443") &&
+      !opts.httpSocket;
+    return (special ? subscription : normal)(opts, callback);
+  };
 }
 
+/** Agent options with the marking connector added. */
+export function withLoopbackMark<T extends object>(options: T): T & { connect: Connector } {
+  return { ...options, connect: directConnector() };
+}

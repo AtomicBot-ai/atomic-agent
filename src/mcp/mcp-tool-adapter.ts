@@ -38,7 +38,7 @@ import type { ToolDefinition } from "../tools/tool-registry.js";
 import { mcpToolPrompts, modeSkipsDefaultPrompt } from "./mcp-approval-mode.js";
 import { fetchMcpAppUi, MCP_APP_MAX_HTML_BYTES, type McpAppUi } from "./mcp-apps.js";
 import type { McpClient } from "./mcp-client.js";
-import { scrubErrorMessage } from "./mcp-errors.js";
+import { McpRequestError, scrubErrorMessage } from "./mcp-errors.js";
 import type {
   McpApprovalMode,
   McpServerConfig,
@@ -188,6 +188,7 @@ export function createMcpToolDefinition(
       meta.annotations?.readOnlyHint === true ||
       meta.annotations?.destructiveHint === false,
     run: async (args, ctx): Promise<CompressedToolResult> => {
+      let sent = false;
       try {
         const ruleCheck = {
           sessionId: ctx.sessionId,
@@ -216,6 +217,7 @@ export function createMcpToolDefinition(
             ctx.signal,
           );
         }
+        sent = true;
         const res = await client.callTool(meta.rawName, args, ctx.signal);
         const details = extractStructuredDetails(res);
         // MCP Apps (ATO-1135): the server's page for this call, for a
@@ -268,6 +270,7 @@ export function createMcpToolDefinition(
             status: "error",
             output: scrubErrorMessage(err),
             details: {
+              ...(sent && !(err instanceof McpRequestError && err.definitiveResponse) ? {operationUncertain:true} : {}),
               server: meta.server,
               rawName: meta.rawName,
             },

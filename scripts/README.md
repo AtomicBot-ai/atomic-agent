@@ -15,3 +15,13 @@ Read [AGENTS.md](AGENTS.md) before script changes. [Bundling](docs/bundling.md) 
 
 
 [models.dev snapshot](generate-models-dev-snapshot.ts): `npm run models:snapshot` refetches https://models.dev/api.json and rewrites `src/llm/provider/models-dev/models-dev-snapshot.ts`, keeping only the services listed in `models-dev-ids.ts` and only context/output limits and prices. It is the one script here that reaches the network; run it by hand and review the diff (ATO-647).
+
+[Advisor solid adapter](advisor-solid.mjs) projects Engineering-CAD 0.4.5 receipts. It does not open files or run a CAD application. The operator supplies verified artifact digests.
+
+[Advisor desktop adapter](advisor-desktop.mjs) reads the pinned 2.28 Markdown asset on stdin during local packaging. It preserves numeric products and appends separate recalculations to simple labelled arithmetic or equalities in plain paragraphs. Unsupported markup keeps the original renderer. A comparison checks arithmetic within the displayed last decimal, never the source dimensions, units or solid. Other asset digests are rejected. Run [the renderer check](check-advisor-desktop.mjs) with the seed renderer directory as its only argument.
+
+[Advisor outcome labels](advisor-outcomes.mjs) project the pinned Windows
+renderer and turn summary assets. [The offline check](check-advisor-outcomes.mjs)
+takes the original 2.28 renderer folder and optionally the packaged 2.29 Stable folder.
+It verifies both input digests, script parsing, mixed and single-call labels,
+and the separation of actual failures from holds, refusals and direct answers.

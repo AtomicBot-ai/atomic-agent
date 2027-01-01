@@ -38,3 +38,24 @@ export async function snapshotSqlite(
     db.close();
   }
 }
+
+/** Each attempt opens a new private destination, before any target store runs. */
+export async function snapshotForImport(
+  source: string,
+  destination: string,
+  copy = snapshotSqlite,
+  platform = process.platform,
+): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const path = attempt === 0 ? destination : `${destination}.retry-${attempt}`;
+    try {
+      await copy(source, path);
+      return path;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (platform !== "win32" || attempt >= 2 ||
+        !["EBUSY", "EACCES", "EPERM", "SQLITE_BUSY", "SQLITE_LOCKED"].includes(code ?? "")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}

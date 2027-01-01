@@ -62,6 +62,11 @@ export async function runGitRaw(
       ...process.env,
       GIT_PAGER: "",
       GIT_TERMINAL_PROMPT: "0",
+      // Parent CI identity overrides the local repository config otherwise.
+      GIT_AUTHOR_NAME: "Magos Test",
+      GIT_AUTHOR_EMAIL: "magos@omnissiah.test",
+      GIT_COMMITTER_NAME: "Magos Test",
+      GIT_COMMITTER_EMAIL: "magos@omnissiah.test",
       GIT_AUTHOR_DATE: "2024-01-01T00:00:00Z",
       GIT_COMMITTER_DATE: "2024-01-01T00:00:00Z",
     },

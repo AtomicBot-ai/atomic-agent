@@ -378,6 +378,14 @@ describe("fusion escalation target (ATO-942)", () => {
     expect(pinnedSame.escalation).toBeNull();
   });
 
+  it("passes the user's trigger settings without enabling automatic advice", () => {
+    const escalationTriggers = {
+      readOnlySteps: 0, sameResultSteps: 4, firstAnswerCut: false, maxAutoAdvice: 2, sameTestFailures: 3,
+    };
+    const mode = resolveRunMode(llm("openrouter", { mode: "fusion", fusion: { escalationTriggers } }));
+    expect(mode.escalation).toMatchObject({ auto: false, triggers: escalationTriggers });
+  });
+
   it("honours a pinned provider, the advisor switch, the replace flag and the cap", () => {
     const rm = resolveRunMode(
       llm("openrouter", {
@@ -469,6 +477,12 @@ describe("resolveRunMode — the model each leg asks for (ATO-1560)", () => {
     expect(resolveRunMode(llm("openrouter", { mode: "fusion" }, legs))).not.toHaveProperty("orchestratorTurnModel");
   });
 
+  it("routes portable evidence options to the selected Judge",()=>{
+    const judgeEvidence={fileChars:20000,totalChars:80000,instructionChars:20000,maxOutputTokens:2400,recover:true};
+    const rm=resolveRunMode(llm("openrouter",{mode:"fusion",fusion:{judge:"on",judgeEvidence}},legs));
+    expect(rm.judge?.evidence).toEqual(judgeEvidence);
+  });
+
   it("asks the orchestrator leg for the orchestrator model, and the judge and escalation on it too", () => {
     const rm = resolveRunMode(
       llm("openrouter", { mode: "fusion", fusion: { orchestratorModel: "model-big", judge: "on" } }, legs),
@@ -501,4 +515,20 @@ describe("resolveRunMode — the model each leg asks for (ATO-1560)", () => {
     // LM Studio's own model is what it is asked for: no per-turn model.
     expect(rm.roles?.byRole.build).toEqual({ providerId: "lmstudio", model: "qwen-default", local: false });
   });
+});
+
+it("resolves V2 subscription pins and honours the monetary turn cap",()=>{
+  for (const turnBudgetUsd of [0,1]) {
+    const r=resolveRunMode(llm("sub",{mode:"fusion",fusion:{
+      workerProvider:"q",orchestratorProvider:"sub",turnBudgetUsd,escalation:"advisor",
+      escalationChain:{enabled:true,workerProvider:"q",workerModel:"small",stages:[
+        {action:"advisor",providerId:"sub",model:"sol"},
+        {action:"advisor",providerId:"cli",model:"opus"},
+        {action:"replace",providerId:"sub",model:"astra",timeoutMs:1800000,maxSteps:60},
+        {action:"handBack"},
+      ]},
+    }},[{id:"sub",kind:"subscription-oauth"},{id:"cli",kind:"subscription-cli"},{id:"q",kind:"openai-compatible",defaultChatModel:"small"}]));
+    expect(r.escalation?.turnModel).toBe("sol");
+    expect(r.escalation?.unpricedSubscriptions).toEqual(turnBudgetUsd ? undefined : ["sub","cli"]);
+  }
 });

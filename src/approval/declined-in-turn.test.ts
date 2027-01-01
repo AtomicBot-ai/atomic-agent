@@ -121,7 +121,7 @@ describe("a call the user declined is not asked again in the same turn", () => {
     for (const args of [
       { cmd: "printf %s привет > test10.txt" },
       { cmd: 'echo "привет" > test10.txt' },
-      { cmd: "sh", args: ["-c", `echo привет > ${target}`] },
+      { cmd: "sh", args: ["-c", `echo привет > ${target.replaceAll("\\", "/")}`] },
       { cmd: `cd .. && touch ${basename(dir)}/test10.txt` },
     ]) {
       const refused = shell(args);
